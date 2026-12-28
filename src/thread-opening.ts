@@ -1,4 +1,4 @@
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { markAgentSeen } from "./agent-board.js";
 import { comparePositions, parseMessageKey, parseThreadKey } from "./chat-v2/keys.js";
 import { admitThread, type AdmissionFacts, type TimelineViewer } from "./chat-v2/timeline.js";
@@ -28,7 +28,7 @@ export function openingFor(store: Store, account: string, thread: string, now: D
   const through = Number(store.handle.prepare("SELECT max(id) AS id FROM notification").get()?.["id"] ?? 0);
   const version = attentionVersion(store, thread, account);
   // Keep the view identity stable on a live refresh caused by the read itself.
-  const revision = createHmac("sha256", revisionKey).update(JSON.stringify([account, generation, thread, repo, mark, run, finished, question, version])).digest("base64url");
+  const revision = createHmac("sha256", revisionKey).update(JSON.stringify([account, generation, thread, repo, mark, run, finished, question, version])).digest("base64url").slice(0, 12);
   const prefix = thread + "|" + revision + "|";
   let accounts = snapshots.get(store);
   if (!accounts) snapshots.set(store, accounts = new Map());
@@ -40,7 +40,8 @@ export function openingFor(store: Store, account: string, thread: string, now: D
   threads.set(thread, entries);
   const last = [...entries.keys()].at(-1);
   if (last?.startsWith(prefix)) return { opening: last };
-  const opening = prefix + randomUUID();
+  // Short, as it travels with every read: it only has to differ from the few this person holds for this thread.
+  const opening = prefix + randomBytes(6).toString("base64url");
   if (entries.size >= 4) entries.delete(entries.keys().next().value!);
   entries.set(opening, { account, generation, thread, repo, mark, at: now.toISOString(), version, through, finished, question });
   return { opening };

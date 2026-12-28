@@ -7,9 +7,13 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Read once across devices.** Open a thread on Mac or iPhone to clear its alerts on your devices.
+  Questions and approvals stay in For you and its count. Only unread items count toward the badge.
+
 ### Fixed
 
-- **Waiting work stays visible.** For you shows questions in the Mac demo and on iPhone when connected to an older server.
 - **Repaired builds get their review.** When a check failed for a reason outside the code and you put it right, the next
   attempt ended as done with no review. It now goes to review like any other build.
 - **Watch stops on time.** `toolroll watch --for` could run on for as long as something from a crashed build was still
@@ -20,9 +24,6 @@ the older format.
 Workflows you can read, adjust and ask about on iPhone, and work that survives crashes and a busy database.
 
 ### New
-
-- **Read once across devices.** Open a thread on Mac or iPhone to clear its alerts on your devices.
-  Questions and approvals stay in For you and its count. Only unread items count toward the badge.
 
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.

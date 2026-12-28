@@ -24,7 +24,6 @@
       "inChain": true,
       "agent": null,
       "startedAt": null,
-      "latestStartedAt": null,
       "finishedAt": null,
       "costUsd": null,
       "runs": []
@@ -40,7 +39,6 @@
       "inChain": true,
       "agent": null,
       "startedAt": null,
-      "latestStartedAt": null,
       "finishedAt": null,
       "costUsd": null,
       "runs": []
@@ -77,7 +75,6 @@
       "inChain": true,
       "agent": null,
       "startedAt": null,
-      "latestStartedAt": null,
       "finishedAt": null,
       "costUsd": null,
       "runs": []
@@ -93,7 +90,6 @@
       "inChain": true,
       "agent": null,
       "startedAt": null,
-      "latestStartedAt": null,
       "finishedAt": null,
       "costUsd": null,
       "runs": []

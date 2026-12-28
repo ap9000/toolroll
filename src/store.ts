@@ -9209,7 +9209,7 @@ export class Store {
    * minted console path a phone may be paged with — stamped here at
    * enqueue or never; subject and body never reach a push service. */
   enqueueNotification(notification: NotificationInput, now: Date,): boolean {
-    if (!this.transacting) return this.transact(() => this.enqueueNotification(notification, now));
+    if (!this.transacting && (this.db as { isTransaction?: boolean }).isTransaction !== true) return this.transact(() => this.enqueueNotification(notification, now));
     const source = notification.source;
     const run = source !== undefined && "run" in source ? this.getRun(source.run) : null;
     const taskRef = source !== undefined && "taskRef" in source ? source.taskRef : run?.taskRef ?? null;

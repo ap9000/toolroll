@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "3e21418a9a205f0bafdfc2e2ea8eba5382ccad3c364225b2cf4d363db53c05c4";
+    "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -762,6 +762,7 @@ pub struct StepCard {
     pub in_chain: bool,
     pub agent: Option<Agent>,
     pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_started_at: Option<String>,
     pub finished_at: Option<String>,
     pub cost_usd: Option<f64>,
