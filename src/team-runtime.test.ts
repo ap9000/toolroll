@@ -1,12 +1,13 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { credentialKeyOf, TURN_WALL_CLOCK_MS } from "./converse.js";
 import { proposalActGate, PROPOSAL_CHAT_REASON } from './lead-doors.js';
 import { LEAD_ABORT_GRACE_MS, LEAD_FAILURE_COPY } from "./lead.js";
 import { fileTaskProposal } from "./proposal.js";
-import { leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
+import { leadTimeoutNotice, openStore, shortWriterWait, type ChatConfig, type Store } from "./store.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
 import { createTeamRuntime } from "./team-runtime.js";
 import type { TeamActor } from "./team-contract.js";
@@ -241,5 +242,56 @@ describe("a shared conversation never restyles the workbench", () => {
     expect(JSON.stringify(requests[2]!.history)).toContain("person's own conversation in the console on this computer");
     expect(store.handle.prepare("SELECT count(*) AS n FROM action_ledger WHERE action = 'workbench look changed'").get()?.["n"]).toBe(0);
     await runtime.close();
+  });
+});
+
+// Another process writing to the database at the moment the thread has to. Until a message has its turn nothing was
+// sent, so it goes back in line; after that its turn's record settles it, and it is never sent again.
+describe("a shared conversation's message that meets a busy database", () => {
+  test.each([
+    ["before anything was sent", false, { status: "answered", sent: 1 }],
+    ["before anything was sent", true, { status: "cancelled", sent: 0 }],
+    ["after the answer was saved", false, { status: "answered", sent: 1 }],
+    ["while the answer came in", false, { status: "answered", sent: 1 }],
+    ["each time the answer was saved", false, { status: "uncertain", sent: 1 }],
+  ] as const)("%s (its author stopped it: %s)", async (moment, stopped, wanted) => {
+    const dir = mkdtempSync(join(tmpdir(), "so-team-busy-")), file = join(dir, "orders.db"), store = openStore(file);
+    store.saveApprover("alex", "h".repeat(64), T0);
+    shortWriterWait(store, 1);
+    const other = new DatabaseSync(file);
+    let armed = false, sent = 0;
+    // The wait for the answer's save is the turn's own deadline: time goes past it once the message was seen running.
+    const real = performance.now.bind(performance), time = vi.spyOn(performance, "now");
+    let ahead = 0;
+    time.mockImplementation(() => real() + ahead);
+    const hold = (now: typeof moment) => { if (armed && now === moment) { armed = false; other.exec("BEGIN IMMEDIATE"); } };
+    const saveAnswer = store.finalizeLeadTurn.bind(store);
+    store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); if (moment === "each time the answer was saved") { armed = false; throw Object.assign(new Error("database is locked"), { errcode: 5 }); } const saved = saveAnswer(...given); hold("after the answer was saved"); return saved; };
+    const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, clock: () => T0, provider: () => ({ config: SUB, key: null }),
+      subscriptionRunner: async () => { sent++; return reply("Answered."); } });
+    try {
+      const actor: TeamActor = { name: "alex", generation: store.accountOf("alex")!.generation };
+      const leadId = ((await runtime.execute(actor, { operation: "create-lead", args: { name: "Launch lead", projects: [REPO] } })).result as { leadId: string }).leadId;
+      const created = await runtime.execute(actor, { operation: "create-conversation", args: { leadId, title: "Launch", visibility: "team", projects: [REPO] } });
+      const conversationId = created.snapshot!.selected!.id;
+      await runtime.execute(actor, { operation: "authorize", args: { conversationId, termsDigest: created.snapshot!.chatAuthorization!.termsDigest } });
+      const message = () => runtime.domain.snapshot(actor, conversationId).messages.find(one => one.role === "operator")!;
+      // The first thing a claimed message's run asks: its claim is saved, and nothing else is yet.
+      const current = runtime.domain.current.bind(runtime.domain);
+      runtime.domain.current = claim => { const answer = current(claim); hold("before anything was sent"); return answer; };
+      armed = true;
+      const said = await runtime.execute(actor, { operation: "send", args: { conversationId, text: "anything new?", requestId: "first" } });
+      expect(said).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(armed).toBe(false));
+      await vi.waitFor(() => expect(message()).toMatchObject({ status: "running", error: null }));
+      await new Promise(resolve => setImmediate(resolve));
+      if (other.isTransaction) other.exec("ROLLBACK");
+      if (moment === "each time the answer was saved") ahead = 300_000;
+      if (stopped) await runtime.execute(actor, { operation: "stop", args: { conversationId, messageId: message().id } });
+      await vi.waitFor(async () => { await runtime.pass(); expect(message().status).toBe(wanted.status); });
+      await runtime.pass();
+      expect(message()).toMatchObject({ status: wanted.status, error: wanted.status === "answered" ? null : wanted.status === "cancelled" ? "Stopped." : expect.stringContaining("Check the saved activity") });
+      expect(sent).toBe(wanted.sent);
+    } finally { time.mockRestore(); if (other.isTransaction) other.exec("ROLLBACK"); await runtime.close(); other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 });

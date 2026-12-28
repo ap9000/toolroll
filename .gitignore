@@ -47,3 +47,6 @@ swift/**/build/
 
 # Wrangler's local state (wrangler dev / deploy)
 relay/cloudflare/.wrangler/
+
+# What a stopped `toolroll evals capture` leaves; the next one removes it
+/evals/.capture-*/

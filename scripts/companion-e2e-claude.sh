@@ -1,7 +1,8 @@
 #!/bin/sh
 # The journeys' `claude` (scripts/companion-e2e-macs.mjs puts it in each world's bin). It answers only a said workflow
 # step (src/workflow-try.ts), by what was said last, once the journey lets it: a file named "say-go" in the world. And it
-# writes that step's text for the example, the second turn, by what it is told to write.
+# writes that step's text for the example, the second turn, by what it is told to write. It also answers a change asked
+# for in words (src/workflow-adjust.ts), at once.
 # Any other call is refused, as without a claude.
 world="$(cd "$(/usr/bin/dirname "$0")/.." && pwd)"
 prompt="$(/bin/cat)"
@@ -15,6 +16,15 @@ case "$prompt" in "You write drafts that a person reads"*)
   exit 0 ;;
 esac
 case " $* " in *" --json-schema "*) ;; *) echo "claude stand-in: no scripted answer" >&2; exit 127 ;; esac
+case "$prompt" in "You turn what a person said into a change to a workflow"*)
+  changes() { printf '{"type":"result","subtype":"success","is_error":false,"result":"","total_cost_usd":0,"structured_output":{"answer":"changes","changes":[%s],"question":"","options":[],"why":""}}\n' "$1"; }
+  case "$prompt" in
+    *'"said":"Let me choose if it updates the docs too"}]'*) changes '{"act":"option","step":"","option":"","label":"Update docs","kind":"toggle","steps":["update"],"values":[{"label":"","says":"Also bring the docs up to date with what changed."}],"text":"On"}' ;;
+    *'"said":"Let it use the night token"}]'*) changes '{"act":"secret","step":"tell","option":"","label":"","kind":"","steps":[],"values":[],"text":"NIGHT_TOKEN"}' ;;
+    *) echo "claude stand-in: no scripted answer" >&2; exit 127 ;;
+  esac
+  exit 0 ;;
+esac
 case "$prompt" in "You turn what a person said into the next step"*) ;; *) echo "claude stand-in: no scripted answer" >&2; exit 127 ;; esac
 tries=0
 while [ ! -f "$world/say-go" ] && [ "$tries" -lt 1000 ]; do /bin/sleep 0.1; tries=$((tries + 1)); done

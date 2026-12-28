@@ -2,13 +2,14 @@ import { execFileSync } from "node:child_process";
 import { HANDOFF_HOLD } from "../checkout-hold.js";
 import { unlinkSync, appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { recordRunCheckLevel } from "../check-levels.js";
 import { storeEvidence } from "../evidence.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { addApprover } from "../scope.js";
-import { openStore } from "../store.js";
+import { openStore, shortWriterWait } from "../store.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { FakeCustody, GIT_TEST_ENV as GIT_ENV, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import * as arts from "./artifacts.js";
@@ -93,6 +94,76 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
       custody.kill(fakePid(110)); hostB.reconcileRunningTurns(); detail = hostB.getThread("alex", started.thread.id)!;
       expect(detail.running).toBe(false); expect(detail.turns[0]?.status).toBe("completed"); expect(detail.turns[0]?.assistantText).toContain("All tests passed."); expect(notes).toContain("change");
     } finally { hostB.close(); storeB.close(); }
+  });
+
+  // A throw from the polling timer ends the console: a look that meets a database another process holds is taken again.
+  test("polling through a busy database: nothing is thrown, read twice or lost, and any other error still shows", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), file = join(root, "state.db"), store = openStore(file), custody = new FakeCustody(), pid = fakePid(120);
+    shortWriterWait(store, 1);
+    let log = "";
+    const host = makeHost(store, join(root, "state"), custody, i => { log = i.logPath; mkdirSync(dirname(log), { recursive: true }); writeFileSync(log, ""); custody.add(pid, pid, "s1"); return { pid, pgid: pid, startIdentity: "s1" }; });
+    const other = new DatabaseSync(file), emit = (...frames: object[]) => appendFileSync(log, frames.map(one => JSON.stringify(one) + "\n").join(""));
+    const words = (text: string) => ({ type: "stream_event", event: { type: "content_block_delta", delta: { type: "text_delta", text } } });
+    const picture = { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "shot", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: TINY_PNG.toString("base64") } }] }] } };
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "Say hello" });
+      if (!made.ok) throw new Error(made.error);
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      const shown = () => { const { running, turns: [turn] } = host.getThread("alex", made.thread.id)!; return { running, status: turn!.status, text: turn!.assistantText, timeline: turn!.timeline?.map(one => one.kind === "text" ? one.text : one.kind), pictures: arts.listArtifactsForThread(store, made.thread.id).length }; };
+      other.exec("BEGIN IMMEDIATE");
+      host.startPolling(80);
+      other.exec("ROLLBACK");
+      emit(words("Hel"));
+      vi.advanceTimersByTime(80);
+      expect(shown()).toMatchObject({ running: true, text: "Hel", timeline: ["Hel"] });
+      other.exec("BEGIN IMMEDIATE");
+      emit(words("lo"), picture);
+      vi.advanceTimersByTime(80 * 20);
+      expect(shown()).toMatchObject({ running: true, text: "Hel", pictures: 0 });
+      other.exec("ROLLBACK");
+      vi.advanceTimersByTime(80);
+      expect(shown()).toMatchObject({ running: true, text: "Hello", timeline: ["Hello"], pictures: 1 });
+      // It ends while the database is busy: settled by the first look after.
+      other.exec("BEGIN IMMEDIATE");
+      emit({ type: "result", subtype: "success", result: "Hello" });
+      custody.kill(pid);
+      vi.advanceTimersByTime(80 * 20);
+      expect(shown()).toMatchObject({ running: true, status: "running" });
+      other.exec("ROLLBACK");
+      vi.advanceTimersByTime(80);
+      expect(shown()).toMatchObject({ running: false, status: "completed", text: "Hello", timeline: ["Hello"], pictures: 1 });
+      vi.spyOn(host, "drainRunningTurnLogs").mockImplementation(() => { throw new Error("disk I/O error"); });
+      expect(() => vi.advanceTimersByTime(80 * 7)).toThrow("disk I/O error");
+    } finally { if (other.isTransaction) other.exec("ROLLBACK"); other.close(); host.close(); vi.useRealTimers(); store.close(); }
+  });
+
+  /** The one statement meets a database another process holds, once. */
+  const busyOnce = (store: ReturnType<typeof openStore>, statement: RegExp) => {
+    const db = store.handle, prepare = db.prepare.bind(db);
+    let met = false;
+    return vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (!met && statement.test(sql)) { met = true; throw Object.assign(new Error("database is locked"), { errcode: 5 }); }
+      return prepare(sql);
+    }) as typeof db.prepare);
+  };
+
+  test("a queued change of agent that a busy database refuses is held, and the next message says nothing of it", async () => {
+    const root = tempDir(), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), custody = new FakeCustody(), prompts: string[] = [];
+    let next = 122;
+    const host = makeHost(store, join(root, "state"), custody, i => { prompts.push(i.args.join(" ")); const pid = fakePid(next++); custody.add(pid, pid, `s${pid}`); return { pid, pgid: pid, startIdentity: `s${pid}` }; }, { locateBinary: () => "/fake/bin" });
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32), repo, provider: "claude", prompt: "First question" });
+      if (!made.ok) throw new Error(made.error);
+      const threadId = made.thread.id;
+      expect(host.switchModel({ owner: "alex", threadId, provider: "codex", modelId: "gpt-5.4" })).toMatchObject({ ok: true, queued: true });
+      busyOnce(store, /^UPDATE direct_chat_thread SET provider = \?/);
+      expect(host.stopThread("alex", threadId)).toMatchObject({ ok: true, stopped: true });
+      expect(host.getThread("alex", threadId)).toMatchObject({ thread: { provider: "claude" }, queuedSwitch: { provider: "codex", held: "Toolroll’s database was busy" } });
+      expect(host.switchedFrom(threadId)).toBeUndefined();
+      expect(await host.sendMessage({ owner: "alex", threadId, requestId: "2".repeat(32), prompt: "Go on" })).toMatchObject({ ok: true, turn: { switchedFromProvider: null } });
+      expect(prompts[1]).toContain("Go on");
+      expect(prompts[1]).not.toMatch(/Handoff Brief|Relay:/);
+    } finally { host.close(); store.close(); }
   });
 
   test("a queued reply requires its completed predecessor at admission, but its receipt can still replay", async () => {

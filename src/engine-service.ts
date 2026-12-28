@@ -94,7 +94,8 @@ export function deviceActors(runtime: DeviceRuntime, { sameWorkspace = false } =
 }
 
 /** A minute and an hour bucket per device and per account, each its own; a take takes from all four or none.
- * chat.send's numbers by default: per iPhone 6 a minute and 60 an hour; per account, 10 a minute and 120 an hour. */
+ * chat.send's numbers: per iPhone 6 a minute and 60 an hour; per account, across its phones, 10 a minute and 120 an hour. */
+export const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 export class ActLimits {
   private readonly buckets = new Map<string, TokenBucket>();
   constructor(private readonly limits: { device: { perMinute: number; perHour: number }; account: { perMinute: number; perHour: number } }) {}

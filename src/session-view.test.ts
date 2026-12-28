@@ -17,12 +17,13 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, test } from "vitest";
 import { cleanTempDirs, FakeCustody, makeGitRepo, mkTempDir } from "./agent-thread/_test-kit.js";
 import { DirectChatHost } from "./agent-thread/direct-host.js";
 import type { DirectChatFenceFn, DirectChatTurnFence } from "./agent-thread/fence.js";
 import { loadPtySpawn, TerminalHost } from "./live-terminal.js";
-import { openStore } from "./store.js";
+import { isDatabaseBusy, openStore, shortWriterWait } from "./store.js";
 import { fakePid } from "../test/fake-pid.js";
 import { claudeProjectFolder } from "./agent-fence.js";
 import { ANSWER_IN_TERMINAL_WORDS } from "./session-view-pty.js";
@@ -656,8 +657,19 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("SessionViewC
       const detail = h.directHost.getThread("alex", created.thread.id)!;
       expect(detail.queuedFollowUp).toMatchObject({ requestId: "2".repeat(32), prompt: "Check edge cases next", held: null });
 
+      // Another process holds the database as its turn comes: nothing is typed, and the console carries on (a throw from
+      // the poll's timer would end it, and fails this run).
+      shortWriterWait(h.store, 1);
+      const other = new DatabaseSync(h.store.databaseFile()!), save = h.store.transact.bind(h.store);
+      let refused = 0;
+      h.store.transact = body => { try { return save(body); } catch (error) { if (isDatabaseBusy(error)) refused++; throw error; } };
+      other.exec("BEGIN IMMEDIATE");
+      try {
+        h.terminalHost!.input(opened.terminalId, "1");
+        await until(() => refused > 1, 5_000, "the poll refused twice");
+        expect(h.directHost.getThread("alex", created.thread.id)!.queuedFollowUp).toMatchObject({ prompt: "Check edge cases next" });
+      } finally { other.exec("ROLLBACK"); other.close(); }
       // Answering the permission prompt in the terminal lets the queued follow-up inject and clears queuedFollowUp.
-      h.terminalHost!.input(opened.terminalId, "1");
       await until(() => h.directHost.getThread("alex", created.thread.id)!.queuedFollowUp === null, 5_000, "queued follow-up injected");
       await until(() => h.directHost.getThread("alex", created.thread.id)!.turns.some(t => t.userPrompt === "Check edge cases next"), 5_000, "injected turn recorded");
     } finally {

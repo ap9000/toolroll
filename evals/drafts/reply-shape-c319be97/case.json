@@ -1,0 +1,25 @@
+{
+  "id": "reply-shape-c319be97",
+  "kind": "build",
+  "title": "Direct Chat links work outside the app",
+  "goal": "In src/reply-shape.ts, shapeReply leaves a Markdown link to one of the app's own Direct Chat pages, [words](/direct-chats/<32 lower-case hex characters>), as a bare path, which opens nothing in a chat app. Make it absolute on the given appOrigin (the first http or https origin when there are several, with no doubled slash when the origin ends in one), and when no such origin is known leave just the link's words. Only that exact page address: any other path, or one that goes on past the 32 characters, stays as it is today. Keep every export, and everything else the code does, as it is.",
+  "touches": [
+    "src/html.ts",
+    "src/reply-shape.ts",
+    "test/reply-shape-c319be97.test.mjs"
+  ],
+  "pin": {
+    "provider": "claude",
+    "model": "claude-sonnet-5-5"
+  },
+  "maxDispatches": 2,
+  "timeoutMinutes": 15,
+  "grade": {
+    "files": [
+      "src/html.ts",
+      "src/reply-shape.ts"
+    ]
+  },
+  "expected": "pass",
+  "validatedBy": null
+}

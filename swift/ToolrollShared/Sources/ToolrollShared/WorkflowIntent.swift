@@ -49,7 +49,7 @@ public struct WorkflowIntent: Codable, Equatable, Sendable {
 }
 
 /// What a tap alone may do: flip an option, pause the schedule, or leave merging to a person again.
-public struct WorkflowTap: Encodable, Equatable, Sendable {
+public struct WorkflowTap: Codable, Equatable, Sendable {
     public let project, id, act: String
     public let revision: Int
     public let stamp, option, from, to: String?
