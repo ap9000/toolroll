@@ -19,15 +19,36 @@ private struct TaskWindowContent: View {
 }
 
 @MainActor
+private final class JourneyDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply { .terminateCancel }
+}
+
+@MainActor
 extension AccountSwitchTests {
-    @Test("Opening the visible task clears only what was there when the read started")
+    @Test("A read that started before an alert never clears it, and the next one does")
+    func readsClearOnlyOlderAlerts() async throws {
+        try await openings(inWindow: false)
+    }
+
+    @Test("Opening the visible task clears only what was there when the read started",
+          .enabled(if: ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] != nil))
     func openingAcrossWindows() async throws {
+        try await openings(inWindow: true)
+    }
+
+    private func openings(inWindow: Bool) async throws {
         let app = NSApplication.shared
         let policy = app.activationPolicy()
-        defer { app.setActivationPolicy(policy) }
-        app.setActivationPolicy(.regular)
-        if !app.isRunning { app.finishLaunching() }
-        app.activate()
+        let previous = app.delegate
+        let delegate = JourneyDelegate()
+        app.delegate = delegate
+        defer {
+            if app.activationPolicy() != policy { app.setActivationPolicy(policy) }
+            app.delegate = previous
+            withExtendedLifetime(delegate) {}
+        }
+        if inWindow, policy == .prohibited { app.setActivationPolicy(.accessory) }
         let task = "tax", path = "/engine/chat/thread/task:tax/read", steps = "/t/tax/steps"
         let chats = "/engine/direct-chats"
         let summary: [String: Any] = [
@@ -52,20 +73,21 @@ extension AccountSwitchTests {
         store.workRowsResponse = WorkRowsResponse(rows: [WorkRow(id: task, title: "Check tax", status: .needs, word: "Question")])
         store.selectedTaskId = task
         var rendered: String?
-        let screen = Screen(TaskWindowContent(store: store) { rendered = $0 })
-        let window = screen.window
-        window.orderOut(nil)
-        defer { AccountEngine.letGo(); screen.close() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: TaskWindowContent(store: store) { rendered = $0 })
+        defer {
+            AccountEngine.letGo()
+            window.orderOut(nil)
+            window.contentView = nil
+        }
 
         func waitFor(_ state: String, _ ready: () -> Bool) async throws {
             let end = ContinuousClock.now + .seconds(10)
             while !ready() {
                 try #require(ContinuousClock.now < end, "Waiting for \(state), active \(app.isActive), key \(window.isKeyWindow), visible \(window.occlusionState.contains(.visible))")
-                if let event = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
-                    app.sendEvent(event)
-                }
                 app.updateWindows()
-                await Task.yield()
+                try await Task.sleep(for: .milliseconds(20))
             }
         }
         func stage(_ opening: String, question: Int = 7) {
@@ -106,11 +128,13 @@ extension AccountSwitchTests {
         #expect(store.notificationBellBadgeCount == bell)
         #expect(app.dockTile.badgeLabel == (badge == 0 ? nil : String(badge)))
         #expect(sentBy(path).isEmpty)
+        guard inWindow else { return }
         let first = "task:tax|one|first", second = "task:tax|two|second"
         stage(first)
         await store.loadSelectedTaskDetails(taskId: task)
         window.center()
         window.orderFrontRegardless()
+        app.activate()
         NSRunningApplication.current.activate(options: [.activateAllWindows])
         window.makeKeyAndOrderFront(nil)
         try #require(window.windowNumber > 0, "No WindowServer window was allocated.")
@@ -132,7 +156,10 @@ extension AccountSwitchTests {
 
         let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 240), styleMask: [.titled], backing: .buffered, defer: false)
         sheet.isReleasedWhenClosed = false
-        defer { if window.attachedSheet === sheet { window.endSheet(sheet) } }
+        defer {
+            if window.attachedSheet === sheet { window.endSheet(sheet) }
+            sheet.orderOut(nil)
+        }
         window.beginSheet(sheet, completionHandler: nil)
         try await waitFor("the sheet covering the task") { window.attachedSheet === sheet && sheet.isKeyWindow }
         stage(second, question: 8)

@@ -9,6 +9,7 @@ the older format.
 
 ### Fixed
 
+- **Waiting work stays visible.** For you shows questions in the Mac demo and on iPhone when connected to an older server.
 - **Repaired builds get their review.** When a check failed for a reason outside the code and you put it right, the next
   attempt ended as done with no review. It now goes to review like any other build.
 - **Watch stops on time.** `toolroll watch --for` could run on for as long as something from a crashed build was still

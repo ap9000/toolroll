@@ -47,7 +47,7 @@ public struct InboxPage: Equatable, Sendable, Codable {
         // A group can lead with a task its page doesn't list as waiting (its plan sits behind a build): it is still one of
         // the things to do, so it is a row here too.
         let heads = (groups?.groups ?? []).map { group in rows.first { $0.id == group.id && $0.kind.isNeedsYou } ?? WorkRow(leading: group) }
-        return heads + otherRows.filter { $0.rank == 0 }
+        return heads + otherRows.filter(\.isWaiting)
     }
 
     public func visibleCounts(total: Int, badge: Int?, lists: ListPreferences, demo: Bool) -> (needs: Int, unread: Int) {
@@ -200,7 +200,7 @@ public enum RowKind: Equatable, Sendable {
     case stopped(String)
 
     init(row: WorkRow) {
-        if row.rank == 0 || row.need != nil {
+        if row.isWaiting {
             switch row.group {
             case .decide: self = .decide
             case .review: self = .review
@@ -280,8 +280,16 @@ extension WorkRow {
 
 public extension WorkRow {
     var kind: RowKind { RowKind(row: self) }
+    var isWaiting: Bool {
+        guard archived == nil, movedToRoadmap == nil, status.tone != .done else { return false }
+        if need != nil { return true }
+        if let rank { return rank == 0 }
+        return status.tone == .attention || status.tone == .problem
+    }
+
     var isUnread: Bool {
-        seen == false && archived == nil && movedToRoadmap == nil && (kind.isNeedsYou || rank == 3)
+        seen == false && archived == nil && movedToRoadmap == nil
+            && (isWaiting || rank == 3 || (rank == nil && status.tone == .done))
     }
 
     /// The one line that says what the row asks or where it stands.

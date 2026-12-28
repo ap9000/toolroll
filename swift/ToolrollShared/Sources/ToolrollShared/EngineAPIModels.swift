@@ -1099,7 +1099,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let ask: String?
     public let chip: String?
     public let group: WorkRowGroup
-    public let rank: Int
+    public let rank: Int?
     public let check: WorkCheck?
     public let landed: String?
     public let detail: String?
@@ -1110,7 +1110,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let archived: WorkRowArchived?
     public let movedToRoadmap: WorkRowMovedToRoadmap?
 
-    public init(seen: Bool? = nil, fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
+    public init(seen: Bool? = nil, fileOverlap: String? = nil, id: String, title: String, href: String, project: String? = nil, age: String, status: WorkStatus, word: WorkWord, ask: String? = nil, chip: String? = nil, group: WorkRowGroup, rank: Int? = nil, check: WorkCheck? = nil, landed: String? = nil, detail: String? = nil, problem: String? = nil, need: NeedRow? = nil, waiting: WorkWaiting? = nil, waitsFor: [LinkedWords]? = nil, archived: WorkRowArchived? = nil, movedToRoadmap: WorkRowMovedToRoadmap? = nil) {
         self.seen = seen
         self.fileOverlap = fileOverlap
         self.id = id

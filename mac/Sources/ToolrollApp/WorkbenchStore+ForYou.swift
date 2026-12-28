@@ -56,7 +56,7 @@ extension WorkbenchStore {
 extension WorkRow {
     var isWaiting: Bool {
         archived == nil && movedToRoadmap == nil && status != .finished
-            && (need != nil || (rank == 0 && (status == .needs || status == .failed)))
+            && (need != nil || status == .needs || (status == .failed && rank == 0))
     }
 
     var isUnread: Bool {
