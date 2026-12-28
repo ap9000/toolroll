@@ -19,6 +19,12 @@ import ToolrollShared
     #expect(attempts == 3)
     await reader.update("lead:a|two|6") { attempts += 1 }?.value
     #expect(attempts == 4)
+    await reader.update("lead:a|three|7", send: failed)?.value
+    await reader.update("lead:a|three|7", send: failed)?.value
+    #expect(attempts == 6)
+    await reader.update("lead:a|three|7", refresh: 1) { attempts += 1 }?.value
+    await reader.update("lead:a|three|7", refresh: 2, send: failed)?.value
+    #expect(attempts == 7)
 }
 
 @MainActor

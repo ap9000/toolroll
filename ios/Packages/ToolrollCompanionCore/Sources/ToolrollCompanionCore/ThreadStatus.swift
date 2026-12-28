@@ -99,6 +99,8 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let status: ThreadStatus
     public let summary: String
 
+    public var isUnread: Bool { seen == false && status.group != .busy }
+
     /// Whose face it wears: the agent on the work or, before one has started, the lead that brings it to you.
     public var face: String { Self.face(agent: agent, status: status) }
 
@@ -169,7 +171,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     }
 
     public init(_ row: WorkRow, tile: LiveFleetTile?, host: String? = nil) {
-        seen = row.seen
+        seen = row.isUnread || row.seen == true ? row.seen : nil
         id = .task(row.id)
         if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title

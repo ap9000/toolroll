@@ -388,6 +388,17 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(await replay.pass()).toMatchObject({ held: 6, withdrawn: 6 });
     expect(open(load())?.changed).toBe(true);
     expect(await replay.pass()).toMatchObject({ cancelled: 2, withdrawn: 2 });
+
+    // The device still stands. Only the project has gone out of view.
+    requests.length = 0;
+    reopened.handle.prepare("UPDATE approver SET projects_json = ? WHERE name='bea'").run(JSON.stringify(["/projects/other"]));
+    expect(await restarted.withdrawOpened(now, "bea")).toMatchObject({ withdrawn: 4 });
+    const removals = requests.filter(req => req.path.endsWith(other));
+    expect(removals).toHaveLength(4);
+    for (const request of removals) expect(JSON.parse(request.body)).toEqual({
+      withdrawId: expect.any(String), aps: { "content-available": 1, badge: 0 },
+    });
+    expect(await restarted.withdrawOpened(now, "bea")).toMatchObject({ withdrawn: 0 });
   });
 
   test("two phones on one account get the same decisions and asks but only one gets progress and completions", async () => {

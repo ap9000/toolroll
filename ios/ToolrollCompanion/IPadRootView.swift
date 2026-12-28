@@ -498,14 +498,14 @@ private struct IPadSidebar: View {
         }
         .onChange(of: appState.liveWorkTick) { _, _ in
             guard appState.canAutoRefresh else { return }
-            Task { await reloadQuietly() }
+            Task { await reloadQuietly(fromLive: true) }
         }
     }
 
     /// The lists on show and the running fleet, read again without a loading state.
-    private func reloadQuietly() async {
-        await appState.loadInbox(filter.view, quiet: true)
-        if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
+    private func reloadQuietly(fromLive: Bool = false) async {
+        if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
+        if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
         if filter != .running { await appState.loadInbox(.running, quiet: true) }
         await appState.loadLiveFleet(quiet: true)
     }

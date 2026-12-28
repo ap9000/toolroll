@@ -134,6 +134,7 @@ import { WalCheckpointer, type WalCheckpointOptions } from "./wal-checkpointer.j
 export * from "./wal-checkpointer.js";
 import { RequestWriter, insertAction, MERGE_FIRING_ADMITTED, TOKEN_DUE } from "./request-writer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { noteThreadAlert } from "./thread-alerts.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -9206,6 +9207,7 @@ export class Store {
    * minted console path a phone may be paged with — stamped here at
    * enqueue or never; subject and body never reach a push service. */
   enqueueNotification(notification: NotificationInput, now: Date,): boolean {
+    if (!this.transacting) return this.transact(() => this.enqueueNotification(notification, now));
     const source = notification.source;
     const run = source !== undefined && "run" in source ? this.getRun(source.run) : null;
     const taskRef = source !== undefined && "taskRef" in source ? source.taskRef : run?.taskRef ?? null;
@@ -9219,6 +9221,10 @@ export class Store {
     // part of the insert itself, so a put away that commits first always wins.
     const { changes, lastInsertRowid } = this.runSql(`INSERT OR IGNORE INTO notification (dedupe_key, kind, subject, body, created_at, push_class, link, provenance_scope, project, task_ref, task_id, source_run, recipient)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ?)`, notification.dedupeKey, notification.kind, notification.subject, notification.body, now.toISOString(), notification.pushClass ?? null, notification.link ?? null, scope, project, ref === undefined ? null : taskRef, ref === undefined ? null : String(ref["external_id"]), run?.id ?? null, notification.recipient ?? null, ref === undefined ? null : Number(ref["id"]));
+    if (Number(changes) > 0) noteThreadAlert(this, Number(lastInsertRowid), {
+      dedupeKey: notification.dedupeKey, link: notification.link ?? null, recipient: notification.recipient ?? null,
+      taskId: ref === undefined ? null : String(ref["external_id"]),
+    }, now);
     // Whose act made this fact: pings follow it (see pingAllowed).
     const actor = currentActor();
     if (Number(changes) > 0 && actor !== null) {

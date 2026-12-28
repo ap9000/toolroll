@@ -4,7 +4,7 @@ import { comparePositions, parseMessageKey, parseThreadKey } from "./chat-v2/key
 import { admitThread, type AdmissionFacts, type TimelineViewer } from "./chat-v2/timeline.js";
 import { triggerOpenedAlerts } from "./companion/push.js";
 import type { Store } from "./store.js";
-import { attentionVersion, questionOf, readMarkOf } from "./thread-alerts.js";
+import { attentionVersion, questionOf, readMarkOf, THREAD_READ_WRITE } from "./thread-alerts.js";
 
 type Mark = { key: string; at: string };
 type Snapshot = {
@@ -99,9 +99,7 @@ export function recordThreadOpening(store: Store, viewer: TimelineViewer, thread
     const storage = admitted.threads.at(-1)?.key ?? thread;
     const mark = typeof input === "string" ? snapshot?.mark : input;
     const previous = readMarkOf(store, storage, account);
-    const write = (key: string, value: Mark) => store.handle.prepare(`INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at)
-      VALUES (?,?,?,?,?) ON CONFLICT(thread_key,account) DO UPDATE SET last_read_key=excluded.last_read_key,
-      last_read_at=excluded.last_read_at, updated_at=excluded.updated_at`).run(key, account, value.key, value.at, now.toISOString());
+    const write = (key: string, value: Mark) => store.handle.prepare(THREAD_READ_WRITE).run(key, account, value.key, value.at, now.toISOString());
     let changed = false;
     if (mark && (!previous || comparePositions(position(store, storage, mark), position(store, storage, previous)) > 0)) {
       write(storage, mark);

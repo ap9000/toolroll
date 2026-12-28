@@ -2136,7 +2136,7 @@ public final class WorkbenchStore {
     }
 
     public var needsRows: [WorkRow] {
-        guard let forYou else { return needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
+        guard let forYou else { return needsOrder.sorted(waitingRows) { $0.need?.at } }
         return forYou.groups.map(headRow) + otherWaitingRows
     }
     public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
@@ -2145,7 +2145,7 @@ public final class WorkbenchStore {
     public var finishedRows: [WorkRow] { filteredRows.filter { $0.status == .finished || $0.status == .unknown } }
 
     public var settledRows: [WorkRow] {
-        filteredRows.filter { $0.status == .finished || $0.status == .failed || $0.status == .unknown }
+        filteredRows.filter { !$0.isWaiting && ($0.status == .finished || $0.status == .failed || $0.status == .unknown) }
     }
 
     public var selectedCliThread: LocalCliThread? {
@@ -2592,7 +2592,7 @@ public final class WorkbenchStore {
         if notificationPreferences.needsYou.appBadge { total += unreadNeeds - failed + pendingAgentRequests.count + unreadChats }
         if notificationPreferences.error.appBadge { total += failed }
         if notificationPreferences.done.appBadge {
-            total += rows.filter { $0.seen != true && $0.displayTone == .finished }.count
+            total += rows.filter { $0.isUnread && $0.displayTone == .finished }.count
         }
         if notificationPreferences.working.appBadge {
             total += rows.filter { $0.seen != true && $0.displayTone == .running }.count
@@ -7267,7 +7267,9 @@ public final class WorkbenchStore {
         updateDockBadge(for: rows)
 
         let previouslyQuiet = quietTasks
-        quietTasks = Set(rows.filter { $0.seen == true }.map(\.id))
+        quietTasks = Set(rows.filter {
+            $0.seen == true || (workRowsResponse.alertBadge != nil && $0.status == .finished && $0.rank == 3 && $0.seen == nil)
+        }.map(\.id))
         DesktopNotifier.shared.clear(scope: bannerScope, before: cutoff, tasks: quietTasks)
         let hadBaseline = !lastKnownTaskStatuses.isEmpty
         let repeated = Set(workRowsResponse.forYou?.grouped ?? []).subtracting(workRowsResponse.forYou?.groups.map(\.id) ?? [])
@@ -7275,7 +7277,7 @@ public final class WorkbenchStore {
             let current = row.displayTone
             let prev = lastKnownTaskStatuses[row.id]
             lastKnownTaskStatuses[row.id] = current
-            guard row.seen != true, hadBaseline, prev != current || (current == .needs && previouslyQuiet.contains(row.id)), !repeated.contains(row.id) else { continue }
+            guard !quietTasks.contains(row.id), hadBaseline, prev != current || (current == .needs && previouslyQuiet.contains(row.id)), !repeated.contains(row.id) else { continue }
             if current == .needs {
                 newlyNeedsYouBounceCounts[row.id, default: 0] += 1
             }
@@ -8884,14 +8886,17 @@ public final class WorkbenchStore {
         lastLiveFrameAt = Date()
         if !sseConnected {
             sseConnected = true
+            threadRefresh &+= 1
             if reconnecting && signal != .reload { await refreshAll() }
         }
         switch signal {
         case .hello, .tick, .ended:
             break
         case .leadTurn(let room, let turn):
+            if turn.done { threadRefresh &+= 1 }
             await handleLiveLeadTurn(room: room, turn: turn)
         case .change, .turn, .gone, .reload:
+            threadRefresh &+= 1
             if let route = LiveRoomRoute.of(signal) { await handleLiveRoute(route) }
         }
     }
@@ -8919,6 +8924,7 @@ public final class WorkbenchStore {
         }
     }
 
+    private(set) var threadRefresh = 0
     private let liveWorkRead = LiveRead()
 
     private func handleLiveRoute(_ route: LiveRoomRoute) async {

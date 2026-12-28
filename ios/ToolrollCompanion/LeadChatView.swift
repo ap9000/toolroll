@@ -32,6 +32,7 @@ struct VisibleThread: UIViewControllerRepresentable {
         private var appeared = false
         private let reporter = ThreadOpening()
         private weak var cover: Cover?
+        private var modeChange: NSKeyValueObservation?
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -63,8 +64,16 @@ struct VisibleThread: UIViewControllerRepresentable {
                   let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
             if let split = splitViewController, split.viewController(for: .secondary).map({ view.isDescendant(of: $0.view) }) == true {
                 switch split.displayMode {
-                case .oneOverSecondary, .twoOverSecondary, .twoDisplaceSecondary: return false
-                default: break
+                case .oneOverSecondary, .twoOverSecondary, .twoDisplaceSecondary:
+                    // SwiftUI can announce detailOnly before UIKit finishes dismissing the overlay.
+                    if modeChange == nil {
+                        modeChange = split.observe(\.displayMode) { [weak self] _, _ in
+                            Task { @MainActor in self?.show?() }
+                        }
+                        split.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in self?.show?() }
+                    }
+                    return false
+                default: modeChange = nil
                 }
             }
             var top = window.rootViewController
@@ -81,8 +90,8 @@ struct VisibleThread: UIViewControllerRepresentable {
             return false
         }
 
-        func update(_ opening: String?, app: CompanionAppState) {
-            reporter.update(visible ? opening : nil) { [weak self] in
+        func update(_ opening: String?, app: CompanionAppState, refresh: Int) {
+            reporter.update(opening != nil && visible ? opening : nil, refresh: refresh) { [weak self] in
                 guard let opening, self?.visible == true else { throw CancellationError() }
                 try await app.openedThread(opening)
             }
@@ -92,7 +101,8 @@ struct VisibleThread: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Observer { Observer() }
     func updateUIViewController(_ controller: Observer, context: Context) {
         let ready = !covered && phase == .active && app.lockState == .open && app.appIsActive && app.connection == .connected && !app.isOffline
-        controller.show = { [weak controller] in controller?.update(ready ? opening : nil, app: app) }
+        let refresh = app.refreshTick &+ app.threadRefresh &+ Int(truncatingIfNeeded: app.connectionGeneration)
+        controller.show = { [weak controller] in controller?.update(ready ? opening : nil, app: app, refresh: refresh) }
         controller.show?()
     }
 }
@@ -119,10 +129,14 @@ struct RootTabs: View {
     }
 
     var body: some View {
+        let unread = appState.isOffline ? 0 : appState.unreadNeedsCount
         TabView(selection: Binding(get: { chat.tab }, set: { chat.selectTab($0) })) {
             WorkInboxView(appState: appState)
-                .tabItem { Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full") }
-                .badge(appState.isOffline ? 0 : appState.unreadNeedsCount)
+                .tabItem {
+                    Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full")
+                        .accessibilityValue(unread == 0 ? "" : "\(unread) unread")
+                }
+                .badge(unread)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
                 .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.isStreaming || chat.chat?.busy == true

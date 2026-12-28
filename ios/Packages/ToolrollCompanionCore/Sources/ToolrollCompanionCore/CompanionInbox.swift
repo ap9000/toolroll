@@ -1,5 +1,10 @@
 import Foundation
 
+public extension NeedRow {
+    // A later visit to the same flow is a new request.
+    var listKey: String { "ask:" + id + ":" + (at ?? "") }
+}
+
 /// One Work view as loaded so far (page 1 plus any "Load more" pages).
 public struct InboxPage: Equatable, Sendable, Codable {
     public var rows: [WorkRow]
@@ -43,6 +48,13 @@ public struct InboxPage: Equatable, Sendable, Codable {
         // the things to do, so it is a row here too.
         let heads = (groups?.groups ?? []).map { group in rows.first { $0.id == group.id && $0.kind.isNeedsYou } ?? WorkRow(leading: group) }
         return heads + otherRows.filter { $0.rank == 0 }
+    }
+
+    public func visibleCounts(total: Int, badge: Int?, lists: ListPreferences, demo: Bool) -> (needs: Int, unread: Int) {
+        let hidden = otherNeeds.filter { lists[$0.listKey].hidden }.count
+        let demoHidden = demo ? rows.filter { $0.kind.isNeedsYou && lists["task:" + $0.id].hidden }.count : 0
+        let needs = max(0, total - hidden - demoHidden)
+        return (needs, min(needs, badge ?? needs))
     }
 
     /// More than page 1 is on screen.
@@ -268,6 +280,9 @@ extension WorkRow {
 
 public extension WorkRow {
     var kind: RowKind { RowKind(row: self) }
+    var isUnread: Bool {
+        seen == false && archived == nil && movedToRoadmap == nil && (kind.isNeedsYou || rank == 3)
+    }
 
     /// The one line that says what the row asks or where it stands.
     var askLine: String? {

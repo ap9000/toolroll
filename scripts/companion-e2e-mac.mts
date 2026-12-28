@@ -8,7 +8,7 @@
  * tsx and this file, and marks this process as checked; without that mark this file refuses (exit 2).
  * Prints one JSON line: { url, name, password, tasks } once it listens (also <dir>/mac.json); SIGTERM / SIGINT stop it.
  */
-import { mkdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, unwatchFile, watchFile } from "node:fs";
 import { AsyncResource } from "node:async_hooks";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
@@ -333,6 +333,7 @@ let directTurns = 0;
 const directChats = new Set<string>();
 let finishExport: (() => void) | undefined;
 const directPrompt = "Check the export totals.\nCompare the footer with the rows above it.\nKeep the currency format.\nCheck refunds too.\nExplain any rounding differences.";
+const serverClock = () => new Date();
 const server = createDecisionServer({
   directChatSeams: {
     stateRoot: join(dir, "direct-state"), custody, bootId: () => custody.bootId(),
@@ -365,7 +366,7 @@ const server = createDecisionServer({
     readDiff: () => ({ dirty: true, changedFiles: ["footer.txt"], diffText: "diff --git a/footer.txt b/footer.txt\n@@ -1 +1 @@\n-Total\n+Export total\n" }),
   },
   terminalHost,
-  store, evidenceRoot, clock: () => new Date(), repos: [repo], chatEnv: {},
+  store, evidenceRoot, clock: serverClock, repos: [repo], chatEnv: {},
   subscriptionChatRunner: async request => {
     replies++;
     const last = request.history[request.history.length - 1];
@@ -426,6 +427,32 @@ const server = createDecisionServer({
     return { ok: true, answer: { text: "Let me prepare that.", calls: [{ id: `hold-${replies}`, name: "propose_hold", args: { task: "tidy-footer", reason: "Review the footer copy before the next attempt." } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
   },
 });
+// The runner and the simulated agent share this Mac's throwaway folder. Only the runner knows when the
+// phone has left the thread, so advance the conversation on its cue instead of racing the navigation.
+const questions = join(dir, "receipt-question");
+writeFileSync(questions, "0");
+const prompts = [
+  ["When should we send receipts?", "After payment", "After shipping"],
+  ["What should the subject include?", "Order number", "Store name"],
+  ["Which date should appear on the receipt?", "Payment date", "Order date"],
+] as const;
+let receipts: ReturnType<typeof building> | undefined;
+let asked = 0;
+watchFile(questions, { interval: 100, persistent: false }, () => {
+  const prompt = prompts[asked];
+  if (!prompt || readFileSync(questions, "utf8") !== String(asked + 1)) return;
+  receipts ??= building("email-receipts", "Email order receipts", 1);
+  if (store.decisionsForTask(receipts.ref).some(one => one.answeredAt === null)) throw Error("The previous receipt question is still open");
+  const [question, ...options] = prompt;
+  store.saveDecision({ run: receipts.run, urgency: "blocking", recap: "Customers need a receipt for each order.",
+    question, recommendation: "first", options: options.map((label, index) => ({
+      id: index === 0 ? "first" : "second", label, consequence: "You can change this later.", reversible: true,
+    })) }, serverClock());
+  asked++;
+  if (asked === prompts.length) unwatchFile(questions);
+});
+server.on("close", () => unwatchFile(questions));
+
 server.listen(port, "127.0.0.1", () => {
   const address = server.address();
   const bound = typeof address === "object" && address !== null ? address.port : port;

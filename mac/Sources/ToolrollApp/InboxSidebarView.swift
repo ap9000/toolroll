@@ -621,7 +621,8 @@ public struct InboxSidebarView: View {
                 showsGlyph: store.notificationPreferences.showsListBadge(for: row.displayTone.workTone),
                 bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
                 isSelected: isSelected,
-                mutedTitle: !isSelected
+                emphasized: !archived && row.isUnread,
+                mutedTitle: !isSelected && (archived || !row.isUnread)
             )
         }
         .buttonStyle(.plain)
@@ -633,6 +634,7 @@ public struct InboxSidebarView: View {
                 ? "\(row.title)\(repoPart), archived"
                 : "\(row.title)\(repoPart), \(row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)"
         }())
+        .accessibilityValue(!archived && row.isUnread ? "Unread" : "")
         .contextMenu {
             if archived { ArchivedRowMenuItems(store: store, row: row) } else { TaskRowMenuItems(store: store, row: row) }
         }
@@ -643,6 +645,7 @@ public struct InboxSidebarView: View {
         let isRunning = store.runningChatThreadIds.contains(thread.id) || thread.running
         let sessionView = store.sessionView(for: thread.id)
         let needsAnswer = sessionView?.needsAnswer == true
+        let unread = thread.seen == false && (needsAnswer || (!isRunning && thread.lastStatus != nil && thread.lastStatus != "running"))
         let offersTerminal = sessionView?.offersTerminal ?? true
         let changedCount = max(thread.changedFilesCount, store.chatThreadDiffs[thread.id]?.changedFiles.count ?? 0)
         let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
@@ -668,13 +671,13 @@ public struct InboxSidebarView: View {
                 tone: needsAnswer ? .needs : (isRunning ? .running : .finished),
                 showsGlyph: needsAnswer || (isRunning && store.notificationPreferences.working.listBadge),
                 isSelected: isSelected,
-                emphasized: thread.seen == false || (needsAnswer && thread.seen == nil),
+                emphasized: unread,
                 mutedTitle: thread.seen == true
             )
         }
         .buttonStyle(.plain)
         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
-        .accessibilityValue(thread.seen == false ? "Unread" : "")
+        .accessibilityValue(unread ? "Unread" : "")
         .contextMenu {
             Button("Open terminal") {
                 store.selectChatThread(thread.id)
@@ -807,6 +810,7 @@ private struct SidebarHoverPeekTaskRow: View {
     }
 
     var body: some View {
+        let unread = group.map { $0.seen == false } ?? row.isUnread
         let pres = store.presence.tasks[row.id]
         let termState = store.terminalStore.terminalState(forTaskId: row.id)
         let showsGlyph = store.notificationPreferences.showsListBadge(for: row.displayTone.workTone)
@@ -837,8 +841,8 @@ private struct SidebarHoverPeekTaskRow: View {
                 showsGlyph: showsGlyph,
                 bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
                 isSelected: isSelected,
-                emphasized: row.seen == false || (row.status == .needs && row.seen == nil),
-                mutedTitle: row.seen == true
+                emphasized: unread,
+                mutedTitle: (group?.seen ?? row.seen) == true
             )
         }
         .buttonStyle(.plain)
@@ -848,7 +852,7 @@ private struct SidebarHoverPeekTaskRow: View {
             let repoPart = repo.isEmpty ? "" : ", \(repo)"
             return "\(row.title)\(repoPart), \(group?.before?.line ?? group?.sentence ?? row.waitsFor?.words ?? row.word)\(row.check == nil ? "" : ", " + row.checkSummary(steps: nil).label)"
         }())
-        .accessibilityValue([row.seen == false ? "Unread" : nil, row.fileOverlap].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([unread ? "Unread" : nil, row.fileOverlap].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the task. More actions in its context menu.")
         .contextMenu { TaskRowMenuItems(store: store, row: row) }
         .onHover { hovering in

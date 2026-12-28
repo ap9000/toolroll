@@ -141,7 +141,7 @@ export function agentsLiveOf(
     const local = viewer.localRunner !== undefined && run.runner === viewer.localRunner;
     const subagentCount = local && viewer.evidenceRoot !== undefined ? subagentCountOf(viewer.evidenceRoot, run.id) : undefined;
     const coordinator = taskCoordinatorOf(store, run.taskId);
-    const relayChain = relayChainForTask(store, run.taskId);
+    const relayChain = relayChainForTask(store, run.taskId, run.builtIn ? store.runsFor(run.taskRef) : undefined);
     const seen = viewer.account && (run.finishedAt || state === "needs-you") ? seenRuns.has(run.id) : undefined;
     tiles.push({
       ...(seen === undefined ? {} : { seen }),

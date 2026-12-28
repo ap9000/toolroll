@@ -88,8 +88,8 @@ private struct ThreadCardLabel: View, Equatable {
                         StatusGlyph(tone, size: 12)
                     }
                     Text(card.title)
-                        .font(.subheadline.weight(card.seen == true ? .regular : .semibold))
-                        .foregroundStyle(card.seen == true ? ToolrollTheme.muted : ToolrollTheme.ink)
+                        .font(.subheadline.weight(card.isUnread ? .semibold : .regular))
+                        .foregroundStyle(card.isUnread ? ToolrollTheme.ink : ToolrollTheme.muted)
                         .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                         .truncationMode(.tail)
                     Spacer(minLength: 6)
@@ -123,7 +123,7 @@ private struct ThreadCardLabel: View, Equatable {
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue(card.seen == false ? "Unread" : "")
+        .accessibilityValue(card.isUnread ? "Unread" : "")
     }
 }
 

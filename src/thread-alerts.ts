@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
 import type { ForYou } from "./for-you.js";
 import type { WorkStateRow } from "./work-index.js";
 import type { Notification, Store } from "./store.js";
+
+export const THREAD_READ_WRITE = `INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at)
+      VALUES (?,?,?,?,?) ON CONFLICT(thread_key,account) DO UPDATE SET last_read_key=excluded.last_read_key,
+      last_read_at=excluded.last_read_at, updated_at=excluded.updated_at`;
 
 export function readMarkOf(store: Store, thread: string, account: string) {
   const row = store.handle.prepare("SELECT last_read_key, last_read_at FROM thread_read WHERE thread_key=? AND account=?").get(thread, account);
@@ -48,38 +53,33 @@ export function alertOpened(store: Store, account: string, row: Notification): b
   return false;
 }
 
-// The notification primary key is the only ordered index shared by all three kinds of thread.
-const latest = new WeakMap<Store, { cursor: number; ids: Map<string, number> }>();
-function newestAlert(store: Store, thread: string, account: string) {
-  let index = latest.get(store);
-  const end = Number(store.handle.prepare("SELECT max(id) AS id FROM notification").get()?.["id"] ?? 0);
-  if (!index || index.cursor > end) latest.set(store, index = { cursor: 0, ids: new Map() });
-  while (index.cursor < end) {
-    const rows = store.handle.prepare(`SELECT id,recipient,dedupe_key,link,task_id FROM notification
-      WHERE id>? AND id<=? ORDER BY id LIMIT 256`).all(index.cursor, end);
-    if (!rows.length) break;
-    for (const row of rows) {
-      const recipient = row["recipient"] as string | null;
-      const target = alertThread(store, { recipient, dedupeKey: String(row["dedupe_key"]),
-        link: row["link"] as string | null, taskId: row["task_id"] as string | null });
-      index.cursor = Number(row["id"]);
-      if (target) index.ids.set(JSON.stringify([target, recipient]), index.cursor);
-    }
-  }
-  return Math.max(index.ids.get(JSON.stringify([thread, account])) ?? 0, index.ids.get(JSON.stringify([thread, null])) ?? 0);
+// Notification has no thread index. Advance the shared or personal cursor in the outbox transaction.
+function alertCursor(thread: string, account: string | null) {
+  return "thread-alert:" + createHash("sha256").update(JSON.stringify([thread, account])).digest("hex");
 }
+
+export function noteThreadAlert(store: Store, id: number, row: Parameters<typeof alertThread>[1], now: Date) {
+  const thread = alertThread(store, row);
+  if (thread) store.setServiceCursor(alertCursor(thread, row.recipient), id, now);
+}
+
+function newestAlert(store: Store, thread: string, account: string) {
+  return Math.max(store.serviceCursor(alertCursor(thread, account)), store.serviceCursor(alertCursor(thread, null)));
+}
+
+const taskAttention = `t.updated_at, s.digest,
+      (SELECT MAX(id) FROM agent_question WHERE task_ref=r.id AND closed_at IS NULL) AS question,
+      (SELECT MAX(d.id) FROM run u JOIN decision d ON d.run=u.id WHERE u.task_ref=r.id AND d.state<>'answered' AND d.answered_at IS NULL) AS decision,
+      (SELECT MAX(id) FROM hold WHERE task_ref=r.id) AS held,
+      (SELECT MAX(run) FROM run_stop WHERE task_ref=r.id AND resumed_at IS NULL) AS stopped`;
+const taskFacts = `JOIN task_ref r ON r.external_id=t.id AND r.backend='built-in'
+      LEFT JOIN task_scope s ON s.task_id=t.id`;
 
 // A second question or permission can arrive in the same clock tick as the first.
 export function attentionVersion(store: Store, thread: string, account: string) {
   const alert = newestAlert(store, thread, account);
   if (thread.startsWith("task:")) {
-    const row = store.handle.prepare(`SELECT t.updated_at, s.digest,
-      (SELECT MAX(id) FROM agent_question WHERE task_ref=r.id AND closed_at IS NULL) AS question,
-      (SELECT MAX(d.id) FROM run u JOIN decision d ON d.run=u.id WHERE u.task_ref=r.id AND d.state<>'answered' AND d.answered_at IS NULL) AS decision,
-      (SELECT MAX(id) FROM hold WHERE task_ref=r.id) AS held,
-      (SELECT MAX(run) FROM run_stop WHERE task_ref=r.id AND resumed_at IS NULL) AS stopped
-      FROM task t JOIN task_ref r ON r.external_id=t.id AND r.backend='built-in'
-      LEFT JOIN task_scope s ON s.task_id=t.id WHERE t.id=?`).get(thread.slice(5));
+    const row = store.handle.prepare(`SELECT ${taskAttention} FROM task t ${taskFacts} WHERE t.id=?`).get(thread.slice(5));
     return JSON.stringify([row, alert]);
   }
   if (thread.startsWith("direct:")) {
@@ -91,38 +91,55 @@ export function attentionVersion(store: Store, thread: string, account: string) 
   return String(alert);
 }
 
+function sameAttention(key: string, version: string) {
+  const prior = key.slice(key.indexOf("|") + 1);
+  if (prior === version) return true;
+  // Before per-thread cursors, the mark itself held the only indexed copy of the alert id.
+  return version === "0" ? /^\d+$/.test(prior) : version.endsWith(",0]") && prior.replace(/,\d+\]$/, ",0]") === version;
+}
+
 export function openedSince(store: Store, account: string, thread: string, at: string) {
   const opened = readMarkOf(store, "alerts:" + thread, account);
-  return !!opened && !!at && opened.at >= at && opened.key.endsWith("|" + attentionVersion(store, thread, account));
+  return !!opened && !!at && opened.at >= at && sameAttention(opened.key, attentionVersion(store, thread, account));
+}
+
+type Family = Pick<WorkStateRow, "repo" | "rootId" | "taskId" | "at" | "needs">;
+
+type TaskTime = Pick<Family, "taskId" | "at">;
+
+export function seenTasks(store: Store, account: string, tasks: readonly TaskTime[], seen = new Set<string>()) {
+  if (!tasks.length) return seen;
+  const query = store.handle.prepare(`SELECT m.last_read_key, t.id,
+      MAX(COALESCE(shared.value,0), COALESCE(personal.value,0)) alert, ${taskAttention}
+      FROM json_each(?) j
+      CROSS JOIN thread_read m ON m.thread_key='alerts:task:'||(j.value->>0) AND m.account=? AND m.last_read_at>=j.value->>1
+      CROSS JOIN task t ON t.id=j.value->>0 ${taskFacts}
+      LEFT JOIN service_cursor shared ON shared.key=j.value->>2
+      LEFT JOIN service_cursor personal ON personal.key=j.value->>3`);
+  for (let start = 0; start < tasks.length; start += 256) {
+    const batch = tasks.slice(start, start + 256).map(({ taskId, at }) =>
+      [taskId, at, alertCursor("task:" + taskId, null), alertCursor("task:" + taskId, account)]);
+    for (const { id, last_read_key, alert, ...version } of query.all(JSON.stringify(batch), account)) {
+      if (sameAttention(String(last_read_key), JSON.stringify([version, alert]))) seen.add(String(id));
+    }
+  }
+  return seen;
 }
 
 export function unreadNeeds(store: Store, account: string, total: number, linked: ForYou, project: string | null,
-  families: (opened: ReadonlySet<string>) => readonly Pick<WorkStateRow, "repo" | "rootId" | "taskId" | "at" | "needs">[], turbo: readonly { href: string; at?: string | null }[] = [], seenHeads?: Set<string>) {
+  families: () => readonly Family[], turbo: readonly { href: string; at?: string | null }[] = [],
+  page?: { completed: TaskTime[]; heads: Set<string>; seen: Set<string> }) {
   const quiet = turbo.filter(step => openedSince(store, account, "direct:" + step.href.slice("/direct-chats/".length), step.at ?? ""));
-  const opened = new Set<string>();
-  let after = "alerts:task:";
-  const page = store.handle.prepare(`SELECT thread_key FROM thread_read WHERE thread_key>? AND thread_key<'alerts:task;'
-    AND account=? ORDER BY thread_key LIMIT 256`);
-  for (;;) {
-    const keys = page.all(after, account);
-    for (const key of keys) {
-      after = String(key["thread_key"]);
-      opened.add(after.slice("alerts:task:".length));
-    }
-    if (keys.length < 256) break;
-  }
+  const heads = new Set(linked.groups.map(group => group.id));
+  const grouped = new Set(linked.groups.flatMap(group => group.grouped));
+  const rows = families().filter(row => (project === null || project === row.repo) && (row.needs || heads.has(row.rootId)));
+  const seen = seenTasks(store, account, page ? [...rows, ...page.completed] : rows, page?.seen);
   let unread = total - quiet.length;
-  if (opened.size) {
-    const heads = new Set(linked.groups.map(group => group.id));
-    const grouped = new Set(linked.groups.flatMap(group => group.grouped));
-    for (const row of families(opened)) {
-      if (!opened.has(row.taskId) || (project !== null && project !== row.repo)) continue;
-      if (!heads.has(row.rootId) && (!row.needs || grouped.has(row.rootId))) continue;
-      if (openedSince(store, account, "task:" + row.taskId, row.at)) {
-        unread--;
-        if (heads.has(row.rootId)) seenHeads?.add(row.rootId);
-      }
-    }
+  for (const row of rows) {
+    if (!seen.has(row.taskId)) continue;
+    if (heads.has(row.rootId)) page?.heads.add(row.rootId);
+    else if (grouped.has(row.rootId)) continue;
+    unread--;
   }
   return Math.max(0, unread);
 }

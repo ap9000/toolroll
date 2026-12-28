@@ -12,6 +12,11 @@ import { liveDir, liveLogPath, liveSubLogPath } from "../live.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import { acquire } from "../claim.js";
+import { register } from "../runner.js";
+import { serverRequest } from "../../test/server-request.js";
+import { PersistentSessions, SESSION_COOKIE } from "../server/session.js";
+import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
 import { addApprover, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
 import type { StepCards, WorkRows } from "../contracts/engine-api.js";
@@ -29,7 +34,7 @@ import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 const T0 = new Date("2026-11-27T10:00:00.000Z");
 let store: Store, server: Server, evidenceRoot: string, repo: string, hidden: string, reads: CompanionReadHandlers;
 let principal: PairedDevicePrincipal;
-let visibleRun: number, hiddenRun: number;
+let visibleRun: number, hiddenRun: number, operatorToken: string;
 
 const place = (id: string, where: string): number => {
   store.createTask({ id, title: `Work ${id}` }, T0);
@@ -61,9 +66,10 @@ beforeEach(() => {
   for (const one of [repo, hidden]) execFileSync("git", ["init", "-q", one]);
   const alex = addApprover(store, "alex", T0);
   if (!alex.ok) throw new Error("bootstrap failed");
+  operatorToken = alex.token;
   const bea = addApprover(store, "bea", T0, { name: "alex", token: alex.token });
   if (!bea.ok) throw new Error("bea");
-  server = createDecisionServer({ store, evidenceRoot, repos: [repo, hidden], clock: () => new Date() });
+  server = createDecisionServer({ store, evidenceRoot, allowedHosts: ["127.0.0.1:49321"], repos: [repo, hidden], clock: () => new Date() });
   reads = phoneReadsOf(server)!;
   visibleRun = runOf(place("t-mine", repo), "a");
   hiddenRun = runOf(place("t-hidden", hidden), "b");
@@ -198,11 +204,64 @@ describe("the phone's reads, as its account", () => {
     expect((await reads.taskSteps(principal, { task: "t-plan" }) as StepCards).cards?.some(card => card.key === "approve")).toBe(true);
     expect(await reads.workRows(principal, { view: "running" })).not.toHaveProperty("alertBadge");
     const waits = [{ text: "Waits for ", href: null }, { text: "Work t-plan", href: "/t/t-plan" }];
+    expect(page.rows.find(row => row.id === "t-waits")).not.toHaveProperty("seen");
     expect(page.rows.find(row => row.id === "t-waits")).toMatchObject({ waitsFor: waits, detail: "Waits for Work t-plan" });
     expect(await reads.taskSteps(principal, { task: "t-waits" })).toMatchObject({ waitsFor: waits });
     expect(await reads.taskSteps(principal, { task: "t-behind-hidden" })).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "a task in another project", href: null }] });
     expect((await reads.taskSteps(principal, { task: "t-plan" }) as StepCards).waitsFor).toBeUndefined();
     expect(JSON.stringify([page, await reads.taskSteps(principal, { task: "t-behind-hidden" })])).not.toContain("t-hidden");
+  });
+
+  test("an accepted result with a failed check loses its unread mark and stays out of For you", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    register(store, { name: "r", host: "test", capacity: 1, repos: [repo], now: T0, newToken: () => "tok" });
+    const ref = place("t-live", repo);
+    const taken = acquire(store, ref, "r", { now: T0, token: "tok" });
+    if (!taken.ok) throw Error(taken.reason);
+    runOf(ref, taken.claim.leaseId);
+    const results = outcomeFixture(store, repo, T0, { name: "alex", token: operatorToken });
+    results.complete(results.built("t-result", { check: "failed" }));
+    const all = () => reads.workRows(principal, { view: "all" }) as Promise<WorkRows>;
+    const page = await all();
+    const running = page.rows.find(row => row.id === "t-live");
+    expect(running).toMatchObject({ rank: 1 });
+    expect(running).not.toHaveProperty("seen");
+    expect(page.rows.find(row => row.id === "t-result")).toMatchObject({ rank: 3, check: "failed", seen: false });
+    expect((await reads.workRows(principal, { view: "needs-you" }) as WorkRows).rows.map(row => row.id)).not.toContain("t-result");
+    const { opening } = await reads.taskSteps(principal, { task: "t-result" }) as StepCards;
+    await reads.threadOpened!(principal, { opening });
+    const after = await all();
+    expect(after.rows.find(row => row.id === "t-result")).not.toHaveProperty("seen");
+    expect(after.alertBadge).toBe(page.alertBadge);
+  });
+
+  test("a question beyond the first page clears the badge and only a new alert for this reader brings it back", async () => {
+    store.transact(() => {
+      for (let i = 0; i < 45; i++) place("ask-" + i, repo);
+      store.handle.exec(`WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<500)
+        INSERT INTO thread_read SELECT 'alerts:task:past-'||i,'bea','0:0:0:|0','2026-01-01','2026-01-01' FROM ids`);
+    });
+    const first = () => reads.workRows(principal, { view: "needs-you" }) as Promise<WorkRows>;
+    const page = await first();
+    expect(page.rows).toHaveLength(40);
+    const tail = () => reads.workRows(principal, { view: "needs-you", cursor: page.next }) as Promise<WorkRows>;
+    const task = (await tail()).rows[0]!.id;
+    const detail = () => reads.taskSteps(principal, { task }) as Promise<StepCards>;
+    const { opening } = await detail();
+    await reads.threadOpened!(principal, { opening });
+    const check = async (seen: boolean) => {
+      expect((await first()).alertBadge).toBe(page.alertBadge! - Number(seen));
+      expect((await tail()).rows[0]).toMatchObject({ id: task, seen });
+    };
+    await check(true);
+    const notify = (recipient: string) => store.enqueueNotification({ dedupeKey: "question:" + recipient, recipient,
+      source: { taskRef: store.lookupRef(task)!.id }, kind: "task-ask", subject: "Which date?", body: "" }, T0);
+    notify("alex");
+    await check(true);
+    expect((await detail()).opening).toBe(opening);
+    notify("bea");
+    await check(false);
+    expect((await detail()).opening).not.toBe(opening);
   });
 
   test("a finished task in a project this account can't see holds nothing up, and is never named; one still to land does, unnamed", async () => {
@@ -472,11 +531,11 @@ describe("the phone's reads, as its account", () => {
 describe("workspace.events: the console's room stream for the phone", () => {
   type Record = { k: string; room?: string };
   /** The records a stream has sent, and a wait for one: the requirement's own 2 s is the ceiling, the record the fact. */
-  function listen(rooms: string[]) {
+  function listen(rooms: string[], device = principal) {
     const records: Record[] = [];
     const ends: string[] = [];
     const waiters = new Set<() => void>();
-    const sub = reads.workspaceEvents!(principal, { rooms }, raw => { records.push(JSON.parse(raw.toString("utf8")) as Record); for (const w of [...waiters]) w(); },
+    const sub = reads.workspaceEvents!(device, { rooms }, raw => { records.push(JSON.parse(raw.toString("utf8")) as Record); for (const w of [...waiters]) w(); },
       reason => { ends.push(reason ?? "done"); for (const w of [...waiters]) w(); });
     const until = (found: () => boolean): Promise<void> => new Promise((resolve, reject) => {
       if (found()) { resolve(); return; }
@@ -486,6 +545,44 @@ describe("workspace.events: the console's room stream for the phone", () => {
     });
     return { sub, records, ends, until };
   }
+
+  test("opening on the Mac changes only this person's phone workspace and clears its badge", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    place("t-question", repo);
+    const alex = { ...principal, accountName: "alex", deviceId: "dev_alex" };
+    savePendingDevice(store.handle, { ...alex, deviceName: "Alex's iPhone", phoneStaticPub: Buffer.alloc(32, 4),
+      deviceRelayPub: Buffer.alloc(32, 5), devicePsk: Buffer.alloc(32, 6), accountGeneration: store.accountOf("alex")!.generation, createdAt: T0.toISOString() });
+    expect(activatePendingDevice(store, alex.deviceId, T0)).toBe("activated");
+    const id = "b".repeat(64), csrf = "c".repeat(64), host = "127.0.0.1:49321";
+    store.saveWebSession({ idHash: PersistentSessions.hash(id), account: "bea", csrf, role: "approver",
+      generation: store.approverGeneration("bea")!, createdAt: T0.getTime(), lastSeen: T0.getTime(), project: repo, projectRevision: 0,
+      ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+    const list = (device: PairedDevicePrincipal) => reads.workRows(device, { view: "needs-you" }) as Promise<WorkRows>;
+    const before = await list(principal);
+    const { opening } = await reads.taskSteps(principal, { task: "t-question" }) as StepCards;
+    const mine = listen(["workspace"]), other = listen(["workspace"], alex);
+    try {
+      const changes = (watch: typeof mine) => watch.records.filter(one => one.k === "change");
+      for (const watch of [mine, other]) await watch.until(() => changes(watch).length === 1);
+      const result = await serverRequest(server, "/engine/chat/thread/task%3At-question/read",
+        { host, origin: "http://" + host, cookie: SESSION_COOKIE + "=" + id, "x-csrf-token": csrf, "content-type": "application/json" },
+        { method: "POST", body: JSON.stringify({ opening }) });
+      expect(result.status).toBe(200);
+      await mine.until(() => changes(mine).length > 1);
+      expect(changes(mine).slice(1)).toEqual([{ k: "change", room: "workspace" }]);
+      expect(changes(other)).toHaveLength(1);
+      const after = await list(principal);
+      expect(after.alertBadge).toBe(before.alertBadge! - 1);
+      expect(after.rows.find(row => row.id === "t-question")).toMatchObject({ seen: true });
+      expect((await list(alex)).rows.find(row => row.id === "t-question")).toMatchObject({ seen: false });
+      const theirs = await reads.taskSteps(alex, { task: "t-question" }) as StepCards;
+      await reads.threadOpened!(alex, { opening: theirs.opening });
+      await other.until(() => changes(other).length > 1);
+      expect(changes(mine)).toHaveLength(2);
+    } finally {
+      for (const watch of [mine, other]) if (watch.sub.ok) watch.sub.unsubscribe();
+    }
+  });
 
   test("a store write reaches the phone within 2 s with no poll, naming only the room", async () => {
     const watch = listen(["workspace", "task:t-mine"]);
@@ -572,7 +669,8 @@ test("Archived returns only put-away tasks in scope and a restore stamp", async 
     place(task, where);
     expect(archiveTaskFamily(store, task, { by: "alex", byKind: "person", reason: "Later", rule: null }, T0).ok).toBe(true);
   }
-  const archived = await reads.workRows(principal, { view: "archived" });
+  const archived = await reads.workRows(principal, { view: "archived" }) as WorkRows;
+  expect(archived.rows[0]).not.toHaveProperty("seen");
   expect(archived).toMatchObject({ rows: [{ id: "later", archived: { reason: "Later" }, familyStamp: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
 });
 

@@ -114,12 +114,13 @@ struct VisibleThread: ViewModifier {
     func body(content: Content) -> some View {
         let shown = active == .key && phase == .active && !store.isCommandPaletteOpen && !store.isSetupOpen
             && !store.isNotificationBellOpen && !store.isSignInSheetOpen && !store.isChatShipSheetOpen && !store.isActivityOpen
-        content.background(ThreadWindow(store: store, opening: shown ? opening : nil, chat: shown ? chat : nil))
+        content.background(ThreadWindow(store: store, refresh: store.threadRefresh, opening: shown ? opening : nil, chat: shown ? chat : nil))
     }
 }
 
 private struct ThreadWindow: NSViewRepresentable {
     let store: WorkbenchStore
+    let refresh: Int
     let opening: String?
 
     let chat: String?
@@ -166,7 +167,7 @@ private struct ThreadWindow: NSViewRepresentable {
         }
         view.show = { [weak view] in
             guard let view else { return }
-            view.reporter.update(view.visible ? opening : nil) { [weak view] in
+            view.reporter.update(view.visible ? opening : nil, refresh: refresh) { [weak view] in
                 guard view?.visible == true, let opening, let client = store.client,
                       !store.activeProfile.isDemo else { throw CancellationError() }
                 try await client.openedThread(opening)

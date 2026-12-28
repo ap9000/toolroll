@@ -113,6 +113,34 @@ public enum LiveRefreshTarget: Hashable, Sendable {
     case everything
 }
 
+/// A task can cover the tab that opened it. Keep its list and badge current even when no list is on screen.
+@MainActor
+public final class LiveInboxReads {
+    private var reads: [WorkView: LiveRead] = [:]
+    private let read: @MainActor (WorkView) async -> Void
+
+    public init(read: @escaping @MainActor (WorkView) async -> Void) { self.read = read }
+
+    @discardableResult
+    public func request(_ view: WorkView) -> Task<Void, Never> {
+        let pending = reads[view] ?? LiveRead()
+        reads[view] = pending
+        return pending.request { [read] in await read(view) }
+    }
+
+    @discardableResult
+    public func openedThread(_ send: @MainActor () async throws -> Void) async throws -> Task<Void, Never> {
+        try await send()
+        return request(.needsYou)
+    }
+
+    @discardableResult
+    public func refresh(_ target: LiveRefreshTarget) -> Task<Void, Never>? {
+        guard target == .work || target == .everything else { return nil }
+        return request(.needsYou)
+    }
+}
+
 public enum LiveEventsPolicy {
     /// While the stream is down (or the Mac has none), screens read this often instead of their old 5–15 s loops.
     public static let fallbackPoll: Duration = .seconds(60)

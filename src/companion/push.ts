@@ -503,7 +503,8 @@ export class ApnsPushCoordinator {
         const key = id + ":" + token.deviceId + ":" + token.tokenHex;
         const sent = delivered?.get(token.tokenHex)?.deviceId === token.deviceId;
         if (!sent && !held?.has(key)) continue;
-        if (!resolved && (!row || !alertOpened(this.store, token.accountName, row))) continue;
+        if (!resolved && (!row || (this.store.accountCanAccess(token.accountName, row.project)
+          && !alertOpened(this.store, token.accountName, row)))) continue;
         if (!resolved && held?.delete(key)) {
           if (this.presenceHold.cancel(key)) cancelled++;
           // This hold may be a replay of an alert delivered before restart.
@@ -526,8 +527,8 @@ export class ApnsPushCoordinator {
           const { phoneNeedsCount } = await this.counts;
           const live = this.liveAlertToken(token.tokenHex, token.deviceId);
           const row = this.store.notificationById(id);
-          if (!live || live.accountName !== token.accountName || (row && (!this.store.accountCanAccess(live.accountName, row.project)
-            || (row.recipient !== null && row.recipient !== live.accountName)))) continue;
+          // A withdrawal contains no project data. The original device still needs it after losing access.
+          if (!live || live.accountName !== token.accountName || (row?.recipient != null && row.recipient !== live.accountName)) continue;
           const badge = badges.get(live.accountName) ?? phoneNeedsCount(this.store, live.accountName, now);
           badges.set(live.accountName, badge);
           const result = await this.sender.sendWithdrawal(live.tokenHex, String(id), { sandbox: live.sandbox, badge });

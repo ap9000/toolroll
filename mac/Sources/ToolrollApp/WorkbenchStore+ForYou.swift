@@ -19,8 +19,8 @@ extension WorkbenchStore {
     var otherAsks: [NeedRow] { workRowsResponse.needs.flatMap(\.rows).filter { $0.turboThreadId == nil } }
 
     var waitingEverywhere: [WorkRow] {
-        let waiting = workRowsResponse.rows.filter { $0.isWaiting || $0.displayTone == .failed }
-        guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting.filter { $0.status == .needs || $0.displayTone == .failed }, nil) }
+        let waiting = workRowsResponse.rows.filter(\.isWaiting)
+        guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting, nil) }
         return forYou.groups.map(headRow) + ungrouped(waiting, forYou)
     }
 
@@ -54,5 +54,12 @@ extension WorkbenchStore {
 }
 
 extension WorkRow {
-    var isWaiting: Bool { rank == 0 || status == .needs || need != nil }
+    var isWaiting: Bool {
+        archived == nil && movedToRoadmap == nil && status != .finished
+            && (need != nil || (rank == 0 && (status == .needs || status == .failed)))
+    }
+
+    var isUnread: Bool {
+        seen == false && (isWaiting || (status == .finished && rank == 3 && archived == nil && movedToRoadmap == nil))
+    }
 }

@@ -189,8 +189,31 @@ func numbersMatchLists() throws {
     let failed = WorkRow(id: "broken", title: "Broken", status: .failed, word: "Failed")
     store.workRowsResponse = WorkRowsResponse(needsCount: 1, rows: [failed])
     #expect(store.waitingEverywhere.map(\.id) == ["broken"] && store.notificationBellBadgeCount == 1)
+    store.sidebarSearch = ""
+    store.selectedProject = nil
+    let accepted = WorkRow(id: "accepted", title: "Accepted", status: .finished, word: "Complete", rank: 3, check: .failed, seen: true)
+    let queued = WorkRow(id: "next", title: "Next", status: .queued, word: "Waiting", rank: 2, seen: false)
+    let running = WorkRow(id: "active", title: "Active", status: .running, word: "Working", rank: 1, seen: false)
+    let fresh = WorkRow(id: "result", title: "Result", status: .finished, word: "Complete", rank: 3, seen: false)
+    store.workRowsResponse = WorkRowsResponse(needsCount: 1, rows: [failed, accepted, queued, running, fresh])
+    #expect(store.needsRows.map(\.id) == ["broken"])
+    #expect(store.waitingEverywhere == store.needsRows)
+    #expect(store.settledRows.map(\.id) == ["accepted", "result"])
+    #expect(store.workRowsResponse.rows.filter(\.isUnread) == [fresh])
+    #expect(store.notificationBellBadgeCount == 1)
     store.workRowsResponse.alertBadge = 0
     #expect(store.needsCount == 1 && store.notificationBellBadgeCount == 0)
+    let original = store.notificationPreferences
+    defer { store.notificationPreferences = original }
+    store.notificationPreferences = .default
+    for seen in [false, true] {
+        let question = WorkRow(id: "receipts", title: "Receipts", status: .needs, word: "Answer", seen: seen)
+        let badge = seen ? 0 : 1
+        store.workRowsResponse = WorkRowsResponse(needsCount: 1, rows: [question])
+        store.workRowsResponse.alertBadge = badge
+        #expect(store.needsRows == [question] && store.needsRows.first?.isUnread == !seen)
+        #expect(store.notificationBellBadgeCount == badge && store.dockBadgeCount(for: store.needsRows) == badge)
+    }
 }
 
 @MainActor

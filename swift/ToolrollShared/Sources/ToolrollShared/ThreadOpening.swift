@@ -2,14 +2,16 @@
 public final class ThreadOpening {
     private var sent: String?
     private var attempted: String?
+    private var failedAt: Int?
     private var sending: Task<Void, Never>?
 
     public init() {}
 
     @discardableResult
-    public func update(_ opening: String?, send: @escaping @MainActor () async throws -> Void) -> Task<Void, Never>? {
+    public func update(_ opening: String?, refresh: Int = 0, send: @escaping @MainActor () async throws -> Void) -> Task<Void, Never>? {
         let revision = opening?.split(separator: "|").prefix(2).joined(separator: "|")
-        guard attempted != revision else { return sending }
+        guard attempted != revision || (failedAt != nil && failedAt != refresh) else { return sending }
+        failedAt = nil
         sending?.cancel()
         sending = nil
         attempted = revision
@@ -25,6 +27,7 @@ public final class ThreadOpening {
                     await Task.yield()
                 }
             }
+            if !Task.isCancelled { self?.failedAt = refresh }
         }
         return sending
     }

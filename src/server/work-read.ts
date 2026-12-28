@@ -17,8 +17,8 @@ import { subagentNames } from "../spend.js";
 import type { Store, TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { consentDoorOf, TASK_STATES } from "../task-projection.js";
-import { unreadNeeds } from "../thread-alerts.js";
-import { workStateRows, groupedCounts, workCountsByProject, workForYou, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
+import { seenTasks, unreadNeeds } from "../thread-alerts.js";
+import { openedWorkNeeds, groupedCounts, workCountsByProject, workForYou, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
 import { limitWorkReuse, pageKey, providePages, readerOf, WORK_READ_REUSE_MS } from "../work-reads.js";
 import { buildProgressOf, parseWorkView, type WorkView } from "../workspace-projection.js";
 import { workNeeds } from "./home.js";
@@ -149,7 +149,7 @@ function crewFor(store: Store, now: Date, job: ListRead | OrderRead, page?: Work
   }) };
 }
 
-function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage) {
+function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage, seen: Set<string>) {
   const providerRows = job.operator || job.localOwner ? store.providerLimits() : null;
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
   // spendLineOf filters at now. A clock-skewed record just ahead of it must also end reuse.
@@ -160,8 +160,11 @@ function rowFacts(store: Store, now: Date, job: ListRead, work: WorkIndexPage) {
   const limits = providerRows === null ? null : providerRows.map(one => ({ provider: one.provider, plan: one.plan, window: one.window,
     usedPercent: one.usedPercent, reached: one.reached, resetsAt: one.resetsAt, observedAt: one.observedAt }));
   return { spend, limits, waiting: waitingForTasks(store, work.items.map(one => one.rootId), now), landed: landedRowsOf(store, work.items),
-    metadata: work.items.map(({ rootId, activeTaskId, listedAt, archived, movedToRoadmap, review, liveRunId, unfinishedRunId, resultRunId }) =>
-      ({ rootId, activeTaskId, listedAt, archived, movedToRoadmap, threadRun: liveRunId ?? unfinishedRunId ?? resultRunId, manual: review && "manual" in review && review.manual })) };
+    metadata: work.items.map(({ rootId, activeTaskId, listedAt, status, archived, movedToRoadmap, review, liveRunId, unfinishedRunId, resultRunId }) =>
+      ({ rootId, activeTaskId, listedAt, archived, movedToRoadmap,
+        seen: status.views.includes("needs-you") ? seen.has(activeTaskId)
+          : status.views.includes("completed") && !seen.has(activeTaskId) ? false : undefined,
+        threadRun: liveRunId ?? unfinishedRunId ?? resultRunId, manual: review && "manual" in review && review.manual })) };
 }
 
 export function readWork(store: Store, now: Date, job: WorkRead) {
@@ -268,13 +271,19 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   }
   const moved = state === null ? forYouDelta(linked, project) : 0;
   const seenHeads = new Set<string>();
-  const alertBadge = job.rows && job.account && grouping && cursor === null && state === null
-    ? unreadNeeds(store, job.account, needs.total + moved, linked, project, opened => {
-        const visible = work.items.filter(item => opened.has(item.activeTaskId));
-        if (visible.length !== opened.size) return workStateRows(store, now, access);
-        return visible.map(item => ({ taskId: item.activeTaskId, rootId: item.rootId, repo: item.repo,
-          needs: item.status.views.includes("needs-you"), at: item.listedAt }));
-      }, asks.turbo, seenHeads)
+  const account = job.rows ? job.account : undefined;
+  const badge = account && grouping && cursor === null && state === null;
+  const seen = new Set<string>();
+  const tasks = account ? work.items.filter(item => item.status.views.includes("completed")
+    || (!badge && item.status.views.includes("needs-you"))).map(item => ({ taskId: item.activeTaskId, at: item.listedAt })) : [];
+  if (account && !badge) seenTasks(store, account, tasks, seen);
+  const alertBadge = account && badge
+    ? unreadNeeds(store, account, needs.total + moved, linked, project, () => {
+        const visible = work.items.filter(item => item.status.views.includes("needs-you"));
+        if (visible.length !== needs.tasks || linked.groups.some(group => !visible.some(item => item.rootId === group.id)))
+          return openedWorkNeeds(store, now, access, project, account, linked.groups.map(group => group.id));
+        return visible.map(item => ({ taskId: item.activeTaskId, rootId: item.rootId, repo: item.repo, needs: true, at: item.listedAt }));
+      }, asks.turbo, { completed: tasks, heads: seenHeads, seen })
     : undefined;
   if (alertBadge !== undefined) for (const group of forYou?.groups ?? []) group.seen = seenHeads.has(group.id);
   if (moved !== 0) {
@@ -294,7 +303,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     ...(job.swipe ? { swipeDecide: true as const } : {}), ...(options.deck ? { deck: true as const } : {}),
   };
   return { kind: "list" as const, view: model, crew: crewFor(store, now, job, work),
-    rows: job.rows ? { ...rowFacts(store, now, job, work), alertBadge } : null,
+    rows: job.rows ? { ...rowFacts(store, now, job, work, seen), alertBadge } : null,
     counts: job.rows ? null : project === null && state === null ? groupedCounts(work.projects, linked) : workCountsByProject(store, now, access) };
 }
 
