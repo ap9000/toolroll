@@ -35,6 +35,7 @@ import { isWorkflowSlashCommand, placeApprovalCard, workflowSlashRequest } from 
 import type { SkillsManifest } from "../skills-manifest.js";
 import { listStandingDirections } from "../standing-directions.js";
 import { briefly, isDatabaseBusy, type Store } from "../store.js";
+import { writerHeld } from "../loop-yield.js";
 import { buildHandoffBrief, HandoffBriefBudgetError, normalizeRelayChain, renderHandoffBrief, summarizeHandoffBrief, type HandoffBrief, type HandoffBriefSummary } from "../agent-handoff.js";
 import type { DirectChatQueue } from "../contracts/engine-api.js";
 import { captureNewWorkspaceArtifacts, dropUnusedAttachments, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
@@ -485,15 +486,30 @@ export class DirectChatHost {
   }
   startPolling(intervalMs = 80): void {
     if (this.pollTimer !== null) return;
-    this.pollTicks = 0; this.sweepTrash(); this.reconcileRunningTurns();
+    this.sweepTrash(); this.pollTicks = this.look(true) ? 0 : Infinity;
     const custodyEvery = Math.max(1, Math.round(500 / Math.max(20, intervalMs)));
     this.pollTimer = setInterval(() => {
       // A store closed under a running host (shutdown order, a test's teardown) ends polling instead of throwing.
       if (this.store.isClosed) { this.close(); return; }
       this.pollTicks += 1;
-      if (this.pollTicks % custodyEvery === 0) { this.reconcileRunningTurns(); this.queue.tidy(); } else this.drainRunningTurnLogs();
+      const settling = this.pollTicks >= custodyEvery;
+      if (this.look(settling) && settling) this.pollTicks = 0;
     }, intervalMs);
     this.pollTimer.unref?.();
+  }
+  /** One look at the running turns; false when a database another process holds left it for the next one. Thrown from a
+   * timer, that would end the console. Any other error still is. */
+  private look(settling: boolean): boolean {
+    try {
+      if (!settling) { briefly(this.store, () => this.drainRunningTurnLogs(), 25); return true; }
+      // Settling a turn is several saves around Git work, which keep the normal wait: none begins while the lock is held.
+      if (this.runningTurnPairs().length > 0 && writerHeld(this.store)) return false;
+      this.reconcileRunningTurns(); this.queue.tidy();
+      return true;
+    } catch (error) {
+      if (!isDatabaseBusy(error)) throw error;
+      return false;
+    }
   }
   setSessionViewHook(hook: DirectChatSessionViewHook | null): void { this.sessionViewHook = hook; }
   notifyThreadChanged(threadId: string, turnId: string | null = null, event: DirectChatNotification["event"] = "change"): void { this.onNotify({ threadId, turnId, event }); }
@@ -596,8 +612,9 @@ export class DirectChatHost {
   }
   private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
     if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
-    this.leadNotifiedTurnIds.add(turnId);
+    // Saved once however often it is tried, so a busy database leaves the whole notice for the next look.
     this.pushOwnerPhone(thread, turnId, finalStatus, now);
+    this.leadNotifiedTurnIds.add(turnId);
     const openLead = this.store.liveLeadThreadFor(thread.owner);
     if (!openLead) return;
     const providerLabel = directChatProviderLabel(thread.provider), proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
@@ -1971,8 +1988,14 @@ export class DirectChatHost {
       const currentThread = rawCurrent ? this.mapThread(rawCurrent) : null;
       if (currentThread) heldSwitchReason = this.switchProblem(currentThread, queuedSwitch);
       if (currentThread && heldSwitchReason === null) {
-        const applied = this.applyModelSwitchNow(currentThread, queuedSwitch, { diff });
-        if (!applied.ok) heldSwitchReason = applied.error;
+        try {
+          const applied = this.applyModelSwitchNow(currentThread, queuedSwitch, { diff });
+          if (!applied.ok) heldSwitchReason = applied.error;
+        } catch (error) {
+          // The turn is settled, so nothing looks at it again: the switch is kept for the person instead of lost.
+          if (!isDatabaseBusy(error)) throw error;
+          heldSwitchReason = "Toolroll’s database was busy";
+        }
       }
       this.queue.setSwitch(thread.id, heldSwitchReason === null ? null : { ...queuedSwitch, held: heldSwitchReason });
     }
@@ -2057,7 +2080,7 @@ export class DirectChatHost {
     }
   }
   reconcileRunningTurns(): void {
-    if (!this.chargesSwept) { this.chargesSwept = true; sweepDirectChatCharges(this.store, this.now()); }
+    if (!this.chargesSwept) { sweepDirectChatCharges(this.store, this.now()); this.chargesSwept = true; }
     for (const { thread, turn } of this.runningTurnPairs()) this.reconcileSingleTurn(thread, turn);
   }
   /** A turn's recorded process identities: its wrapper's and its agent's (chat-turn.ts writes the agent's). */
@@ -2253,7 +2276,22 @@ export class DirectChatHost {
     }
   }
 
+  /** Reads what a turn's agent wrote since the last look. A read that couldn't be saved is read again from the same line,
+   * so what it left in memory goes back to how that line found it (the timeline is built again from the log). */
   private drainTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial = false): boolean | "more" {
+    const background = structuredClone(this.backgroundByTurn.get(turn.id));
+    const reset = this.resetOnNextTextDelta.has(turn.id), ended = this.sawTerminalByTurn.has(turn.id);
+    try { return this.readTurnLog(thread, turn, flushPartial); } catch (error) {
+      if (this.reloadTurn(turn.id)?.byteOffset === turn.byteOffset) {
+        this.runningTimelines.delete(turn.id);
+        if (background) this.backgroundByTurn.set(turn.id, background); else this.backgroundByTurn.delete(turn.id);
+        if (reset) this.resetOnNextTextDelta.add(turn.id); else this.resetOnNextTextDelta.delete(turn.id);
+        if (!ended) this.sawTerminalByTurn.delete(turn.id);
+      }
+      throw error;
+    }
+  }
+  private readTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial: boolean): boolean | "more" {
     if (!existsSync(turn.logPath)) return false;
     let fileSize: number; try { fileSize = statSync(turn.logPath).size; } catch { return false; }
     if (fileSize <= turn.byteOffset) return false;
@@ -2284,11 +2322,12 @@ export class DirectChatHost {
       this.backgroundByTurn.set(turn.id, bg);
     }
     let discovered: DiscoveredCapabilities | undefined;
+    const images: ReturnType<typeof extractBase64ImagesFromLine> = [];
     for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
       if (line.trim() === "") continue;
       const reported = discoverFromTurnLine(line, thread.provider);
       if (reported) discovered = Object.assign(discovered ?? {}, reported);
-      for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
+      images.push(...extractBase64ImagesFromLine(line, thread.provider));
       const events = parseDirectChatLine(line, thread.provider);
       // A bare completion can follow token_count. Only a bill on the completion itself is final.
       if (cumulative && turnUsage && events.some(e => e.kind === "completed")) turnUsage.costUsd = null;
@@ -2435,8 +2474,10 @@ export class DirectChatHost {
     }
     if (discovered) cacheDiscoveredCapabilities(capabilityDirectory(this.stateRoot, thread.id), thread.provider, discovered, this.now());
     if (changed) {
-      const write = () => {
+      // One save: the cursor never moves past the only copy of a session id, an image, a charge or a stop.
+      this.store.transact(() => {
         this.qRun("UPDATE direct_chat_turn SET byte_offset = ?, assistant_text = ?, status = ?, error_text = ?, finished_at = ?, usage_json = ? WHERE id = ?", nextOffset, assistantText, nextStatus, errorText, finishedAt, turnUsage ? JSON.stringify(turnUsage) : null, turn.id);
+        for (const { filename, bytes } of images) saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename, bytes, now: this.now() });
         // The agent's terminal line carries its final usage: the charge settles in the same write that moves the log
         // offset past it, so a replay of the log or a restart can't settle it twice.
         if (terminalNow || usageUpdated) {
@@ -2451,19 +2492,15 @@ export class DirectChatHost {
         if (nextSessionId !== null && directChatHistoryOf(thread.provider) === "resume") { sets.push("provider_session_id = ?"); vals.push(nextSessionId); }
         if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
         this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
-      };
-      // The cursor must never advance past the only copy of Claude's session id.
-      if ((thread.provider === "claude" && nextSessionId !== null && nextSessionId !== thread.providerSessionId)
-        || ((terminalNow || usageUpdated) && hasOpenDirectChatCharge(this.store, turn.id))) this.store.transact(write); else write();
+        stopForBudget &&= turn.stopRequestedAt === null
+          && Number(this.qRun("UPDATE direct_chat_turn SET error_text=?, stop_requested_at=? WHERE id=? AND status='running' AND stop_requested_at IS NULL",
+            "This turn reached its spending allowance. Check the monthly budget in Spend.", stamp, turn.id).changes) > 0;
+      });
       if (progress) {
         this.progress.set(turn.id, progress);
         if (this.progress.size > 512) this.progress.delete(this.progress.keys().next().value!);
       }
-      if (stopForBudget && turn.stopRequestedAt === null) {
-        const stopped = this.qRun("UPDATE direct_chat_turn SET error_text=?, stop_requested_at=? WHERE id=? AND status='running' AND stop_requested_at IS NULL",
-          "This turn reached its spending allowance. Check the monthly budget in Spend.", stamp, turn.id);
-        if (Number(stopped.changes)) this.signalStop(thread, turn);
-      }
+      if (stopForBudget) this.signalStop(thread, turn);
     }
     return nextOffset < fileSize ? "more" : changed;
   }

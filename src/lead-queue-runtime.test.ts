@@ -124,7 +124,8 @@ test("a queued attempt refused because another turn of the person's still runs n
 test.each([
   ["before anything was sent", { status: "answered", sent: 1 }],
   ["after the answer was saved", { status: "answered", sent: 1 }],
-  ["while the answer came in", { status: "uncertain", sent: 1 }],
+  ["while the answer came in", { status: "answered", sent: 1 }],
+  ["each time the answer was saved", { status: "uncertain", sent: 1 }],
 ] as const)("a database another process holds %s: the message is sent once and says what is true", async (moment, wanted) => {
   store.close();
   const dir = mkdtempSync(join(tmpdir(), "so-lead-queue-busy-")), file = join(dir, "orders.db");
@@ -136,7 +137,7 @@ test.each([
   const hold = (now: typeof moment) => { if (armed && now === moment) { armed = false; other.exec("BEGIN IMMEDIATE"); held = true; } };
   const free = () => { if (held) { held = false; other.exec("ROLLBACK"); } };
   const saveAnswer = store.finalizeLeadTurn.bind(store);
-  store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); return saveAnswer(...given); };
+  store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); if (moment === "each time the answer was saved") { armed = false; throw Object.assign(new Error("database is locked"), { errcode: 5 }); } return saveAnswer(...given); };
   const runtime = createPersonalQueueRuntime({
     store, evidenceRoot: "/nowhere", clock: () => T0, everyMs: 60_000, contextStands: () => true,
     // The first thing a claimed message's run reads: its claim is saved, and nothing else is yet.
@@ -148,11 +149,13 @@ test.each([
   const finish = runtime.queue.finish.bind(runtime.queue);
   runtime.queue.finish = (...given) => { hold("after the answer was saved"); try { return finish(...given); } finally { if (moment === "after the answer was saved") free(); } };
   try {
-    await runtime.drain();
+    const first = runtime.drain();
+    await settle(() => !armed);
     expect(armed).toBe(false);
     // Nothing can be saved yet, and nothing untrue is said meanwhile.
     expect(queue.get(message)).toMatchObject({ status: "running", text: "waiting", error: expect.not.stringContaining("Delivery") });
     free();
+    await first;
     for (let pass = 0; pass < 3; pass++) { await new Promise(resolve => setImmediate(resolve)); await settle(() => !writerRecentlyBusy(store)); await runtime.drain(); }
     expect(queue.get(message)).toMatchObject({ status: wanted.status, text: "waiting" });
     expect(sent).toBe(wanted.sent);

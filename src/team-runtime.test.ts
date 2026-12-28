@@ -252,7 +252,8 @@ describe("a shared conversation's message that meets a busy database", () => {
     ["before anything was sent", false, { status: "answered", sent: 1 }],
     ["before anything was sent", true, { status: "cancelled", sent: 0 }],
     ["after the answer was saved", false, { status: "answered", sent: 1 }],
-    ["while the answer came in", false, { status: "uncertain", sent: 1 }],
+    ["while the answer came in", false, { status: "answered", sent: 1 }],
+    ["each time the answer was saved", false, { status: "uncertain", sent: 1 }],
   ] as const)("%s (its author stopped it: %s)", async (moment, stopped, wanted) => {
     const dir = mkdtempSync(join(tmpdir(), "so-team-busy-")), file = join(dir, "orders.db"), store = openStore(file);
     store.saveApprover("alex", "h".repeat(64), T0);
@@ -261,7 +262,7 @@ describe("a shared conversation's message that meets a busy database", () => {
     let armed = false, sent = 0;
     const hold = (now: typeof moment) => { if (armed && now === moment) { armed = false; other.exec("BEGIN IMMEDIATE"); } };
     const saveAnswer = store.finalizeLeadTurn.bind(store);
-    store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); const saved = saveAnswer(...given); hold("after the answer was saved"); return saved; };
+    store.finalizeLeadTurn = (...given) => { hold("while the answer came in"); if (moment === "each time the answer was saved") { armed = false; throw Object.assign(new Error("database is locked"), { errcode: 5 }); } const saved = saveAnswer(...given); hold("after the answer was saved"); return saved; };
     const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, clock: () => T0, provider: () => ({ config: SUB, key: null }),
       subscriptionRunner: async () => { sent++; return reply("Answered."); } });
     try {
@@ -280,7 +281,7 @@ describe("a shared conversation's message that meets a busy database", () => {
       await vi.waitFor(() => expect(armed).toBe(false));
       await vi.waitFor(() => expect(message()).toMatchObject({ status: "running", error: null }));
       await new Promise(resolve => setImmediate(resolve));
-      other.exec("ROLLBACK");
+      if (other.isTransaction) other.exec("ROLLBACK");
       if (stopped) await runtime.execute(actor, { operation: "stop", args: { conversationId, messageId: message().id } });
       await vi.waitFor(async () => { await runtime.pass(); expect(message().status).toBe(wanted.status); });
       await runtime.pass();
