@@ -10,6 +10,22 @@
   "starts": "When you start it",
   "button": "Save",
   "readOnly": null,
+  "intent": {
+    "brief": "When you start it, this looks into it, asks a person to choose and writes a draft.",
+    "stamp": "demo",
+    "when": {"label": "When you start it", "pausable": false, "editable": true},
+    "options": [
+      {"id": "photos", "label": "Ask for photos", "kind": "toggle", "value": "on", "values": [{"id": "on", "label": "On", "says": "Ask for a photo of the item when none was sent."}, {"id": "off", "label": "Off", "says": ""}]},
+      {"id": "tone", "label": "Tone", "kind": "choice", "value": "friendly", "values": [{"id": "friendly", "label": "Friendly", "says": "Write warmly, in plain words."}, {"id": "brief", "label": "Brief", "says": "Keep it to two sentences."}]}
+    ],
+    "steps": [
+      {"id": "receipt", "title": "Check the receipt", "name": "Look something up", "does": "An agent looks into it and writes a report. Nothing is changed.", "symbol": "magnifyingglass", "color": "get"},
+      {"id": "decision", "title": "Approve a refund?", "name": "Ask with buttons", "does": "Shows the owner what was done, with a button for each answer.", "symbol": "hand.tap.fill", "color": "ask"},
+      {"id": "reply", "title": "Draft a reply", "name": "Write something", "does": "AI writes a reply, a summary or a note. Nothing is sent until a later block sends it.", "symbol": "text.alignleft", "color": "make"},
+      {"id": "tell", "title": "Tell the team", "name": "Send a message", "does": "Posts a message to the project’s chat.", "symbol": "paperplane.fill", "color": "send"},
+      {"id": "details", "title": "Request more details", "name": "Write something", "does": "AI writes a reply, a summary or a note. Nothing is sent until a later block sends it.", "symbol": "text.alignleft", "color": "make"}
+    ]
+  },
   "start": "receipt",
   "stages": [
     {

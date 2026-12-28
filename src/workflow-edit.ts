@@ -98,10 +98,10 @@ function checkPhoneSource(drawing: ReturnType<typeof workflowDrawing>) {
 }
 
 /** The saved workflow as a review shows it, refused where a phone can't show it all. */
-export function phoneDrawing(store: Store, who: VerifiedApprover, source: Source, phone: boolean, rows?: WorkflowReviewRow[]) {
+export function phoneDrawing(store: Store, who: VerifiedApprover, source: Source, phone: boolean, rows?: WorkflowReviewRow[], clock?: number) {
   const { repo, flow, definition } = source;
   if (phone) checkPhoneSteps(definition.stages, repo);
-  const drawing = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: templateTrigger(store, who, source, definition) }, rows);
+  const drawing = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: templateTrigger(store, who, source, definition), clock }, rows);
   if (phone) checkPhoneSource(drawing);
   return drawing;
 }

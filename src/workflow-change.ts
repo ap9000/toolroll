@@ -13,12 +13,12 @@ import { liveBrowserGrant } from "./flow-browser.js";
 import { tooLongWith } from "./flow-options.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { addFlowTriggerTo, removeFlowTrigger, setFlowTriggerOn } from "./flow-triggers.js";
-import { flowReviewLabel, type FlowDefinition } from "./flows.js";
+import { flowReviewDetails, flowReviewLabel, type FlowDefinition } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
 import type { FlowRow, Store } from "./store.js";
 import { EditProblem, phoneDrawing, prepareWorkflowEdit, sourceOf, staleWorkflow } from "./workflow-edit.js";
 import { intentStamp, isSchedule, needsDecision, plainSchedule, runsUnmerged, scheduled, startsOf, withMerge, workflowIntent } from "./workflow-intent.js";
-import { manualStart, onMac, type WorkflowReviewRow } from "./workflow-terms.js";
+import { changed, manualStart, onMac, type WorkflowReviewRow } from "./workflow-terms.js";
 
 const target = { project: z.string(), id: z.string().regex(/^[1-9]\d*$/), revision: z.int().positive() };
 const value = z.string().min(1).max(40);
@@ -107,14 +107,23 @@ export function prepareChange(store: Store, who: VerifiedApprover, selected: Pow
   if (!when) throw new EditProblem("schedule", "Choose a day and a time.");
   if (schedules.length > 1 || old && !plainSchedule(old)) throw Error(onMac);
   if (old?.state === "active" && old.config.schedule === change.schedule) throw new EditProblem("schedule", "It already runs at that time.");
-  const drawing = phoneDrawing(store, who, source, phone, rows);
-  const was = !old ? manualStart : (old.state === "paused" ? "Paused · " : "") + scheduled(old.config.schedule);
-  const line = `Runs · ${was} → ${scheduled(change.schedule)} (${describeSchedule(when)})`;
-  // What changes comes first, above the workflow as it is.
-  rows?.unshift({ kind: "fact", label: "Runs", text: line.slice(7) });
+  const drawing = phoneDrawing(store, who, source, phone, rows, old?.id ?? 0);
   // What each run is called and told stays as it was signed. Only the clock changes.
-  const { title, description, zone } = old?.config.kind === "schedule" ? old.config : { title: flowReviewLabel(flow.name), description: null, zone: null };
-  return { repo, revision: flow.revision, title: flow.name, operation: "schedule", button: "Set schedule", lines: [line, ...drawing.lines],
+  const { title, description, zone } = old?.config.kind === "schedule" ? old.config : { title: flow.name, description: null, zone: null };
+  const before = old && parseSchedule(old.config.schedule), clockOf = (one: typeof when) => one.kind === "every" ? "" : one.timezone ?? "UTC";
+  // The time zone it had, where that changes too.
+  const zoned = before && clockOf(before) !== clockOf(when) ? ` (${describeSchedule(before)})` : "";
+  const was = !old ? manualStart : (old.state === "paused" ? "Paused · " : "") + scheduled(old.config.schedule) + zoned;
+  const startsIn = zone === null ? null : definition.stages.find(step => step.id === zone);
+  if (startsIn === undefined) throw Error(changed);
+  // All that is saved or turned on, first, above the workflow as it is.
+  const facts: [string, string][] = [["Runs", `${was} → ${scheduled(change.schedule)} (${describeSchedule(when)})`],
+    ...(old?.state === "paused" ? [["Paused schedule", "Turned back on"] as [string, string]] : []),
+    ["Each scheduled run is called", flowReviewLabel(title)],
+    ...(description === null ? [] : [["Each scheduled run is told", flowReviewDetails(description)] as [string, string]]),
+    ...(startsIn === null ? [] : [["Each scheduled run starts in", flowReviewLabel(startsIn.title)] as [string, string]])];
+  rows?.unshift(...facts.map(([label, text]) => ({ kind: "fact" as const, label, text })));
+  return { repo, revision: flow.revision, title: flow.name, operation: "schedule", button: "Set schedule", lines: [...facts.map(fact => fact.join(" · ")), ...drawing.lines],
     exact: { schedule: change.schedule, before: old ?? null, title, description, zone, steps: drawing.exact },
     run: () => {
       const saved = old && store.getFlowTrigger(old.id)!;
