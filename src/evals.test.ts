@@ -5,7 +5,7 @@
  * nothing is spent. Real processes (a race between two admissions, lingering process trees, the package's contents)
  * are in src/evals.slow.test.ts.
  */
-import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,8 +13,9 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { performChatRequest, performLeadRequest } from "./converse.js";
 import { defaultAnalyzer } from "./memory-pass.js";
 import { EVAL_GATE_ENV, evalGateSlots, inEvalWorld, openEvalGate, takeEvalDispatch } from "./eval-gate.js";
+import { gradeCase } from "./eval-oracle.js";
 import {
-  abandonEvalCampaign, admitEvalCampaign, campaignSpending, EVALS_ROOT, installedBuildDigest, loadEvalSet, processStartOf, recoverEvalCampaigns, runEvalAttempt,
+  abandonEvalCampaign, admitEvalCampaign, campaignDigest, campaignSpending, EVALS_ROOT, installedBuildDigest, loadDraftCases, loadEvalSet, processStartOf, recoverEvalCampaigns, runEvalAttempt,
   runEvalCampaign, startEvalAttempt, type AttemptDeps, type EvalCase,
 } from "./evals.js";
 import { runOperate } from "./operate.js";
@@ -23,7 +24,7 @@ import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { performSubscriptionLeadRequest } from "./subscription-chat.js";
 import { claudeSizer } from "./task-sizing.js";
-import { NOW, paginate, SET, worldDeps, child, makeWorld, type WorldSpec } from "../test/eval-worlds.js";
+import { NOW, paginate, SET, worldDeps, child, makeWorld, plain, type WorldSpec } from "../test/eval-worlds.js";
 
 // A world whose process ancestry the observer loses (PR #263 review #4): set per test, through the real observer.
 const tree = vi.hoisted(() => ({ unknown: false }));
@@ -209,6 +210,71 @@ describe("a campaign", () => {
     expect(ended).toEqual({ state: "incomplete", why: "the installed build changed during the campaign" });
     expect(store.handle.prepare("SELECT outcome FROM eval_attempt").get()).toMatchObject({ outcome: "pass" });
   }, 30_000);
+
+  describe("a draft a diagnostic campaign runs is sealed with it", () => {
+    /** The paginate case as a draft of its own, and a campaign admitted to run it. */
+    const drafted = (k: number) => {
+      const root = join(dir, "evals"), folder = join(root, "drafts", "late");
+      cpSync(join(EVALS_ROOT, "cases", "paginate"), folder, { recursive: true });
+      writeFileSync(join(folder, "case.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(folder, "case.json"), "utf8")) as object, id: "late", validatedBy: null }));
+      const one = loadDraftCases(root).drafts[0]!;
+      const admitted = admit({ k, manifestDigest: campaignDigest(SET, [one]) });
+      if (!admitted.ok) throw new Error(admitted.message);
+      return { one, id: admitted.id, edit: () => appendFileSync(join(folder, "oracle.mjs"), "// changed\n") };
+    };
+    const outcomes = () => store.handle.prepare("SELECT outcome, error_why FROM eval_attempt ORDER BY id").all().map(row => [row["outcome"], row["error_why"]]);
+    const base = () => {
+      const graded: string[] = [];
+      return { ...worldDeps(dir, { runs: [{}] }, "process.exit(0)", { oracle: async input => { graded.push(input.caseDir); return gradeCase({ ...input, evalsRoot: join(dir, "evals"), runner: plain }); } }),
+        concurrency: 1, buildDigest: () => "build-a", graded };
+    };
+    const late = "case late changed during the campaign", between = "the installed eval set, or a draft it runs, changed during the campaign";
+
+    test("unchanged it completes, and the set's own digest is what a campaign without drafts seals", async () => {
+      const { one, id } = drafted(2);
+      expect(campaignDigest(SET, SET.cases)).toBe(SET.manifestDigest);
+      expect(await runEvalCampaign(store, id, [one], base())).toEqual({ state: "complete", why: null });
+      expect(outcomes()).toEqual([["pass", null], ["pass", null]]);
+    }, 30_000);
+
+    test("changed while its world runs: never graded, and no further attempt", async () => {
+      const { one, id, edit } = drafted(2);
+      const deps = base(), command = deps.command, versions: string[] = [];
+      expect(await runEvalCampaign(store, id, [one], { ...deps, command: input => { versions.push(input.caseVersion); edit(); return command(input); } })).toEqual({ state: "incomplete", why: late });
+      expect(outcomes()).toEqual([["error", late]]);
+      expect(deps.graded).toEqual([]);
+      expect(versions).toEqual([one.version]);
+    }, 30_000);
+
+    test("changed while it is graded: the verdict isn't kept", async () => {
+      const { one, id, edit } = drafted(1);
+      expect(await runEvalCampaign(store, id, [one], { ...base(), oracle: async () => { edit(); return { outcome: "pass", why: null }; } })).toEqual({ state: "incomplete", why: late });
+      expect(outcomes()).toEqual([["error", late]]);
+    }, 30_000);
+
+    test("changed before the first attempt, or after the last", async () => {
+      const { one, id, edit } = drafted(1);
+      let reads = 0;
+      expect(await runEvalCampaign(store, id, [one], { ...base(), evalSet: () => { if (++reads === 2) edit(); return SET; } })).toEqual({ state: "incomplete", why: between });
+      expect(outcomes()).toEqual([["pass", null]]);
+      const again = admit({ manifestDigest: campaignDigest(SET, [one]) });
+      if (!again.ok) throw new Error(again.message);
+      expect(await runEvalCampaign(store, again.id, [one], base())).toEqual({ state: "incomplete", why: between });
+      expect(outcomes()).toHaveLength(1);
+    }, 30_000);
+
+    test("the attempt itself refuses a case that isn't the sealed version, before any world is made", async () => {
+      const world = join(dir, "world"), database = join(world, "toolroll", "orders.db"), gate = join(world, "toolroll", "eval-gate");
+      mkdirSync(gate, { recursive: true });
+      openEvalGate(gate, { v: 2, max: 0 }); // No slot: were the refusal ever lost, this test still couldn't call a provider.
+      vi.stubEnv(EVAL_GATE_ENV, gate);
+      const said: string[] = [];
+      const code = await runOperate("evals", ["attempt", "c", "paginate", "1", "--case-version", "0".repeat(64), "--world", world, "--db", database, "--json"], line => said.push(line));
+      expect(code).toBe(3);
+      expect(JSON.parse(said.join("\n"))).toMatchObject({ evalStage: "world-start", why: "case paginate isn't the version the campaign sealed" });
+      expect(evalGateSlots(gate)).toEqual([]);
+    });
+  });
 
   test("a failed admission read waits for already-started attempts before ending the campaign", async () => {
     const admitted = admit({ k: 2 });

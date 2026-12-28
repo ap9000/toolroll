@@ -1124,7 +1124,7 @@ export const OPERATE_VALUE_FLAGS: ReadonlySet<string> = new Set([
   // stuck campaign a person ends (recover --abandon).
   "case", "k", "world", "deny", "abandon",
   // evals capture: the fix, the test that proves it, and the files the case holds (eval-capture.ts).
-  "fix", "pr", "test", "test-at", "only", "files",
+  "fix", "pr", "test", "test-at", "only", "files", "case-version",
   "token-file", "bin", "poll", "github", "remote", "head-prefix", "password",
   // v102: project rules.
   "not-requester", "protect", "protect-paths",
@@ -16641,7 +16641,7 @@ export async function refreshGithubNightlies(store: Store, now: () => Date, read
 export async function evalsCommand(positional: readonly string[], flags: Map<string, string | true>, context: Context): Promise<number> {
   const { write, json } = context;
   // Loaded when an eval command runs, so no other command (nor the console's bundle) pays for the eval runner.
-  const { admitEvalCampaign, campaignSpending, EVALS_ROOT, installedBuildDigest, loadDraftCases, loadEvalSet, planCampaign, recoverEvalCampaigns, runEvalCampaign } = await import("./evals.js");
+  const { admitEvalCampaign, campaignDigest, campaignSpending, EVALS_ROOT, installedBuildDigest, loadDraftCases, loadEvalSet, planCampaign, recoverEvalCampaigns, runEvalCampaign } = await import("./evals.js");
   const { inEvalWorld } = await import("./eval-gate.js");
   const { evalCliEntry, runEvalWorld } = await import("./eval-world.js");
   const action = positional[0];
@@ -16733,14 +16733,20 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
     // Only its campaign's runner starts an attempt: under the runner's dispatch gate, on the world's own database.
     if (!inEvalWorld()) return fail(write, json, command, "refused", "An eval attempt runs only from its campaign's runner.", EXIT.refused);
     const [, campaign, caseId, n] = positional;
-    const world = text(flags, "world");
-    if (campaign === undefined || caseId === undefined || n === undefined || !/^[1-9][0-9]?$/.test(n) || world === undefined) return fail(write, json, command, "usage", "Use: toolroll evals attempt <campaign> <case> <n> --world <dir> --db <world>/toolroll/orders.db", EXIT.usage);
+    const world = text(flags, "world"), version = text(flags, "case-version");
+    if (campaign === undefined || caseId === undefined || n === undefined || !/^[1-9][0-9]?$/.test(n) || world === undefined || version === undefined) return fail(write, json, command, "usage", "Use: toolroll evals attempt <campaign> <case> <n> --case-version <digest> --world <dir> --db <world>/toolroll/orders.db", EXIT.usage);
     let worldDir: string;
     try { worldDir = realpathSync(world); } catch { return fail(write, json, command, "refused", "The world's folder can't be read.", EXIT.refused); }
     if (resolve(context.databaseFile) !== join(worldDir, "toolroll", "orders.db")) return fail(write, json, command, "refused", "An eval attempt runs only on its world's own database.", EXIT.refused);
     const set = loadEvalSet();
     const one = set.ok ? [...set.cases, ...loadDraftCases().drafts].find(item => item.id === caseId) : undefined;
     if (one === undefined) return fail(write, json, command, "refused", set.ok ? `No case is named ${caseId}.` : set.problem, EXIT.refused);
+    if (one.version !== version) {
+      // Said as the world's own report, so the runner records why; no agent has started.
+      const changed = { evalStage: "world-start", why: `case ${one.id} isn't the version the campaign sealed` };
+      succeed(write, json, command, changed, () => [JSON.stringify(changed)]);
+      return EXIT.refused;
+    }
     const deny = (text(flags, "deny") ?? "").split(",").filter(path => path !== "" && isAbsolute(path));
     const report = await runEvalWorld(one, { worldDir, databaseFile: context.databaseFile, deny, timeoutMs: one.timeoutMinutes * 60_000 });
     return succeed(write, json, command, { ...report }, () => [JSON.stringify(report)]);
@@ -16761,7 +16767,7 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
   const sealed = { cases: plan.cases.map(one => ({ id: one.id, version: one.version, pin: one.pin, maxDispatches: one.maxDispatches })), k: plan.k, baseline: null, evals: EVALS_ROOT };
   // A campaign whose runner stopped no longer holds its place.
   recoverEvalCampaigns(context.store, context.clock());
-  const admitted = admitEvalCampaign(context.store, { kind: "eval", canonical: plan.canonical, manifestDigest: set.manifestDigest, buildDigest: buildDigest(), version: PACKAGE_VERSION, k: plan.k,
+  const admitted = admitEvalCampaign(context.store, { kind: "eval", canonical: plan.canonical, manifestDigest: campaignDigest(set, plan.cases), buildDigest: buildDigest(), version: PACKAGE_VERSION, k: plan.k,
     sealed, as: acting.name, token: acting.token, now: context.clock() });
   if (!admitted.ok) return fail(write, json, command, admitted.reason, admitted.message, EXIT.refused);
   const stateDir = dirname(context.databaseFile);
@@ -16773,7 +16779,7 @@ export async function evalsCommand(positional: readonly string[], flags: Map<str
     buildDigest,
     keepWorlds: flag(flags, "keep"),
     now: context.clock,
-    command: input => ({ file: entry.file, args: [...entry.args, "evals", "attempt", input.campaign, input.caseId, String(input.n), "--world", input.worldDir, "--deny", stateDir, "--db", input.databaseFile, "--json"],
+    command: input => ({ file: entry.file, args: [...entry.args, "evals", "attempt", input.campaign, input.caseId, String(input.n), "--case-version", input.caseVersion, "--world", input.worldDir, "--deny", stateDir, "--db", input.databaseFile, "--json"],
       env: { ...Object.fromEntries(keep.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]!]])), XDG_CONFIG_HOME: join(input.worldDir, "config") } }),
   });
   const rows = context.store.handle.prepare("SELECT case_id, n, replaces, outcome, error_why, api_microusd, subscription_microusd, usage_unknown FROM eval_attempt WHERE campaign = ? ORDER BY case_id, n, replaces").all(admitted.id);

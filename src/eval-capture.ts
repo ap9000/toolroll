@@ -36,10 +36,13 @@ import { redactKeyShapes } from "./export.js";
 import { processMayBeAlive } from "./process-liveness.js";
 import type { Store } from "./store.js";
 import { viewedGitSync } from "./teardown-git.js";
+import { cleanTerminalLine } from "./terminal-text.js";
 
 /** Where the cases' model is pinned: the shipped set's own pin. A person may change it when they add the case. */
 const PIN = { provider: "claude", model: "claude-sonnet-5-5" };
 const SOURCE = /\.(?:[cm]?js|ts)$/, TEST = /(?:^|[./])(?:test|spec)\.[cm]?[jt]s$/, TEST_FOLDER = /(?:^|\/)tests?\//;
+/** A test's path: plain characters only, so it reads the same in a sentence, a shell and a file. */
+const PLAIN_PATH = /^[\w@.][\w@.+/-]*$/;
 const MAX_FILES = 8;
 /** How many files a test may load, itself included, while its calls are listed. */
 const MAX_TEST_FILES = 200;
@@ -66,7 +69,10 @@ export type CaptureContext = {
 };
 export type Captured = { id: string; dir: string; fix: string; before: string; files: string[]; calls: number; changed: number; goalGiven: boolean };
 /** Something a person or an agent can put right, in one plain sentence; `suggest`: complete options that would work. */
-class Refusal extends Error { constructor(message: string, readonly suggest: string[] = []) { super(message); } }
+class Refusal extends Error {
+  /** Its words can quote the repository or its code: one bounded line, with no escape, control character or key in it. */
+  constructor(message: string, readonly suggest: string[] = []) { const said = redactKeyShapes(cleanTerminalLine(message)); super(said.length > 600 ? `${said.slice(0, 600)}…` : said); }
+}
 function refuse(message: string, suggest: string[] = []): never { throw new Refusal(message, suggest); }
 const taken = <T>(read: { ok: true; value: T } | { ok: false; message: string }): T => read.ok ? read.value : refuse(read.message);
 const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
@@ -95,8 +101,10 @@ function checkoutOf(cwd: string): Checkout {
 }
 
 function gitLines(checkout: Checkout, args: readonly string[]): string[] | null {
-  const ran = viewedGitSync(checkout.main, args, { maxBuffer: 64 * 1024 * 1024 });
-  return ran.status === 0 ? ran.stdout.split("\n").filter(line => line !== "") : null;
+  try {
+    const ran = viewedGitSync(checkout.main, args, { maxBuffer: 64 * 1024 * 1024 });
+    return ran.status === 0 ? ran.stdout.split("\n").filter(line => line !== "") : null;
+  } catch (error) { return refuse(`Git can't be read safely here: ${error instanceof Error ? error.message : String(error)}.`); }
 }
 
 const commitNamed = (checkout: Checkout, name: string): string | null => gitLines(checkout, ["rev-parse", "--verify", "--quiet", `${name}^{commit}`])?.[0] ?? null;
@@ -193,7 +201,7 @@ function suggestions(view: VerifiedView, before: VerifiedCommit, after: Verified
     const needs = closure(now, one.path, false, MAX_FILES);
     return "files" in needs && needs.files.every(path => FIXTURE_PATH.test(path)) ? [[one.path, needs.files] as const] : [];
   }));
-  const tests = test === undefined ? changes.map(one => one.path).filter(path => TEST.test(path)) : [test];
+  const tests = test === undefined ? changes.map(one => one.path).filter(path => TEST.test(path) && PLAIN_PATH.test(path)) : [test];
   return tests.flatMap(path => {
     const reached = closure(now, path, true, MAX_TEST_FILES);
     return "problem" in reached ? [] : [...alone].filter(([file]) => reached.files.includes(file)).map(([, files]) => `--test ${path} --files ${files.join(",")}`);
@@ -233,14 +241,31 @@ function writeNew(path: string, body: string | Buffer): void {
   try { writeSync(fd, Buffer.from(body)); fsyncSync(fd); } finally { closeSync(fd); }
 }
 
-const HOME_PATH = /(?:^|[\s"'`(<[=:,]|file:\/\/)(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[A-Za-z0-9._-]/m;
+const HOME_PATH = /(?:^|[^\w.~\\/})*-]|file:\/\/)(?:[A-Za-z]:)?[\\/]+(?:Users|home)[\\/]+[A-Za-z0-9._-]/m;
+/** What in this text must never be published, or null. Read as written, and with its escapes undone: "\n" before a key
+ * would otherwise run into it and hide it. */
+function privateIn(text: string): string | null {
+  for (const one of [text, text.replace(/\\(?:[nrtbfv0]|x[0-9a-f]{2}|u[0-9a-f]{4})/gi, "\n")]) {
+    const key = scanForSecrets(one)[0];
+    if (key !== undefined) return `what looks like a key (${key.name})`;
+    if (redactKeyShapes(one) !== one) return "what looks like a key";
+    if (HOME_PATH.test(one)) return "someone's home folder";
+  }
+  return null;
+}
+/** Every string inside a call or an answer as it really is, before JSON writes it: keys, pattern sources, bytes. */
+function* stringsIn(value: unknown): Generator<string> {
+  if (typeof value === "string") yield value;
+  if (value === null || typeof value !== "object") return;
+  const { $, v } = value as { $?: unknown; v?: unknown };
+  if ($ === "bytes") for (const as of ["utf8", "latin1", "utf16le"] as const) yield Buffer.from(String(v), "base64").toString(as);
+  for (const [key, one] of Object.entries(value)) { yield key; yield* stringsIn(one); }
+}
 /** Nothing private goes into a public repository: checked over every file of the case, as it will be written. */
 function checkPrivate(files: ReadonlyMap<string, string>): void {
   for (const [path, text] of files) {
-    const key = scanForSecrets(text)[0];
-    if (key !== undefined) refuse(`${path} would hold what looks like a key (${key.name}, line ${key.line}). Choose other tests with --only.`);
-    if (redactKeyShapes(text) !== text) refuse(`${path} would hold what looks like a key. Choose other tests with --only.`);
-    if (HOME_PATH.test(text)) refuse(`${path} would hold someone's home folder. Choose other tests with --only.`);
+    const found = privateIn(text);
+    if (found !== null) refuse(`${path} would hold ${found}. Choose other tests with --only.`);
     if (Buffer.byteLength(text) > MAX_CASE_FILE_BYTES) refuse(`${path} would be over ${MAX_CASE_FILE_BYTES / 1024} KB. Choose fewer tests with --only.`);
   }
 }
@@ -265,7 +290,10 @@ function place(checkout: Checkout, id: string, files: ReadonlyMap<string, string
   return dir;
 }
 
-const quoted = (value: unknown): string => { const said = JSON.stringify(value); return said.length > 400 ? `${said.slice(0, 400)}…` : said; };
+/** JSON with every hidden character spelled out: what a person reviews is all there is. */
+const json = (value: unknown, indent?: number): string => JSON.stringify(value, null, indent)
+  .replace(/[\x7f-\x9f\u2028\u2029\p{Cf}]/gu, one => Array.from({ length: one.length }, (_, at) => `\\u${one.charCodeAt(at).toString(16).padStart(4, "0")}`).join(""));
+const quoted = (value: unknown): string => { const said = json(value); return said.length > 400 ? `${said.slice(0, 400)}…` : said; };
 const answerWords = (answer: unknown): string => {
   const one = answer as { value?: unknown; threw?: true; other?: true; changedItsInput?: true };
   return `${one.threw ? "an error" : one.other ? "something that isn't plain data" : quoted(one.value)}${one.changedItsInput ? ", and it changes what it was given" : ""}`;
@@ -300,7 +328,9 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   const view = taken(verifiedView(checkout.gitDir));
   const after = taken(view.commit(fix));
   const before = taken(view.commit(after.parents[0] ?? refuse("That is the project's first commit: there is nothing before it.")));
-  const { test } = ask, files = [...new Set(ask.files ?? [])].sort();
+  const { test } = ask;
+  if (test !== undefined && !PLAIN_PATH.test(test)) refuse("--test is a path of letters, digits and . _ @ + - /.");
+  const files = [...new Set(ask.files ?? [])].sort();
   if (test === undefined || files.length === 0) {
     const suggest = suggestions(view, before, after, test);
     refuse(suggest.length > 0 ? "Name the test that proves the fix and the files it fixed. These would work:"
@@ -316,8 +346,8 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   const fixed = new Map(files.map(path => [path, fileText(now, path, "after the fix")]));
   if (files.every(path => broken.get(path) === fixed.get(path))) refuse("The fix doesn't change any of those files.");
   const id = ask.id ?? freeName(checkout, `${basename(files.find(path => broken.get(path) !== fixed.get(path))!).replace(/\.[^.]+$/, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 38)}-${fix.slice(0, 8)}`);
-  const subject = after.message.split("\n")[0]!.replace(/ \(#\d+\)$/, "").trim();
-  const title = (ask.title ?? subject).trim(), goal = (ask.goal ?? `Fix this in ${files.join(" and ")}: ${subject}. Keep every export, and everything else the code does, as it is.`).trim();
+  const subject = cleanTerminalLine(after.message.split("\n")[0]!).replace(/ \(#\d+\)$/, "").trim();
+  const title = cleanTerminalLine(ask.title ?? subject).trim(), goal = (ask.goal ?? `Fix this in ${files.join(" and ")}: ${subject}. Keep every export, and everything else the code does, as it is.`).trim();
   if (title === "" || title.length > 200 || goal === "" || goal.length > 4000) refuse("--title is up to 200 characters and --goal up to 4000.");
   checkPrivate(new Map([...[...broken].map(([path, text]) => [`fixture/${path}`, text] as const), ["case.json", `${title}\n${goal}`]]));
   for (const tree of [was, now]) for (const path of files) {
@@ -363,8 +393,9 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   const changed = kept.filter(one => canonical(one.right) !== canonical(one.wrong));
   if (changed.length === 0) refuse("The test's calls get the same answers before and after the fix, so it doesn't show the bug.");
 
+  for (const one of stringsIn(kept)) { const found = privateIn(one); if (found !== null) refuse(`The test's calls or their answers hold ${found}. Choose other tests with --only.`); }
   const visible = `test/${id}.test.mjs`, left = heard.left + calls.length - kept.length;
-  const code = (value: unknown): string => JSON.stringify(value, null, 2);
+  const code = (value: unknown): string => json(value, 2);
   const out = new Map<string, string>([
     ["case.json", `${code({ id, kind: "build", title, goal, touches: [...files, visible], pin: PIN, maxDispatches: 2, timeoutMinutes: 15, grade: { files }, expected: "pass", validatedBy: null })}\n`],
     ...[...broken].map(([path, text]) => [`fixture/${path}`, text] as const),
@@ -376,7 +407,7 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
 // the fence. Captured by \`toolroll evals capture\`: each call the fix's test makes, and what the fixed version answers.
 export const files = ${JSON.stringify(files)};
 const CALLS = [
-${kept.map(one => `  ${JSON.stringify({ ...one.call, answer: one.right })},`).join("\n")}
+${kept.map(one => `  ${json({ ...one.call, answer: one.right })},`).join("\n")}
 ];
 export const inputs = () => CALLS.map(({ module, name, args }, at) => ({ at, module, name, args }));
 export const expected = ({ at }) => CALLS[at].answer;
@@ -387,7 +418,7 @@ export const expected = ({ at }) => CALLS[at].answer;
 Captured by \`toolroll evals capture\` from ${fix}: ${subject}
 
 - The fixture is ${files.join(", ")} from ${before.id}, the commit before it.
-- The hidden check is ${plural(kept.length, "call")} made by ${test}${testAt === after ? "" : ` at ${testAt.id}`}${ask.only === undefined ? "" : `, in tests named "${ask.only}"`}. The right answers are the fixed version's.${left === 0 ? "" : ` Left out: ${plural(left, "call")} whose data can't be written down, or to a function the fix added.`}
+- The hidden check is ${plural(kept.length, "call")} made by ${test}${testAt === after ? "" : ` at ${testAt.id}`}${ask.only === undefined ? "" : `, in tests named "${cleanTerminalLine(ask.only)}"`}. The right answers are the fixed version's.${left === 0 ? "" : ` Left out: ${plural(left, "call")} whose data can't be written down, or to a function the fix added.`}
 
 Expected: pass (${files.length === 1 ? "the file stands" : "the files stand"} alone, and the version before the fix fails every time).
 

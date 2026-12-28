@@ -137,8 +137,15 @@ describe("what is refused writes nothing", () => {
   // Put together here, so this file holds neither.
   const key = ["AKIA", "Q7RT2MZLW9XKC4VB"].join(""), home = ["", "Users", "someone", "notes"].join("/");
   test.each<[string, () => CaptureAsk, RegExp]>([
-    ["a key in the files", () => bug("keyed", `// ${key}\n${WRONG}`, RIGHT), /what looks like a key \(aws-access-key, line 1\)/],
-    ["a key in an answer", () => bug("answer", WRONG, `export const run = () => "AKIA" + "Q7RT2MZLW9XKC4VB";\n`), /oracle\.mjs would hold what looks like a key/],
+    ["a key in the files", () => bug("keyed", `// ${key}\n${WRONG}`, RIGHT), /what looks like a key \(aws-access-key\)/],
+    ["a key in an answer", () => bug("answer", WRONG, `export const run = () => "AKIA" + "Q7RT2MZLW9XKC4VB";\n`), /answers hold what looks like a key/],
+    // JSON would hide each of these: an escape runs into the key, or the bytes are written as base64.
+    ["a key after a control character", () => bug("hidden", WRONG, `export const run = () => String.fromCharCode(7) + ["AKIA", "Q7RT2MZLW9XKC4VB"].join("");\n`), /answers hold what looks like a key/],
+    ["a key as an object's key", () => bug("named", WRONG, `export const run = () => ({ [String.fromCharCode(1) + ["AKIA", "Q7RT2MZLW9XKC4VB"].join("")]: 1 });\n`), /answers hold what looks like a key/],
+    ["a key as bytes", () => bug("packed", WRONG, `export const run = () => new TextEncoder().encode(["AKIA", "Q7RT2MZLW9XKC4VB"].join(""));\n`), /answers hold what looks like a key/],
+    ["a key in a pattern", () => bug("pattern", WRONG, `export const run = () => new RegExp(String.fromCharCode(92, 110) + ["AKIA", "Q7RT2MZLW9XKC4VB"].join(""));\n`), /answers hold what looks like a key/],
+    ["a home folder after a control character", () => bug("placed", WRONG, `export const run = () => String.fromCharCode(1) + ["", "Users", "someone"].join("/");\n`), /answers hold someone's home folder/],
+    ["a key the source escapes", () => bug("escaped", `const kept = "\\n${key}";\n${WRONG}`, RIGHT), /fixture\/src\/escaped\.js would hold what looks like a key/],
     ["someone's home folder", () => bug("homely", `// ${home}\n${WRONG}`, RIGHT), /someone's home folder/],
     ["a binary file", () => bug("bytes", Buffer.from(`${WRONG}//\0`), RIGHT), /isn't a text file/],
     ["a file too big", () => bug("big", `${WRONG}//${"x".repeat(300_000)}\n`, RIGHT), /over 256 KB/],
@@ -176,6 +183,19 @@ describe("what is refused writes nothing", () => {
 
   test("an unnamed test or file: the ones that would work, ready to use", async () => {
     expect(await capture({ fix })).toMatchObject({ ok: false, suggest: ["--test src/clamp.test.ts --files src/clamp.ts,src/whole.ts"] });
+  });
+
+  test("nothing the repository says reaches the terminal as it is: its errors, or a path that would run in a shell", async () => {
+    const loud = await capture(bug("loud", WRONG, RIGHT, `throw new Error("\\u001b[2J\\u009b31mred\\u0007\\u202e ${key} " + "x".repeat(5000))`));
+    expect(loud).toMatchObject({ ok: false, message: expect.stringMatching(/^The test can't be replayed: "it runs": red \[redacted\] x+/) });
+    expect(loud.ok || loud.message.length).toBeLessThan(700);
+    expect(loud.ok || loud.message).not.toMatch(/[\x00-\x1f\x7f-\x9f\p{Cf}]/u);
+
+    commit("Add shell", { "src/shell.js": WRONG });
+    const body = `import { test } from "vitest";\nimport { run } from "./shell.js";\ntest("it", () => run(1));\n`;
+    const landed = commit("Fix shell", { "src/shell.js": RIGHT, "src/$(id).test.js": body, "src/a b.test.js": body, "src/shell.test.js": body, "-x.test.js": body.replace("./shell", "./src/shell") });
+    expect(await capture({ fix: landed })).toMatchObject({ ok: false, suggest: ["--test src/shell.test.js --files src/shell.js"] });
+    expect(await capture({ fix: landed, test: "src/$(id).test.js" })).toMatchObject({ ok: false, message: expect.stringContaining("--test is a path of"), suggest: [] });
   });
 
   test("evals that is a link to somewhere else", async () => {
