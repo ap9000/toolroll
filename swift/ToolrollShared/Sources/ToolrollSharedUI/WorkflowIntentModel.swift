@@ -6,7 +6,7 @@ import ToolrollShared
 /// saved when it is refused. What needs a passkey shows the server's review first, and only the review on screen is signed.
 @MainActor @Observable final class WorkflowIntentModel {
     typealias Tap = @MainActor (WorkflowTap, WorkflowEdit) async throws -> WorkflowTapped
-    enum Control: Hashable { case when, approval, option }
+    enum Control: Hashable { case when, approval, option, ask }
 
     /// A change that waits for a passkey, from the tap that asked for it. It is for the workflow as it was at that tap, on
     /// the account and Mac of that tap: whatever moves on since, the person looks again.
@@ -20,6 +20,8 @@ import ToolrollShared
         let control: Control
         let label: String
         let input: WorkflowInput
+        /// The workflow's own stamp at that tap: the steps of an edit don't carry one.
+        fileprivate let stamp: String?
         fileprivate let session: String
         fileprivate(set) var stage = Stage.loading
         /// The review that has been on screen, by its one-time number.
@@ -40,6 +42,9 @@ import ToolrollShared
     private(set) var problem: (control: Control, said: String)?
     /// What the last change to when it runs, or who merges, came to: it can end an approval given before.
     private(set) var note = ""
+    /// What was asked for and saved, how often, and the options that came with the last one.
+    private(set) var applied = 0
+    private(set) var arrived: Set<String> = []
     /// The options whose last flip wasn't saved, and why: another one's success says nothing about them.
     private(set) var unsaved: [String: String] = [:]
     /// For VoiceOver, and how often something was said: the same words twice are two things that happened.
@@ -95,11 +100,43 @@ import ToolrollShared
         try? await refresh()
     }
 
+    // MARK: What was asked for
+
+    /// Saves what a proposal says: what only takes away, or moves between reviewed values, at once. Anything else opens its
+    /// review first, and is signed there like every other change.
+    func apply(_ proposal: WorkflowAdjusted.Proposal) {
+        guard signing == nil, choosing == nil else { return }
+        if let input = proposal.signed { return sign(input, .ask, "") }
+        guard let taps = proposal.taps, !taps.isEmpty else { return }
+        choose(.ask, "") { [self] in
+            let had = options
+            for change in taps { keep(try await tap(change, source)) }
+            try? await refresh()
+            settled(had)
+        }
+    }
+
+    private var options: Set<String> { Set(source.intent?.options.map(\.id) ?? []) }
+
+    private func settled(_ had: Set<String>) {
+        arrived = options.subtracting(had)
+        let names = source.intent?.options.filter { arrived.contains($0.id) }.map(\.label) ?? []
+        if !names.isEmpty { spoken = names.joined(separator: ", ") + " added to Options." }
+        applied += 1
+    }
+
+    /// Its new options have been pointed out.
+    func seen() { arrived = [] }
+
     // MARK: What takes a passkey
 
     private func ask(_ power: WorkflowPower, _ control: Control, _ label: String) {
         guard signing == nil, choosing == nil else { return }
-        let asked = Signing(control: control, label: label, input: WorkflowInput(source, change: power), session: session())
+        sign(WorkflowInput(source, change: power), control, label)
+    }
+
+    private func sign(_ input: WorkflowInput, _ control: Control, _ label: String) {
+        let asked = Signing(control: control, label: label, input: input, stamp: source.intent?.stamp, session: session())
         signing = asked
         (saved, problem, note) = (nil, nil, "")
         load(asked)
@@ -112,7 +149,7 @@ import ToolrollShared
             do {
                 let review = try await preview(asked.input)
                 guard signing?.id == asked.id else { return }
-                guard stands(asked) else { return stop(Self.moved) }
+                guard stands(asked) else { return movedOn() }
                 // Only a review that is all here can be agreed to.
                 guard !review.nonce.isEmpty, !review.digest.isEmpty, !review.button.isEmpty, !review.lines.isEmpty else { return stop(Self.partial, again: false) }
                 signing?.stage = .review(review)
@@ -132,19 +169,22 @@ import ToolrollShared
     /// Signs the change and the review on screen, and no other.
     func confirmShown() {
         guard let asked = signing, case .review(let review) = asked.stage, asked.shown == review.nonce else { return }
-        guard stands(asked) else { return stop(Self.moved) }
+        guard stands(asked) else { return movedOn() }
         signing?.stage = .saving(review)
         choosing = (asked.control, asked.label)
         last = Task {
             defer { choosing = nil }
             do {
+                let had = options
                 let result = try await confirm(asked.input, review)
                 signing = nil
                 saved = asked.control
                 spoken = result.said
-                note = result.said
+                // What changing the steps came to is on the page itself.
+                note = asked.input.change == nil ? "" : result.said
                 // Saved whether or not this read answers.
                 try? await refresh()
+                if asked.control == .ask { settled(had) }
             } catch is CancellationError {
                 // Face ID was closed: the review is still there.
                 if signing?.id == asked.id { signing?.stage = .review(review) }
@@ -154,7 +194,7 @@ import ToolrollShared
 
     /// A new look, asked for by the person: the workflow as it is now, and a review of its own.
     func lookAgain() {
-        guard let old = signing, case .stopped = old.stage, let power = old.input.change else { return }
+        guard let old = signing, case .stopped = old.stage else { return }
         signing?.stage = .loading
         last = Task {
             do { try await refresh() } catch {
@@ -162,8 +202,9 @@ import ToolrollShared
                 return
             }
             guard signing?.id == old.id else { return }
+            if old.input.change == nil, !stands(old) { return movedOn() }
             signing = nil
-            ask(power, old.control, old.label)
+            if let power = old.input.change { ask(power, old.control, old.label) } else { sign(old.input, old.control, old.label) }
         }
     }
 
@@ -177,11 +218,17 @@ import ToolrollShared
     /// The workflow, account and Mac are those of the tap.
     private func stands(_ asked: Signing) -> Bool {
         session() == asked.session && source.project == asked.input.project && source.id == asked.input.id
-            && source.revision == asked.input.revision && source.intent?.stamp == asked.input.stamp
+            && source.revision == asked.input.revision && source.intent?.stamp == asked.stamp && (asked.input.stamp ?? asked.stamp) == asked.stamp
     }
 
     private static let moved = "Something changed since you tapped. Nothing was saved. Look at it again first."
+    private static let askAgain = "This workflow changed since you asked. Check it, then ask again if you still want this."
     private static let partial = "This review can’t be shown in full here. Make this change on your Mac."
+
+    /// Steps drawn for the workflow as it was can't be looked at again: they are asked for again.
+    private func movedOn() {
+        if signing?.input.change != nil { stop(Self.moved) } else { stop(Self.askAgain, again: false) }
+    }
 
     private func stop(_ said: String, again: Bool = true) {
         signing?.stage = .stopped(said, again: again)

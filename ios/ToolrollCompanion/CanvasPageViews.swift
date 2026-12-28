@@ -1388,6 +1388,7 @@ struct PhoneWorkflowSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
     @State private var say: WorkflowSay
+    @State private var adjust: WorkflowAdjusting
 
     init(app: CompanionAppState, project: String? = nil, proposal: Int? = nil, workflowID: String? = nil, onMac: (() -> Void)?,
          dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil) {
@@ -1402,6 +1403,10 @@ struct PhoneWorkflowSheet: View {
         _say = State(initialValue: WorkflowSay(ask: { try await app.workflowSay($0) }, read: { try await app.workflowSay($0) },
                                               microphone: { AnyView(VoiceInputButton(controller: voice, text: $0)) },
                                               listening: { AnyView(VoiceListeningBanner(controller: voice)) }, quiet: { voice.stop() }))
+        let other = VoiceInputController()
+        _adjust = State(initialValue: WorkflowAdjusting(ask: { try await app.workflowAdjust($0) }, read: { try await app.workflowAdjust($0) },
+                                                        microphone: { AnyView(VoiceInputButton(controller: other, text: $0)) },
+                                                        listening: { AnyView(VoiceListeningBanner(controller: other)) }, quiet: { other.stop() }))
     }
 
     var body: some View {
@@ -1411,6 +1416,7 @@ struct PhoneWorkflowSheet: View {
                       confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
                       openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil,
                       tap: app.changesWorkflows ? { try await app.workflowChange($0, $1) } : nil, session: { app.canvasSession }, say: app.saysWorkflows ? say : nil,
+                      adjust: app.adjustsWorkflows ? adjust : nil,
                       workflowID: workflowID, dismissDraft: dismissDraft,
                       onOpenRun: onOpenRun ?? { href in
                           if href.hasPrefix("/t/") {
@@ -1423,6 +1429,10 @@ struct PhoneWorkflowSheet: View {
                               }
                           }
                       })
-            .onChange(of: app.canvasSession) { _, _ in dismiss() }
+            .onChange(of: app.canvasSession) { _, _ in
+                // The next account or Mac never hears what was being said to this one.
+                adjust.reset()
+                dismiss()
+            }
     }
 }

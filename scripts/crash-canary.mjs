@@ -6,7 +6,7 @@ import { checkedEnv, ownRoot } from "./e2e-kit.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, mkdtempSync, realpathSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, mkdtempSync, realpathSync, readdirSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createFixtureLead, completeFixtureAssignment } from "./canary-assertions.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const fixture = join(root, "scripts/fixtures/crash-process.mjs");
+const fixtureSource = join(root, "scripts/fixtures/crash-process.mjs");
 const bin = join(root, "dist/bin.js");
 const stages = ["planning", "setup", "building", "repair", "after-commit", "verification"];
 let selected = stages;
@@ -49,6 +49,9 @@ assert(!autoApprove || selected.length === 1 && selected[0] === "planning", "--a
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const base = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-crash-canary-")));
 ownRoot(base);
+// Copied into this run's own folder: a build's commands run in the agent guard, which hides Toolroll's package folder.
+const fixture = join(base, "crash-process.mjs");
+copyFileSync(fixtureSource, fixture);
 const world = isolatedEnvironment({ root: base });
 const gitBinary = realpathSync(join(world.tools, "git"));
 const revision = execFileSync(gitBinary, ["rev-parse", "HEAD"], { cwd: root, env: checkedEnv(world.env), encoding: "utf8" }).trim();
@@ -62,7 +65,6 @@ const hash = () => {
   return h.digest("hex");
 };
 const runtime = hash();
-const { checkoutBuildCacheFolder } = await import("../dist/agent-fence.js");
 const started = Date.now();
 const cases = [];
 const children = new Set();
@@ -125,17 +127,13 @@ async function one(stage, round) {
     assert(accepted.includes(result.code), `${args.slice(0,2).join(" ")}: ${result.stdout} ${result.stderr}`);
     return JSON.parse(result.stdout);
   };
-  const rows = sql => { const c = new DatabaseSync(db, { readOnly: true }); try { return c.prepare(sql).all(); } finally { c.close(); } };
-  // Workspace-only providers write their journal inside their own isolated checkout cache.
-  const journals = new Set([control]);
-  const readJournal = name => {
-    for (const { worktree } of rows("SELECT DISTINCT worktree FROM run WHERE worktree IS NOT NULL")) {
-      journals.add(join(checkoutBuildCacheFolder(repo, worktree, home, process.platform, env), "crash-canary"));
-    }
-    return [...journals].map(folder => join(folder, name)).filter(path => existsSync(path)).map(path => readFileSync(path, "utf8"));
-  };
-  const events = () => readJournal("events.jsonl").flatMap(text => text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))).sort((a,b) => a.at - b.at);
+  const rows = sql => { const c = new DatabaseSync(db, { readOnly: true, timeout: 5_000 }); try { return c.prepare(sql).all(); } finally { c.close(); } };
+  const readJournal = name => existsSync(join(control, name)) ? readFileSync(join(control, name), "utf8") : null;
+  const events = () => (readJournal("events.jsonl") ?? "").split("\n").filter(Boolean).map(line => JSON.parse(line)).sort((a,b) => a.at - b.at);
   const owner = () => rows("SELECT r.id,r.session_id,c.incarnation,c.released_at FROM run r JOIN claim c ON c.lease_id=r.lease_id WHERE r.role='builder' ORDER BY r.id")[0];
+  // The work is saved: its task is done or, where only a plan was asked for, the plan is.
+  const saved = () => rows("SELECT 1 FROM run WHERE outcome IS NULL").length === 0 && rows(stage === "planning" && !autoApprove
+    ? "SELECT 1 FROM run WHERE role='planner' AND outcome='built'" : "SELECT 1 FROM task WHERE id='work' AND state='done'").length > 0;
   const record = { stage, round, passed: false, checks: {}, retainedAt: dir };
   let worker, successor, checkpoint;
   try {
@@ -168,7 +166,7 @@ async function one(stage, round) {
     checkpoint = await until(() => {
       const refused = rows("SELECT reason, handoff FROM run WHERE outcome IN ('refused','failed') LIMIT 1")[0];
       if (refused) throw Error(refused.handoff ?? `Launch failed (${refused.reason}). See control/worker-result.json.`);
-      const checkpoint = readJournal("checkpoint.json")[0];
+      const checkpoint = readJournal("checkpoint.json");
       if (!checkpoint) return false;
       if (stage === "building") {
         const first = events().find(e => e.name === "provider-start" && e.phase === "build");
@@ -235,10 +233,19 @@ async function one(stage, round) {
       console.log(`${stage}/${round}: worker killed; waiting for its real watch lease to expire`);
       while (Date.now() <= Date.parse(lease.expires_at) + 100) await sleep(Math.min(1000, Date.parse(lease.expires_at) + 110 - Date.now()));
     }
+    if (stopBeforeCrash) {
+      assert(alive(checkpoint.pid), "orphan must remain live while testing recovery");
+      assert.equal(rows("SELECT settled_at FROM run_stop")[0]?.settled_at, null, "dead worker was mistaken for dead provider");
+      const refused = await cli(["task", "resume", "work", "--run", String(record.checks.stopTarget), ...auth], [3]);
+      assert.equal(refused.ok, false, "resume admitted work over the live orphan");
+      record.checks.resumeWhileOrphanLives = refused.reason;
+      assert.equal(rows("SELECT resumed_at FROM run_stop")[0]?.resumed_at, null);
+    }
     // After SIGKILL the external process stays alive during takeover. Expiry must never
     // by itself grant a second writer access to that checkout.
-    // After a graceful stop the next worker has time to finish the resumed build and its check.
-    const finishBuild = graceful || stage === "repair";
+    // Where the next worker must finish the build, it stays up until its commit and check are saved. Ending it part way
+    // is a second, clean stop: the worker after it resumes that build, or its check is recorded as stopped.
+    const finishBuild = graceful || ["repair", "after-commit"].includes(stage) || stage === "building" && !stopBeforeCrash;
     successor = start([...workerArgs, "--for", finishBuild ? "15000" : "800"], opts);
     const probeEnd = Date.now() + (finishBuild ? 20_000 : 6000);
     if (stage === "repair") {
@@ -260,30 +267,47 @@ async function one(stage, round) {
       }
       writeFileSync(join(control,"released"), "finish after takeover\n");
     }
-    const probe = await Promise.race([successor.done, sleep(Math.max(0, probeEnd - Date.now())).then(() => null)]);
-    if (probe === null) { successor.child.kill("SIGTERM"); await workerExit(successor); }
-    writeFileSync(join(control,"takeover-result.json"), JSON.stringify(await successor.done));
+    while (children.has(successor.child) && Date.now() < probeEnd && !(finishBuild && saved())) await sleep(25);
+    successor.child.kill("SIGTERM");
+    writeFileSync(join(control,"takeover-result.json"), JSON.stringify(await workerExit(successor)));
     record.checks.overlappingWriters = events().filter(e => e.name === "overlapping-writer");
     if (stopBeforeCrash) {
-      assert(alive(checkpoint.pid), "orphan must remain live while testing recovery");
-      assert.equal(rows("SELECT settled_at FROM run_stop")[0]?.settled_at, null, "dead worker was mistaken for dead provider");
-      const refused = await cli(["task", "resume", "work", "--run", String(record.checks.stopTarget), ...auth], [3]);
-      assert.equal(refused.ok, false, "resume admitted work over the live orphan");
-      record.checks.resumeWhileOrphanLives = refused.reason;
-      assert.equal(rows("SELECT resumed_at FROM run_stop")[0]?.resumed_at, null);
+      // Takeover carries out the saved stop: it ends the orphan itself, and only then is the stop settled.
+      await until(() => !alive(checkpoint.pid), 5000, "takeover to stop the orphan");
     }
     writeFileSync(join(control,"released"), "release fixture process\n");
     await until(() => !alive(checkpoint.pid), 5000, `${stage} external process exit`);
     const before = await cli(["task", "show", "work"]);
     record.checks.afterTakeover = { state: before.task.state, dispatch: before.dispatch, runs: before.runs.map(r => ({ id:r.id,role:r.role,outcome:r.outcome,reason:r.reason })) };
     if (stopBeforeCrash) {
-      // A normal recovery pass can now establish quiescence. Only the
-      // operator's subsequent exact-attempt resume clears the stop hold.
+      // A normal recovery pass settles the stop. Only the operator's
+      // subsequent exact-attempt resume clears the stop hold.
       writeFileSync(join(control,"quiescent-recovery.json"), JSON.stringify(await start([...workerArgs, "--for", "800"], opts).done));
+      assert.notEqual(rows("SELECT settled_at FROM run_stop")[0]?.settled_at, null, "the stop was not settled after its agent ended");
       await cli(["task", "resume", "work", "--run", String(record.checks.stopTarget), ...auth]);
       assert.notEqual(rows("SELECT resumed_at FROM run_stop")[0]?.resumed_at, null);
     }
-    writeFileSync(join(control,"recovery-result.json"), JSON.stringify(await start([...workerArgs, "--for", autoApprove ? "15000" : "2500"], opts).done));
+    // A build lost after its handoff was taken waits like a failed one before it goes on (operate.ts endLostBuild).
+    const waiting = () => rows("SELECT until FROM hold WHERE owner_kind='backoff'")[0]?.until ?? null;
+    if (stage === "verification") {
+      // Its check held the build until just now, so only this worker can hand it back.
+      successor = start([...workerArgs, "--for", "15000"], opts);
+      await until(() => !children.has(successor.child) || waiting(), 20_000, "the lost build's hand-back");
+      successor.child.kill("SIGTERM");
+      writeFileSync(join(control,"hand-back-result.json"), JSON.stringify(await workerExit(successor)));
+    }
+    const waits = waiting();
+    record.checks.recoveryWait = waits;
+    if (["after-commit", "verification"].includes(stage)) assert(waits, "the lost build goes on without a wait");
+    if (waits) {
+      assert(Date.parse(waits) - Date.now() <= 60_000, "a first recovery waits a minute at most");
+      while (Date.now() <= Date.parse(waits)) await sleep(Math.min(1000, Date.parse(waits) + 10 - Date.now()));
+    }
+    // This one too stays up until the work is saved, and never past its own 15 seconds.
+    successor = start([...workerArgs, "--for", "15000"], opts);
+    await until(() => !children.has(successor.child) || saved(), 20_000, "recovery worker");
+    successor.child.kill("SIGTERM");
+    writeFileSync(join(control,"recovery-result.json"), JSON.stringify(await workerExit(successor)));
     const after = await cli(["task", "show", "work"]);
     const runsBeforeDuplicate = rows("SELECT id FROM run ORDER BY id");
     const duplicate = await cli(["tick", "--runner", "worker", "--token", registered.token, "--repo", repo, "--pool", pool], [3]);
@@ -340,6 +364,9 @@ async function one(stage, round) {
       record.checks.finalHead = finalHead;
       const build = after.runs.find(run => run.role === "builder" && run.headRevision === finalHead && run.outcome !== null);
       assert(build, "the retained candidate has no finished builder");
+      // Only a built result is reviewed and published.
+      if (record.checks.committedBeforeCrash) assert.equal(build.outcome, "built", "the recovered commit did not end as a build");
+      assert.equal(rows("SELECT strikes FROM task_ref WHERE external_id='work'")[0].strikes, 0, "recovery charged a strike");
       const leadFile = await createFixtureLead(cli, { repo, auth, tokenFile: join(control, "lead.token") });
       record.checks.completion = await completeFixtureAssignment(cli, "work", leadFile, { head: finalHead, runId: build.id });
       assert.equal(after.runs.filter(run => run.role === "reviewer").length, 0, "recovery started a retired reviewer");

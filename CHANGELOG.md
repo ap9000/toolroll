@@ -15,6 +15,8 @@ the older format.
   you approve, so on iPhone a flip saves at once and counts from the next run.
 - **Workflows at a glance on iPhone.** A workflow opens on what it does, when it runs and who merges, with its options
   below. Change those there; its steps are one tap further in.
+- **Ask for a workflow change on iPhone.** Type it at the bottom of a workflow's page. You see what changes before you
+  save it. What touches a script, a secret or another project waits in the Lead chat on your Mac.
 
 ### Changed
 
@@ -32,6 +34,8 @@ the older format.
   Toolroll read your project. It now reads the project first and saves in a moment.
 - **Tasks no longer stall at start.** When the database is busy as a task starts, the task starts again within seconds.
   It used to wait 15 minutes while its page said an agent was working on it.
+- **Finished builds survive a crash.** A build stopped right after its work was saved could fail or run again. It now
+  carries on from the saved work. After three stops in a row, Toolroll keeps the work and tells you.
 - **Messages and steps survive a busy database.** A chat message or workflow step that meets one now waits a moment and
   runs once. A finished answer is kept. Before, an answer could be lost, and a running chat could stop the console.
 
