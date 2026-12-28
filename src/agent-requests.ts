@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { heldKey } from "./secret-shapes.js";
 
-export type AgentRequestKind = "network" | "worktree-setup" | "live-view";
+type AgentRequestKind = "network" | "worktree-setup" | "live-view";
 export type AgentRequestStatus = "pending" | "approved" | "declined";
 
-export type AgentRequestParams = {
+type AgentRequestParams = {
   local?: "any" | "proxy-only";
   mode?: "open" | "allowlist";
   hosts?: string[];
@@ -78,18 +79,29 @@ export function listAgentRequests(
   });
 }
 
+type AgentRequestInput = {
+  kind: AgentRequestKind;
+  repo: string;
+  requester?: string;
+  summary: string;
+  why: string;
+  params: AgentRequestParams;
+};
+
+export const REQUEST_HOLDS_KEY = "The request holds what looks like a key or password. Leave it out: pass the value by an environment variable the runner exports (e.g. $NPM_TOKEN), and name that instead.";
+
+/** Whether any text of a request holds a key. It is refused, never cleaned: a person approves a command exactly as it
+ * will run. Only a key's own shape counts, so an ordinary command with many escapes passes. */
+export function requestHoldsKey(input: Pick<AgentRequestInput, "requester" | "summary" | "why" | "params">): boolean {
+  return [input.requester ?? process.env["TOOLROLL_AGENT_NAME"] ?? "", input.summary, input.why, input.params.command ?? "", ...(input.params.hosts ?? [])].some(text => { const held = heldKey(text); return held !== null && held !== "unreadable-text"; });
+}
+
 export function fileAgentRequest(
   databaseFile: string,
-  input: {
-    kind: AgentRequestKind;
-    repo: string;
-    requester?: string;
-    summary: string;
-    why: string;
-    params: AgentRequestParams;
-  },
+  input: AgentRequestInput,
   now: Date = new Date(),
 ): AgentRequest {
+  if (requestHoldsKey(input)) throw new Error(REQUEST_HOLDS_KEY);
   const filePath = agentRequestsPath(databaseFile);
   const data = readRequestFile(filePath);
   const cleanWhy = input.why.trim().slice(0, 600);

@@ -490,6 +490,13 @@ public enum DemoFixtures {
 
     public static let demoDirectChatId = "a1b2c3d4e5f64789abcd0123456789ab"
 
+    public static let shelfChats: [AgentChatThread] = LiveShelfModel.sample.projects.flatMap(\.lanes).compactMap { lane in
+        guard case .direct(let id) = lane.thread else { return nil }
+        return AgentChatThread(id: id, title: lane.title, projectName: lane.project, provider: .codex,
+                               running: true, messages: [AgentChatMessage(role: .user, text: lane.title),
+                                                        AgentChatMessage(role: .assistant, text: lane.activity)])
+    }
+
     public static let directChatThreads: [AgentChatThread] = [
         AgentChatThread(
             id: demoDirectChatId,

@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 import type { Runner } from "./builder.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
+import { keptText } from "../test/kept-text.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-09-02T22:00:00.000Z");
@@ -436,6 +437,105 @@ describe("scout tasks, against real git", () => {
     const ready = store.listNotifications("all").find(one => one.kind === "report-ready");
     expect(ready?.body).not.toContain("AKIAIOSFODNN7EXAMPLE");
     store.close();
+  });
+
+  test("a key a scout quotes in one field takes its other half out of the others", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5);
+    const { runnerToken } = await setup();
+    await tick(runnerToken, async (_file, args, options) => {
+      const name = REPORT_FILE.exec(String(args[args.indexOf("-p") + 1] ?? ""))![0];
+      await writeFile(join(options!.cwd!, name), JSON.stringify({ title: "Flaky fixture", summary: `It carries ${key}.`, report: `## Finding\nline one\nand ${half} too\nline three\n`, followUps: [],
+        items: [{ title: "The page", why: "It shows it.", url: `https://files.example.com/${half.replaceAll("/", "7")}/a`, image: null }] }));
+      return { ...OK, stdout: SAID };
+    });
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(JSON.stringify(view.report)).not.toContain(key);
+      expect(view.report.report).not.toContain(half);
+      expect(view.report.items[0]!.url).toBe("https://files.example.com/");
+      expect(view.report.report).toContain("line one");
+      expect(view.report.report).toContain("line three");
+    } finally { store.close(); }
+  });
+
+  test.each([["address", true], ["address", false], ["file name", true], ["file name", false], ["caption", false]] as const)("a key only in an image's %s takes its other half out of the report, with the image there or not: %s", async (where, there) => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5), file = where === "file name" ? `${key}.png` : "page.png";
+    const { runnerToken } = await setup();
+    const images = [{ file, caption: where === "caption" ? `Shows ${key}` : "The page", url: `https://files.example.com/${where === "address" ? key : "a"}` }];
+    expect(await tick(runnerToken, imagingAgent(there ? { [file]: png() } : {}, { ...FOUND, images, report: `## Finding\nline one\nand ${half} too\n` }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.report).toContain("line one");
+      expect(JSON.stringify(view.report)).not.toContain(half);
+      expect(JSON.stringify(view.report)).not.toContain(key);
+    } finally { store.close(); }
+  });
+
+  test("a link keeps only its site when a key's other half shows once the link is read, and stays whole otherwise", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5);
+    const hidden = [`https://files.example.com/a?page=${half}&sig=abc`, `https://files.example.com/100%/a?page=${encodeURIComponent(half)}`];
+    const urls = [...hidden, "https://example.com/a%20b/caf%C3%A9?q=one%2Ftwo%20three&next=%2Fdocs%2Fstart", "https://example.com/100%/a?rate=5%"];
+    const { runnerToken } = await setup();
+    const items = urls.map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
+    expect(await tick(runnerToken, imagingAgent({}, { ...FOUND, items, images: [], summary: `It carries ${key}.` }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.items.map(one => one.url)).toEqual([...hidden.map(() => "https://files.example.com/"), ...urls.slice(hidden.length)]);
+    } finally { store.close(); }
+  });
+
+  test.each(["with or without slashes", "the same for a token", "after a letter a browser rewrites", "in other letters, or beside a user", "but an ordinary one stays whole"])("a link whose site is itself a key, or its other half, keeps none of it: %s", async which => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5), token = ["ghp", "_", "a1B2".repeat(9)].join("");
+    const { runnerToken } = await setup();
+    const sites = which.startsWith("after") ? ["\u00b2", "%C2%B2", "\uff21"].map(before => `https:///${before}ghp_${"abcd12".repeat(6)}.example.org/a`)
+      : /slashes|token/.test(which) ? ["https:", "https:/", "https:///", "https:\\\\"].map(start => `${start}${which.includes("token") ? token : key}.example.org/a`)
+      : which.startsWith("in") ? [`https://${key}.example.com/a`, `https://${half}.example.com/a`, `https://%41${key.slice(1)}.example.com/`, `https://@${key}.example.org/a`, `https:@${key}.example.org:8080/a`, `https:${half}.example.org`]
+      : ["https://files.example.com/a", "https:files.example.com/a", "https://Files.Example.com:8080/a", "https://m\u00fcnchen.example/a", "https://xn--mnchen-3ya.example/a", "https://[2001:db8::1]:8080/a"];
+    const items = sites.map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
+    expect(await tick(runnerToken, imagingAgent({}, { ...FOUND, items, images: [], summary: `It carries ${key}.` }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.items.map(one => one.url)).toEqual(which.startsWith("but") ? sites : sites.map(() => "https://hidden.invalid/"));
+    } finally { store.close(); }
+  });
+
+  test("a key beside the report in the same answer takes its other half out of the report", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { runnerToken } = await setup();
+    expect(await tick(runnerToken, planModeAgent({ kind: "report", notes: `Signed in with ${key}`, report: { ...FOUND, summary: `It carries ${half}.` } }))).toBe(EXIT.ok);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      if (view === null || !view.ok) throw new Error("no report");
+      expect(view.report.summary).toBe("It carries [redacted: long-value].");
+      expect(keptText(store, join(base, "evidence"))).not.toContain(half);
+    } finally { store.close(); }
+  });
+
+  test("a key only the last check sees is kept nowhere either, and the report says it was cleaned", async () => {
+    const tail = "MQ7ZP2MQ7ZP", said = `It carries ${["AKIAQ7ZP2", "\\\\u200b", tail].join("")} here.`;
+    const { runnerToken } = await setup();
+    await tick(runnerToken, async (_file, args, options) => {
+      const name = REPORT_FILE.exec(String(args[args.indexOf("-p") + 1] ?? ""))![0];
+      await writeFile(join(options!.cwd!, name), JSON.stringify({ title: said, summary: said, report: `## Finding\nline one\n${said}`, followUps: [{ title: said, goal: said }] }));
+      return { ...OK, stdout: SAID };
+    });
+    const store = openStore(db);
+    try {
+      expect(store.latestReportArtifact(store.refFor("built-in", "flaky").id)?.redacted).toBe(true);
+      expect(store.listNotifications("all").find(one => one.kind === "report-ready")?.body).toContain("[redacted");
+      const kept = keptText(store, join(base, "evidence"));
+      expect(kept).toContain("line one");
+      expect(kept).not.toContain(tail);
+    } finally { store.close(); }
   });
 
   test("a malformed park mailbox is a malformed-decision incident, not a malformed report (v4 review, finding 12)", async () => {
@@ -1018,6 +1118,31 @@ describe("scout tasks, against real git", () => {
     const view = readVerifiedReport(store, join(base, "evidence"), ref.id);
     expect(view?.ok && view.report.summary).toBe(FOUND.summary);
     store.close();
+  });
+
+  test.each(["the structured answer", "its file", "a spoken part beside the shorter file"])("a key in a report that was sent back to be shorter takes its other half out of the shorter one: %s", async where => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { runnerToken } = await setup();
+    const long = { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 500), report: `## Finding\nSigned in with ${key}` }, short = { ...FOUND, summary: `It carries ${half}.` };
+    let calls = 0, name = "";
+    const agent: Runner = async (file, args, options) => {
+      const report = calls++ === 0 ? long : short;
+      if (where.startsWith("a spoken")) {
+        // The shorten turn says something that is no report, and rewrites the file the first turn was told of.
+        name = REPORT_FILE.exec(String(args[args.indexOf("-p") + 1]))?.[0] ?? name;
+        if (calls === 2) await writeFile(join(options!.cwd!, name), JSON.stringify(report));
+        return planModeAgent(calls === 1 ? { kind: "report", report: { ...long, report: FOUND.report } } : { kind: "none", notes: key })(file, args, options);
+      }
+      return where === "its file" ? planModeAgent({ kind: "report", report: calls === 1 ? {} : report }, calls === 1 ? { report } : {})(file, args, options) : planModeAgent({ kind: "report", report })(file, args, options);
+    };
+    expect(await tick(runnerToken, inSession(agent))).toBe(EXIT.ok);
+    expect(calls).toBe(2);
+    const store = openStore(db);
+    try {
+      const view = readVerifiedReport(store, join(base, "evidence"), store.refFor("built-in", "flaky").id);
+      expect(view?.ok && view.report.summary).toBe("It carries [redacted: long-value].");
+      expect(keptText(store, join(base, "evidence"))).not.toContain(half);
+    } finally { store.close(); }
   });
 
   test("a report still over its limits after the one shorten turn is kept whole, never cut, and reads back whole", async () => {

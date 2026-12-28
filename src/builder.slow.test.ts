@@ -19,7 +19,7 @@ import { acquire, currentClaim, reap } from "./claim.js";
 import { propose, approve, addApprover, profileDigestOf, type ExecutionProfile } from "./scope.js";
 import { resetAttestationCache } from "./attest.js";
 import { execFileSync } from "node:child_process";
-import { readVerifiedArtifact, writeEvidenceFile } from "./evidence.js";
+import { readVerifiedArtifact, readVerifiedProofForRun, writeEvidenceFile } from "./evidence.js";
 import { agentTurnHistory, openAgentQuestions } from "./agent-board.js";
 import { createHash as sha } from "node:crypto";
 import { fakePid } from "../test/fake-pid.js";
@@ -61,8 +61,9 @@ function bootstrapApprover(store: Store): string {
 }
 const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it." });
 
-import { cpSync, existsSync as existsSync2, mkdtempSync, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
+import { cpSync, existsSync as existsSync2, mkdirSync as mkdirSync2, mkdtempSync, readdirSync as readdirSync2, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
+import { storeStructuredAttempt } from "./structured-output.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
 
@@ -3033,6 +3034,17 @@ describe("bounded repair", () => {
     rmSync(evidence, { recursive: true, force: true });
   });
 
+  test("a key in a question that was sent back takes its other half out of the mended one", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const { agent } = staged([JSON.stringify({ ...invalid, recap: `Signed in with ${key}.` }), JSON.stringify({ ...valid, recap: `Signed in with ${half}.` })]);
+    const result = await build(store, request({ agent }));
+    if (!result.ok || result.parked === undefined) throw new Error("expected a park");
+    expect(result.parked.decision.recap).toBe("Signed in with [redacted: long-value].");
+    const kept = store.artifactsFor(runId).filter(one => one.kind === "park-payload").map(one => readFileSync(join(evidence, one.key), "utf8")).join("\n");
+    expect(kept).toContain("Signed in with [redacted: long-value].");
+    expect(kept).not.toContain(half);
+  });
+
   test("one repair turn mends the payload, resumed in the same session", async () => {
     const { agent, calls } = staged([invalid, valid]);
 
@@ -3546,6 +3558,23 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     if (!read.ok) throw new Error(read.problem);
     return read.content.toString("utf8");
   };
+
+  test("a proof that cites a failed command isn't saved by another that differs only inside a key", async () => {
+    const key = ["AKIA", "Q7ZP".repeat(4)].join(""), ran = (one: string) => `KEY=${one} npm test`;
+    const criterion = { id: "c1", statement: "the guard exists", evidence: ["check"] as "check"[], how: null };
+    propose(store, { taskId: "t-1", goal: "add a guard", acceptance: [criterion], qualityMode: "default", now: T0 });
+    expect(approve(store, "t-1", "alex", T0, store.getScope("t-1")!.digest, approverToken).ok).toBe(true);
+    claimIt();
+    store.setVerifyCommand({ repo: REPO, command: "npm test", timeoutMs: 5_000, approvedBy: "alex" }, T0);
+    const proof = { ...soundProof, criteria: [{ id: "c1", statement: criterion.statement, verdict: "met", how: "ran it", evidence: [{ kind: "check", ref: ran(key) }] }],
+      checks: [{ command: ran(key), exitCode: 1, summary: "failed" }, { command: ran(`${key.slice(0, -1)}X`), exitCode: 0, summary: "passed" }] };
+    const req = request({ leaseId: "test-lease", agent: agentWithProof(proof), verify: (async () => ({ ...OK })) as Runner });
+    expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
+    const verdict = store.proofVerdictFor(req.runId)!;
+    expect(verdict).toMatchObject({ verdict: "short", reasons: [expect.stringContaining("exited 1")] });
+    const kept = readVerifiedArtifact(join2(wt, ".evidence"), store.artifactsFor(req.runId).find(one => one.kind === "proof")!);
+    for (const one of [JSON.stringify(verdict), kept.ok ? kept.content.toString("utf8") : key]) expect(one).not.toContain(key.slice(0, 12));
+  });
 
   test.each(["default", "correct"])("proof packaging never starts a correction turn: %s", async behavior => {
     const criterion = { id: "c1", statement: "the guard exists", evidence: ["check", "changed-path"] as ("check" | "changed-path")[], how: null };
@@ -5065,16 +5094,163 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
 
   afterEach(() => { everySettledCheckHasFacts(store); store.close(); });
 
-  const buildWith = (agent: Runner) => {
+  const buildWith = (agent: Runner, limits: { clock?: () => Date; maxBudgetUsd?: number } = {}) => {
     const runId = store.startRun({
       taskRef, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0,
       ...presented(store, taskRef, "builder"),
     });
     return { runId, result: build(store, {
       taskId: "t-1", taskRef, runner: "builder-1", leaseId: "test-lease", worktree: wt, branch: "feat/a",
-      now: T0, runId, evidenceRoot: evidence, agent, git: realGit,
+      now: T0, runId, evidenceRoot: evidence, agent, git: realGit, ...limits,
     }) };
   };
+
+  // Built here, so no key-shaped text sits in the source. Cut short, its start no longer matches a key's pattern.
+  const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+  const keyStart = keyShaped.slice(0, 8);
+  /** Every saved file and every table that holds the start of that key. */
+  const keptWithKey = (): string[] => {
+    const files = readdirSync2(evidence, { recursive: true, withFileTypes: true }).filter(one => one.isFile());
+    const tables = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+    expect([files.length > 0, tables.length > 50]).toEqual([true, true]);
+    return [...files.filter(one => readFileSync(join2(one.parentPath, one.name), "utf8").includes(keyStart)).map(one => one.name),
+      ...tables.filter(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all()).includes(keyStart)).map(one => one.name)];
+  };
+
+  test.each(["the build's own turn", "the turn that finishes a missing handoff"])("a key an agent writes in its result is in no commit, no saved file and no row: %s", async from => {
+    const list = [`Used ${keyShaped}`, `${"x".repeat(230)}\n${keyShaped}`];
+    let turns = 0, proof = "";
+    const { runId, result } = buildWith(async (_file, args) => {
+      turns++;
+      // Only the first turn's brief names it.
+      if (turns === 1) proof = /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0];
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      if (turns === 1 && from !== "the build's own turn") return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: `Renamed it with ${keyShaped}.`,
+        changes: [...list, { path: "names.ts", summary: list[0] }], verification: [...list, { command: list[0], status: "passed", detail: list[0] }], followUps: list,
+        decisions: list, assumptions: list, notDone: list, risks: list, rootCause: list[0], checkedSurfaces: list,
+        harnessProblems: [{ kind: "other", summary: list[0], target: list[1], detail: list[0] }] }));
+      writeSync2(join2(wt, proof), JSON.stringify(from === "the build's own turn"
+        ? { version: 1, screenshots: [{ path: "a.png", caption: list[0] }], criteria: [], checks: [{ command: list[0], exitCode: 0, summary: list[1] }], changed: [], caveats: list }
+        // One that breaks the rules is kept as the agent wrote it.
+        : { version: 1, criteria: `Line one.\n${keyShaped}` }));
+      return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
+    });
+    const ended = await result;
+    expect(ended).toMatchObject({ ok: true, committed: true });
+    expect(turns).toBe(from === "the build's own turn" ? 1 : 2);
+    expect(JSON.stringify(ended)).not.toContain(keyStart);
+    expect(sh("log", "--format=%B")).toContain("[redacted: aws-access-key");
+    expect(sh("log", "--format=%B")).not.toContain(keyStart);
+    expect(keptWithKey()).toEqual([]);
+    expect(sh("show", "--format=", "--name-only", "HEAD").split("\n")).toEqual(["names.ts"]);
+    expect(store.artifactsFor(runId).find(one => one.kind === "proof")).toMatchObject({ redacted: from !== "the build's own turn" });
+  });
+
+  const half = "wJ4xQ7z/".repeat(5), letters = "wJax".repeat(10), body = "Az7/9xQ+".repeat(8);
+  const inJson = (more: object) => JSON.stringify({ version: 1, criteria: "Every line.", ...more }, null, 2);
+  test.each<[string, string, string[], boolean]>([
+    ["an access key and its other half under other names", inJson({ first: keyShaped, second: half }), [keyShaped.slice(4), half], true],
+    ["an AWS secret with words after it", inJson({ SecretAccessKey: `${half} (old)` }), [half, "(old)"], true],
+    ["an AWS secret with a line after it", inJson({ SecretAccessKey: `${half}\nold` }), [half], true],
+    ["an AWS secret of letters only", inJson({ SecretAccessKey: letters }), [letters], true],
+    ["a short npm token", inJson({ note: ["_auth", "Token=abcdef"].join("") }), ["abcdef"], true],
+    ["a PuTTY key", [["PuTTY-User-Key", "File-3: ssh-ed25519"].join("-"), "Encryption: none", "Private-Lines: 2", body, "shortTail=="].join("\n"), [body, "shortTail"], false],
+    ["a private key with no last line", [["-----BEGIN", "PRIVATE KEY-----"].join(" "), body, "shortTail=="].join("\n"), [body, "shortTail"], false],
+  ])("a proof that breaks the rules, and a reply, are saved without %s", async (_name, raw, hidden, rest) => {
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it." }));
+      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), raw);
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    const reply = storeStructuredAttempt(store, evidence, runId, { phase: "reviewer", attempt: 1, authoredRunId: runId, raw, accepted: false, normalized: false, now: T0 });
+    const saved = store.artifactsFor(runId).filter(one => one.kind === "proof" || one.id === reply);
+    expect(saved).toHaveLength(2);
+    for (const one of saved) {
+      const read = readVerifiedArtifact(evidence, one), text = read.ok ? read.content.toString("utf8") : "";
+      expect(one).toMatchObject({ redacted: true, captureStatus: "failed" });
+      expect(text).toContain("[redacted");
+      if (rest) expect(text).toContain("Every line.");
+      for (const part of hidden) expect(text).not.toContain(part);
+    }
+  });
+
+  test("a proof saved before keys were taken out is read without them", () => {
+    const half = "wJ4xQ7z/".repeat(5), run = store.startRun({ taskRef, leaseId: "test-lease", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...presented(store, taskRef, "builder") });
+    const old = Buffer.from(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement: `Works with ${keyShaped}.`, verdict: "met", how: `And ${half} too.` }], checks: [], changed: [], caveats: [], screenshots: [] }));
+    // Written as it was then: past the check that a save now ends with.
+    const key = writeEvidenceFile(evidence, run, "proof.json", old);
+    store.saveArtifact({ run, kind: "proof", key, bytesOriginal: old.length, bytesStored: old.length, truncated: false, sha256: sha("sha256").update(old).digest("hex"), capture: "old" }, T0);
+    const read = readVerifiedProofForRun(store, evidence, run);
+    expect(read).toMatchObject({ ok: true, proof: { criteria: [{ id: "c1" }] } });
+    for (const part of [keyStart, half]) expect(JSON.stringify(read)).not.toContain(part);
+  });
+
+  test("a proof that is refused says why without a key's other half", async () => {
+    const half = "wJ4xQ7z/".repeat(5), twice = { id: half, statement: "It works.", verdict: "met", how: `With ${keyShaped}.` };
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it." }));
+      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify({ version: 1, criteria: [twice, twice], checks: [], changed: ["names.ts"], caveats: [], screenshots: [] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    const verdict = store.proofVerdictFor(runId)!;
+    expect(verdict.reasons.join(" ")).toContain("appears twice");
+    expect(JSON.stringify(verdict)).not.toContain(half);
+    expect(keptWithKey()).toEqual([]);
+  });
+
+  test("a path that names a changed file is that file, whatever key the proof holds elsewhere", async () => {
+    const path = "src/components/SettingsPanelV2/AuthenticationProvider.ts";
+    const { runId, result } = buildWith(async (_file, args) => {
+      mkdirSync2(join2(wt, path, ".."), { recursive: true });
+      writeSync2(join2(wt, path), "export const at = 1;\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Added it." }));
+      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify({ version: 1, checks: [], changed: [path], caveats: [], screenshots: [],
+        criteria: [{ id: "c1", statement: "It works.", verdict: "met", how: `With ${keyShaped}.`, evidence: [{ kind: "changed-path", ref: path }] }] }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    const read = readVerifiedArtifact(evidence, store.artifactsFor(runId).find(one => one.kind === "proof")!), saved = read.ok ? read.content.toString("utf8") : "";
+    expect(store.proofVerdictFor(runId)).toMatchObject({ verdict: "attested" });
+    expect(saved).toContain(path);
+    expect(readVerifiedProofForRun(store, evidence, runId)).toMatchObject({ ok: true, proof: { changed: [path], criteria: [{ evidence: [{ ref: path }] }] } });
+    expect(keptWithKey()).toEqual([]);
+  });
+
+  test("a key an agent writes in a question is not in the decision, its message or its saved record", async () => {
+    const option = (id: string) => ({ id, label: `Use ${keyShaped}`, consequence: `It keeps ${keyShaped}.`, reversible: true });
+    const question = { urgency: "blocking", recap: `The service refused ${keyShaped}.`, question: `Replace ${keyShaped}?`, [`\n${keyShaped}`]: 1, options: [option("yes"), option("no")], recommendation: "yes" };
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify(question));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    const ended = await result;
+    expect(ended).toMatchObject({ ok: true, parked: {} });
+    disposeBuildOutcome({ store, policy: "tick", leaseId: "test-lease", runId, taskId: "t-1", taskRef, runner: "builder-1", repo: REPO, branch: "feat/a", origin: "ours", provider: "claude", model: "sonnet", worktreePath: wt, clock: () => T0 } as never, ended);
+    expect(JSON.stringify(store.handle.prepare("SELECT question FROM decision").all())).toContain("Replace [redacted: aws-access-key]?");
+    expect(JSON.stringify(store.handle.prepare("SELECT body FROM notification WHERE kind = 'decision'").all())).toContain("[redacted: aws-access-key]");
+    expect(keptWithKey()).toEqual([]);
+  });
+
+  test("a key in a handoff that was sent back takes its other half out of the next one", async () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    let turns = 0, done = "";
+    const { runId, result } = buildWith(async (_file, args) => {
+      turns++;
+      writeSync2(join2(wt, "names.ts"), "export const name = \"toolroll\";\n");
+      if (turns === 1) done = doneFrom(promptOf(args));
+      writeSync2(join2(wt, done), JSON.stringify({ version: 2, status: turns === 1 ? "finished" : "completed", conclusion: `Signed in with ${turns === 1 ? key : half}.` }));
+      return { ...OK, stdout: JSON.stringify({ result: "Handed off.", session_id: "sess-2085" }) };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    expect(turns).toBe(2);
+    expect(sh("show", "-s", "--format=%B", "HEAD")).not.toContain(half);
+    expect(JSON.stringify(store.getRun(runId))).not.toContain(half);
+  });
 
   test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("an absent or invalid handoff %# resumes in the same session and preserves its work", async invalid => {
     const calls: { args: string[]; cwd: string | undefined }[] = [];
@@ -5131,6 +5307,46 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(sh("rev-list", "--count", "main..feat/a")).toBe("0");
     const patch = readFileSync(join2(evidence, String(runId), "unhanded-work.patch"), "utf8");
     expect(patch).toContain("+export const renamed = true;");
+  });
+
+  test.each([
+    { name: "quick passes both run", minutes: 1, passes: 2, note: "still hadn't after 2 short passes (2m of 5m, $0.60 of $2.00)" },
+    { name: "one slow pass uses it up", minutes: 5, passes: 1, note: "still hadn't after 1 short pass (5m of 5m, $0.30 of $2.00)" },
+  ])("a missing handoff can spend only a small share of the build's limits: $name", async ({ minutes, passes, note }) => {
+    let at = T0.getTime();
+    const calls: { args: readonly string[]; timeoutMs: number | undefined; idleTimeoutMs: number | undefined }[] = [];
+    const { runId, result } = buildWith(async (_file, args, options) => {
+      calls.push({ args, timeoutMs: options?.timeoutMs, idleTimeoutMs: options?.idleTimeoutMs });
+      writeSync2(join2(wt, "renamed.ts"), "export const renamed = true;\n");
+      if (calls.length > 1) at += minutes * 60_000;
+      return { ...OK, stdout: JSON.stringify({ result: "Still going.", session_id: "sess-2085", total_cost_usd: 0.3 }) };
+    }, { clock: () => new Date(at), maxBudgetUsd: 10 });
+    expect(await result).toMatchObject({ ok: false, reason: "no-handoff" });
+
+    const [first, ...resumed] = calls;
+    const flag = (args: readonly string[], name: string) => args[args.indexOf(name) + 1];
+    expect([flag(first!.args, "--max-turns"), flag(first!.args, "--max-budget-usd")]).toEqual(["1000", "10"]);
+    expect(resumed).toHaveLength(passes);
+    // The clock is one deadline for every pass, and a busy pass can't outlast it.
+    resumed.forEach((call, index) => {
+      expect(call).toMatchObject({ timeoutMs: (5 - index * minutes) * 60_000, idleTimeoutMs: undefined });
+      expect([flag(call.args, "--max-turns"), flag(call.args, "--max-budget-usd")]).toEqual(["10", "1"]);
+    });
+    expect(promptOf(resumed[0]!.args)).toContain("Run limits: time limit 5m wall clock · turn limit 10 turns · spend cap $1.00.");
+    expect(store.notesForRun(runId).map(one => one.note)).toContainEqual(expect.stringContaining(note));
+    expect(readFileSync(join2(wt, "renamed.ts"), "utf8")).toBe("export const renamed = true;\n");
+  });
+
+  test("a build that used its whole spend cap gets no more to finish the handoff", async () => {
+    let calls = 0;
+    const { runId, result } = buildWith(async () => {
+      calls++;
+      writeSync2(join2(wt, "renamed.ts"), "export const renamed = true;\n");
+      return { ...OK, stdout: JSON.stringify({ result: "Still going.", session_id: "sess-2085", total_cost_usd: 2 }) };
+    }, { maxBudgetUsd: 2 });
+    expect(await result).toMatchObject({ ok: false, reason: "no-handoff" });
+    expect(calls).toBe(1);
+    expect(store.notesForRun(runId).map(one => one.note)).toContainEqual(expect.stringContaining("spend cap is used up"));
   });
 
   test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("without a resumable session, handoff %# keeps a work-in-progress commit", async invalid => {

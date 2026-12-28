@@ -6,8 +6,9 @@
  * control characters stripped; a folder on this computer (any absolute path) said as "[path]", a key-shaped line
  * hidden, and anything the outbound privacy rule (outbound-privacy.ts) would still refuse dropped whole.
  */
-import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { hiddenByAny } from "./evidence.js";
 import { privateWords } from "./outbound-privacy.js";
+import { type Hidden, withoutKeys } from "./secret-shapes.js";
 
 export const AGENT_SAID_LINES = 8;
 export const AGENT_SAID_CHARS = 200;
@@ -161,13 +162,17 @@ export function agentSaidTail(text: string | null | undefined): string[] {
   const plain = tail.replace(ESCAPES, "").replace(/\r\n?/g, "\n").replace(/\t/g, " ").replace(CONTROLS, "");
   // Every line at most LINE_AT_MOST before any pattern reads it.
   const bounded = plain.split("\n").map((line, at) => capped(at === 0 && sliced ? cutStart(line) : line));
-  // A web address's userinfo, query and fragment hidden first, so the address itself survives the key scan's line rule.
-  const addresses = bounded.map(line => line.replace(URL_USERINFO, "$1[hidden]@").replace(URL_QUERY, "$1?[hidden]")).join("\n");
-  const redacted = redactSecretLines(addresses, scanForSecrets(addresses));
+  // A web address's userinfo, query and fragment are hidden apart, so the address itself survives the key scan's line rule.
+  const said = bounded.join("\n");
+  const inAddresses = (pattern: RegExp, shown: string): Hidden[] => [...said.matchAll(pattern)].map(({ 0: address, 1: before = "", index }) => ({ start: index + before.length, end: index + address.length, shown }));
+  // An "@" inside a query reads as the end of a password, which leaves the rest of that query. A key there takes the line.
+  const reading = said.replace(URL_USERINFO, "$1[hidden]@").replace(URL_QUERY, "$1?[hidden]");
+  const redacted = hiddenByAny(said, { reading, apart: [...inAddresses(URL_USERINFO, "[hidden]@"), ...inAddresses(URL_QUERY, "?[hidden]")] });
   const lines = redacted.split("\n")
     .map(withoutPaths)
     .map(line => line.replace(/\s+/g, " ").trim()).filter(line => line !== "");
   return lines
+    .map(withoutKeys)
     .map(shortened)
     .filter(line => !privateWords(line))
     .slice(-AGENT_SAID_LINES);

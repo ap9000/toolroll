@@ -111,6 +111,14 @@ public enum LiveRefreshTarget: Hashable, Sendable {
     case update(UpdateStatus?)
     /// Everything on screen (the stream fell behind).
     case everything
+
+    public func refreshesFleet(inChat: Bool) -> Bool {
+        switch self {
+        case .work, .everything: inChat
+        case .run: true
+        default: false
+        }
+    }
 }
 
 /// A task can cover the tab that opened it. Keep its list and badge current even when no list is on screen.

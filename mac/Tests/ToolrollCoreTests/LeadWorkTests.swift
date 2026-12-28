@@ -159,6 +159,15 @@ struct LeadWorkTests {
         #expect(!step(780, 1200, 420))
         #expect(follow.following)
         #expect(step(780, 1300, 420))
+
+        #expect(!step(3168, 3677, 509))
+        #expect(!step(3168, 3677, 552))
+        #expect(step(3125, 3720, 552))
+        #expect(follow.following)
+        #expect(!step(3168, 3720, 552))
+        #expect(!step(3168, 3720, 595))
+        #expect(!step(3113, 3763, 595))
+        #expect(!follow.following)
     }
 
     @Test("Sending never scrolls away when reading earlier messages, and the jump button only appears when the end is off screen")

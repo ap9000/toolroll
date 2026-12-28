@@ -46,7 +46,7 @@ import { knowledgeContext } from "./project-knowledge.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
 import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
-import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, readInCheckout, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, preparedWords, readInCheckout, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.
  *
@@ -142,6 +142,7 @@ import {
   readVerifiedArtifact,
   scanForSecrets,
   redactSecretLines,
+  savedAgentAnswer,
   storeEvidence,
   validateScreenshotBytes,
   imageDimensions,
@@ -150,8 +151,11 @@ import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
 import { builderLog, openStatusFile, pulseAgentBoard, startBranchWatch, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
-import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
+import { agentValueWithoutKeys, type Answer, answerOf } from "./structured-json.js";
+import { type Held, NOTHING_HELD } from "./secret-shapes.js";
+import { PROOF_LIMITS, parseProofAsWritten, proofKeeper, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
+import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
 import { readVerifiedCommit } from "./commit-extract.js";
 import { captureReviewContext } from "./review-context.js";
 import {
@@ -169,6 +173,7 @@ import {
   type Milestone,
   type MilestoneState,
 } from "./plan.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { maybeSettleRepairChain } from "./dispose.js";
 import { settleCheckRepairs } from "./check-repair.js";
 import { followThroughBrief } from "./follow-through-brief.js";
@@ -2053,7 +2058,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         ? "The approved setup changed the prepared candidate's tracked files. The checkout is preserved; no candidate was committed or checked."
         : "The prepared candidate could not be verified after setup. The checkout is preserved." };
       try { if (preparedEvidence) writePreparedEvidence(worktree, proof, preparedEvidence); }
-      catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? error.message : "The checked-out screenshots no longer match the saved result." }; }
+      catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? preparedWords(preparedEvidence!, error.message) : "The checked-out screenshots no longer match the saved result." }; }
       const sinceHead = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "HEAD", prepared], { cwd: worktree });
       const sinceBase = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", pinned, prepared], { cwd: worktree });
       if (sinceHead.code !== 0 || sinceBase.code !== 0) return { ok: false, reason: "git", message: firstLine(sinceHead.stderr || sinceBase.stderr) };
@@ -2379,6 +2384,8 @@ type CapturedBuild = {
    * the agent to write, read the same way as the handoff once it finishes. */
   proof: string;
   preparedEvidence?: PreparedEvidence;
+  /** What every version of this attempt's handoff held so far (structured-json.ts Answer). */
+  held?: Held;
   rubric?: string;
   clock: () => Date;
   fenced: () => boolean;
@@ -2933,7 +2940,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         : `the handoff could not be read: ${spoken.problem}`,
     };
   }
-  const parsedHandoff = parseHandoff(spoken.raw.toString("utf8"));
+  const parsedHandoff = readHandoff(captured, spoken.raw);
   if (!parsedHandoff.ok) {
     if (captured.investigate === undefined) {
       const kept = await keepUnhandedWork(captured, result.sessionId ?? undefined);
@@ -3446,25 +3453,28 @@ async function settleProof(
     // Missing or unremovable — the file was never staged either way.
   }
 
-  let proofParse: ReturnType<typeof parseProof> | null = null;
+  let proofParse: ReturnType<typeof parseProofAsWritten> | null = null;
+  // Judged by its own words, and saved without the keys in them.
+  let keep = <T,>(said: T): T => agentValueWithoutKeys(said);
   const proofArtifactPresent = read.ok;
   if (read.ok) {
-    proofParse = parseProof(read.raw.toString("utf8"));
+    proofParse = parseProofAsWritten(answerOf(read.raw.toString("utf8"), captured.preparedEvidence?.held));
     if (proofParse.ok) {
+      keep = proofKeeper(proofParse, diffStat?.paths ?? new Set());
       // Re-serialized from the validated shape, never the agent's raw
       // bytes (the scout report's rule): what is stored, and later
       // hash-verified, is exactly what this parser admitted.
-      const content = Buffer.from(serializeProof(proofParse.proof), "utf8");
+      const content = Buffer.from(serializeProof(keep(proofParse.proof)), "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", content, "agent-authored proof (validated, re-serialized)", now());
     } else {
       // The payload is preserved as evidence even though it is malformed
       // — a person reviewing the run should see what the agent tried to
       // say, scanned for secrets like every other captured artifact.
       const raw = read.raw.toString("utf8");
-      const hits = scanForSecrets(raw);
-      const preserved = Buffer.from(hits.length > 0 ? redactSecretLines(raw, hits) : raw, "utf8");
+      const kept = savedAgentAnswer(raw);
+      const preserved = Buffer.from(kept.text, "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", preserved, "agent-authored proof (malformed)", now(), {
-        redacted: hits.length > 0,
+        redacted: kept.hidden,
         captureStatus: "failed",
       });
       store.createIncident({ run: runId, kind: "malformed-proof" }, now());
@@ -3490,7 +3500,7 @@ async function settleProof(
             "screenshot",
             `screenshot-${screenshotFileTag(shot.path)}.${checked.kind === "png" ? "png" : "jpg"}`,
             found.raw,
-            `agent-claimed screenshot at ${shot.path} (validated ${checked.kind})`,
+            `agent-claimed screenshot at ${keep(shot.path)} (validated ${checked.kind})`,
             now(),
           );
           // v39: read straight off the header, never trusted — feeds the
@@ -4053,7 +4063,8 @@ async function settleProof(
     approvedCriteria,
     ...(reviewContext === undefined ? {} : { reviewContext }),
   });
-  store.saveProofVerdict(runId, verdict, reasons, now(), matrix, machineVerdict);
+  // What was signed is the person's, word for word.
+  store.saveProofVerdict(runId, verdict, keep(reasons), now(), matrix.map(row => ({ ...keep(row), id: row.id, statement: row.statement })), machineVerdict);
   // v40: a repair attempt that reaches verified/attested closes its chain
   // right here — a review can only ever lower this verdict, never raise
   // it, so this structural save is the one place "resolved" can fire.
@@ -4176,11 +4187,13 @@ async function keptWorkResult(captured: CapturedBuild, base: string, head: strin
 }
 
 /** The short turn a stopped agent's own session is resumed with. */
-function handoffResumePrompt(done: string, problem: string): string {
+function handoffResumePrompt(done: string, problem: string, limits: AgentBudgetLimits): string {
   return [
     `Your last turn ended before a valid handoff. Finish the task and write ${done}.`,
     `Handoff validation: ${fence(problem)}`,
     "If a handoff file exists, correct its JSON and required fields. Do not discard finished work.",
+    formatAgentLimits({ ...limits, pacing: "concise" }),
+    "This is a short pass to hand off what you have, not another build. Toolroll runs the project's check after you hand off, so don't wait for a long one. List anything unfinished in notDone.",
     "Every rule from the original brief still applies.",
     ...HEADLESS_RULE,
   ].join("\n");
@@ -4218,28 +4231,66 @@ function canResumeSession(captured: CapturedBuild, sessionId: string | undefined
   return true;
 }
 
+/** Read a version of this attempt's handoff, cleaned with what the versions before it held too. */
+function readHandoff(captured: CapturedBuild, raw: Buffer): ReturnType<typeof parseHandoff> {
+  const answer = answerOf(raw.toString("utf8"), captured.held);
+  captured.held = answer.held;
+  return parseHandoff(answer);
+}
+
 /**
  * Resume the agent's own session when it ended its turn with changes but no
  * handoff, park or plan proposal (run 2085: tests left running in the
  * background, a wakeup scheduled, the headless process gone). Each turn is a
  * repair-role child run under the same admission and budget as a park
- * repair, in the same worktree, with the build's own limits: finishing the
- * task can need a full check run. Nothing here reads or accepts a handoff —
- * the ordinary settlement does that afterwards, unweakened.
+ * repair, in the same worktree, and all of them share a small part of the
+ * build's own limits (handoff-wrap-up.ts). Nothing here reads or accepts a
+ * handoff — the ordinary settlement does that afterwards, unweakened.
  */
 async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | undefined, acpLoadSession?: boolean | null): Promise<BuildResult | null> {
-  const { store, request, agent, git, worktree, mailbox, done, effective, clock, taskId } = captured;
+  const { store, request, git, worktree, mailbox, done, effective, clock } = captured;
   const waiting = (): boolean =>
-    (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !parseHandoff(read.raw.toString("utf8")).ok; })() &&
+    (() => { const read = readMailbox(join(worktree, done)); return !read.ok ? read.missing || read.bytesOriginal !== undefined : !readHandoff(captured, read.raw).ok; })() &&
     !existsSync(join(worktree, mailbox)) &&
     (captured.plan === undefined || !existsSync(join(worktree, captured.plan.proposal)));
   if (!waiting() || !canResumeSession(captured, sessionId, acpLoadSession)) return null;
   const changes = await unhandedChanges(git, worktree);
   if (changes === null || changes.length === 0) return null;
 
+  const maxTurns = effective.maxTurns ?? request.maxTurns;
+  const share = wrapUpShare({
+    timeoutMs: effective.timeoutMs,
+    repairTimeoutMs: effective.profile.repairTimeoutSeconds * 1000,
+    passes: REPAIR_TURNS,
+    maxTurns,
+    repairMaxTurns: effective.profile.provider === "claude" ? effective.profile.repairMaxTurns : undefined,
+    maxBudgetUsd: request.maxBudgetUsd,
+    spentUsd: store.getRun(request.runId)?.costUsd ?? null,
+  });
+  if (share === null) {
+    store.addRunNote(request.runId, "Toolroll", "The agent stopped before handing off, and the build's spend cap is used up. Its work is kept.", clock());
+    return null;
+  }
+  const startedMs = clock().getTime();
+  const used = { passes: 0, costUsd: null as number | null };
+  const ending = await wrapUpHandoff(captured, sessionId, share, waiting, () => clock().getTime() - startedMs, used);
+  if (used.passes > 0 && !(ending !== null && !ending.ok && ending.reason === "fenced")) {
+    store.addRunNote(request.runId, "Toolroll", wrapUpWords({ ...used, ms: clock().getTime() - startedMs, handedOff: !waiting() }, share, REPAIR_TURNS), clock());
+  }
+  return ending;
+}
+
+/** The passes themselves, each admitted, bounded and recorded as its own child run. `used` counts what they took. */
+async function wrapUpHandoff(
+  captured: CapturedBuild, sessionId: string, share: WrapUpShare, waiting: () => boolean, elapsedMs: () => number,
+  used: { passes: number; costUsd: number | null },
+): Promise<BuildResult | null> {
+  const { store, request, agent, worktree, done, effective, clock, taskId } = captured;
   const provider = request.provider ?? "claude";
   const model = repairModelOf(effective.profile, request);
   for (let turn = 0; turn < REPAIR_TURNS && waiting(); turn++) {
+    const timeoutMs = wrapUpTimeLeft(share, elapsedMs());
+    if (timeoutMs === null) break;
     if (stopRequestedFor(store, request.runId, request.shouldStop)) return null;
     if (request.leaseId !== undefined && !heartbeat(store, request.leaseId, clock()).ok) {
       return { ok: false, reason: "fenced", message: `${taskId}'s lease did not survive the resumed turn — the work is still in ${worktree}` };
@@ -4249,6 +4300,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
     if (store.agentPolicyRefusal(provider, model ?? null) !== null) break;
     const admitted = admitProtocolRepair(store, request, effective.profile, sessionId, clock);
     if (!admitted.ok) break;
+    const limits = { timeoutMs, ...(share.maxTurns === undefined ? {} : { maxTurns: share.maxTurns }), ...(share.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: share.maxBudgetUsd }) };
+    used.passes++;
     const spoken = await invokeAgent(
       store,
       admitted.runId,
@@ -4258,10 +4311,9 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         brief: handoffResumePrompt(done, (() => {
           const read = readMailbox(join(worktree, done));
           if (!read.ok) return read.missing ? "The handoff is missing." : read.problem;
-          const parsed = parseHandoff(read.raw.toString("utf8"));
+          const parsed = readHandoff(captured, read.raw);
           return parsed.ok ? "" : parsed.problems.map(one => one.message).join("; ");
-        })()),
-        maxTurns: effective.maxTurns ?? request.maxTurns,
+        })(), limits),
         permissionMode:
           effective.profile.provider === "claude" && effective.profile.permissionArgv !== "bypassPermissions"
             ? effective.profile.permissionArgv
@@ -4270,12 +4322,13 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         resumeSession: sessionId,
         effort: effective.profile.repairEffort ?? "low",
         ...(effective.profile.provider === "claude" && effective.profile.alwaysThinking !== undefined ? { alwaysThinking: effective.profile.alwaysThinking } : {}),
-        // The build's own spend cap holds for the turn that finishes it.
-        ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
+        ...(limits.maxTurns === undefined ? {} : { maxTurns: limits.maxTurns }),
+        ...(limits.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: limits.maxBudgetUsd }),
       },
       {
         cwd: worktree,
-        ...watchdogsOf(effective.profile, effective.timeoutMs),
+        // A deadline, never a no-progress window: a busy pass still ends inside the share.
+        ...(isAcpProfile(effective.profile) ? watchdogsOf(effective.profile, timeoutMs, true) : { timeoutMs }),
         omitEnv: AGENT_ENV_DENYLIST,
         network: launchNetworkOf(store, request.taskRef, effective.profile),
         writes: launchWritesOf(effective.profile), sandbox: launchSandboxOf(effective.profile),
@@ -4288,6 +4341,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         clock,
       },
     );
+    const cost = store.getRun(admitted.runId)?.costUsd ?? null;
+    if (cost !== null) used.costUsd = (used.costUsd ?? 0) + cost;
     if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, reason: "stopped", message: await stoppedWords(captured) };
     const handedOff = !waiting();
     const ran = spoken.kind === "ran" && !spoken.outcome.timedOut && spoken.outcome.code === 0 && !spoken.outcome.initFailed;
@@ -4917,7 +4972,9 @@ async function ingestPark(args: {
   }
   const runId = request.runId;
 
-  const ingest = (name: string): { raw: Buffer } | { problems: Problem[] } | null => {
+  // Every version of the question is cleaned with what the ones sent back before it held.
+  let before = NOTHING_HELD;
+  const ingest = (name: string): { answer: Answer } | { problems: Problem[] } | null => {
     const attempt = readMailbox(path);
     if (!attempt.ok && attempt.missing) return null;
     if (!attempt.ok) {
@@ -4930,13 +4987,15 @@ async function ingestPark(args: {
       }
       return { problems: [{ reason: "unreadable-mailbox", message: attempt.problem }] };
     }
-    storeEvidence(store, root, runId, "park-payload", name, attempt.raw, `mailbox ${mailbox}`, clock());
+    const answer = answerOf(attempt.raw.toString("utf8"), before);
+    before = answer.held;
+    storeEvidence(store, root, runId, "park-payload", name, attempt.raw, `mailbox ${mailbox}`, clock(), { held: before });
     try {
       unlinkSync(path);
     } catch {
       // The bytes are already in evidence; the worktree copy is now surplus.
     }
-    return { raw: attempt.raw };
+    return { answer };
   };
 
   const accept = async (decision: ParsedDecision): Promise<{ ok: true; park: ParkPackage }> => {
@@ -4957,11 +5016,11 @@ async function ingestPark(args: {
 
   let problems: Problem[];
   let lastRaw: string | null = null;
-  if ("raw" in first) {
-    const parsed = parseAsked(store, taskId, first.raw.toString("utf8"));
+  if ("answer" in first) {
+    const parsed = parseAsked(store, taskId, first.answer);
     if (parsed.ok) return accept(parsed.decision);
     problems = parsed.problems;
-    lastRaw = first.raw.toString("utf8");
+    lastRaw = first.answer.text;
   } else {
     problems = first.problems;
   }
@@ -5131,14 +5190,14 @@ async function ingestPark(args: {
       store.finishRun(repairRun, { outcome: "failed", reason: "malformed-decision", now: clock() });
       continue;
     }
-    if ("raw" in rewritten) {
-      const parsed = parseAsked(store, taskId, rewritten.raw.toString("utf8"));
+    if ("answer" in rewritten) {
+      const parsed = parseAsked(store, taskId, rewritten.answer);
       if (parsed.ok) {
         store.finishRun(repairRun, { outcome: "built", reason: "repaired-park", now: clock() });
         return accept(parsed.decision);
       }
       problems = parsed.problems;
-      lastRaw = rewritten.raw.toString("utf8");
+      lastRaw = rewritten.answer.text;
     } else {
       problems = rewritten.problems;
     }
@@ -5894,7 +5953,7 @@ async function commit(
   // is never cut here: the filing and planning prompts ask for a short
   // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
   // The task id (a slug, often cut mid-word) is a trailer, never the start of the subject.
-  const message = withTrailer([firstSentence(scope.goal), "", summary].join("\n"), `Toolroll-Task: ${taskId}`);
+  const message = withTrailer([withoutKeys(firstSentence(scope.goal)), "", withoutKeys(summary)].join("\n"), `Toolroll-Task: ${taskId}`);
   if (committing !== undefined) {
     const tree = await git(GIT, ["write-tree"], { cwd: worktree });
     if (tree.code !== 0) return { ok: false, reason: "commit-failure", message: `${firstLine(tree.stderr)} — the work is preserved in ${worktree}` };

@@ -10,6 +10,9 @@ func liveFleetDefensiveDecode() throws {
         #expect(tile.watchLine == line)
         #expect(tile.isQuietOrOffline)
     }
+    let paused = try JSONDecoder().decode(LiveFleetTile.self, from: Data(#"{"runId":5,"state":"paused","now":"Paused by request"}"#.utf8))
+    #expect(paused.isPaused && paused.isActive && paused.shelfLane == nil)
+    #expect(paused.watchLine == "Paused by request")
     let legacy = LiveFleetTile(runId: 5, taskId: "t", now: "Working…")
     #expect(legacy.watchLine == nil)
     let wire = Data(#"{"runId":5,"taskId":"t","seen":true,"now":"Old note","current":{"text":"Worker offline · 13 min ago"}}"#.utf8)
@@ -26,6 +29,7 @@ func liveFleetDefensiveDecode() throws {
       "tiles": [
         {
           "runId": 42,
+          "rootId": "original", "activeStepAt": "2026-12-01T10:02:00Z",
           "taskId": "t-live",
           "title": "Stream live worktree diff",
           "project": "toolroll",
@@ -50,6 +54,7 @@ func liveFleetDefensiveDecode() throws {
           "title": "Review plan",
           "agent": "codex",
           "state": "needs-you",
+          "seen": true,
           "why": "question"
         }
       ]
@@ -64,6 +69,8 @@ func liveFleetDefensiveDecode() throws {
     #expect(first.plan?.items.last?.text == "Fix refresh")
     #expect(first.plan?.items.last?.status == "active")
     #expect(decoded.tiles[1].plan == nil)
+    #expect(first.rootId == "original")
+    #expect(first.activeStepAt == "2026-12-01T10:02:00Z")
     #expect(first.runId == 42)
     #expect(first.taskId == "t-live")
     #expect(first.provider == "claude")
@@ -77,6 +84,7 @@ func liveFleetDefensiveDecode() throws {
     #expect(!first.isPaused)
 
     let second = decoded.tiles[1]
+    #expect(first.seen == nil && second.seen == true)
     #expect(second.runId == 43)
     #expect(second.provider == "codex")
     #expect(second.role == "builder")
@@ -245,4 +253,39 @@ func demoLiveFleetWorks() async throws {
     #expect(paused.paused == true)
     let resumed = try await demo.resumeLiveTask(TaskPauseRequest(task: "t-1", run: 1, idempotencyKey: "k-2"))
     #expect(resumed.resumed == true)
+}
+
+@MainActor
+@Test("The chat shelf follows workspace and agent pushes without opening Running")
+func chatShelfPushes() async throws {
+    let feed = LiveShelfFeed()
+    var runs: [Int] = []
+    var shown = LiveShelfModel([])
+    for (room, state, step, expected) in [("workspace", "working", "Read", "Read"), ("agent:12", "working", "Test", "Test"),
+                                         ("agent:12", "needs-you", "Test", "Needs you"), ("agent:12", "done", "Test", "")] {
+        #expect(LiveEventsPolicy.rooms(task: nil, runs: runs, chat: false).contains(room))
+        let target = try #require(LiveEventsPolicy.refresh(for: .change(room: room)))
+        try #require(target.refreshesFleet(inChat: true))
+        let wire = """
+        {"tiles":[{"runId":12,"taskId":"revision","rootId":"a","project":"Shop","state":"\(state)",
+                   "plan":{"items":[{"text":"\(step)","status":"active"}]}}]}
+        """
+        let fleet = try JSONDecoder().decode(LiveFleetResponse.self, from: Data(wire.utf8))
+        await feed.request(pushed: true) {
+            runs = fleet.tiles.filter(\.isActive).map(\.runId)
+            shown = LiveShelfModel(fleet.tiles.compactMap(\.shelfLane))
+        }.value
+        #expect((shown.projects.first?.detail ?? "") == expected)
+        #expect(shown.needsYou == (state == "needs-you"))
+        if state != "done" { #expect(shown.projects.first?.lanes.first?.thread == .task("a")) }
+    }
+    #expect(runs.isEmpty)
+    let live = ThreadLive(state: "running", activity: "Check the build", steps: [
+        .init(title: nil, state: "completed"), .init(title: nil, state: "in_progress")])
+    let chat = DirectChatSummary(id: "b", agent: "Codex", title: "Ship", project: "Shop", live: live)
+    let direct = try #require(chat.shelfLane())
+    #expect(direct.progress == "1/2 steps")
+    #expect(direct.runningSince == nil)
+    #expect(LiveShelfModel([], fallback: [direct]).projects.first?.detail == "Check the build")
+    #expect(chat.shelfLane(turboPending: true)?.waiting == true)
 }

@@ -31,7 +31,8 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join, sep } from "node:path";
-import { isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
+import { allRedacted, type Held, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
+import { agentFileWithoutKeys, type Answer, answerOf, asAnswer, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
 import { LIMITS } from "./decision.js";
@@ -458,6 +459,12 @@ export function imageDimensions(bytes: Buffer, kind: "png" | "jpeg"): { width: n
   return null;
 }
 
+/** Bytes an agent wrote, as they are kept: the same bytes when no key is in them. */
+function withoutKeysIn(content: Buffer, clean: (text: string) => string): Buffer {
+  const text = content.toString("utf8"), kept = clean(text);
+  return kept === text ? content : Buffer.from(kept, "utf8");
+}
+
 /**
  * Write one evidence file and record it. The row is written through the
  * store the caller passed — inside whatever transaction the caller holds.
@@ -471,9 +478,11 @@ export function storeEvidence(
   content: Buffer,
   capture: string,
   now: Date,
-  options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number } = {},
+  options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number; held?: Held } = {},
 ): number {
   const beforeMasking = content.length;
+  // What an agent handed in is checked last here, on exactly the bytes about to be saved.
+  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? withoutKeys : text => agentFileWithoutKeys(answerOf(text, options.held)).text);
   if (kind === "terminal-diff" || kind === "diff") {
     const raw = content.toString("utf8");
     const safe = savedPatch(raw);
@@ -728,6 +737,8 @@ export function quarantineMailboxes(
   worktree: string,
   root: string | null,
   runId: number | null,
+  /** What the versions sent back before these files held. */
+  held?: Held,
 ): string[] {
   let entries: string[];
   try {
@@ -757,7 +768,7 @@ export function quarantineMailboxes(
       const read = readMailbox(path);
       if (read.ok) {
         try {
-          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, read.raw);
+          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(answerOf(text, held)).text));
         } catch {
           // Quarantine is best-effort; removal below is not.
         }
@@ -910,7 +921,7 @@ export function scanForSecrets(text: string): SecretHit[] {
   const lines = text.split("\n");
   for (let index = 0; index < lines.length; index += 1) {
     for (const { name, pattern } of SECRET_PATTERNS) {
-      if (pattern.test(lines[index] as string)) {
+      if (name === "password-in-url" ? !matchesOf(name, lines[index]!).next().done : pattern.test(lines[index]!)) {
         hits.push({ name, line: index + 1 });
         break;
       }
@@ -921,8 +932,8 @@ export function scanForSecrets(text: string): SecretHit[] {
 
 /** The first secret shape on a line that is not a placeholder, if any. */
 function realSecretShape(line: string): string | null {
-  for (const { name, pattern } of SECRET_PATTERNS) {
-    for (const match of line.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
+  for (const { name } of SECRET_PATTERNS) {
+    for (const match of matchesOf(name, line)) {
       if (!isPlaceholderSecret(name, line, match)) return name;
     }
   }
@@ -1022,6 +1033,35 @@ export function redactSecretLines(text: string, hits: readonly SecretHit[], pref
       return name === undefined ? line : `${prefix}[redacted: ${name} detected on this line]`;
     })
     .join("\n");
+}
+
+/**
+ * One text an agent wrote as it is kept or shown: the one place where the scan by line, the reading for keys and any
+ * places the caller hides itself (`apart`) meet. Each judges the text as it was written, since what one of them hides is
+ * how another knows what belongs to it, and what any of them hides stays hidden. A line isn't taken for a key that is
+ * already hidden in it, unless one still shows in `reading`, the same lines with those places taken out in another way.
+ */
+export function hiddenByAny(text: string, { beside = false, apart = [], reading = "" }: { beside?: boolean; apart?: readonly Hidden[]; reading?: string } = {}): string {
+  const hits = [...scanForSecrets(without(text, apart)), ...scanForSecrets(reading)], places = keyPlaces(text, { beside, apart });
+  if (hits.length > 0) {
+    const names = new Map(hits.map(hit => [hit.line, hit.name]));
+    let start = 0;
+    for (const [at, line] of text.split("\n").entries()) {
+      const name = names.get(at + 1);
+      if (name !== undefined) places.push({ start, end: start + line.length, shown: allRedacted(name) });
+      start += line.length + 1;
+    }
+  }
+  return without(text, places);
+}
+
+/** An agent's own file or reply as it is saved, and whether anything in it was hidden. */
+export function savedAgentAnswer(said: string | Answer): { text: string; hidden: boolean } {
+  const { text: raw } = asAnswer(said), kept = agentFileWithoutKeys(said), hits = scanForSecrets(raw);
+  if (hits.length === 0) return kept;
+  // Its lines are the ones the scan read only when it is written again just as it was, with none of them joined.
+  const aligned = kept.text === raw || (keepsItsLines(raw) && kept.text.split("\n").length === raw.trimEnd().split("\n").length);
+  return { text: aligned ? redactSecretLines(kept.text, hits) : allRedacted(hits[0]!.name), hidden: true };
 }
 
 /**

@@ -6,6 +6,7 @@ import { toModelSchema } from "./contract.js";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
 import { REPORT_LIMITS, SCOUT_OUTPUT_JSON_SCHEMA, scoutHandbackSchema, scoutReportSchema, storedReportSchema } from "./scout-report.js";
 
+const NOTHING_HELD = { beside: false, named: [] };
 type Sample = { name: string; payload: unknown };
 const saved = JSON.parse(readFileSync(new URL("../../test/fixtures/scout-reports/report-payloads.json", import.meta.url), "utf8")) as {
   stored: (Sample & { release: string })[];
@@ -35,9 +36,9 @@ describe("the scout report contract", () => {
       items: expected.items.map(one => ({ ...one, extra: true })),
       images: expected.images.map(one => ({ ...one, extra: true })),
     };
-    expect(parseReport(JSON.stringify(payload), { stored })).toEqual({ ok: true, report: expected });
+    expect(parseReport(JSON.stringify(payload), { stored })).toEqual({ ok: true, held: NOTHING_HELD, report: expected });
     expect(parseReport(JSON.stringify({ ...payload, followUps: null, items: null, images: null }), { stored })).toEqual({
-      ok: true, report: { ...expected, followUps: [], items: [], images: [] },
+      ok: true, held: NOTHING_HELD, report: { ...expected, followUps: [], items: [], images: [] },
     });
   });
 
@@ -61,14 +62,14 @@ describe("the scout report contract", () => {
     // The report kept whole after its shorten turn is over today's limit when written, and whole when read back.
     const kept = saved.stored.find(one => one.release === "0.9.28")!.payload as { summary: string };
     expect(reader(false)(kept)).toEqual({ ok: false, lines: [`summary: over ${TEXT_LIMITS.reportSummary.toLocaleString("en-US")} bytes`] });
-    expect(parseReport(JSON.stringify(kept), { stored: true })).toMatchObject({ ok: true, report: { summary: kept.summary } });
+    expect(parseReport(JSON.stringify(kept), { stored: true })).toMatchObject({ ok: true, held: NOTHING_HELD, report: { summary: kept.summary } });
   });
 
   it("reads each saved report into the same shape the runner wrote", () => {
     for (const one of saved.stored) {
       const payload = one.payload as Record<string, unknown>;
       const parsed = parseReport(JSON.stringify(payload, null, 2), { stored: true });
-      expect(parsed, one.name).toEqual({ ok: true, report: { followUps: [], items: [], images: [], ...payload } });
+      expect(parsed, one.name).toEqual({ ok: true, held: NOTHING_HELD, report: { followUps: [], items: [], images: [], ...payload } });
     }
   });
 

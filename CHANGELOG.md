@@ -5,6 +5,21 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### New
+
+- **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
+  see how long the current step has been running or open a thread that needs you.
+
+### Fixed
+
+- **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
+- **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
+- **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
+  drag at the end of a chat.
+- **Paused tasks.** They keep their label on the web and no longer count as live.
+
 ## 0.9.261 — 2026-12-28
 
 Read a thread on one device and its alerts clear on all of them, and repaired builds always get their review.

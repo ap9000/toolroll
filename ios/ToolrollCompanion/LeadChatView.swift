@@ -196,16 +196,28 @@ struct ThreadUpdates: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .task(id: shelfScope) {
+                if shelfScope != nil { await appState.loadLiveFleet() }
+            }
+            .task(id: shelfTicket) {
+                guard shelfTicket != nil else { return }
+                await appState.refreshShelfNeeds(pushed: true)
+            }
             .task(id: leadTaskTicket) {
                 guard leadTaskTicket != nil else { return }
                 await chat.refresh()
             }
             .task(id: listTicket) {
                 guard listTicket != nil else { return }
-                await chat.readDirectList()
-                while !Task.isCancelled, !appState.pushesThreads, appState.macFeatures?.contains(DirectChat.liveFeature) == true {
+                await chat.readDirectList(pushed: true)
+                while !Task.isCancelled, !appState.pushesThreads, !appState.isDemoMode,
+                      shelfScope != nil || (followsList && appState.macFeatures?.contains(DirectChat.liveFeature) == true) {
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     guard !Task.isCancelled, !appState.pushesThreads else { return }
+                    if shelfScope != nil && appState.needsTimedRefresh {
+                        await appState.loadLiveFleet()
+                        await appState.refreshShelfNeeds()
+                    }
                     await chat.readDirectList()
                     if !Task.isCancelled { await refreshReceipts() }
                 }
@@ -233,17 +245,30 @@ struct ThreadUpdates: ViewModifier {
         return "\(chat.thread.key)-\(appState.liveWorkTick)-\(appState.refreshTick)"
     }
 
-    private var listTicket: String? {
-        guard available, let scope = appState.chatScope else { return nil }
+    private var shelfScope: String? {
+        guard available, appState.hasShelfHost, !appState.isDemoMode, let scope = appState.chatScope else { return nil }
+        return scope
+    }
+
+    private var shelfTicket: String? {
+        shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)-\(appState.workProject?.id ?? "")" }
+    }
+
+    private var followsList: Bool {
         switch chat.tab {
-        case .roadmap: return nil
-        case .work: if sidebar { return nil }
-        case .threads: if !chat.threadPath.isEmpty { return nil }
+        case .roadmap: return false
+        case .work: return !sidebar
+        case .threads: return chat.threadPath.isEmpty
         case .lead:
-            guard chat.direct.id == nil,
-                  chat.chat?.messages.contains(where: { $0.cards.contains { $0.direct?.threadId != nil } }) == true else { return nil }
+            return chat.direct.id == nil && chat.chat?.messages.contains(where: {
+                $0.cards.contains { $0.direct?.threadId != nil }
+            }) == true
         }
-        return "\(scope)-\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)-\(appState.pushesThreads)"
+    }
+
+    private var listTicket: String? {
+        guard available, let scope = appState.chatScope, shelfScope != nil || followsList || chat.tab == .threads || chat.tab == .lead else { return nil }
+        return "\(scope)-\(shelfScope != nil)-\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)-\(appState.pushesThreads)"
     }
 }
 
@@ -413,7 +438,9 @@ struct LeadChatView: View {
     @State private var handoffTask: String?
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
-    @State private var userScrolling = false
+    @State private var phaseScrolling = false
+    @GestureState private var dragging = false
+    private var userScrolling: Bool { phaseScrolling || dragging }
     @State private var folds = WorkFolds()
     @State private var replyPages = LeadPageWindow()
     @Environment(\.scenePhase) private var pagePhase
@@ -1195,6 +1222,7 @@ struct LeadChatView: View {
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
                 rowOpened: rowOpened,
+                shelfResizing: { appState.shelfResizing },
                 coordinateSpaceName: "leadChatScroll",
                 onResize: { proxy.scrollTo(Self.bottomID, anchor: .bottom) },
                 onCatchUp: {
@@ -1204,7 +1232,7 @@ struct LeadChatView: View {
                     }
                 }
             ))
-            .modifier(UserScrollTracker(isScrolling: $userScrolling))
+            .modifier(UserScrollTracker(isScrolling: $phaseScrolling, dragging: $dragging))
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             .onAppear {
                 Self.signposter.emitEvent("LeadThreadOpen")
@@ -1458,6 +1486,7 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
+                PhoneLiveShelf(app: appState).equatable()
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,
@@ -1700,18 +1729,20 @@ private struct LeadScrollObserver: View {
     }
 }
 
-/// Tracks active user scroll gestures on iOS 18+ so streaming auto-scroll never fights the user's finger.
 struct UserScrollTracker: ViewModifier {
     @Binding var isScrolling: Bool
+    let dragging: GestureState<Bool>
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollPhaseChange { _, phase in
-                let active = phase == .interacting || phase == .decelerating
+                let active = phase == .tracking || phase == .interacting || phase == .decelerating
                 if active != isScrolling { isScrolling = active }
             }
         } else {
-            content
+            // The system can cancel an interactive drag without delivering onEnded.
+            content.simultaneousGesture(DragGesture(minimumDistance: 2)
+                .updating(dragging) { _, active, _ in active = true })
         }
     }
 }
@@ -1857,6 +1888,7 @@ struct BottomTracker: ViewModifier {
     let userScrolling: Bool
     /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
+    let shelfResizing: () -> Bool
     let coordinateSpaceName: String
     let onResize: () -> Void
     let onCatchUp: () -> Void
@@ -1880,7 +1912,7 @@ struct BottomTracker: ViewModifier {
                     viewportHeight: Double(geometry.containerSize.height)
                 ).quantized
             } action: { _, metrics in
-                apply(metrics)
+                apply(metrics, anchoringShelf: shelfResizing())
             }
         } else {
             content
@@ -1915,10 +1947,12 @@ struct BottomTracker: ViewModifier {
         }
     }
 
-    private func apply(_ metrics: ChatScrollMetrics) {
-        let action = follow.observe(metrics, userScrolling: userScrolling, rowOpened: rowOpened())
-        if action == .catchUp {
-            onCatchUp()
+    private func apply(_ metrics: ChatScrollMetrics, anchoringShelf: Bool = false) {
+        let opened = rowOpened()
+        switch follow.observe(metrics, userScrolling: userScrolling, rowOpened: opened, anchoringShelf: anchoringShelf && !opened) {
+        case .none: break
+        case .catchUp: onCatchUp()
+        case .resize: withTransaction(Transaction(animation: nil)) { onResize() }
         }
     }
 }

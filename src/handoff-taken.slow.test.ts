@@ -14,6 +14,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { build, type Runner } from "./builder.js";
 import { acquireIfReady, currentClaim, finalize, reap } from "./claim.js";
 import { disposeBuildOutcome, type Disposition } from "./dispose.js";
+import { readVerifiedArtifact } from "./evidence.js";
 import * as engine from "./engine-launch.js";
 import { run } from "./exec.js";
 import { forgetClosedHandoffs, recordOwnCommit } from "./handoff-taken.js";
@@ -119,13 +120,13 @@ async function died(point: Point, during: (wt: string) => (sh: (...args: string[
     const { id, leaseId } = next();
     return { id, args: await dies(id, leaseId, at, says("completed", "The name is there."), () => {}) };
   };
-  const again = async (status: "completed" | "no-change", meanwhile: () => Promise<unknown> = async () => {}) => {
+  const again = async (status: "completed" | "no-change", meanwhile: (args: readonly string[]) => Promise<unknown> = async () => {}) => {
     const { id, leaseId } = next();
     const checked: string[] = [];
     const result = await build(store, { ...request, runId: id, leaseId,
       verify: async (_, command) => { checked.push(`${command.join(" ").includes("quick-check") ? "quick" : "full"} ${sh("rev-parse", "HEAD")}`); return OK; },
       agent: async (_, argv) => {
-        await meanwhile();
+        await meanwhile(argv);
         says(status, "The name is there.")(argv);
         return { ...OK, stdout: JSON.stringify({ result: "Done", session_id: argv.includes("saved-session") ? "saved-session" : "next-session" }) };
       } });
@@ -292,6 +293,24 @@ describe("a worker dies after taking the build's handoff", () => {
       expect(checked).toEqual([`quick ${head}`, `full ${head}`]);
       expect(store.refForId(taskRef)).toMatchObject({ strikes: 0 });
       expect(records()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  test("the proof saved with a recovered commit holds no key its agent wrote in it", async () => {
+    const { store, wt, evidence, args, sh, again, close } = await died("after the commit");
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z/".repeat(5);
+    try {
+      const head = sh("rev-parse", "HEAD");
+      await recover(store, args);
+      const { run: next } = await again("completed", async argv => {
+        writeFileSync(join(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(argv))![0]), JSON.stringify({ version: 1, criteria: "Every line.", first: key, second: half }, null, 2));
+      });
+      expect(next).toMatchObject({ outcome: "built", headRevision: head });
+      const proof = store.artifactsFor(next.id).find(one => one.kind === "proof")!, saved = readVerifiedArtifact(evidence, proof);
+      const text = saved.ok ? saved.content.toString("utf8") : "";
+      expect(proof).toMatchObject({ redacted: true });
+      expect(text).toContain("Every line.");
+      for (const part of [key, half]) expect(text).not.toContain(part);
     } finally { await close(); }
   });
 

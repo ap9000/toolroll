@@ -1,11 +1,12 @@
 /** A question an agent parks on (a build, a plan, a scout): its contract, and the options Toolroll itself acts on. */
 import { parseDecision, type ParsedDecision, type ParseResult, type Problem } from "./decision.js";
+import type { Answer } from "./structured-json.js";
 import { withInstallOptions } from "./missing-tools.js";
 import { waitForParentId, waitUntilLandedProblem, waitUntilLandedReason, type Store } from "./store.js";
 
 /** parseDecision, with each `install-<tool>` option in Toolroll's own words and each `wait-for-<task>` one it can keep. */
-export function parseAsked(store: Store, taskId: string, raw: string): ParseResult {
-  const read = parseDecision(raw);
+export function parseAsked(store: Store, taskId: string, said: string | Answer): ParseResult {
+  const read = parseDecision(said);
   if (!read.ok) return read;
   const problems = waitOptionProblems(store, taskId, read.decision);
   return problems.length > 0 ? { ok: false, problems } : withInstallOptions(read.decision);

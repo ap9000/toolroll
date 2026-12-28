@@ -60,7 +60,6 @@ export function isPlaceholderSecret(name: string, line: string, match: RegExpExe
   return reservedHost(host) || repeatedFiller(password);
 }
 
-
 /** A message with one kind of line ending. A form sends CR LF where its text field holds LF, so a place or a yes for one is wrong for the other. */
 export const plainLines = (text: string): string => text.replace(/\r\n?/g, "\n");
 
@@ -99,12 +98,308 @@ function keyIn(kind: string, text: string, match: RegExpExecArray): SecretSpot |
   return { kind, start, end: start + value.length };
 }
 
+const GLOBAL = new Map(SECRET_PATTERNS.map(({ name, pattern }) => [name, new RegExp(pattern.source, `${pattern.flags}g`)]));
+/** Every place in a text where a shape matches, as its pattern finds them. An address with a password is found from its
+ * "://" back to where its scheme starts: trying a scheme at each letter reads a long dashed word over and over. */
+export function* matchesOf(name: string, text: string): Generator<RegExpExecArray> {
+  if (name !== "password-in-url") { yield* text.matchAll(GLOBAL.get(name)!) as Iterable<RegExpExecArray>; return; }
+  let after = 0;
+  for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {
+    let start = -1;
+    for (let at = match.index - 1; at >= after && /[a-z0-9+.-]/i.test(text[at]!); at -= 1) if (/[a-z]/i.test(text[at]!) && !/\w/.test(text[at - 1] ?? "")) start = at;
+    if (start < 0) continue;
+    after = match.index + match[0].length;
+    yield Object.assign([text.slice(start, after)], { index: start, input: text }) as unknown as RegExpExecArray;
+  }
+}
+
 /** An address with a password, found from its "://". Looking for the scheme first reads a long dashed word over and over. */
 function* addresses(text: string) {
   for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {
     const scheme = /[a-z][a-z0-9+.-]*$/i.exec(text.slice(Math.max(0, match.index - 40), match.index))?.[0];
     if (scheme) yield Object.assign([scheme + match[0]], { index: match.index - scheme.length, input: text }) as unknown as RegExpExecArray;
   }
+}
+
+/** The example keys AWS prints in its own documentation, by their whole value. */
+const DOCUMENTED = new Set([["AKIAIOSFODNN7", ""], ["AKIAI44QH8DHB", ""], ["wJalrXUtnFEMI/K7MDENG/bPxRfiCY", "KEY"], ["je7MtGbClwBF/2Zp9Utk/h3yCo8nvb", "KEY"]].map(([start = "", end = ""]) => `${start}EXAMPLE${end}`));
+/** Words that stand where a password goes, never one that opens anything. */
+const NOT_A_PASSWORD = /^(?:pass(?:word|wd)?|pwd|secret|postgres|root|admin|user|test|guest|changeme|example|placeholder|dummy|\*+)$/i;
+/** The name of a secret, written where its value will go: $NAME, ${NAME} or <name>. */
+const VARIABLE = /^(?:\$[A-Z_][A-Z0-9_]*|\$\{[A-Z_][A-Z0-9_]*\}|<[a-z_-]+>)$/;
+
+/**
+ * Whether a match may stay in text that is kept or sent. Judged by the secret's own value only: whoever wrote the text
+ * wrote the words around it too. Narrower than isPlaceholderSecret, which only spares a person an alert.
+ */
+function harmless(name: string, text: string, match: RegExpExecArray): boolean {
+  const end = match.index + match[0].length;
+  if (name === "password-in-url") {
+    const password = /:([^:@]*)@[^@]$/.exec(match[0])?.[1] ?? "";
+    if (VARIABLE.test(password)) return true;
+    // The whole host: more than one, or anything unusual in it, is no reserved host. What a backslash hides is read next.
+    const host = /^(\[::1\]|[a-z0-9.-]+)(?::\d{1,5})?(?=$|[\s/?#"'`)\]>;\\]|[.,](?:\s|$))/i.exec(text.slice(end - 1, end + 300))?.[1];
+    return host !== undefined && NOT_A_PASSWORD.test(password) && reservedHost(host.replace(/\.$/, ""));
+  }
+  // Code gives it a value too: null, or what a call returns.
+  if (name === "npm-auth-token") return !longRunIn(match[0].slice("_authToken".length));
+  const value = name === "aws-secret-key" ? match[0].slice(-40) : match[0];
+  return DOCUMENTED.has(value) && !/[A-Za-z0-9/+=]/.test(text.charAt(end));
+}
+
+/** A long run with a digit, as a secret's value has. */
+const longRunIn = (text: string): boolean => (text.match(/[\w+/.-]{16,}/g) ?? []).some(one => /\d/.test(one));
+
+/** Every shape, a private key's first: it takes the whole text with it. */
+const EVERY = [...SECRET_PATTERNS].sort((a, b) => Number(isPrivate(b.name)) - Number(isPrivate(a.name))).map(({ name, pattern }) => ({ name, all: new RegExp(pattern.source, `${pattern.flags}g`) }));
+function isPrivate(name: string): boolean { return name.endsWith("private-key"); }
+/** The shapes nothing else can look like. The others need words around them, so they are only read inside one text. */
+const TOKENS = EVERY.filter(({ name }) => !["password-in-url", "npm-auth-token", "aws-secret-key"].includes(name));
+
+function* keysIn(text: string, shapes = EVERY): Generator<{ name: string; start: number; end: number }> {
+  for (const { name, all } of shapes) {
+    for (const match of name === "password-in-url" ? addresses(text) : text.matchAll(all)) {
+      if (!harmless(name, text, match)) yield { name, start: match.index, end: match.index + match[0].length };
+    }
+  }
+}
+/** The first key that stands in this text just as it is written. */
+const keyNameIn = (text: string, shapes = EVERY): string | null => keysIn(text, shapes).next().value?.name ?? null;
+export const tokenIn = (text: string): string | null => keyNameIn(text, TOKENS);
+
+/** What a screen or a terminal doesn't draw: colours, controls, joiners, marks. Lines and tabs do show. */
+const UNSEEN = /\u001b?\[[0-9;]*m|\u001b\[[0-?]*[ -/]*[@-~]|[^\P{Default_Ignorable_Code_Point}\t\n\r]|[^\P{Cf}\t\n\r]|[^\P{Cc}\t\n\r]/gu;
+const SAID: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", e: "\u001b", "033": "\u001b", "33": "\u001b" };
+const character = (code: number): string => code <= 0x10ffff ? String.fromCodePoint(code) : "";
+/** One layer of escapes read: JSON's and a terminal's, a web address's and a page's. */
+const oneLayerRead = (text: string): string => text.replace(/\\(?:u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|x([0-9a-fA-F]{2})|(0?33|.))|%([0-9a-fA-F]{2})|&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));/g,
+  (_whole, unit?: string, point?: string, short?: string, one?: string, byte?: string, hex?: string, decimal?: string) => one !== undefined ? SAID[one] ?? one : character(decimal !== undefined ? Number(decimal) : Number.parseInt(unit ?? point ?? short ?? byte ?? hex ?? "", 16)));
+/** More layers of escapes than anyone writes. Reading stops here, so the time grows only with the text. */
+const LAYERS = 8;
+
+/**
+ * The last check on exactly the text about to be kept or sent: the first key anyone reading it could find, as it stands,
+ * without the characters nobody sees, and behind each layer of escapes. Null when there is none. Text still unread after
+ * the last layer counts as one.
+ */
+export function heldKey(text: string): string | null {
+  let read = text;
+  for (let layer = 0; ; layer += 1) {
+    const seen = read.replace(UNSEEN, "");
+    const name = keyNameIn(read) ?? (seen === read ? null : keyNameIn(seen));
+    if (name !== null) return name;
+    const next = oneLayerRead(seen);
+    if (next === seen) return null;
+    if (layer === LAYERS) return "unreadable-text";
+    read = next;
+  }
+}
+
+/** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
+export function heldInBrokenFile(raw: string): string | null {
+  const named = /secret_?access_?key|_authToken|_token(?![A-Za-z0-9_])|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
+  return heldKey(raw) ?? (named && longRunIn(raw) ? "named-key" : null);
+}
+
+export const allRedacted = (name: string): string => `[redacted: ${name} detected on this line]`;
+
+/** Where a found key ends: with its address, or with whatever is joined to it, also where a line's end cuts it. */
+function endOf(name: string, text: string, from: number): number {
+  const next = (rest: RegExp, at: number): string => { rest.lastIndex = at; return rest.exec(text)?.[0] ?? ""; };
+  if (name === "password-in-url") return from + next(/[^\s"'`<>\\]*/y, from).length;
+  let end = from + next(/[\w/+=-]*/y, from).length;
+  for (let more; /\d/.test(more = next(/[ \t]*\r?\n[ \t]*[\w/+=-]{8,}/y, end)); ) end += more.length;
+  return end;
+}
+
+/** Beside a key, a long unbroken run in mixed case is taken for its other half. A commit id isn't one. */
+const longRuns = (text: string, from: number): Hidden[] => [...text.matchAll(/[\w+/=-]{40,}/g)].filter(([run]) => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run))
+  .map(({ 0: run, index }) => ({ start: from + index, end: from + index + run.length, shown: "[redacted: long-value]" }));
+
+/** A place in a text that is not shown, and what stands there instead. */
+export type Hidden = { start: number; end: number; shown: string };
+
+/** The places in order, none over another. Where two overlap they are one, under the longer one's words. */
+function inOrder(places: readonly Hidden[]): Hidden[] {
+  const joined: (Hidden & { length: number })[] = [];
+  for (const { start, end, shown } of [...places].sort((a, b) => a.start - b.start)) {
+    const last = joined.at(-1), length = end - start;
+    if (last === undefined || start >= last.end) { joined.push({ start, end, shown, length }); continue; }
+    if (length > last.length) Object.assign(last, { shown, length });
+    last.end = Math.max(last.end, end);
+  }
+  return joined;
+}
+
+/** The text without its hidden places. */
+export function without(text: string, places: readonly Hidden[]): string {
+  let rest = "", at = 0;
+  for (const { start, end, shown } of inOrder(places)) { rest += text.slice(at, start) + shown; at = end; }
+  return rest + text.slice(at);
+}
+
+/**
+ * Where the keys are in one text an agent wrote, as it was written. A key that only shows behind escapes or unseen
+ * characters takes its line, and a private key, which runs over many, the whole text. A documented example stays, and so
+ * does a word like "password" in an address of this computer. `beside`: a key is in what was written with it.
+ * `apart`: places already hidden, each in its own way, so an address whose password is one of them needs no more.
+ */
+export function keyPlaces(text: string, { beside = false, apart = [] }: { beside?: boolean; apart?: readonly Hidden[] } = {}): Hidden[] {
+  const held = heldKey(text), whole = (name: string): Hidden[] => [{ start: 0, end: text.length, shown: allRedacted(name) }];
+  if (held === null && !beside) return [...apart];
+  if (held !== null && isPrivate(held)) return whole(held);
+  const places: Hidden[] = [], byStart = [...apart].sort((a, b) => a.start - b.start);
+  let nextApart = 0;
+  for (const { name, start, end } of [...keysIn(text)].sort((a, b) => a.start - b.start)) {
+    while (nextApart < byStart.length && byStart[nextApart]!.start < start) nextApart += 1;
+    let within = name === "password-in-url" ? nextApart : byStart.length;
+    while (within < byStart.length && byStart[within]!.start < end && byStart[within]!.end > end) within += 1;
+    if (within < byStart.length && byStart[within]!.end <= end) continue;
+    const last = places.at(-1);
+    if (last === undefined || start >= last.end) places.push({ start, end: endOf(name, text, end), shown: `[redacted: ${name}]` });
+    else if (end > last.end) last.end = endOf(name, text, end);
+  }
+  places.push(...apart);
+  let from = 0;
+  for (const { start, end } of [...places, { start: text.length, end: text.length }].sort((a, b) => a.start - b.start)) {
+    if (start > from) places.push(...longRuns(text.slice(from, start), from));
+    from = Math.max(from, end);
+  }
+  const rest = without(text, places), left = heldKey(rest);
+  if (left === null) return places;
+  // Each line as it was, read as it is shown now. A place that runs over lines joins them. Both are walked once, in order.
+  const ordered = inOrder(places), lineEnd = /[\n\r\u2028\u2029]|$/g;
+  const endFrom = (at: number): number => { lineEnd.lastIndex = at; return lineEnd.exec(text)!.index; };
+  for (let start = 0, next = 0; start < text.length; ) {
+    let end = endFrom(start);
+    const inside: Hidden[] = [];
+    for (let one; (one = ordered[next]) !== undefined && one.start <= end; next += 1) {
+      inside.push({ ...one, start: one.start - start, end: one.end - start });
+      if (one.end > end) end = endFrom(one.end);
+    }
+    const line = text.slice(start, end), bullet = /^[ \t]*(?:[-*]|\d+[.)])[ \t]+(?=.)/.exec(line)?.[0].length ?? 0;
+    const name = heldKey(without(line, inside).slice(bullet));
+    if (name !== null) places.push({ start: start + bullet, end, shown: allRedacted(name) });
+    start = end + 1;
+  }
+  return isPrivate(left) || heldKey(without(text, places)) !== null ? whole(left) : places;
+}
+
+/** One text without the keys in it, and with every other word kept. Runs before anything shortens the text: part of a key no longer looks like one. */
+export const withoutKeys = (text: string): string => without(text, keyPlaces(text));
+
+/** Whether a name is a secret's. Only the ends of a long one are read. */
+const namesSecret = (name: string): boolean => {
+  const whole = name.trim(), short = whole.length > 128 ? `${whole.slice(0, 64)} ${whole.slice(-64)}` : whole;
+  return /secret_?access_?key|_authToken|_token$/i.test(short);
+};
+/** One word that may be a secret's value: long, and more than an identifier. */
+const mayBeValue = (text: string): boolean => /^\S{16,}$/.test(text.trim()) && !/^[A-Za-z_]+$/.test(text.trim());
+/** Properties that name the value beside them, as environment variables are written. */
+const NAMING = /^(?:name|key|variable|env)$/i;
+/** Properties that point at something. What is beside them says nothing about them. */
+const POINTING = /^(?:id|ref|path|file|commit|target|recommendation)$/i;
+
+/** Whether one property of an object is a secret's value: by its own name, or by a name beside it. */
+function secretsIn(one: object, nameOf = (key: string): string => key): (key: string, inside: unknown) => boolean {
+  const naming = Object.entries(one).filter(([key, text]) => NAMING.test(nameOf(key)) && typeof text === "string" && /^\S+$/.test(text.trim()) && namesSecret(text)).map(([key]) => key);
+  return (key, inside) => typeof inside === "string" && (namesSecret(nameOf(key)) || (!POINTING.test(nameOf(key)) && naming.some(name => name !== key))) && mayBeValue(inside);
+}
+
+/** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
+const LEVELS_READ = 100;
+
+/** What a file an agent wrote was found to hold, judged once from the whole file: whether a key was anywhere in it, and
+ * each word that was a secret only by the name it had there. Whatever is kept of that file, or quotes it, is cleaned with
+ * this, since what is kept may no longer have the part, or the name, that told. */
+export type Held = { beside: boolean; named: readonly string[] };
+export const NOTHING_HELD: Held = { beside: false, named: [] };
+/** What a text held, and what stood around it where it was taken from. */
+export const heldTogether = (one: Held, other: Held): Held => ({ beside: one.beside || other.beside, named: [...new Set([...one.named, ...other.named])] });
+
+/** `nameOf`: a property's name as it was written. */
+export function heldIn(value: unknown, nameOf = (key: string): string => key): Held {
+  let beside = false;
+  const named = new Set<string>();
+  const look = (one: unknown, level: number): void => {
+    if (typeof one === "string") beside ||= heldKey(one) !== null;
+    if (one === null || typeof one !== "object") return;
+    if (level > LEVELS_READ) { beside = true; return; }
+    if (Array.isArray(one)) { for (const inside of one) look(inside, level + 1); return; }
+    const secret = secretsIn(one, nameOf);
+    for (const [key, inside] of Object.entries(one)) {
+      if (secret(key, inside)) { beside = true; named.add(String(inside).trim()); }
+      beside ||= heldKey(nameOf(key)) !== null;
+      look(inside, level + 1);
+    }
+  };
+  look(value, 0);
+  return { beside, named: [...named] };
+}
+
+/** The first 16 letters say which word a text may repeat; what it shares is compared up to 64, so a long text is read once. */
+const [NAMED_START, NAMED_COMPARED] = [16, 64];
+
+/** Every place a text repeats one of those words, also cut short. Another name stays only when what it shares is short
+ * plain words up to a mark between words, and at most half of the shortest word that starts so. Anything else is hidden. */
+export function namedPlaces(named: readonly string[]): (text: string) => Hidden[] {
+  const starts = new Set<string>(), shortest = new Map<string, number>();
+  for (const one of named) {
+    const first = one.slice(0, NAMED_START);
+    shortest.set(first, Math.min(one.length, shortest.get(first) ?? Infinity));
+    for (let to = NAMED_START; to <= Math.min(NAMED_COMPARED, one.length); to += 1) starts.add(one.slice(0, to));
+  }
+  /** The longest start of a word that stands here. Every shorter one stands here too, so half of them are left out each time. */
+  const sharedAt = (text: string, at: number): string => {
+    let from = NAMED_START, to = Math.min(NAMED_COMPARED, text.length - at);
+    while (from < to) {
+      const middle = Math.ceil((from + to) / 2);
+      if (starts.has(text.slice(at, at + middle))) from = middle; else to = middle - 1;
+    }
+    return text.slice(at, at + from);
+  };
+  const anotherName = (text: string, at: number): boolean => {
+    const shared = sharedAt(text, at);
+    return shared.length < NAMED_COMPARED && shared.length * 2 <= shortest.get(shared.slice(0, NAMED_START))!
+      && /^(?:[a-z]{1,12}[-_./])+$/.test(shared) && /[a-z\d]/i.test(text.charAt(at + shared.length));
+  };
+  return text => {
+    const places: Hidden[] = [], space = /\s|$/g;
+    for (let at = 0; starts.size > 0 && at + NAMED_START <= text.length; at += 1) {
+      if (!starts.has(text.slice(at, at + NAMED_START)) || anotherName(text, at)) continue;
+      space.lastIndex = at;
+      const end = space.exec(text)!.index;
+      places.push({ start: at, end, shown: "[redacted: named-secret]" });
+      at = end;
+    }
+    return places;
+  };
+}
+
+/** Whether a name was cleaned, so it no longer says which file it meant. It is never used to find one. */
+export const cleanedName = (name: string): boolean => name.includes("[redacted: ");
+
+/**
+ * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and one word
+ * also by the secret it is named for. Once anything in the file holds a key, long runs in its other texts go too: an
+ * access key's other half has no shape of its own. The value itself when nothing does. `held`: what the file this came
+ * from held. `known`: files that are shown anyway, such as those a change touches. Where one is named, by itself, a long
+ * run in its name is no key.
+ */
+export function valueWithoutKeys(value: unknown, { held = NOTHING_HELD, known }: { held?: Held; known?: ReadonlySet<string> } = {}): unknown {
+  const own = heldIn(value);
+  if (!own.beside && !held.beside) return value;
+  const again = namedPlaces([...new Set([...own.named, ...held.named])]);
+  const words = (one: string, names = false): string => without(one, names && known?.has(one) === true ? keyPlaces(one) : keyPlaces(one, { beside: true, apart: again(one) }));
+  const clean = (one: unknown, level: number, names: boolean): unknown => {
+    if (typeof one === "string") return words(one, names);
+    if (one === null || typeof one !== "object") return one;
+    if (level > LEVELS_READ) return allRedacted("unreadable-text");
+    if (Array.isArray(one)) return one.map(inside => clean(inside, level + 1, true));
+    const secret = secretsIn(one);
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [words(key), secret(key, inside) ? "[redacted: named-secret]" : clean(inside, level + 1, POINTING.test(key))]));
+  };
+  return clean(value, 0, true);
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */

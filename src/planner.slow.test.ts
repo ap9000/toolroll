@@ -32,6 +32,7 @@ import { decodePlanContractRecord, decodePlannerSource, PLANNER_SOURCE_LIMITS } 
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { keptText } from "../test/kept-text.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-08-12T22:00:00.000Z");
@@ -216,6 +217,26 @@ describe("planning mode, against real git", () => {
       agent,
       now,
     );
+
+  test("a key a planner writes, in any field, is kept nowhere: not in the terms, the plan, the message or a file", async () => {
+    // Built here, so no key-shaped text sits in the source. The goal's sits across the length a message is cut to.
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), start = key.slice(0, 8), plan = validPlanPayload();
+    const { runnerToken, approverToken } = await setup();
+    await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
+    await tick(runnerToken, async (_file, args, options) => {
+      const name = PLAN_FILE.exec(String(args[args.indexOf("-p") + 1] ?? ""))![0];
+      await writeFile(join(options!.cwd!, name), JSON.stringify({ ...plan, goal: `${"Guard it. ".repeat(19)}${key} is gone`, outOfScope: `Not ${key}`, touches: [`src/${key}.ts`],
+        acceptance: [{ ...plan.acceptance[0], statement: `Without ${key}.` }], plan: plan.plan.replace("limiter.", `limiter with ${key}.`) }));
+      return { ...OK, stdout: SAID };
+    });
+    const saved = openStore(db);
+    try {
+      const kept = keptText(saved, join(base, "evidence"));
+      expect(saved.listNotifications("all").some(one => one.body.includes("The planner proposes"))).toBe(true);
+      expect(kept).toContain("[redacted: aws-access-key");
+      expect(kept).not.toContain(start);
+    } finally { saved.close(); }
+  });
 
   test("unreadable skill context settles a failed attempt without provider spend", async () => {
     const { runnerToken, approverToken } = await setup();
@@ -1420,7 +1441,7 @@ describe("the filed contract reaches planning and survives it", () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  const setup = async (options: { scope?: boolean } = {}) => {
+  const setup = async (options: { scope?: boolean; terms?: typeof filed } = {}) => {
     const runnerToken = "tok-builder-1";
     {
       const store = openStore(db);
@@ -1433,7 +1454,7 @@ describe("the filed contract reaches planning and survives it", () => {
     await run(["task", "add", "dark mode", "--id", "dark", "--repo", repo, "--json"], replying([]));
     if (options.scope !== false) {
       const store = openStore(db);
-      propose(store, { taskId: "dark", ...filed, qualityMode: "strict", now: T0 });
+      propose(store, { taskId: "dark", ...(options.terms ?? filed), qualityMode: "strict", now: T0 });
       store.close();
     }
     await run(["task", "plan", "dark", "--as", "alex", "--token", approverToken, "--json"], replying([]));
@@ -1552,6 +1573,31 @@ describe("the filed contract reaches planning and survives it", () => {
     expect(withStore(store => store.planningEvidence("dark", "owner choices the plan listed"))).not.toEqual([]);
   });
 
+  test("a key elsewhere in the plan takes its other half out of the choices that are kept", async () => {
+    const { runnerToken } = await setup();
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    await tick(runnerToken, replying([() => ({ file: "plan", body: { ...planListing(about(`Paid with ${half}.`))().body, notes: key } })]));
+    withStore(store => {
+      expect(store.planningEvidence("dark", "owner choices the plan listed")).not.toEqual([]);
+      const kept = keptText(store, join(base, "evidence"));
+      expect(kept).toContain("Paid with [redacted: long-value].");
+      expect(kept).not.toContain(half);
+    });
+  });
+
+  test("a key in a plan that was sent back takes its other half out of the corrected one", async () => {
+    const { runnerToken } = await setup();
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
+    const corrected = planListing(about(`Paid with ${half}.`))();
+    await tick(runnerToken, replying([planListing(about(`Paid with ${key}.`, "none-such")), () => ({ ...corrected, body: { ...corrected.body, plan: `${corrected.body.plan}\n\nSigned with ${half}.` } })]));
+    expect(prompts).toHaveLength(2);
+    withStore(store => {
+      const kept = keptText(store, join(base, "evidence"));
+      expect(kept).toContain("Paid with [redacted: long-value].");
+      expect(kept).not.toContain(half);
+    });
+  });
+
   test("two choices asked in the same words are two questions", async () => {
     const { runnerToken, approverToken } = await setup();
     const plan = replying([planListing(about("Domestic orders."), about(`International orders. ${"Long. ".repeat(60)}`))]);
@@ -1657,6 +1703,26 @@ describe("the filed contract reaches planning and survives it", () => {
     await run(["task", "approve", "dark", "--as", "alex", "--token", approverToken, "--digest", filedDigest, ...termsArgs(db, "dark"), "--yes", "--json"], replying([]), new Date(T0.getTime() + 60_000));
     expect(payload().ok).toBe(true);
     withStore(store => expect(store.getScope("dark")).toMatchObject({ approvedDigest: filedDigest, digest: filedDigest, acceptance: rubric }));
+  });
+
+  test.each(["as filed", "with an amendment elsewhere"])("filed terms that hold addresses with a password are kept word for word, each its own: %s", async which => {
+    const at = (words: string) => `${words} postgres://app:app1@localhost:5432/app`;
+    const terms = { ...filed, goal: at("Move the settings off"), outOfScope: at("No change to who can open"),
+      acceptance: [{ ...rubric[0]!, statement: at("Moves data off"), how: at("Count the rows left in") }, { ...rubric[1]!, statement: at("Leaves the login for") }] };
+    const { runnerToken } = await setup({ terms });
+    const filedDigest = withStore(store => store.getScope("dark")!.digest), amended = which !== "as filed";
+    const touches = amended ? [...terms.touches, "src/prefs.ts"] : terms.touches;
+    expect(await tick(runnerToken, replying([() => ({ file: "plan", body: { ...terms, touches, plan: planDocument(["c1", "c2"]), amendment: amended ? "The choice is stored there." : null } })]))).toBe(EXIT.ok);
+    // One turn: nothing was refused and asked for again.
+    expect(prompts).toHaveLength(1);
+    withStore(store => {
+      const scope = store.getScope("dark")!;
+      expect(scope).toMatchObject({ ...terms, touches });
+      expect(scope.digest === filedDigest).toBe(!amended);
+      const contract = store.latestPlanContractArtifact(store.refFor("built-in", "dark").id)!;
+      const record = decodePlanContractRecord((readVerifiedArtifact(join(base, "evidence"), contract) as { ok: true; content: Buffer }).content)!;
+      expect(record.changes).toEqual(amended ? [{ field: "touches", kind: "added", path: "src/prefs.ts" }] : []);
+    });
   });
 
   test("a correction that goes back to exactly the filed terms is accepted, not refused as changed authority (a planner stuck on its own silent rewording, found in the real e2e)", async () => {

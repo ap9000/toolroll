@@ -32,7 +32,7 @@ import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { type ParsedDecision, type Problem } from "./decision.js";
 import { parseAsked } from "./asked-question.js";
 import { scoutHandbackSchema } from "./contracts/scout-report.js";
-import { parseReport, REPORT_IMAGE_FILE, REPORT_LIMITS, REPORT_VERSION, SCOUT_OUTPUT_JSON_SCHEMA, type ParsedReport, type ReportImage, type ReportProblem } from "./scout-report.js";
+import { parseReport, REPORT_IMAGE_FILE, REPORT_LIMITS, REPORT_VERSION, SCOUT_OUTPUT_JSON_SCHEMA, type ParsedReport, type ReportImage, type ReportParseResult, type ReportProblem } from "./scout-report.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import {
   evidenceRoot,
@@ -50,7 +50,9 @@ import { MARKER as LEASE_MARKER } from "./worktree.js";
 import { liveLogContext } from "./live-detail.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
-import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { hiddenByAny, scanForSecrets } from "./evidence.js";
+import { type Held, namedPlaces } from "./secret-shapes.js";
+import { agentValueWithoutKeys, type Answer, answerOf } from "./structured-json.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -633,13 +635,15 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
   // only channel, and the fallback when the structured payload is invalid.
   const asked = readMailbox(join(output, mailbox));
   const handback = structured ? structuredHandback(result.structuredOutput ?? null) : null;
+  // A structured answer that can't be used still counts for the file that stands in for it.
+  const spokenHeld = answerOf(structured ? result.structuredOutput ?? "" : "").held;
   if (asked.ok || handback?.kind === "question") {
-    const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.raw : "", "utf8");
+    const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.said.text : "", "utf8");
     const parsed = parseAsked(store, taskId, raw.toString("utf8"));
     // An invalid structured question still yields to a valid report file.
-    const filed = !parsed.ok && !asked.ok ? readReportFile(output, reportFile)?.parsed ?? null : null;
+    const filed = !parsed.ok && !asked.ok ? readReportFile(output, reportFile, spokenHeld)?.parsed ?? null : null;
     cleanup(output, [mailbox, reportFile]);
-    if (filed?.ok === true) return deliver(filed.report);
+    if (filed?.ok === true) return deliver(filed);
     const payloadArtifact = storeEvidence(store, root, request.runId, "park-payload", "park-payload.json", raw, asked.ok ? "scout mailbox (verified tree)" : "scout structured output (verified tree)", clock());
     if (!parsed.ok) {
       return {
@@ -653,13 +657,13 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     return { ok: true, parked: { decision: parsed.decision, artifactIds: [payloadArtifact] } };
   }
 
-  const fromStructured = handback?.kind === "report" ? parseReport(handback.raw) : null;
-  const fileRead = fromStructured?.ok === true ? null : readReportFile(output, reportFile);
+  const fromStructured = handback?.kind === "report" ? parseReport(handback.said) : null;
+  const fileRead = fromStructured?.ok === true ? null : readReportFile(output, reportFile, spokenHeld);
   const filed = fileRead?.parsed ?? null;
   cleanup(output, [mailbox, reportFile]);
   // The report as written, for a shorten turn and for keeping it whole.
-  const structuredRaw = handback?.kind === "report" ? handback.raw : null;
-  const written = fromStructured?.ok === true ? structuredRaw : fileRead !== null ? fileRead.raw : structuredRaw;
+  const structuredSaid = handback?.kind === "report" ? handback.said : null;
+  const written = fromStructured?.ok === true ? structuredSaid : fileRead !== null ? fileRead.said : structuredSaid;
   // A valid report wins from either channel; otherwise the file's
   // problems, then the structured payload's.
   const parsed =
@@ -686,13 +690,13 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     // still over is kept whole, never cut, and every other check still holds.
     const over = parsed.problems.filter(one => one.reason.endsWith("-too-long"));
     if (written !== null && over.length > 0 && over.length === parsed.problems.length) {
-      const shortened = await shortenReport(over);
+      const shortened = await shortenReport(over, written.held);
       if (stopRequestedFor(store, request.runId, request.shouldStop)) return stoppedOutcome();
       const again = shortened === null ? null : parseReport(shortened);
-      if (again !== null && again.ok) return deliver(again.report);
+      if (again !== null && again.ok) return deliver(again);
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
       const whole = parseReport(longOnly ? shortened! : written, { stored: true });
-      if (whole.ok) return deliver(whole.report);
+      if (whole.ok) return deliver(whole);
     }
     return {
       ok: false,
@@ -702,11 +706,11 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       problems: parsed.problems,
     };
   }
-  return deliver(parsed.report);
+  return deliver(parsed);
 
   /** The shorten turn: the scout's own session, resumed once with each field over its limit, no tools. Its new report,
    * or null when it can't run or wrote none; the tree is proved untouched again before anything it wrote is read. */
-  async function shortenReport(over: readonly ReportProblem[]): Promise<string | null> {
+  async function shortenReport(over: readonly ReportProblem[], before: Held): Promise<Answer | null> {
     const provider = request.provider ?? "claude";
     const session = store.getRun(request.runId)?.sessionId ?? null;
     if (session === null || auditOf(provider).resume !== "native" || fencedMidScout || stopRequestedFor(store, request.runId, request.shouldStop) || !heartbeat(store, request.leaseId, clock()).ok) return null;
@@ -732,10 +736,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
       const still = await proveTreeUntouched(git, worktree, { ignoredBefore: ignoredBefore!, protocolFiles: handoff ? [] : [mailbox, reportFile], marker: LEASE_MARKER });
       if (head.code !== 0 || head.stdout.trim() !== baseRevision || !still.ok) return null;
-      const again = structured ? structuredHandback(spoken.outcome.structuredOutput ?? null) : null;
-      if (again?.kind === "report") return again.raw;
-      const file = readReportFile(output, reportFile);
-      return file === null ? null : file.raw;
+      const said = answerOf(structured ? spoken.outcome.structuredOutput ?? "" : "", before);
+      const again = structured ? structuredHandback(spoken.outcome.structuredOutput ?? null, before) : null;
+      if (again?.kind === "report") return again.said;
+      return readReportFile(output, reportFile, said.held)?.said ?? null;
     } catch (error) {
       if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
@@ -744,17 +748,36 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     }
   }
 
-  function deliver(validated: ParsedReport): ScoutOutcome {
+  function deliver({ report: validated, held }: Extract<ReportParseResult, { ok: true }>): ScoutOutcome {
     // Credential shapes never leave the repository boundary (v4 review,
     // finding 8): a scout that quotes a key it found has the line redacted
     // in every field BEFORE the report is stored, paged, or shown — the
     // same high-confidence detector the diff capture uses.
     // File names, URLs and captions too (review 826): a screenshot is read by the name the scout gave it, but
     // stored, captioned and passed on only under its scrubbed one.
-    const names = scrubbedImageNames(validated.images);
-    const imageUrlScrubbed = validated.images.some(image => scrubUrl(image.url).scrubbed);
-    const { report, redacted: redactedText } = redactReport(keepImages(validated, names));
-    const redacted = redactedText || imageUrlScrubbed || [...names].some(([file, name]) => file !== name);
+    // Every text is judged by the whole report as the scout wrote it, also by an image that is left out below.
+    const again = namedPlaces(held.named);
+    const clean = (text: string): string => {
+      const apart = again(text);
+      return hiddenByAny(text, { beside: held.beside, apart, reading: apart.length === 0 ? "" : text });
+    };
+    // A link still showing a key keeps only its site, as in scrubUrl: as it stands, or with its escapes read, each by itself.
+    // One whose site is itself hidden has no part to keep.
+    const link = (text: string): string => {
+      // The site as a browser finds it, and as it was written: past any number of slashes, or none. A browser puts it in
+      // small letters, where a key no longer looks like one, so a site that isn't found as written isn't shown.
+      // Every form of it is read: as written, and as a browser goes on to show it.
+      const written = safeDecode(/^[^:]*:[/\\]*(?:[^/\\?#]*@)?([^/\\?#]*?)(?::\d*)?(?:[/\\?#]|$)/.exec(text)?.[1] ?? ""), site = written.normalize("NFKC"), { hostname } = new URL(text);
+      if (!sameSite(site, hostname) || [written, site, hostname].some(one => clean(one) !== one)) return "https://hidden.invalid/";
+      const { url } = scrubUrl(text), { href, origin } = new URL(url);
+      const shown = [url, href].flatMap(one => [one, one.replace(/(?:%[0-9a-f]{2})+/gi, safeDecode)]);
+      return shown.every(one => clean(one) === one) ? url : `${origin}/`;
+    };
+    const names = scrubbedImageNames(validated.images, clean);
+    const named = keepImages(validated, names, link);
+    // The one report that travels on: what is stored, shown and told a person.
+    const report = redactReport(named, clean, link);
+    const redacted = JSON.stringify(report) !== JSON.stringify(named) || validated.images.some(one => link(one.url) !== one.url) || [...names].some(([file, name]) => file !== name);
 
     // The whole VALIDATED payload is the artifact: re-serialized from the
     // parsed shape, so what the page renders is exactly what passed the
@@ -793,12 +816,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
   /** Each image the report names, verified and stored as screenshot evidence with its sha256, caption and source
    * URL. One that isn't a plain PNG or JPEG file in the output folder, or is over the size cap, is left out, its
    * item keeps no picture, and the report says so; the findings themselves still arrive. */
-  function keepImages(report: ParsedReport, names: ReadonlyMap<string, string>): ParsedReport {
+  function keepImages(report: ParsedReport, names: ReadonlyMap<string, string>, link: (url: string) => string): ParsedReport {
     const kept: ReportImage[] = [];
     const refused: string[] = [];
     for (const image of report.images) {
       const file = names.get(image.file) ?? image.file;
-      const url = scrubUrl(image.url).url;
+      const url = link(image.url);
       const checked = readReportImage(imageFolder, image.file);
       if (!checked.ok) {
         refused.push(`${file.slice(0, 100)} (${checked.problem})`);
@@ -845,10 +868,10 @@ export function readReportImage(folder: string, file: string): { ok: true; bytes
  * never a handback, even when it is JSON. Its shape is `scoutHandbackSchema`; the branch goes to `parseReport` or
  * `parseDecision` re-serialized, so every cap and rule still applies and each refusal names its path in the branch. */
 type Handback =
-  | { kind: "report" | "question"; raw: string }
+  | { kind: "report" | "question"; said: Answer }
   | { kind: "invalid"; problems: ReportProblem[] };
 
-function structuredHandback(structuredOutput: string | null): Handback | null {
+function structuredHandback(structuredOutput: string | null, before?: Held): Handback | null {
   if (structuredOutput === null) return null;
   let value: unknown;
   try {
@@ -867,15 +890,23 @@ function structuredHandback(structuredOutput: string | null): Handback | null {
     const field = kind === "report" ? "report" : "decision";
     return { kind: "invalid", problems: [{ reason: `structured-missing-${field}`, message: `${field}: required for kind "${kind}"` }] };
   }
-  return { kind, raw: JSON.stringify(inner) };
+  // What stands beside the branch is left behind here, so what it held goes along. A question is cleaned at once, as
+  // `parseDecision` would.
+  const { held } = answerOf(structuredOutput, before);
+  try {
+    return { kind, said: answerOf(JSON.stringify(kind === "report" ? inner : agentValueWithoutKeys(inner, { held })), held) };
+  } catch {
+    return { kind: "invalid", problems: [{ reason: "structured-unreadable", message: `${kind}: it holds a key that can't be taken out` }] };
+  }
 }
 
-/** The report file as written and its verdict, or null when the scout wrote none. */
-function readReportFile(worktree: string, reportFile: string): { raw: string; parsed: ReturnType<typeof parseReport> } | null {
+/** The report file as written and its verdict, or null when the scout wrote none. `before`: what the same
+ * turn said outside it held, and what the versions before it did. */
+function readReportFile(worktree: string, reportFile: string, before: Held): { said: Answer; parsed: ReturnType<typeof parseReport> } | null {
   const spoken = readMailbox(join(worktree, reportFile), REPORT_LIMITS.payload);
   if (!spoken.ok) return null;
-  const raw = spoken.raw.toString("utf8");
-  return { raw, parsed: parseReport(raw) };
+  const said = answerOf(spoken.raw.toString("utf8"), before);
+  return { said, parsed: parseReport(said) };
 }
 
 /** How long the one shorten turn may take: it rewrites a report it already has. */
@@ -914,31 +945,16 @@ export function touchesPlanFile(event: Record<string, unknown>): boolean {
   });
 }
 
-/** Redact credential-shaped lines in every field; say whether any were. */
-function redactReport(report: ParsedReport): { report: ParsedReport; redacted: boolean } {
-  let redacted = false;
-  const clean = (text: string): string => {
-    const hits = scanForSecrets(text);
-    if (hits.length === 0) return text;
-    redacted = true;
-    return redactSecretLines(text, hits);
-  };
+/** The report with every text and link in it cleaned. */
+function redactReport(report: ParsedReport, clean: (text: string) => string, link: (url: string) => string): ParsedReport {
   return {
-    report: {
-      title: clean(report.title),
-      summary: clean(report.summary),
-      report: clean(report.report),
-      followUps: report.followUps.map(one => ({ title: clean(one.title), goal: clean(one.goal) })),
-      items: report.items.map(one => ({ ...one, title: clean(one.title), why: clean(one.why), url: link(one.url) })),
-      images: report.images.map(one => ({ ...one, caption: clean(one.caption), url: link(one.url) })),
-    },
-    redacted,
+    title: clean(report.title),
+    summary: clean(report.summary),
+    report: clean(report.report),
+    followUps: report.followUps.map(one => ({ title: clean(one.title), goal: clean(one.goal) })),
+    items: report.items.map(one => ({ ...one, title: clean(one.title), why: clean(one.why), url: link(one.url) })),
+    images: report.images.map(one => ({ ...one, caption: clean(one.caption), url: link(one.url) })),
   };
-  function link(url: string): string {
-    const scrubbed = scrubUrl(url);
-    if (scrubbed.scrubbed) redacted = true;
-    return scrubbed.url;
-  }
 }
 
 /** Query and fragment names that carry credentials in a link: an access token, a signed URL's signature, a code. */
@@ -980,6 +996,13 @@ export function scrubUrl(text: string): { url: string; scrubbed: boolean } {
   return { url: scanForSecrets(safeDecode(url.href)).length > 0 ? `${url.origin}/` : url.href, scrubbed: true };
 }
 
+/** Whether `hostname`, as a browser reads a link, is `site` as the link writes it: the same but for the size of its
+ * letters, and with a name outside plain letters in its coded form. */
+function sameSite(site: string, hostname: string): boolean {
+  const written = site.split(/[.\u3002]/), read = hostname.split(".");
+  return written.length === read.length && written.every((part, at) => part.toLowerCase() === read[at] || read[at]!.startsWith("xn--") && /[^\x00-\x7f]/.test(part));
+}
+
 function safeDecode(text: string): string {
   try {
     return decodeURIComponent(text);
@@ -989,10 +1012,10 @@ function safeDecode(text: string): string {
 }
 
 /** Each image's name as stored and shown: its own, unless it carries a credential, then `screenshot-<n>`. */
-function scrubbedImageNames(images: readonly ReportImage[]): Map<string, string> {
+function scrubbedImageNames(images: readonly ReportImage[], clean: (text: string) => string): Map<string, string> {
   const taken = new Set(images.map(one => one.file));
   return new Map(images.map((one, index) => {
-    if (scanForSecrets(one.file).length === 0) return [one.file, one.file];
+    if (clean(one.file) === one.file) return [one.file, one.file];
     const extension = /\.jpe?g$/i.test(one.file) ? ".jpg" : ".png";
     let name = `screenshot-${index + 1}${extension}`;
     for (let again = 2; taken.has(name); again += 1) name = `screenshot-${index + 1}-${again}${extension}`;
