@@ -1360,31 +1360,19 @@ private struct PageImage: Transferable {
     }
 }
 
-/// Apple-native toolbar button for Workflows, matching `PagesButton` in visual hierarchy and accessibility.
+/// Apple-native toolbar button for Workflows, matching `PagesButton` in visual hierarchy and accessibility. The page holds
+/// the sheet: iOS makes a toolbar's buttons anew under an open one, and a sheet held by a button forgets what was open in it.
 struct PhoneWorkflowToolbarButton: View {
     let app: CompanionAppState
-    var onOpenRun: ((String) -> Void)? = nil
-    @State private var presented = false
-    @State private var handoff = false
+    @Binding var presented: Bool
 
     var body: some View {
-        // While its sheet is open the button stays: a reconnecting Mac says what it can do again, and the sheet goes with the button.
-        if presented || app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
+        if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
             Button("Workflows", systemImage: "arrow.triangle.branch") {
                 dismissKeyboard()
                 presented = true
             }
             .accessibilityIdentifier("workflow.open")
-            .sheet(isPresented: $presented) {
-                PhoneWorkflowSheet(app: app, onMac: { handoff = true }, onOpenRun: onOpenRun)
-            }
-            .confirmationDialog("Open on your Mac", isPresented: $handoff, titleVisibility: .visible) {
-                if let base = CompanionHandoff.chatURL(consoleUrl: app.consoleUrl, thread: .lead),
-                   let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
-                    Button("Copy link") { UIPasteboard.general.url = link }
-                }
-                Button("OK", role: .cancel) {}
-            } message: { Text("Open Toolroll → Workflows.") }
         }
     }
 }

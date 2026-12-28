@@ -517,12 +517,19 @@ final class CompanionJourneyUITests: JourneyCase {
     private func pickWorkflow(_ name: String) {
         let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         // Leaving the steps goes back to what the workflow is for, with its steps still open.
-        if !app.buttons["workflow.editSteps"].exists {
+        if !app.buttons["workflow.steps"].exists {
             XCTAssertTrue(row.waitForExistence(timeout: 20))
             row.tap()
             tap("workflow.steps")
         }
-        tap("workflow.editSteps")
+        editSteps()
+    }
+
+    /// Below the last step, which many steps put past the end of the screen.
+    private func editSteps() {
+        let edit = app.buttons["workflow.editSteps"]
+        if !edit.waitForExistence(timeout: 3) || !edit.isHittable { edit.scrollIntoViewIfNeeded(in: app) }
+        edit.tap()
         XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 20))
     }
 
@@ -535,9 +542,17 @@ final class CompanionJourneyUITests: JourneyCase {
         return field
     }
 
+    /// Pages lie on top of each other here, each with a Done of its own.
+    private func tapDoneInFront() {
+        let front = { [self] in app.buttons.matching(NSPredicate(format: "label == 'Done'")).allElementsBoundByIndex.last { $0.isHittable } }
+        let found = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in front() != nil }, object: nil)
+        XCTAssertEqual(XCTWaiter().wait(for: [found], timeout: 10), .completed)
+        front()?.tap()
+    }
+
     private func backToSteps() {
-        // The steps open over the workflow's own page, so more than one bar is there. The one in front is last.
-        app.navigationBars.allElementsBoundByIndex.last?.buttons.firstMatch.tap()
+        // The steps open over the workflow's own page, so more than one bar is there. Only the steps have a way back.
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(button("workflow.save").waitForExistence(timeout: 10))
     }
 
@@ -620,13 +635,13 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons["workflow.intent.step.update"].tap()
         XCTAssertTrue(workflowField("workflow.field.instructions").exists)
         backToSteps()
-        tap("Done")
+        tapDoneInFront()
         // What was saved is what opens again.
-        tap("Done")
+        tapDoneInFront()
         openIntent("Weekly upkeep")
         brief(says: "Every Monday at 9:00")
         XCTAssertEqual(app.buttons["workflow.options"].value as? String, "Collapsed, 2 active · Security audit, CLI versions")
-        tap("Done")
+        tapDoneInFront()
         // One whose settings stay on the Mac still says what it does and can be paused.
         openIntent("Morning desk")
         tap("workflow.steps")
@@ -717,14 +732,14 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(app.menuItems["Paste"].waitForExistence(timeout: 10))
         app.menuItems["Paste"].tap()
         XCTAssertEqual(message.value as? String, said)
-        tap("Done")
+        tapDoneInFront()
         waitFor("the request… A reply is ready: the draft from Write the reply")
         // The subject's word is right under this one on the next line.
         let address = app.buttons["workflow.word.send/email.to"]
         if !address.isHittable { address.scrollIntoViewIfNeeded(in: app) }
         address.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8)).tap()
         XCTAssertTrue(app.navigationBars["To"].waitForExistence(timeout: 10), "a touch low on a word opens that word, not the one below it")
-        tap("Done")
+        tapDoneInFront()
         block(new).press(forDuration: 1, thenDragTo: block("check"), withVelocity: .slow, thenHoldForDuration: 1)
         let moved = XCTNSPredicateExpectation(predicate: NSPredicate { [self] _, _ in
             let order = blockOrder()
@@ -748,9 +763,10 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Added")
         workflowShots("workflow-edit-review")
         tap("workflow.confirm")
-        XCTAssertTrue(app.staticTexts["workflow.success"].waitForExistence(timeout: 20))
-        tap("Done")
-        openWorkflow("Customer replies")
+        // Saved, the workflow's own page is back, with the step in it.
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'workflow.intent.step.' AND label CONTAINS[c] 'message for the team'"))
+            .firstMatch.waitForExistence(timeout: 20))
+        editSteps()
         waitFor("Message for the team")
         tap("workflow.word." + new + "/message")
         XCTAssertEqual(workflowField("workflow.field.message").value as? String, said, "every word and line break was saved")
@@ -828,7 +844,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Thinking…")
         workflowShots("say-thinking")
         // Leaving while it thinks: the answer comes to nothing.
-        tap("Done")
+        tapDoneInFront()
         tap("Discard changes")
         try claude(answers: true)
         pickWorkflow("Customer replies")
@@ -883,11 +899,12 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.say.dismiss")
 
         tap("workflow.save")
+        XCTAssertTrue(button("workflow.confirm").waitForExistence(timeout: 20))
+        app.swipeUp()
         waitFor("In your words")
         tap("workflow.confirm")
-        XCTAssertTrue(app.staticTexts["workflow.success"].waitForExistence(timeout: 20))
-        tap("Done")
-        openWorkflow("Customer replies")
+        XCTAssertTrue(app.buttons["workflow.intent.step." + new[1]].waitForExistence(timeout: 20), "saved, the workflow's own page is back with it")
+        editSteps()
         XCTAssertFalse(button("workflow.step." + new[1]).label.contains("Not tried yet"))
         block(new[1]).tap()
         waitFor("In your words")
