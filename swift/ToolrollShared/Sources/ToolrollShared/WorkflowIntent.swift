@@ -30,6 +30,10 @@ public struct WorkflowIntent: Codable, Equatable, Sendable {
     public struct Approval: Codable, Equatable, Sendable {
         public let merges, editable: Bool
         public let said: String?
+        /// What runs on work nobody merged once merging is off. Turning it off then takes a passkey too.
+        public let after: String?
+        /// Merging off, in words that hold: with something after it, nothing waits for a person to merge.
+        public var off: String { after == nil ? "Open PR & wait" : "Open PR, don’t merge" }
     }
     public let brief, stamp: String
     public let when: When
@@ -66,11 +70,12 @@ public struct WorkflowTapped: Decodable, Sendable {
     public init(said: String, revision: Int, intent: WorkflowIntent?) { (self.said, self.revision, self.intent) = (said, revision, intent) }
 }
 
-/// What takes a passkey: a schedule, or merging without waiting for a person at the end.
+/// What takes a passkey: a schedule, merging without a person at the end, or no longer merging before steps that then run anyway.
 public struct WorkflowPower: Codable, Equatable, Sendable {
     public let act: String
     public let schedule: String?
     public static let merge = Self(act: "merge", schedule: nil)
+    public static let waitToMerge = Self(act: "wait-to-merge", schedule: nil)
     public static func schedule(_ text: String) -> Self { Self(act: "schedule", schedule: text) }
 }
 

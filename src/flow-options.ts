@@ -11,6 +11,7 @@
 import type { ContractIssue } from "./contracts/contract.js";
 import { FLOW_OPTION_KINDS, type FlowDefinition, type FlowOption, type FlowStage } from "./contracts/flow.js";
 import { isRecord } from "./is-record.js";
+import { TEXT_LIMITS } from "./text-limits.js";
 import { unsafeOnPhone } from "./workflow-secrets.js";
 
 /** Where a run keeps its values among the card's outputs. Keys that start "__" are Toolroll's own (shownOutputs), and no
@@ -22,6 +23,18 @@ export const optionTerms = ({ value: _value, ...terms }: FlowOption) => terms;
 const sameTerms = (a: FlowOption, b: FlowOption) => JSON.stringify(optionTerms(a)) === JSON.stringify(optionTerms(b));
 
 const issue = (path: string, what: string): ContractIssue => ({ path, kind: "invalid", line: `${path}: ${what}` });
+
+/** Characters nobody sees, which would let two options look the same. Ordinary writing uses some of them (a soft hyphen, the
+ * tags in a flag emoji), so only an option's few words are held to this. */
+const UNSEEN = /[\u00ad\u2060\u3164\ufeff\u{e0000}-\u{e007f}]/u;
+const optionLine = (option: FlowOption, says: string) => `- ${option.label}: ${says}`;
+const withLines = (instructions: string, lines: string[]) => lines.length === 0 ? instructions : `${instructions}\n\nOptions set for this run:\n${lines.join("\n")}`;
+/** The first step whose instructions wouldn't fit with the lines `pick` says each of its options adds. */
+export const tooLongWith = (definition: Pick<FlowDefinition, "stages" | "options">, pick: (option: FlowOption) => string) => definition.stages.find(step => {
+  const lines = (definition.options ?? []).flatMap(option => { const says = option.steps.includes(step.id) ? pick(option) : ""; return says ? [optionLine(option, says)] : []; });
+  return lines.length > 0 && withLines(step.instructions ?? "", lines).length > TEXT_LIMITS.flowInstructions;
+});
+const longest = (option: FlowOption) => option.values.reduce((most, one) => one.says.length > most.length ? one.says : most, "");
 
 /** What the schema can't say. `stored`: one saved earlier keeps working under a rule about its words added since. */
 export function optionProblems(definition: FlowDefinition, stored: boolean): ContractIssue[] {
@@ -45,8 +58,10 @@ export function optionProblems(definition: FlowDefinition, stored: boolean): Con
     if (option.values.every(one => one.says === "")) problems.push(issue(`${at}.values`, "say what at least one value asks for"));
     const words = [option.label, ...option.values.flatMap(one => [one.label, one.says])];
     if (words.some(one => one.includes("{{") || one.includes("}}"))) problems.push(issue(at, "can't use fill-ins"));
-    if (!stored && unsafeOnPhone(words)) problems.push(issue(at, "can't hold a secret or hidden characters"));
+    if (!stored && (unsafeOnPhone(words) || words.some(one => UNSEEN.test(one)))) problems.push(issue(at, "can't hold a secret or hidden characters"));
   });
+  const full = stored || problems.length > 0 ? undefined : tooLongWith(definition, longest);
+  if (full) problems.push(issue("options", `with its options on, the instructions of ${full.title} go over ${TEXT_LIMITS.flowInstructions.toLocaleString("en")} characters. Shorten them, or an option`));
   return problems;
 }
 
@@ -68,13 +83,13 @@ const optionsIn = (raw: Record<string, unknown> | null): FlowOption[] => Array.i
 /** A drawing about to be saved, with each option it doesn't change set as it is now: an editor opened before someone
  * flipped one can't flip it back without a word. */
 export function withStoredValues(savedJson: string, nextJson: string): string {
-  const next = parsed(nextJson), before = optionsIn(parsed(savedJson));
-  if (next === null || before.length === 0 || optionsIn(next).length === 0) return nextJson;
-  return JSON.stringify({ ...next, options: optionsIn(next).map(option => {
-    const old = before.find(one => one.id === option.id);
-    return old && sameTerms(old, option) ? { ...option, value: old.value } : option;
-  }) });
+  const next = parsed(nextJson);
+  return next === null ? nextJson : JSON.stringify({ ...next, ...storedValues(optionsIn(parsed(savedJson)), optionsIn(next)) });
 }
+export const storedValues = (before: readonly FlowOption[] = [], options: readonly FlowOption[] = []): { options?: FlowOption[] } => options.length === 0 ? {} : { options: options.map(option => {
+  const old = before.find(one => one.id === option.id);
+  return old && sameTerms(old, option) ? { ...option, value: old.value } : option;
+}) };
 
 export type OptionFlip = { option: string; from: string; to: string };
 /** The drawing with one option set to another of its own values. "already" when it is set that way; null when the option,
@@ -100,7 +115,7 @@ export function withRunOptions(instructions: string, definition: FlowDefinition,
   const values = parsed(outputs[RUN_OPTIONS_KEY] ?? "");
   const lines = values === null ? [] : (definition.options ?? []).flatMap(option => {
     const says = option.steps.includes(step) ? option.values.find(one => one.id === values[option.id])?.says : undefined;
-    return says ? [`- ${option.label}: ${says}`] : [];
+    return says ? [optionLine(option, says)] : [];
   });
-  return lines.length === 0 ? instructions : `${instructions}\n\nOptions set for this run:\n${lines.join("\n")}`;
+  return withLines(instructions, lines);
 }

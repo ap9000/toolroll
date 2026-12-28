@@ -2,20 +2,22 @@
  * The iPhone's quick changes to a workflow. Two roads, and the change itself decides which:
  *
  * - A tap (`changeWorkflow`): flipping an option between values already reviewed, pausing its schedule, or leaving merging
- *   to a person again. The phone names the act; the server makes the change from what is saved, so all it can do is take
+ *   to a person again while nothing runs after the pull request. The phone names the act; the server makes the change from what is saved, so all it can do is take
  *   power away or pick a reviewed line. Nothing the phone sends is stored.
- * - A passkey (`prepareChange`): anything that adds power, a schedule or merging. It is one more kind of selection for the
+ * - A passkey (`prepareChange`): anything that adds power: a schedule, merging, or no longer merging before steps that then
+ *   run on work nobody merged. It is one more kind of selection for the
  *   confirmation every workflow review already takes (workflow-start.ts): the same nonce, digest and single-use tap.
  */
 import { z } from "zod";
 import { liveBrowserGrant } from "./flow-browser.js";
+import { tooLongWith } from "./flow-options.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { addFlowTriggerTo, removeFlowTrigger, setFlowTriggerOn } from "./flow-triggers.js";
-import { flowReviewLabel } from "./flows.js";
+import { flowReviewLabel, type FlowDefinition } from "./flows.js";
 import type { VerifiedApprover } from "./principal.js";
-import type { Store } from "./store.js";
+import type { FlowRow, Store } from "./store.js";
 import { EditProblem, phoneDrawing, prepareWorkflowEdit, sourceOf, staleWorkflow } from "./workflow-edit.js";
-import { intentStamp, isSchedule, needsDecision, plainSchedule, scheduled, startsOf, withMerge, workflowIntent } from "./workflow-intent.js";
+import { intentStamp, isSchedule, needsDecision, plainSchedule, runsUnmerged, scheduled, startsOf, withMerge, workflowIntent } from "./workflow-intent.js";
 import { manualStart, onMac, type WorkflowReviewRow } from "./workflow-terms.js";
 
 const target = { project: z.string(), id: z.string().regex(/^[1-9]\d*$/), revision: z.int().positive() };
@@ -28,6 +30,7 @@ const tapSelection = z.discriminatedUnion("act", [
 export const powerSelection = z.strictObject({ ...target, stamp: z.string(), change: z.discriminatedUnion("act", [
   z.strictObject({ act: z.literal("schedule"), schedule: z.string().max(100) }),
   z.strictObject({ act: z.literal("merge") }),
+  z.strictObject({ act: z.literal("wait-to-merge") }),
 ]) });
 type Power = z.infer<typeof powerSelection>;
 
@@ -38,8 +41,14 @@ function savedFlow(store: Store, who: VerifiedApprover, { project, id, revision 
   return { ...source, flow, starts: startsOf(store, flow) };
 }
 const optionMoved = "Someone else changed this option. Look again, then change it.";
-/** Whether scheduled runs were approved for the workflow, so a change that ends that says so. */
-const ranOnItsOwn = (store: Store, flow: number) => store.handle.prepare("SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL LIMIT 1").get(flow) !== undefined;
+/** The approvals a change to the workflow ends, said with the change. */
+const endsApproval = (store: Store, flow: FlowRow, drawing: boolean) =>
+  (store.handle.prepare("SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL LIMIT 1").get(flow.id) === undefined ? "" : " Scheduled runs need approving again before they work on their own.")
+  + (drawing && liveBrowserGrant(store, flow.id)?.revision === flow.revision ? " Steps that start a browser need approving again on your Mac." : "");
+const notMerging = (store: Store, who: VerifiedApprover, flow: FlowRow, definition: FlowDefinition) => {
+  const after = runsUnmerged(store, who, flow, definition, false);
+  return after === null ? "Pull requests wait for you to merge." : `Pull requests aren’t merged for you. Once checks pass, a request goes on to ${after}.`;
+};
 
 /** A signed-in person's tap. One transaction: what was saved is read, checked and changed together. */
 export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown, now: Date): { said: string } {
@@ -48,12 +57,15 @@ export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown
     const { flow, definition, starts } = savedFlow(store, who, change);
     if (change.act === "option") {
       // Only one this phone could show: nobody flips what they can't read.
-      if (!workflowIntent(store, flow, definition, true).options.some(one => one.id === change.option)) throw new EditProblem("options", optionMoved);
+      if (!workflowIntent(store, who, flow, definition, true).options.some(one => one.id === change.option)) throw new EditProblem("options", optionMoved);
+      const full = (to?: string) => tooLongWith(definition, one => one.values.find(each => each.id === (to !== undefined && one.id === change.option ? to : one.value))?.says ?? "");
+      if (full(change.to) && !full())
+        throw new EditProblem("options", "With this, a step’s instructions would be too long to run. Shorten them first.");
       const flipped = store.flipFlowOption(flow.id, { option: change.option, from: change.from, to: change.to, sawRevision: change.revision, by: who.name }, now);
       if (flipped === false) throw new EditProblem("options", optionMoved);
       return { said: "Saved for the next run." };
     }
-    const signed = ranOnItsOwn(store, flow.id), again = signed ? " Scheduled runs need approving again before they work on their own." : "";
+    const again = endsApproval(store, flow, change.act === "wait-to-merge");
     const record = (action: string) => store.recordAction({ at: now.toISOString(), actor: who.name, repo: flow.repo, taskId: null, runId: null, source: "request", action, outcome: "recorded", detail: `flow #${flow.id}` });
     if (change.act === "pause") {
       const running = starts.filter(one => isSchedule(one) && one.state === "active");
@@ -65,12 +77,14 @@ export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown
       return { said: "The schedule is paused." + again };
     }
     if (change.stamp !== intentStamp(flow, starts)) throw new EditProblem("revision", staleWorkflow);
-    // The steps change, and a browser was approved for those steps exactly.
-    const waits = withMerge(definition, false), browses = liveBrowserGrant(store, flow.id)?.revision === flow.revision;
-    if (JSON.stringify(waits) === JSON.stringify(definition)) return { said: "Pull requests wait for you to merge." };
+    const waits = withMerge(definition, false);
+    if (JSON.stringify(waits) === JSON.stringify(definition)) return { said: notMerging(store, who, flow, definition) };
+    // No reduction then: work nobody merged would go on, so it is reviewed and signed (prepareChange).
+    const after = runsUnmerged(store, who, flow, definition, true);
+    if (after !== null) throw new EditProblem("merge", `Requests would then go on to ${after} without a merge. Review that first.`);
     if (!store.saveFlow(flow.id, { name: flow.name, definitionJson: JSON.stringify(waits), sawRevision: flow.revision, by: who.name }, now)) throw new EditProblem("revision", staleWorkflow);
     record("workflow merging left to a person");
-    return { said: "Pull requests wait for you to merge." + again + (browses ? " Steps that start a browser need approving again on your Mac." : "") };
+    return { said: notMerging(store, who, flow, waits) + again };
   });
 }
 
@@ -78,11 +92,16 @@ export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown
 export function prepareChange(store: Store, who: VerifiedApprover, selected: Power, now: Date, phone: boolean, rows?: WorkflowReviewRow[]) {
   const { change } = selected, source = savedFlow(store, who, selected), { flow, repo, definition, starts } = source;
   if (selected.stamp !== intentStamp(flow, starts)) throw new EditProblem("revision", staleWorkflow);
-  if (change.act === "merge") {
-    if (!workflowIntent(store, flow, definition, false).approval?.editable) throw new EditProblem("merge", needsDecision);
-    const { start, stages } = withMerge(definition, true);
-    return { ...prepareWorkflowEdit(store, who, { project: selected.project, id: selected.id, revision: selected.revision, edit: { name: flow.name, owner: flow.owner, start, stages } }, now, phone, rows),
-      operation: "merge", button: "Merge when checks pass" };
+  if (change.act !== "schedule") {
+    const on = change.act === "merge", { start, stages } = withMerge(definition, on), after = on ? null : runsUnmerged(store, who, flow, definition, true);
+    if (on && !workflowIntent(store, who, flow, definition, false).approval?.editable) throw new EditProblem("merge", needsDecision);
+    if (!on && !definition.stages.some(stage => stage.merge !== undefined)) throw new EditProblem("merge", notMerging(store, who, flow, definition));
+    const text = on ? "Pull requests merge once a person approved them and their checks pass."
+      : after === null ? "Off. Pull requests wait for you to merge."
+      : `Off. As soon as a pull request’s checks pass, its request goes on to ${after} without waiting for a merge. That includes requests already waiting there.`;
+    rows?.push({ kind: "fact", label: "Merging", text });
+    const edit = prepareWorkflowEdit(store, who, { project: selected.project, id: selected.id, revision: selected.revision, edit: { name: flow.name, owner: flow.owner, start, stages } }, now, phone, rows);
+    return { ...edit, operation: change.act, button: on ? "Merge when checks pass" : "Stop merging", lines: [`Merging · ${text}`, ...edit.lines] };
   }
   const when = parseSchedule(change.schedule), schedules = starts.filter(isSchedule), [old] = schedules;
   if (!when) throw new EditProblem("schedule", "Choose a day and a time.");

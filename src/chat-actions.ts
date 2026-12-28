@@ -92,7 +92,7 @@ import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { getDecision, recordDecision, retireDecision } from "./project-memory.js";
 import { resumeTaskStop, taskControlOf } from "./task-control.js";
 import { addToolTo, catalogTool, projectToolsOf, removeToolFrom, toolCommandLine, validateToolSpec, type ToolSpec } from "./project-tools.js";
-import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowReviewDetails, flowReviewLabel, flowTerms, replyTarget, scriptGets, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
+import { deciderOf, FLOW_KIND_WORDS, flowDigest, flowOptionLines, flowReviewDetails, flowReviewLabel, flowTerms, replyTarget, scriptGets, validateFlowDefinition, type FlowDefinition, type FlowStage } from "./flows.js";
 import { saveScript, scriptDigest, scriptGiven, validateScript } from "./flow-scripts.js";
 import { addCardToFlow, advanceFlows, cancelFlowCard, crossProjectProblem, decideFlowCard, flowCardHref, flowCardText, flowDefinitionOf, moveCardInFlow } from "./flow-engine.js";
 import { chooseFlowCard, flowPersonOf } from "./flow-send.js";
@@ -100,7 +100,7 @@ import type { FlowCardRow, FlowRow, FlowTriggerRow } from "./store.js";
 import { assignFlowCard, commentOnFlowCard, flowPeople, mentionsIn, watchFlowCard } from "./flow-people.js";
 import { browserViewOf, liveBrowserGrant, revokeFlowBrowser, signFlowBrowser } from "./flow-browser.js";
 import { workflowDraftTerms } from "./workflow-terms.js";
-import { addFlowTriggerTo, describeTrigger, githubRepoOf, readLinearKey, removeFlowTrigger, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
+import { addFlowTriggerTo, describeTrigger, githubRepoOf, readLinearKey, removeFlowTrigger, setFlowTriggerOn, takesDeliveries, triggerConfigOf, validateTriggerConfig } from "./flow-triggers.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
 import { basename, dirname } from "node:path";
 import { handleOf, parseSoul, SOUL_CHARS, SUBAGENT_TEMPLATES, subagentLabel } from "./subagents.js";
@@ -569,10 +569,8 @@ const knowledgeSpec = (
 
 function triggerSnapshot(store: Store, flow: FlowRow, trigger: FlowTriggerRow, now: Date) {
   const grant = activeUnattendedGrant(store, flow.id, now);
-  const covered = grant?.terms.triggers.some(one => one.id === trigger.id) === true;
   return { flow: flow.id, revision: flow.revision, trigger: trigger.id, state: trigger.state, updatedAt: trigger.updatedAt,
-    config: hash(trigger.configJson), nextAt: trigger.nextAt, grant: grant?.digest ?? null,
-    resumeRunsNow: covered && trigger.state === "paused" && trigger.nextAt !== null && Date.parse(trigger.nextAt) <= now.getTime() };
+    config: hash(trigger.configJson), nextAt: trigger.nextAt, grant: grant?.digest ?? null };
 }
 
 const flowTriggerStateSpec = (operation: "flow_trigger_pause" | "flow_trigger_resume" | "flow_trigger_remove"): ActionSpec => ({
@@ -589,7 +587,7 @@ const flowTriggerStateSpec = (operation: "flow_trigger_pause" | "flow_trigger_re
       terms: [
         describeTrigger(config, store),
         operation === "flow_trigger_pause" ? "It stops adding cards until it's turned on again. Cards it already added stay."
-          : operation === "flow_trigger_resume" ? state.resumeRunsNow ? "This may run immediately under the approved limits." : "It starts new runs again."
+          : operation === "flow_trigger_resume" ? "It starts new runs again, from its next time on."
           : `It stops adding cards for good${takesDeliveries(config) ? ", and its webhook address stops working" : ""}. Cards it already added stay.`,
       ],
     };
@@ -602,7 +600,7 @@ const flowTriggerStateSpec = (operation: "flow_trigger_pause" | "flow_trigger_re
         hash(triggerSnapshot(store, flow, trigger, now)) !== hash(reviewed))
       throw Error("This workflow changed. Review it again.");
     if (operation === "flow_trigger_remove") removeFlowTrigger(store, trigger, now, configDirOf(store), actor);
-    else store.updateFlowTrigger(trigger.id, { state: operation === "flow_trigger_pause" ? "paused" : "active" }, now, actor);
+    else setFlowTriggerOn(store, trigger, operation === "flow_trigger_resume", now, actor);
     return actionDone(operation === "flow_trigger_remove" ? "Trigger removed." : operation === "flow_trigger_pause" ? "Trigger paused." : "Trigger on again.", `/flows/${trigger.flow}`);
   },
 });
@@ -1173,7 +1171,7 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       return {
         state: { flow: flow.id, revision: flow.revision, schedules: candidatesDigestOf(candidates), ask: asked.ask, repos },
         title: `Let ${flow.name} run on its own`,
-        terms: [...unattendedHeadWords(who.name, FLOW_ACCEPTANCE), `Works in: ${repos.map(one => basename(one)).join(", ")}`, unattendedCoverWords(covered), ...covered.flatMap(one => one.optional === null ? [] : [`${one.words}: ${one.optional}`]), ...unattendedLimitWords(asked.ask.budgetMicrousd, asked.ask.dailyRunCap), ...UNATTENDED_RULE_WORDS, `It ends after ${asked.ask.days} ${asked.ask.days === 1 ? "day" : "days"}.`],
+        terms: [...unattendedHeadWords(who.name, FLOW_ACCEPTANCE), `Works in: ${repos.map(one => basename(one)).join(", ")}`, unattendedCoverWords(covered), ...covered.flatMap(one => one.optional === null ? [] : [`${one.words}: ${one.optional}`]), ...unattendedLimitWords(asked.ask.budgetMicrousd, asked.ask.dailyRunCap), ...UNATTENDED_RULE_WORDS, ...flowOptionLines(flow.definitionJson), `It ends after ${asked.ask.days} ${asked.ask.days === 1 ? "day" : "days"}.`],
       };
     },
     run: ({ store, who, payload, drafted, req, actor, options, now }) => {

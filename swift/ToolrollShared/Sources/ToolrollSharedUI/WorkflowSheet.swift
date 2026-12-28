@@ -15,6 +15,8 @@ public struct WorkflowSheet: View {
     public typealias Tap = @MainActor (WorkflowTap, WorkflowEdit) async throws -> WorkflowTapped
     private let openEdit: Open?
     private let tap: Tap?
+    /// The account and Mac this phone acts as: a review is signed only by the one that asked for it.
+    private let session: @MainActor () -> String
     private let save: Save?
     private let workflowID: String?
     private let templatesOnly: Bool
@@ -60,11 +62,12 @@ public struct WorkflowSheet: View {
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
                 preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
-                openEdit: Open? = nil, tap: Tap? = nil, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
+                openEdit: Open? = nil, tap: Tap? = nil, session: @escaping @MainActor () -> String = { "" }, save: Save? = nil, say: WorkflowSay? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
                 signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil,
                 initialResult: WorkflowResult? = nil, initialChoiceRow: WorkflowList.Row? = nil, close: (() -> Void)? = nil) {
         self.openEdit = openEdit
         self.tap = tap
+        self.session = session
         self.save = save
         self.say = say
         self.workflowID = workflowID
@@ -669,7 +672,7 @@ public struct WorkflowSheet: View {
         await perform {
             let opened = try await openEdit(list.project, id)
             guard opened.project == list.project, opened.id == id else { throw WorkflowProblem.unavailable }
-            if let tap, opened.intent != nil { quick = WorkflowIntentModel(source: opened, tap: tap, preview: preview, confirm: confirm, reload: openEdit) }
+            if let tap, opened.intent != nil { quick = WorkflowIntentModel(source: opened, tap: tap, preview: preview, confirm: confirm, reload: openEdit, session: session) }
             else { editor = opened }
         }
     }

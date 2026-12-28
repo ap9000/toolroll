@@ -7,7 +7,7 @@ import { hasDisguisedText } from "./decision.js";
 import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
 import { selfLinks, startName, startsThere, unreached } from "./flow-reach.js";
 import { addFlowTriggerTo, describeTrigger, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
-import { keptOptions, optionTerms } from "./flow-options.js";
+import { keptOptions, optionTerms, storedValues } from "./flow-options.js";
 import { FLOW_TEMPLATES, flowReviewLabel, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
@@ -119,10 +119,10 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   const edit: WorkflowEdit = { id, project, projectName: projectName(repo), revision, template: !flow, name, owner, owners,
     starts: manualStart, startSteps: [], button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), groups: STEP_GROUPS, kinds: stepKinds(store, repo, { projects, owners, phone, setup }) };
-  if (phone && flow) edit.intent = workflowIntent(store, flow, definition, false);
+  if (phone && flow) edit.intent = workflowIntent(store, who, flow, definition, false);
   const restricted = () => {
     if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
-    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
+    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, who, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {
@@ -191,7 +191,8 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
   if (source.revision !== revision) throw new EditProblem("revision", staleWorkflow);
   const read = readFlowDefinition(withOptionsOf(source.definition, drawn));
   if (!read.ok) invalid(store, repo, drawn, read.issues[0]!);
-  const definition = read.value;
+  // An option's value is never part of an edit: what is reviewed holds the ones set now, so that is what is saved.
+  const definition: FlowDefinition = source.definition ? { ...read.value, ...storedValues(source.definition.options, read.value.options) } : read.value;
   const [problem] = stageReferenceProblems(definition, flow ? source.definition : null);
   if (problem) invalid(store, repo, drawn, problem);
   // One saved that way before still saves; a new one is a card going round for ever.

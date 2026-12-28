@@ -380,12 +380,13 @@ const audit = { id: "audit", label: "Security audit", kind: "toggle", steps: ["u
 const depth = { id: "depth", label: "Depth", kind: "choice", steps: ["update", "look"], value: "quick",
   values: [{ id: "quick", label: "Quick", says: "Only direct dependencies." }, { id: "deep", label: "Deep", says: "Every dependency, however far down." }] };
 /** Look, build, a person decides, then a pull request. */
-function upkeep(more: { options?: unknown[]; script?: boolean; decides?: boolean } = {}) {
+function upkeep(more: { options?: unknown[]; script?: boolean; decides?: boolean; merge?: boolean; tells?: boolean } = {}) {
   const drawn = flowFromSteps([
     { id: "look", title: "Look", kind: "report", instructions: "See what is out of date." },
     { id: "update", title: "Update them", kind: "task", instructions: "Update them." },
     ...(more.decides === false ? [] : [{ id: "decide", title: "Good to go?", kind: "approval" }]),
-    { id: "open", title: "Open it", kind: "pull-request" },
+    { id: "open", title: "Open it", kind: "pull-request", ...(more.merge ? { merge: "squash" } : {}) },
+    ...(more.tells ? [{ id: "tell", title: "Tell the team", kind: "notify", message: "Shipped" }] : []),
     ...(more.script ? [{ id: "tell", title: "Tell the desk", kind: "check", script: "tell-desk", secrets: ["DESK_TOKEN"] }] : []),
   ]);
   return store.createFlow({ repo, name: "Weekly upkeep", by: "sam", definitionJson: JSON.stringify({ ...drawn, options: more.options ?? [audit, depth] }) }, now);
@@ -526,16 +527,87 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", schedule: "weekly:1:09:00", title: "Ring the vault desk", description: "Ask for Priya" }, "sam", now, null).ok).toBe(true);
   const shown = open(String(id));
   expect(shown).toMatchObject({ readOnly: expect.stringMatching(/Mac/) as string, kinds: [], intent: {
-    brief: "Every Monday at 9:00 UTC, this looks into it, builds the change, opens a pull request and more. Waits for you to merge, with Depth set to Quick.",
+    brief: "Every Monday at 9:00 UTC, this looks into it, builds the change, opens a pull request and more. Goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
     when: { editable: false, pausable: true, said: "Change this on your Mac." }, approval: { editable: false } } });
   expect(shown.intent!.steps.map(step => [step.title, step.name, step.symbol])).toContainEqual(["Tell the desk", "Run a script", "gearshape.fill"]);
   // Which step holds something back isn't said either: each step reads as any other of its kind.
-  for (const secret of ["tell-desk", "DESK_TOKEN", "desk.internal", "Posts to the desk", "vault desk", "Priya", "See what is out of date", "Update them."]) expect(JSON.stringify(shown)).not.toContain(secret);
+  for (const secret of ["tell-desk", "DESK_TOKEN", "desk.internal", "Posts to the desk", "vault desk", "Priya", "See what is out of date", "Update them.", "Only direct dependencies", "known security problems"]) expect(JSON.stringify(shown)).not.toContain(secret);
   await flip(id, "audit", "off", "on");
   expect(intentOf(id).brief).toContain("with Security audit on and Depth set to Quick");
   const { revision, intent } = open(String(id));
   for (const change of [{ act: "schedule", schedule: "daily:09:00" }, { act: "merge" }]) expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change } })).toThrow(/Mac/);
   expect(await tap({ id: String(id), revision, act: "pause", stamp: intent!.stamp })).toMatchObject({ intent: { when: { label: "When you start it", paused: true } } });
+});
+
+test("leaving merging to a person is a tap only while nothing runs after the pull request", async () => {
+  const id = upkeep({ merge: true, tells: true }), at = String(id), { revision, intent } = open(at);
+  expect(intent!.brief).toContain("Merges once it’s approved and its checks pass");
+  expect(intent!.approval).toMatchObject({ merges: true, after: "“Tell the team”" });
+  const off = { id: at, revision, act: "wait-to-merge", stamp: intent!.stamp }, saved = store.getFlow(id)!;
+  await expect(tap(off)).rejects.toThrow("Requests would then go on to “Tell the team” without a merge. Review that first.");
+  expect(store.getFlow(id)).toEqual(saved);
+  const signed = await sign({ project, id: at, revision, stamp: intent!.stamp, change: { act: "wait-to-merge" } });
+  expect(signed.lines[0]).toBe("Merging · Off. As soon as a pull request’s checks pass, its request goes on to “Tell the team” without waiting for a merge. That includes requests already waiting there.");
+  await confirm({ ...signed.review, ...signed.proof });
+  expect(intentOf(id)).toMatchObject({ approval: { merges: false, after: "“Tell the team”" }, brief: expect.stringContaining("Goes on to “Tell the team” once checks pass, without waiting for a merge") as string });
+
+  // With the end right after it, a tap is enough and the brief says who merges.
+  const ends = upkeep({ merge: true }), before = open(String(ends));
+  expect(before.intent!.approval).not.toHaveProperty("after");
+  expect(await tap({ id: String(ends), revision: 1, act: "wait-to-merge", stamp: before.intent!.stamp })).toMatchObject({ said: "Pull requests wait for you to merge.", intent: { brief: expect.stringContaining("Waits for you to merge") as string } });
+
+  // On a Mac-only workflow the phone can't show that review, so neither road is open.
+  store.saveFlowScript({ name: "tell-desk", repo, digest: "d".repeat(32), body: "echo ok", timeoutMinutes: 1, about: "", by: "sam" }, now);
+  const desk = upkeep({ merge: true, script: true }), shown = open(String(desk)), stamp = shown.intent!.stamp;
+  expect(shown).toMatchObject({ kinds: [], intent: { approval: { editable: false, after: "“Tell the desk”" } } });
+  await expect(tap({ id: String(desk), revision: 1, act: "wait-to-merge", stamp })).rejects.toThrow(/without a merge/);
+  expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(desk), revision: 1, stamp, change: { act: "wait-to-merge" } } })).toThrow(/Mac/);
+  expect(store.getFlow(desk)!.definitionJson).toContain('"merge":"squash"');
+});
+
+test("the review shows each option as it is set, and a flip before the yes ends it", async () => {
+  const id = upkeep(), editing = selection(open(String(id)));
+  const options = (JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition).options!;
+  await flip(id, "audit", "off", "on");
+  // What this phone still holds says it is off. The review says, and the save keeps, what it is.
+  const stale = { ...editing, edit: { ...editing.edit, options: options.map(one => one.id === "audit" ? { ...one, values: [{ ...one.values[0]!, says: "Also check for known problems." }, one.values[1]!] } : one) } };
+  const same = { ...editing, edit: { ...editing.edit, name: "Upkeep", options } };
+  expect((await sign(same)).lines.join("\n")).toContain("On (set now) → adds “Also check for known security problems.”");
+  expect((await sign(stale)).lines.join("\n")).toContain("Off (set now) → adds nothing.");
+  const signed = await sign(same);
+  await flip(id, "audit", "on", "off");
+  await expect(confirm({ ...signed.review, ...signed.proof })).rejects.toThrow();
+  expect(store.getFlow(id)).toMatchObject({ revision: 1, name: "Weekly upkeep" });
+});
+
+test("waking a schedule whose time passed while it was off starts nothing before the time that was signed", async () => {
+  const id = upkeep(), at = String(id), schedule = "weekly:1:09:00";
+  const ask = () => { const { revision, intent } = open(at); return { project, id: at, revision, stamp: intent!.stamp, change: { act: "schedule", schedule } }; };
+  const first = await sign(ask());
+  await confirm({ ...first.review, ...first.proof });
+  await tap({ id: at, act: "pause", stamp: intentOf(id).stamp });
+  store.updateFlowTrigger(store.flowTriggers(id)[0]!.id, { nextAt: "2020-01-06T09:00:00.000Z" }, now);
+  const wake = await sign(ask());
+  await confirm({ ...wake.review, ...wake.proof });
+  expect(Date.parse(store.flowTriggers(id)[0]!.nextAt!)).toBeGreaterThan(now.getTime());
+});
+
+test("an option can't hide a character or outgrow the instructions it is added to", async () => {
+  const id = upkeep({ options: [audit] }), input = selection(open(String(id)));
+  const preview = (option: unknown, instructions = "Update them.") => actions.workflowPreview(phone, { workflow: { ...input, edit: { ...input.edit,
+    stages: input.edit.stages.map(step => step.id === "update" ? { ...step, instructions } : step), options: [audit, option] } } });
+  for (const unseen of ["\u2060", "\ufeff", "\u00ad", "\u3164", "\u{e0041}"]) {
+    expect(() => preview({ ...depth, label: `Security${unseen} audit` })).toThrow(/hidden characters/);
+    expect(() => preview({ ...depth, values: [depth.values[0], { id: "deep", label: "Deep", says: `Every${unseen} one` }] })).toThrow(/hidden characters/);
+  }
+  expect(() => preview(depth, "a".repeat(7_990))).toThrow(/go over 8,000 characters/);
+  expect(() => preview(depth, "a".repeat(7_700))).not.toThrow();
+  // One saved before that rule: the switch that would stop its runs is refused instead.
+  const definition = JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition;
+  definition.stages.find(one => one.id === "update")!.instructions = "a".repeat(7_950);
+  store.handle.prepare("UPDATE flow SET definition_json=? WHERE id=?").run(JSON.stringify(definition), id);
+  await expect(flip(id, "audit", "off", "on")).rejects.toThrow(/too long to run/);
+  expect(intentOf(id).options[0]!.value).toBe("off");
 });
 
 test("leaving merging to a person ends a browser approval too, and says so", async () => {
@@ -546,6 +618,49 @@ test("leaving merging to a person ends a browser approval too, and says so", asy
   const { said } = await tap({ id: String(id), act: "wait-to-merge", stamp: intentOf(id).stamp });
   expect(browserStanding(store, id, "site").allowed).toBe(false);
   expect(said).toBe("Pull requests wait for you to merge. Steps that start a browser need approving again on your Mac.");
+});
+
+test("another workflow that starts when a request finishes counts as running after the pull request, and is named only to someone who can open it", async () => {
+  const follow = (source: number, name: string, repoPath = repo, when?: string) => {
+    const id = store.createFlow({ repo: repoPath, name, by: "operator", definitionJson: JSON.stringify(flowFromSteps([{ id: "ship", title: "Ship it", kind: "report" }])) }, now);
+    expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "flow", flow: source, ...(when ? { when } : {}) }, "operator", now, null).ok).toBe(true);
+    return store.flowTriggers(id)[0]!.id;
+  };
+  const off = (id: number, stamp: string) => tap({ id: String(id), revision: 1, act: "wait-to-merge", stamp });
+  const signOff = (id: number, stamp: string) => sign({ project, id: String(id), revision: 1, stamp, change: { act: "wait-to-merge" } });
+
+  // One that starts while the phone still shows the page from before it.
+  const near = upkeep({ merge: true }), { stamp, approval } = intentOf(near);
+  expect(approval).not.toHaveProperty("after");
+  follow(near, "Deploy");
+  await expect(off(near, stamp)).rejects.toThrow("Requests would then go on to the workflow “Deploy” without a merge. Review that first.");
+  expect(intentOf(near).approval).toMatchObject({ merges: true, after: "the workflow “Deploy”" });
+  const signed = await signOff(near, stamp);
+  expect(signed.lines[0]).toContain("its request goes on to the workflow “Deploy” without waiting for a merge");
+  // Another one that starts after the review isn't in what was signed.
+  const second = follow(near, "Announce");
+  await expect(confirm({ ...signed.review, ...signed.proof })).rejects.toThrow();
+  store.updateFlowTrigger(second, { state: "removed" }, now);
+  const again = await signOff(near, stamp);
+  await confirm({ ...again.review, ...again.proof });
+  expect(intentOf(near).brief).toContain("Goes on to the workflow “Deploy” once checks pass, without waiting for a merge");
+
+  // In a project this person can't open: it counts, and nothing says which one it is.
+  store.upsertProject("/repos/returns", "Returns", now);
+  const far = upkeep({ merge: true });
+  follow(far, "Ship the vault", "/repos/returns");
+  await expect(off(far, intentOf(far).stamp)).rejects.toThrow("go on to another workflow without a merge");
+  const hidden = await signOff(far, intentOf(far).stamp);
+  expect(hidden.lines[0]).toContain("goes on to another workflow without");
+  for (const seen of [JSON.stringify(open(String(far))), hidden.lines.join("\n")]) expect(seen).not.toMatch(/vault|returns/i);
+
+  // One that is paused starts nothing, nor does one that follows a step before the pull request.
+  const quiet = upkeep({ merge: true });
+  store.updateFlowTrigger(follow(quiet, "Paused"), { state: "paused" }, now);
+  follow(quiet, "Early", repo, "look");
+  expect(await off(quiet, intentOf(quiet).stamp)).toMatchObject({ said: "Pull requests wait for you to merge." });
+  const plan = store.handle.prepare(`EXPLAIN QUERY PLAN SELECT f.name, f.repo, t.config_json FROM flow f CROSS JOIN flow_trigger t INDEXED BY flow_trigger_live ON t.flow = f.id AND t.state = 'active' WHERE f.state = 'active' AND t.kind = 'flow' LIMIT 501`).all();
+  expect(JSON.stringify(plan)).toContain("SEARCH t USING INDEX flow_trigger_live (flow=? AND state=?)");
 });
 
 test("the iPhone reads exactly what the Mac sends", () => {

@@ -1463,7 +1463,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(writer.steps?.at(-1)?.if).toBe("${{ github.ref == 'refs/heads/main' && steps.packages.outputs.cache-hit != 'true' }}");
   });
 
-  test("the two iPhone Macs split clean builds, keeping every architecture and device check on PRs and dispatch", () => {
+  test("the two iPhone Macs split clean builds, keeping every device check on PRs and dispatch", () => {
     const ios = workflow("ios.yml").jobs;
     const nightly = workflow("ios-nightly.yml");
     expect(Object.keys(workflow("ios.yml").on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
@@ -1496,7 +1496,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(JSON.stringify(ios)).not.toMatch(/screenshots|simctl/);
     const build = readFileSync(join(folder, "../../ios/scripts/build-ci.sh"), "utf8");
     expect(build.match(/build-for-testing/g)).toHaveLength(1);
-    expect(build).not.toMatch(/\bARCHS=|ONLY_ACTIVE_ARCH=YES|-jobs 1/);
+    expect(build).not.toMatch(/ONLY_ACTIVE_ARCH=YES|-jobs 1/);
     expect(build).toContain("ONLY_ACTIVE_ARCH=NO");
     expect(build).toContain('build Release "iOS Simulator"');
     expect(build).toContain("build Debug iOS");
@@ -1515,6 +1515,37 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(capture).toContain("ToolrollCompanionUITests/TurboModeJourneyUITests");
     expect(capture).toContain("status card details activity paused long hidden");
     expect(capture).toContain('verify "$out_dir"');
+  });
+
+  test("only a pull request's Simulator builds leave Intel out: nightly, manual and device builds keep every architecture", () => {
+    const ios = workflow("ios.yml").jobs, nightly = workflow("ios-nightly.yml");
+    const builds = (job: Job) => job.steps!.filter(step => step.run?.includes("build-ci.sh"));
+    const asked = (job: Job, event_name: string) => builds(job).map(step => {
+      const value = step.env?.["IOS_SIMULATOR_ARCHS"];
+      return value === undefined ? "" : runInNewContext(String(value).replace(/^\$\{\{|\}\}$/g, ""), { github: { event_name } }) as string;
+    });
+    // Core tests builds Debug for the Simulator, then for a device; App build builds Release.
+    expect([asked(ios["core-tests"]!, "pull_request"), asked(ios["app-build"]!, "pull_request")]).toEqual([["arm64", ""], ["arm64"]]);
+    expect([asked(ios["core-tests"]!, "workflow_dispatch"), asked(ios["app-build"]!, "workflow_dispatch")]).toEqual([["", ""], [""]]);
+    for (const file of ["ios.yml", "ios-nightly.yml"]) expect(workflow(file)).not.toHaveProperty("env");
+    expect(JSON.stringify(nightly)).not.toContain("ARCHS");
+
+    // The script itself, with a stand-in for Xcode that prints what it was asked to build.
+    const bin = mkdtempSync(join(tmpdir(), "ios-archs-"));
+    try {
+      writeFileSync(join(bin, "xcodebuild"), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+      const build = (mode: string, archs?: string) => spawnSync("bash", [join(folder, "../../ios/scripts/build-ci.sh"), mode, join(bin, "dd")], {
+        encoding: "utf8", env: { PATH: `${bin}:${process.env["PATH"]}`, ...(archs === undefined ? {} : { IOS_SIMULATOR_ARCHS: archs }) } as unknown as NodeJS.ProcessEnv });
+      const words = (mode: string, archs?: string) => build(mode, archs).stdout.split("\n").filter(word => /ARCH/.test(word));
+      for (const mode of ["debug", "release"]) {
+        expect(words(mode, "arm64")).toEqual(["ONLY_ACTIVE_ARCH=NO", "ARCHS=arm64"]);
+        for (const unset of [undefined, ""]) expect(words(mode, unset)).toEqual(["ONLY_ACTIVE_ARCH=NO"]);
+      }
+      expect(words("device", "arm64")).toEqual(["ONLY_ACTIVE_ARCH=NO"]);
+      expect(build("debug", "x86_64")).toMatchObject({ status: 2, stdout: "" });
+    } finally {
+      rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   test("item 4: the scripted journeys run on every pull request, scripted only: the core lanes required, the app lane advisory", () => {

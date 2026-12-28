@@ -109,7 +109,15 @@ public struct WorkflowReview: Codable, Sendable {
     public let title, project, button, digest, nonce: String
     public let lines: [String]
     public static func example(_ input: WorkflowInput) -> Self {
-        if input.change != nil { return Self(rows: nil, title: "Review returns", project: "Shop", button: "Save", digest: "demo", nonce: "demo", lines: []) }
+        if let change = input.change {
+            let row = switch change.act {
+            case "schedule": Row(kind: "fact", label: "Runs", text: change.schedule.flatMap(WorkflowClock.init)?.words ?? "On its schedule")
+            case "merge": Row(kind: "fact", label: "Merging", text: "Pull requests merge once a person approved them and their checks pass.")
+            default: Row(kind: "fact", label: "Merging", text: "Off. Pull requests wait for you to merge.")
+            }
+            return Self(rows: [row], title: "Review returns", project: "Shop", button: change.act == "schedule" ? "Set schedule" : change.act == "merge" ? "Merge when checks pass" : "Stop merging",
+                        digest: "demo", nonce: "demo", lines: [row.label + " · " + row.text])
+        }
         if let edit = input.edit { return WorkflowEdit.exampleReview(input, draft: edit) }
         let create = input.proposal != nil
         let tour = input.id == "tour"

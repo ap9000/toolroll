@@ -270,6 +270,7 @@ function canonicalStage(input: unknown, index: number): unknown {
       })(),
     } : {}),
     ...(kind === "task" && given(stage["repo"]) && stage["repo"] !== "" ? { repo: said(stage["repo"]) } : {}),
+    ...((kind === "task" || kind === "report") && stage["onlyWithOptions"] === true ? { onlyWithOptions: true } : {}),
     ...(limit === undefined ? {} : { limit }),
     next: kind === "sort" || kind === "choose" ? null : said(stage["next"]),
     onFail: said(stage["onFail"]),
@@ -336,6 +337,7 @@ function drawingProblems(definition: FlowDefinition, stored: boolean): ContractI
       try { args = JSON.parse(stage.tool.args); } catch { args = undefined; }
       if (!isRecord(args)) problems.push(issue(`${at}.tool.args`, `must be a JSON object, like {"text": "{{stage.draft}}"}`));
     }
+    if ("onlyWithOptions" in stage && stage.onlyWithOptions === true && !definition.stages.some(one => one.kind === "done")) problems.push(issue(`${at}.onlyWithOptions`, "needs a Done step to go to while no option is on"));
     if (stage.wait !== undefined && (stage.wait.for === "hours") !== (stage.wait.minutes === 0)) problems.push(issue(`${at}.wait.minutes`, stage.wait.for === "hours" ? "must be 0: an hours wait waits for the clock" : "say how long it waits, from 1 minute to 30 days"));
     if (stage.wait !== undefined && (stage.wait.for === "hours") !== (stage.wait.from !== undefined && stage.wait.to !== undefined)) problems.push(issue(`${at}.wait`, stage.wait.for === "hours" ? "say the hours it waits for, like 22:00 to 06:00" : "only an hours wait has from and to"));
     if (stage.wait?.for === "hours") {
@@ -768,6 +770,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
         })(),
       } : {}),
       ...(kind === "task" && (step.repo ?? old?.repo ?? "").trim() !== "" ? { repo: (step.repo ?? old?.repo ?? "").trim() } : {}),
+      ...((kind === "task" || kind === "report") && old?.onlyWithOptions === true ? { onlyWithOptions: true as const } : {}),
       ...(() => {
         // "If no reply" on a choice is where it moves once the reminder comes.
         const asked = kind === "choose" && step.thenMoveTo === undefined && typeof step.ifNoReply === "string" ? { ...step, thenMoveTo: step.ifNoReply } : step;
@@ -979,6 +982,23 @@ function wayChanged(definition: FlowDefinition, previous: FlowDefinition, stage:
   return unapproved ? [`${gets}, and no person approves the build before it.`] : listed ? [] : [`${gets}. What comes before it changes.`];
 }
 
+/** Each option a workflow has (or, given the drawing before, each one added or changed), as whoever approves it reads it. */
+export function optionLines(definition: FlowDefinition, previous: FlowDefinition | null = null): string[] {
+  const titleOf = (id: string) => flowReviewLabel(definition.stages.find(one => one.id === id)?.title ?? id);
+  return (definition.options ?? []).flatMap(option => {
+    const old = previous?.options?.find(one => one.id === option.id);
+    if (previous !== null && old && JSON.stringify(optionTerms(old)) === JSON.stringify(optionTerms(option))) return [];
+    return [[`Option${previous === null ? "" : old ? " (changed)" : " (new)"} · ${flowReviewLabel(option.label)}, for ${option.steps.map(titleOf).join(" and ")}`,
+      ...option.values.map(one => `${flowReviewLabel(one.label)}${one.id === option.value ? " (set now)" : ""} → ${one.says === "" ? "adds nothing." : `adds “${reviewLiteral(one.says)}”`}`),
+      "Anyone who can approve here may switch it for later runs without another review."].join("\n")];
+  });
+}
+
+/** The same for a saved workflow: whoever approves its runs or its browser approves what these can switch to. */
+export const flowOptionLines = (definitionJson: string): string[] => {
+  try { return optionLines(validateFlowDefinition(JSON.parse(definitionJson), { stored: true })); } catch { return []; }
+};
+
 /** What confirming a new or changed flow means, in the canvas's words: each step's job and path, what changed, and that the usual approvals still apply. */
 export function flowTerms(definition: FlowDefinition, previous: FlowDefinition | null, exact = false,
   collectStep?: (label: string, text: string, routes: FlowReviewRoute[], after: string) => void): string[] {
@@ -1047,6 +1067,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
         : `The agent looks into the card and writes a short report${notes}, plus any note it was sent back with.`);
     }
     if (stage.kind === "task" && stage.planning !== "auto") lines.push(stage.planning === "required" ? "Plans first." : "Builds without a plan.");
+    if (stage.onlyWithOptions === true) lines.push(`Runs only while one of its options asks something of it. Any other request goes to ${to(definition.stages.find(one => one.kind === "done")?.id ?? null)}`);
     if (stage.kind === "task" && stage.repo !== undefined) lines.push(`Builds in project: ${flowReviewLabel(projectName(stage.repo))}`);
     if (stage.kind === "draft") lines.push(`Claude writes: ${plain(stage.instructions ?? "")}`, then(stage.next));
     else if (stage.kind === "request" && stage.request !== undefined) {
@@ -1138,13 +1159,7 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     if (removed.length > 0) terms.push(`Removes ${removed.map(one => flowReviewLabel(one.title)).join(", ")}. Any cards there go back to ${titleOf(definition.start)}.`);
   }
   // Everything a switch can do is agreed to here, once: flipping it later asks nobody again.
-  for (const option of definition.options ?? []) {
-    const old = previous?.options?.find(one => one.id === option.id);
-    if (previous !== null && old && JSON.stringify(optionTerms(old)) === JSON.stringify(optionTerms(option))) continue;
-    terms.push([`Option${previous === null ? "" : old ? " (changed)" : " (new)"} · ${flowReviewLabel(option.label)}, for ${option.steps.map(titleOf).join(" and ")}`,
-      ...option.values.map(one => `${flowReviewLabel(one.label)}${one.id === option.value ? " (set now)" : ""} → ${one.says === "" ? "adds nothing." : `adds “${reviewLiteral(one.says)}”`}`),
-      "Anyone who can approve here may switch it for later runs without another review."].join("\n"));
-  }
+  terms.push(...optionLines(definition, previous));
   const gone = previous?.options?.filter(one => !definition.options?.some(option => option.id === one.id)) ?? [];
   if (gone.length > 0) terms.push(`Removes the ${gone.length === 1 ? "option" : "options"} ${gone.map(one => flowReviewLabel(one.label)).join(", ")}.`);
   // New cards that start in a holding zone aren't sorted until someone moves them to the sort: say so before it's confirmed.

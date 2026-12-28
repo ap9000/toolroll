@@ -15,7 +15,7 @@ import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { describeTrigger, triggerConfigOf } from "./flow-triggers.js";
 import { saveScript } from "./flow-scripts.js";
-import { flowDefinitionOf } from "./flow-engine.js";
+import { advanceFlows, flowDefinitionOf } from "./flow-engine.js";
 import { reachableWithout } from "./flow-reach.js";
 import { validateFlowDefinition } from "./flows.js";
 import { NewFlowView, GalleryUseView } from "./browser/views/flows-extra-view.js";
@@ -93,7 +93,7 @@ describe("flow gallery", () => {
     expect(upkeep.scripts[0]!.body).toContain("pip list --outdated");
     const reviewed = previewGallery(store, upkeep.template, repo, SAMPLE, "alex");
     // What each switch can add is on the page that creates it, all off.
-    for (const option of ["Skip major bumps", "Security audit", "CLI versions", "Swift packages"]) expect(reviewed.steps.join("\n")).toMatch(new RegExp(`Option · ${option}, for Update them\\nOn → adds “.+”\\nOff \\(set now\\) → adds nothing`));
+    for (const [option, steps] of [["Skip major bumps", "Update them"], ...["Security audit", "CLI versions", "Swift packages"].map(one => [one, "Update them and Do the extras"])]) expect(reviewed.steps.join("\n")).toMatch(new RegExp(`Option · ${option}, for ${steps}\\nOn → adds “.+”\\nOff \\(set now\\) → adds nothing`));
     const script = upkeep.scripts[0]!;
     expect(saveScript(store, repo, { ...script, timeoutMinutes: 5 }, "alex", T0).ok).toBe(true);
     expect(useGalleryTemplate(store, upkeep.template, repo, SAMPLE, { ...input, previewed: reviewed.digest }).ok).toBe(false);
@@ -101,6 +101,27 @@ describe("flow gallery", () => {
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, repo, { branch: "no spaces please" })).toThrow("That branch name isn't valid.");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "nightly-journeys")!, repo, { schedule: "whenever" })).toThrow("Say when like");
     expect(() => buildFromGallery(store, GALLERY.find(one => one.id === "fix-ci")!, plain, {})).toThrow("doesn't have this project's GitHub address yet");
+  });
+
+  test("Weekly upkeep does an option's work even when every package is current, and nothing at all with them off", () => {
+    const { definition } = buildFromGallery(store, GALLERY.find(one => one.id === "weekly-upkeep")!, repo, SAMPLE);
+    // The packages are current: the check passed, and this is where it leads.
+    const current = definition.stages.find(one => one.id === "outdated")!.next!;
+    const run = (on: string[]) => {
+      const options = definition.options!.map(one => ({ ...one, value: on.includes(one.id) ? "on" : "off" }));
+      const flow = store.createFlow({ repo, name: `Upkeep ${on.join()}`, by: "alex", definitionJson: JSON.stringify({ ...definition, options }) }, T0);
+      const card = store.addFlowCard({ flow, title: "This week", description: null, stage: current, by: "alex", byKind: "person" }, T0);
+      for (let pass = 0; pass < 2; pass++) advanceFlows(store, repo, T0);
+      const { state, task } = store.getFlowCard(card)!;
+      return { state, goal: task === null ? null : store.getScope(task)!.goal };
+    };
+    for (const off of [[], ["skip-major"]]) expect(run(off)).toEqual({ state: "done", goal: null });
+    for (const [id, says] of [["security", "security audit"], ["cli-versions", "command-line tools"], ["swift-packages", "Swift packages"]] as const) {
+      const { state, goal } = run([id]);
+      expect(state).toBe("active");
+      expect(goal).toContain(says);
+      expect(goal).not.toContain("What's outdated");
+    }
   });
 
   test("c2: the integration templates put each tool to work: existing zones and triggers, a person decides, research only reads, nothing merges", () => {

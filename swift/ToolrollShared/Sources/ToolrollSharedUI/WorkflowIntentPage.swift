@@ -18,6 +18,7 @@ struct WorkflowIntentPage<Steps: View>: View {
     @State private var stepsOpen = false
     @State private var editing: Editing?
     @State private var picking = false
+    @State private var picked: WorkflowClock?
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.dynamicTypeSize) private var size
@@ -50,11 +51,15 @@ struct WorkflowIntentPage<Steps: View>: View {
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .sheet(item: $editing) { place in steps(model.source, place.step) { editing = nil } }
-        .sheet(isPresented: $picking) {
-            WorkflowClockPicker(clock: clock) { picked in
-                picking = false
-                model.schedule(picked)
-            }
+        .sheet(isPresented: $picking, onDismiss: {
+            // One sheet at a time: the review opens once the clock has closed.
+            if let clock = picked { model.schedule(clock) }
+            picked = nil
+        }) {
+            WorkflowClockPicker(clock: clock) { (picked, picking) = ($0, false) }
+        }
+        .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
+            WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
         }
         .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
         .sensoryFeedback(.success, trigger: model.saved) { _, new in new == .when || new == .approval }
@@ -87,7 +92,7 @@ struct WorkflowIntentPage<Steps: View>: View {
         Section {
             control(.when, "When", intent.when.label, id: "workflow.when") { whenChoices(intent.when) }
             if let approval = intent.approval {
-                control(.approval, "Approval", approval.merges ? "Auto-merge when green" : "Open PR & wait", id: "workflow.approval") { approvalChoices(approval) }
+                control(.approval, "Approval", approval.merges ? "Auto-merge when green" : approval.off, id: "workflow.approval") { approvalChoices(approval) }
             }
         } footer: {
             if offline { Text("Reconnect to make changes.") }
@@ -117,15 +122,18 @@ struct WorkflowIntentPage<Steps: View>: View {
     }
 
     @ViewBuilder private func approvalChoices(_ approval: WorkflowIntent.Approval) -> some View {
-        choice("Open PR & wait", current: !approval.merges, signs: false) { model.waitToMerge() }
+        if approval.merges, approval.after != nil {
+            choice(approval.off, current: false) { model.stopMerging() }.disabled(!approval.editable)
+        } else {
+            choice(approval.off, current: !approval.merges, signs: false) { model.waitToMerge() }
+        }
         if approval.editable || approval.merges {
             choice("Auto-merge when green", current: approval.merges) { model.merge() }
-        } else if let said = approval.said {
-            Section(said) {}
         }
+        if !approval.editable, let said = approval.said { Section(said) {} }
     }
 
-    /// `signs`: choosing it asks for Face ID.
+    /// `signs`: choosing it opens its review, then asks for Face ID.
     private func choice(_ words: String, current: Bool, signs: Bool = true, _ pick: @escaping () -> Void) -> some View {
         Button { if !current { pick() } } label: {
             if current { Label(words, systemImage: "checkmark") }
@@ -282,7 +290,67 @@ struct WorkflowIntentPage<Steps: View>: View {
     }
 }
 
-/// A day and a time of a person's own. Saving it takes Face ID, like any schedule.
+/// What one change comes to, in the server's own words, and the one button that signs exactly that.
+private struct WorkflowSigningSheet: View {
+    let model: WorkflowIntentModel
+    let offline: Bool
+    let onMac: (() -> Void)?
+    @Environment(\.toolrollThemeColors) private var colors
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let review = model.signing?.review {
+                    // Once it is on screen, its button can be pressed.
+                    Group { WorkflowSheet.reviewContent(review) }.onAppear { model.shown(review) }
+                    if offline { Text("Reconnect to continue.").foregroundStyle(.secondary) }
+                } else if case .stopped(let said, _) = model.signing?.stage {
+                    Text(verbatim: said).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("workflow.signing.stopped")
+                } else {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 88).listRowBackground(Color.clear).accessibilityLabel("Loading the review")
+                }
+            }
+            .phoneWorkflowGroups(colors)
+            .navigationTitle("Review")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { model.cancelSigning() }.disabled(model.signing?.saving == true).accessibilityIdentifier("workflow.signing.cancel")
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { act }
+        }
+        .interactiveDismissDisabled(model.signing?.saving == true)
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    @ViewBuilder private var act: some View {
+        switch model.signing?.stage {
+        case .review(let review), .saving(let review):
+            let saving = model.signing?.saving == true
+            bottom("workflow.signing.confirm", disabled: saving || offline) { model.confirmShown() } label: {
+                Label(review.button, systemImage: "faceid").opacity(saving ? 0 : 1).overlay { if saving { ProgressView() } }
+            }
+        case .stopped(_, again: true):
+            bottom("workflow.signing.again", disabled: offline) { model.lookAgain() } label: { Text("Look again") }
+        case .stopped(_, again: false):
+            if let onMac { bottom("workflow.signing.mac", disabled: false, onMac) { Text("Open on your Mac") } }
+        case .loading, nil: EmptyView()
+        }
+    }
+
+    private func bottom<Words: View>(_ id: String, disabled: Bool, _ press: @escaping () -> Void, @ViewBuilder label: () -> Words) -> some View {
+        Button(action: press) { label().frame(maxWidth: .infinity) }
+            .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
+            .disabled(disabled)
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(colors.surfaceWindow)
+            .accessibilityIdentifier(id)
+    }
+}
+
+/// A day and a time of a person's own, reviewed next like any schedule.
 private struct WorkflowClockPicker: View {
     @State var clock: WorkflowClock
     let set: (WorkflowClock) -> Void
@@ -321,7 +389,7 @@ private struct WorkflowClockPicker: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
             .safeAreaInset(edge: .bottom) {
-                Button { set(clock) } label: { Label("Set schedule", systemImage: "faceid").frame(maxWidth: .infinity) }
+                Button { set(clock) } label: { Text("Review").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).buttonBorderShape(.capsule).controlSize(.large)
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .accessibilityIdentifier("workflow.setSchedule")

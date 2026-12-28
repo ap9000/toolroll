@@ -86,7 +86,7 @@
     ]
   },
   {
-    "brief": "When you start it, this looks into it, builds the change, opens a pull request and more. Waits for you to merge, with Depth set to Quick.",
+    "brief": "When you start it, this looks into it, builds the change, opens a pull request and more. Goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
     "stamp": "stamp",
     "when": {
       "label": "When you start it",
@@ -97,7 +97,8 @@
     "approval": {
       "merges": false,
       "editable": false,
-      "said": "Change this on your Mac."
+      "said": "Change this on your Mac.",
+      "after": "“Tell the desk”"
     },
     "options": [
       {
@@ -109,7 +110,7 @@
           {
             "id": "on",
             "label": "On",
-            "says": "Also check for known security problems."
+            "says": ""
           },
           {
             "id": "off",
@@ -127,12 +128,12 @@
           {
             "id": "quick",
             "label": "Quick",
-            "says": "Only direct dependencies."
+            "says": ""
           },
           {
             "id": "deep",
             "label": "Deep",
-            "says": "Every dependency, however far down."
+            "says": ""
           }
         ]
       }

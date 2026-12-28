@@ -2106,12 +2106,17 @@ function guardFailure(message = GUARD_REFUSAL) {
   return { code: 1, stdout: "", stderr: message + "\n", timedOut: false, notFound: false };
 }
 
+/** The checkout a check runs in, proven to be its project's own in one of the worktree pools; null without a database file. */
+function checkBinding(store: Store, repo: string, checkout: string): WorktreeBinding | null {
+  const databaseFile = store.databaseFile();
+  return databaseFile ? trustedWorktreeBinding(repo, checkout, [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(row => poolRootOf(row.path, row.repo))]) : null;
+}
+
 async function guardedCheck(store: Store, own: string, repo: string, checkout: string, runs: readonly number[], evidenceRoot: string | null,
   file: string, args: readonly string[], options: RunOptions) {
   const databaseFile = store.databaseFile();
   if (!databaseFile) return guardFailure();
-  const roots = [join(dirname(databaseFile), "worktrees"), ...store.listWorktrees().map(row => poolRootOf(row.path, row.repo))];
-  const bound = () => trustedWorktreeBinding(repo, checkout, roots);
+  const bound = () => checkBinding(store, repo, checkout)!;
   const resources = readVerifiedCheckoutResources(checkout), db = resources === null ? null : trustedCheckoutDbDir(resources);
   const checkoutDb = db === null ? [] : [db];
   let git: string;
@@ -2127,9 +2132,12 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
       try { bound(); } catch { return false; }
       return options.beforeSpawn?.(names) ?? true;
     },
-    omitEnv: [...options.omitEnv ?? [], ...ALL_CREDENTIAL_ENV, ...TELEGRAM_TOKEN_ENVS, ...leadTokenEnvNames(process.env)],
+    omitEnv: [...options.omitEnv ?? [], ...guardedCheckOmits()],
   });
 }
+
+/** Sign-ins kept in the environment, which no check gets. */
+const guardedCheckOmits = () => [...ALL_CREDENTIAL_ENV, ...TELEGRAM_TOKEN_ENVS, ...leadTokenEnvNames(process.env)];
 
 /**
  * A build's setup and check commands, run in its fence (arc 2): the same denies as its agent's (Toolroll's state,
@@ -2139,7 +2147,7 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
  * (a checkout whose binding no longer proves) runs nothing.
  */
 export function fencedCommands(store: Store, runId: number, writes: WritesMode, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
-  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, customEvidenceRoot: string | null = null): Runner {
+  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, customEvidenceRoot: string | null = null, ownSandbox: () => boolean = () => false): Runner {
   // An injected runner (tests) starts no real command, as an injected agent starts no real agent (invokeAgent).
   if (inner !== runCommand) return inner;
   return async (file, args, options) => {
@@ -2166,6 +2174,13 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       if (unsandboxed) {
         const repo = checkout === null ? null : store.getWorktree(checkout)?.repo;
         if (!repo || !checkout) return guardFailure();
+        // Asked again right before the launch (scope.ts passkeyDeployCheckOf).
+        if (ownSandbox()) {
+          const bound = () => { try { return checkBinding(store, repo, checkout) !== null; } catch { return false; } };
+          if (!bound()) return guardFailure();
+          stampLaunch(store, [runId], unfencedStamp());
+          return await inner(file, args, { ...options, beforeSpawn: names => bound() && (options?.beforeSpawn?.(names) ?? true), env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) }, omitEnv: [...options?.omitEnv ?? [], ...guardedCheckOmits()] });
+        }
         return await guardedCheck(store, own, repo, checkout, [runId], customEvidenceRoot, file, args,
           { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });
       }

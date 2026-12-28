@@ -314,9 +314,10 @@ export function triggerHeadline(config: TriggerConfig, store: Store): { name: st
   }
 }
 
-export function triggerConfigOf(trigger: FlowTriggerRow): TriggerConfig | null {
+export function triggerConfigOf(trigger: FlowTriggerRow): TriggerConfig | null { return triggerConfigFrom(trigger.configJson); }
+export function triggerConfigFrom(configJson: string): TriggerConfig | null {
   let raw: unknown;
-  try { raw = JSON.parse(trigger.configJson); } catch { return null; }
+  try { raw = JSON.parse(configJson); } catch { return null; }
   const read = readTriggerConfig(raw);
   return read.ok ? read.value : null;
 }
@@ -501,11 +502,11 @@ export function renewFlowHook(store: Store, trigger: FlowTriggerRow, now: Date, 
 }
 
 /**
- * Pause a trigger, or turn it on again. A schedule that never had a time (a routine moved to a flow while it waited
- * for approval, v115) starts counting from now, as a new schedule does; one that was due while it was off fires once.
+ * Pause a trigger, or turn it on again. A schedule whose time passed while it was off, or that never had one (a routine
+ * moved to a flow while it waited for approval, v115), counts from now, as a new schedule does: turning it on runs nothing.
  */
 export function setFlowTriggerOn(store: Store, trigger: FlowTriggerRow, on: boolean, now: Date, by?: string): void {
-  const config = on && trigger.nextAt === null ? triggerConfigOf(trigger) : null;
+  const config = on && (trigger.nextAt === null || Date.parse(trigger.nextAt) <= now.getTime()) ? triggerConfigOf(trigger) : null;
   const schedule = config !== null && (config.kind === "schedule" || config.kind === "plane-review") ? parseSchedule(config.schedule) : null;
   store.updateFlowTrigger(trigger.id, { state: on ? "active" : "paused", ...(schedule === null ? {} : { nextAt: firstFireAt(schedule, now) }) }, now, by);
 }
