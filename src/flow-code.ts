@@ -61,7 +61,10 @@ export type CodeRun = {
   launch: FlowLaunch | null;
 };
 /** `printed`: everything it printed (secrets blanked), for a trigger to read items from; `output` is what a card keeps. */
-export type CodeResult = { state: "passed" | "failed"; exitCode: number | null; output: string; printed: string; goTo: string | null; log: string; said: string };
+/** `stopped`: Toolroll's own stop ended it, which says nothing about the script. */
+export type CodeResult = { state: "passed" | "failed" | "stopped"; exitCode: number | null; output: string; printed: string; goTo: string | null; log: string; said: string;
+  /** Its own time limit cut it off in the middle: nobody can tell what it had done by then. */
+  outOfTime?: true };
 
 /** What it printed, without key-shaped lines or saved secrets, and the goto line taken off the end. */
 export function codeOutput(stdout: string, secrets: Record<string, string>): { output: string; goTo: string | null } {
@@ -108,7 +111,8 @@ export async function runCode(run: CodeRun): Promise<CodeResult> {
     const all = scrubSecrets(ran.stdout.slice(0, 1_000_000), run.secrets);
     const both = scrubSecrets(`${ran.stdout}${ran.stderr === "" ? "" : `\n${ran.stderr}`}`, run.secrets);
     const log = `$ ${script.name} (${LANGUAGE_WORDS[language]}, version ${script.version}${script.file === null ? "" : `, ${script.file}`})\n${both.length <= LOG_CHARS ? both : both.slice(-LOG_CHARS)}`;
-    if (ran.timedOut) return { state: "failed", exitCode: null, output: printed.output, printed: all, goTo: null, log, said: `${script.name} ran out of time after ${script.timeoutMinutes} minute${script.timeoutMinutes === 1 ? "" : "s"}.` };
+    if (ran.stoppedByPlane === true) return { state: "stopped", exitCode: null, output: "", printed: all, goTo: null, log, said: `Toolroll stopped while ${script.name} ran.` };
+    if (ran.timedOut) return { state: "failed", outOfTime: true, exitCode: null, output: printed.output, printed: all, goTo: null, log, said: `${script.name} ran out of time after ${script.timeoutMinutes} minute${script.timeoutMinutes === 1 ? "" : "s"}.` };
     if (ran.notFound) return { state: "failed", exitCode: null, output: "", printed: all, goTo: null, log, said: `${script.name} couldn't start: no shell was found.` };
     // 127: the shell couldn't find the language's program.
     if (ran.code === 127 && language === "python" && /python3/.test(ran.stderr)) return { state: "failed", exitCode: 127, output: "", printed: all, goTo: null, log, said: "Python 3 isn't installed on this computer, so the script couldn't run." };

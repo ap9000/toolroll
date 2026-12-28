@@ -137,6 +137,8 @@ export async function pullRequestStep(store: Store, flow: FlowRow, definition: F
   if (approver === null) return waiting(`Checks passed on ${pr}, but no person approved this card since it was built, so it wasn't merged. Merge it from its task, or send it through a decision.`);
   const merged = await mergePullRequest(store, { runId, by: `${approver} (approved in ${flow.name})`, exec: io.gh, method: stage.merge, clock: () => now });
   if (merged.ok) return passed(`Merged ${pr} (${stage.merge}).`, `Merged: ${link}`);
-  if (merged.reason === "checks" || merged.reason === "unread") return waiting(`${merged.message} (${pr})`);
+  // Not a no: a merge still under way (perhaps by a worker that stopped in the middle), one GitHub hasn't confirmed, or a
+  // worker that is stopping. The next pass reads GitHub again.
+  if (["checks", "unread", "merging", "unconfirmed", "halted"].includes(merged.reason)) return waiting(`${merged.message} (${pr})`);
   return failed(`Couldn't merge ${pr}: ${merged.message}`);
 }
