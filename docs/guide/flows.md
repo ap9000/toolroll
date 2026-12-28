@@ -231,6 +231,11 @@ instructions of the steps it names, and those lines, with every value it can tak
 flipping one on iPhone saves at once and changes the next run, not one already going. The workflow's page lists them
 under **Options**. An option can't change a script, a project, a secret or who approves.
 
+On iPhone you can also ask for a change in your own words at the bottom of a workflow's page, like "let me choose if it
+updates the docs too". You see what would change first. Apply opens the same review as any other change, and an option
+that is only switched is saved at once. What touches a saved script, another project or a secret waits in the Lead chat
+on your Mac until you review it there.
+
 **Weekly upkeep** comes with four, all off. Security audit, CLI versions and Swift packages do their work even when every
 package is current. If you go back to a Toolroll from before options, saving a workflow there drops its options, and
 Weekly upkeep then runs **Do the extras** each week: pause it, or remove that step.

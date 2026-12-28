@@ -96,6 +96,39 @@ function set(value: Stage, path: string, to: unknown): void {
 const lines = (text: string) => plainLines(text).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029]/g, " ").trim();
 const seen = (field: Field, stage: Stage) => !field.when || field.when.is.includes(get(stage, field.when.path));
 
+/** Claude's place at the table for words said about a workflow: whether it may be asked now, and one turn, on Spend. */
+export function claudeSeat(store: Store, clock: () => Date) {
+  /** Why Claude may not be asked now, or null. */
+  function held(repo: string): string | null {
+    const over = store.budgetGate(clock())({ project: repo, person: null, subagent: null, agents: [{ provider: "claude", billing: claudeMachineBilling(store.handle) }] });
+    return over.over !== null ? `${budgetHoldWords(over, monthOf(clock()).name)}. Raise it on Spend to go on.` : store.agentPolicyRefusal("claude", draftModel(store));
+  }
+
+  /** One turn, on Spend whatever becomes of it. One that was stopped or came back broken still cost something: unless
+   * Claude says how much, that is unknown there, never nothing. */
+  async function turn<T extends { ok: boolean; said?: string; costUsd?: number }>(repo: string, model: string, asked: Promise<T>): Promise<T> {
+    let reply: T | null = null;
+    try { return reply = await asked; } finally {
+      if (!reply || reply.ok || reply.costUsd !== undefined || !/installed|signed in|eval world/.test(reply.said ?? ""))
+        store.recordDraftSpend({ repo, model: model === "default" ? null : model, costUsd: reply?.costUsd ?? null }, clock());
+    }
+  }
+
+  return { held, turn };
+}
+
+/** What a person said, fit to ask Claude with. `empty` is what to say when it is nothing. */
+export function saidWords(raw: string, empty: string): string {
+  const said = lines(raw);
+  if (!said) throw new EditProblem("said", empty);
+  if (said.length > SAID_MAX) throw new EditProblem("said", `Say it in up to ${SAID_MAX.toLocaleString("en-US")} characters.`);
+  if (hasDisguisedText(raw.replace(/\r\n?/g, "\n"))) throw new EditProblem("said", "Remove hidden characters from what you wrote.");
+  // The check a chat message passes. Here there is no sending it anyway: Claude has no use for a key.
+  const key = findSecret(said);
+  if (key) throw new EditProblem("said", key.kind === "password-in-url" ? "This link has a password in it. Take it out first." : "This looks like a key. Take it out first.");
+  return said;
+}
+
 /** A step with each text that is JSON read, however deep, and made into what `as` says. */
 const inJson = (value: unknown, as: (read: unknown) => unknown): unknown => fillJson(value, one => { const read = jsonText(one); return read ? as(inJson(read, as)) : one; });
 
@@ -250,6 +283,7 @@ export function workflowTries({ store, clock, setup, phone, runner = run }: {
   store: Store; clock: () => Date; setup: () => StepSetup; phone: boolean; runner?: CommandRunner;
 }): { say(who: VerifiedApprover, raw: unknown): SaidReply } {
   const jobs = new Map<string, Job>();
+  const { held, turn } = claudeSeat(store, clock);
   const claude = claudeTurnRunner(runner, ANSWER_MODEL_SCHEMA), writes = claudeDraftRunner(runner);
   const forget = (job: Job) => { job.stop.abort(); jobs.delete(job.id); };
   /** Save's own checks on the drawing as it is, or with the blocks in it. */
@@ -269,22 +303,6 @@ export function workflowTries({ store, clock, setup, phone, runner = run }: {
       for (const one of stages) if (waysOf(one).some(way => ids.has(get(one, way)))) ids.add(one["id"]);
     }
     return stages.filter(one => ids.has(one["id"]));
-  }
-
-  /** Why Claude may not be asked now, or null. */
-  function held(repo: string): string | null {
-    const over = store.budgetGate(clock())({ project: repo, person: null, subagent: null, agents: [{ provider: "claude", billing: claudeMachineBilling(store.handle) }] });
-    return over.over !== null ? `${budgetHoldWords(over, monthOf(clock()).name)}. Raise it on Spend to go on.` : store.agentPolicyRefusal("claude", draftModel(store));
-  }
-
-  /** One turn, on Spend whatever becomes of it. One that was stopped or came back broken still cost something: unless
-   * Claude says how much, that is unknown there, never nothing. */
-  async function turn<T extends { ok: boolean; said?: string; costUsd?: number }>(repo: string, model: string, asked: Promise<T>): Promise<T> {
-    let reply: T | null = null;
-    try { return reply = await asked; } finally {
-      if (!reply || reply.ok || reply.costUsd !== undefined || !/installed|signed in|eval world/.test(reply.said ?? ""))
-        store.recordDraftSpend({ repo, model: model === "default" ? null : model, costUsd: reply?.costUsd ?? null }, clock());
-    }
   }
 
   type Made = { kind: Kind; stage: Stage };
@@ -362,13 +380,7 @@ export function workflowTries({ store, clock, setup, phone, runner = run }: {
   }
 
   function start(who: VerifiedApprover, ask: Asking): SaidReply {
-    const said = lines(ask.said);
-    if (!said) throw new EditProblem("said", "Say what should happen next.");
-    if (said.length > SAID_MAX) throw new EditProblem("said", `Say it in up to ${SAID_MAX.toLocaleString("en-US")} characters.`);
-    if (hasDisguisedText(ask.said.replace(/\r\n?/g, "\n"))) throw new EditProblem("said", "Remove hidden characters from what you wrote.");
-    // The check a chat message passes. Here there is no sending it anyway: Claude has no use for a key.
-    const key = findSecret(said);
-    if (key) throw new EditProblem("said", key.kind === "password-in-url" ? "This link has a password in it. Take it out first." : "This looks like a key. Take it out first.");
+    const said = saidWords(ask.said, "Say what should happen next.");
     const earlier = ask.earlier === undefined ? null : jobs.get(ask.earlier);
     if (earlier !== null && (!earlier || earlier.owner !== who.name || earlier.reply.state === "working" || earlier.ask.workflow.id !== ask.workflow.id || earlier.ask.workflow.project !== ask.workflow.project))
       throw new EditProblem("earlier", gone);

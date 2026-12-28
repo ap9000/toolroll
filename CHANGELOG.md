@@ -15,6 +15,8 @@ the older format.
   you approve, so on iPhone a flip saves at once and counts from the next run.
 - **Workflows at a glance on iPhone.** A workflow opens on what it does, when it runs and who merges, with its options
   below. Change those there; its steps are one tap further in.
+- **Ask for a workflow change on iPhone.** Type it at the bottom of a workflow's page. You see what changes before you
+  save it. What touches a script, a secret or another project waits in the Lead chat on your Mac.
 
 ### Changed
 

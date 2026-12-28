@@ -269,6 +269,12 @@ public struct WorkflowEdit: Decodable, Sendable {
     public struct Draft: Codable, Equatable, Sendable {
         public var name, owner, start: String
         public var stages: [WorkflowValue]
+        /// Only in a change the server drew. The editor leaves options out, and the workflow keeps its own.
+        public private(set) var options: [WorkflowValue]?
+
+        public init(name: String, owner: String, start: String, stages: [WorkflowValue]) {
+            (self.name, self.owner, self.start, self.stages) = (name, owner, start, stages)
+        }
 
         public func step(_ id: String) -> WorkflowValue? { stages.first { $0.id == id } }
 

@@ -374,6 +374,12 @@ public extension CompanionDataSource {
     func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
+    func workflowAdjust(_ ask: WorkflowAdjustAsk) async throws -> WorkflowAdjusted {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+    func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
     func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
@@ -406,6 +412,8 @@ extension LiveCompanionSource {
     }
     public func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": ask]) }
     public func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": read]) }
+    public func workflowAdjust(_ ask: WorkflowAdjustAsk) async throws -> WorkflowAdjusted { try await client.call("workflow.adjust", params: ["ask": ask]) }
+    public func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted { try await client.call("workflow.adjust", params: ["ask": read]) }
     public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
         try await client.call("workflow.presets", params: WorkflowPresetsQuery(project: project))
     }

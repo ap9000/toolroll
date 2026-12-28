@@ -7,6 +7,8 @@ import UIKit
 /// The steps are one row at the end, and open in the step editor.
 struct WorkflowIntentPage<Steps: View>: View {
     let model: WorkflowIntentModel
+    /// Asks for a change in plain words. Nil on a Mac from before it could answer.
+    let ask: WorkflowAdjusting?
     let offline: Bool
     let onMac: (() -> Void)?
     let start: (() -> Void)?
@@ -18,52 +20,94 @@ struct WorkflowIntentPage<Steps: View>: View {
     @State private var stepsOpen = false
     @State private var editing: Editing?
     @State private var picking = false
+    @State private var leaving: Leaving?
     @State private var picked: WorkflowClock?
+    /// Options that just came, tinted for a moment.
+    @State private var lit: Set<String> = []
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.dynamicTypeSize) private var size
 
+    /// Where to, once what was asked for is let go.
+    private struct Leaving { let go: () -> Void }
+    private func leave(_ go: @escaping () -> Void) {
+        if ask?.holds == true { leaving = Leaving(go: go) } else { go() }
+    }
+
     private struct Editing: Identifiable { let step: String?; var id: String { step ?? "" } }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if let intent = model.intent {
-                    brief(intent)
-                    controls(intent)
-                    if !intent.options.isEmpty { options(intent) }
-                    plumbing(intent)
-                }
+        sheets
+            .onChange(of: model.applied) { applied() }
+            .onChange(of: model.times) { if !model.spoken.isEmpty { AccessibilityNotification.Announcement(model.spoken).post() } }
+            .modifier(WorkflowAskEnds(ask: ask, covered: editing != nil || picking || model.signing != nil))
+            .alert("Discard your request?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }), presenting: leaving) { way in
+                Button("Discard", role: .destructive) { ask?.reset(); way.go() }
+                Button("Keep editing", role: .cancel) {}
             }
-            .phoneWorkflowGroups(colors)
+            .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
+            .sensoryFeedback(.success, trigger: model.saved) { _, new in new != nil && new != .option }
+    }
+
+    private var sheets: some View {
+        page
+            .sheet(item: $editing) { place in steps(model.source, place.step) { editing = nil } }
+            .sheet(isPresented: $picking, onDismiss: {
+                // One sheet at a time: the review opens once the clock has closed.
+                if let clock = picked { model.schedule(clock) }
+                picked = nil
+            }) {
+                WorkflowClockPicker(clock: clock) { (picked, picking) = ($0, false) }
+            }
+            .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
+                WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
+            }
+    }
+
+    private var page: some View {
+        NavigationStack {
+            ScrollViewReader { place in
+                List {
+                    if let intent = model.intent {
+                        brief(intent)
+                        controls(intent)
+                        if !intent.options.isEmpty { options(intent) }
+                        plumbing(intent)
+                    }
+                }
+                .phoneWorkflowGroups(colors)
+                // A new option can be below the last one that shows.
+                .onChange(of: lit) { _, new in if let id = new.first { withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { place.scrollTo(id, anchor: .center) } } }
+            }
+            .phoneBottomBar(colors.surfaceWindow) {
+                if let ask { WorkflowAdjustBar(ask: ask, model: model, offline: offline) }
+            }
             .navigationTitle(model.source.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done", action: close) }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { leave(close) } }
                 if let start {
                     ToolbarItem(placement: .primaryAction) {
-                        Button("Start", action: start).disabled(offline || model.busy).accessibilityIdentifier("workflow.start")
+                        Button("Start") { leave(start) }.disabled(offline || model.busy).accessibilityIdentifier("workflow.start")
                     }
                 }
             }
         }
-        .interactiveDismissDisabled(model.busy)
+        .interactiveDismissDisabled(model.busy || ask?.holds == true)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
-        .sheet(item: $editing) { place in steps(model.source, place.step) { editing = nil } }
-        .sheet(isPresented: $picking, onDismiss: {
-            // One sheet at a time: the review opens once the clock has closed.
-            if let clock = picked { model.schedule(clock) }
-            picked = nil
-        }) {
-            WorkflowClockPicker(clock: clock) { (picked, picking) = ($0, false) }
+    }
+
+    /// What was asked for is saved. A new option is pointed out where it now is, open or not.
+    private func applied() {
+        ask?.dismiss()
+        guard !model.arrived.isEmpty else { return }
+        withAnimation(still ? nil : .smooth(duration: DesignTokens.motionPage)) { (optionsOpen, lit) = (true, model.arrived) }
+        model.seen()
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            withAnimation(still ? nil : .easeOut(duration: DesignTokens.motionPage)) { lit = [] }
         }
-        .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
-            WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
-        }
-        .sensoryFeedback(.selection, trigger: model.intent?.options.map(\.value))
-        .sensoryFeedback(.success, trigger: model.saved) { _, new in new == .when || new == .approval }
-        .onChange(of: model.times) { if !model.spoken.isEmpty { AccessibilityNotification.Announcement(model.spoken).post() } }
     }
 
     private func brief(_ intent: WorkflowIntent) -> some View {
@@ -96,7 +140,7 @@ struct WorkflowIntentPage<Steps: View>: View {
             }
         } footer: {
             if offline { Text("Reconnect to make changes.") }
-            else if let problem = model.problem, problem.control != .option { failed(problem.said) }
+            else if let problem = model.problem, problem.control == .when || problem.control == .approval { failed(problem.said) }
             else if !model.note.isEmpty { Text(verbatim: model.note) }
         }
         .disabled(offline || model.busy)
@@ -189,7 +233,10 @@ struct WorkflowIntentPage<Steps: View>: View {
             disclosure("Options", detail: optionsOpen ? nil : intent.summary, open: $optionsOpen, id: "workflow.options")
             if optionsOpen {
                 ForEach(intent.options) { option in
-                    row(option).disabled(offline || model.busy).accessibilityIdentifier("workflow.option." + option.id)
+                    row(option)
+                        .id(option.id)
+                        .listRowBackground(ZStack { colors.surfaceCell; if lit.contains(option.id) { colors.tint.opacity(0.16) } })
+                        .disabled(offline || model.busy).accessibilityIdentifier("workflow.option." + option.id)
                 }
             }
         } footer: {
@@ -236,7 +283,7 @@ struct WorkflowIntentPage<Steps: View>: View {
                 if editable {
                     Button("Edit steps") { editing = Editing(step: nil) }.disabled(offline || model.busy).frame(minHeight: 44).accessibilityIdentifier("workflow.editSteps")
                 } else if let onMac, !offline {
-                    Button("Open on your Mac", action: onMac).frame(minHeight: 44)
+                    Button("Open on your Mac") { leave(onMac) }.frame(minHeight: 44)
                 }
             }
         } footer: {
@@ -339,7 +386,7 @@ private struct WorkflowSigningSheet: View {
         case .stopped(_, again: true):
             bottom("workflow.signing.again", disabled: offline) { model.lookAgain() } label: { Text("Look again") }
         case .stopped(_, again: false):
-            if let onMac { bottom("workflow.signing.mac", disabled: false, onMac) { Text("Open on your Mac") } }
+            if let onMac, model.signing?.control != .ask { bottom("workflow.signing.mac", disabled: false, onMac) { Text("Open on your Mac") } }
         case .loading, nil: EmptyView()
         }
     }

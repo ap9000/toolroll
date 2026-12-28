@@ -48,12 +48,13 @@ import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardAct
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import type { VerifiedApprover } from "../principal.js";
-import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, resultRunOf, TASK_ID } from "../engine-service.js";
+import { ActLimits, CHAT_SEND_LIMITS, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, resultRunOf, TASK_ID } from "../engine-service.js";
 import { chatSnapshot } from "../server/live.js";
 import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
 import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
+import { changeReadableOnPhone } from "../workflow-terms.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
@@ -128,8 +129,6 @@ export interface CompanionChatDeps {
 export const CHAT_WATCH_RECORD_BYTES = 56_000;
 /** A whole chat.read response, the RPC envelope included. */
 export const CHAT_READ_BYTES = 512 * 1024;
-/** Send limits: per iPhone 6 a minute and 60 an hour; per account, across its phones, 10 a minute and 120 an hour. */
-const CHAT_SEND_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
 /** What a viewer sees instead of a conversation. */
 export const CHAT_NOT_APPROVER = "The lead talks with approvers. Ask an approver to change your role.";
 
@@ -629,6 +628,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
               ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
             };
           }
+          const change = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+          if (change?.operation === "flow_edit" && !changeReadableOnPhone(store, who, change, card.lines)) return {
+            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: [], task: null, said: null,
+            note: card.state === "pending" ? "Review this on your Mac." : null };
           const direct = proposal ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,

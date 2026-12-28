@@ -1695,6 +1695,19 @@ final class CompanionAppState {
         catch let error as CompanionRPCError { throw workflowIssue(error) }
     }
 
+    /// Asking for a change to a saved workflow in plain words.
+    var adjustsWorkflows: Bool { !usesDemoData && macFeatures?.contains("workflows.adjust.v1") == true }
+
+    func workflowAdjust(_ ask: WorkflowAdjustAsk) async throws -> WorkflowAdjusted {
+        do { return try await fetch { try await $0.workflowAdjust(ask) } }
+        catch let error as CompanionRPCError { throw workflowIssue(error) }
+    }
+
+    func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted {
+        do { return try await fetch { try await $0.workflowAdjust(read) } }
+        catch let error as CompanionRPCError { throw workflowIssue(error) }
+    }
+
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         if usesDemoData { return .example(input) }
         do { return try await fetch { try await $0.workflowPreview(input) } }
