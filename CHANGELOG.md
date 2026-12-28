@@ -7,7 +7,7 @@ the older format.
 
 ## Unreleased
 
-### Added
+### New
 
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
