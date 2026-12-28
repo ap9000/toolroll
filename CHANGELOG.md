@@ -7,8 +7,6 @@ the older format.
 
 ## 0.9.261 — 2026-12-28
 
-Read a thread on one device and its alerts clear on all of them, and repaired builds always get their review.
-
 ### New
 
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
