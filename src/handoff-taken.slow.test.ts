@@ -11,74 +11,120 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { build, type Runner } from "./builder.js";
-import { acquire } from "./claim.js";
-import { disposeBuildOutcome } from "./dispose.js";
+import { acquireIfReady } from "./claim.js";
+import { disposeBuildOutcome, type Disposition } from "./dispose.js";
 import { run } from "./exec.js";
+import { recordOwnCommit } from "./handoff-taken.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
+import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { childHosts } from "../test/child-host.js";
 import { presented } from "../test/route-fixture.js";
 
 afterEach(() => { vi.restoreAllMocks(); });
 
-const POINTS = ["after the commit", "in the self-check", "in the self-check, on its merge with main", "in the project check"] as const;
-type Point = typeof POINTS[number] | "before settling";
+const POINTS = ["after the commit", "in the self-check", "on its merge with main, before that's recorded", "in the self-check, on its merge with main",
+  "after the self-check's fix is committed", "in the project check", "in the project check, after the self-check's fix"] as const;
+type Point = typeof POINTS[number] | "before settling" | "before staging" | "before the commit" | "while its agent runs";
 
 /** A build whose worker dies at `point`. `during` acts as the build's own code there. */
-async function died(point: Point, during: (sh: (...args: string[]) => string) => void = () => {}) {
+async function died(point: Point, during: (wt: string) => (sh: (...args: string[]) => string) => void = () => () => {}) {
   const made = makeFixture("turn", { quickCommand: "quick-check", checkLevel: "full" });
   const { store, taskRef, runId, repo, wt, evidence, sh, moveMain } = made;
   store.setVerifyCommand({ repo, command: "full-check", timeoutMs: 30_000, approvedBy: "alex" }, T0);
-  const request = { taskId: "turn", taskRef, worktree: wt, evidenceRoot: evidence, runner: "builder-1", branch: "feat/a", now: T0, clock: () => T0, model: "sonnet" };
-  if (point.includes("main")) moveMain("other.ts", "export const other = 3;\n");
-  const hosts = childHosts(store, runId, evidence, T0);
-  const dead = Promise.withResolvers<never>(), reached = Promise.withResolvers<void>();
-  dead.promise.catch(() => {});
-  const die = () => { during(sh); reached.resolve(); return dead.promise; };
-  const agent: Runner = async (_, args) => {
-    writeFileSync(join(wt, "names.ts"), "export const name = 'new';\n");
-    writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
-    if (point === "before settling") during(sh);
-    return { ...OK, stdout: JSON.stringify({ result: "Done", session_id: "saved-session" }) };
+  let now = T0;
+  const request = { taskId: "turn", taskRef, worktree: wt, evidenceRoot: evidence, runner: "builder-1", branch: "feat/a", now: T0, clock: () => now, model: "sonnet" };
+  if (point.includes("with main")) moveMain("other.ts", "export const other = 3;\n");
+  const gone: (() => Promise<void>)[] = [];
+  /** Not dead after all: the newest attempt that was left there goes on, and settles as its worker would. */
+  let wake = async (): Promise<Disposition> => { throw Error("no attempt was left anywhere"); };
+  /** One attempt whose worker is never answered again once it reaches `at`. Returns what recovery needs. */
+  const dies = async (id: number, leaseId: string, at: Point, act: (args: readonly string[]) => void, during: (sh: typeof made.sh) => void) => {
+    const dead = Promise.withResolvers<void>(), reached = Promise.withResolvers<void>();
+    dead.promise.catch(() => {});
+    const die = <T,>(answer: T) => { during(sh); reached.resolve(); return dead.promise.then(() => answer); };
+    let settling = false, committed = 0, checks = 0;
+    const fixes = at.includes("fix");
+    // The stand-in hosts keep the agent's answer for a worker that settles it again. They can't launch the self-check's second turn.
+    const hosts = fixes ? null : childHosts(store, id, evidence, now);
+    const git: Runner = async (file, args, options) => {
+      const commits = args.includes("--no-verify");
+      if ((at === "before settling" && settling) || (at === "before staging" && args.includes("add")) || (at === "before the commit" && commits)) return die({ ...OK, code: 1 });
+      const ran = await run(file, args, options);
+      if (at.includes("before that's recorded") && args.includes("reset")) return die(ran);
+      if (!commits || ran.code !== 0) return ran;
+      committed++;
+      return (at === "after the commit" && committed === 1) || (at.startsWith("after the self-check's fix") && committed === 2) ? die(ran) : ran;
+    };
+    const verify: Runner = async (_, args) => {
+      const quick = args.join(" ").includes("quick-check");
+      if (fixes && quick && ++checks === 1) return { ...OK, code: 1, stderr: "TypeError: broken" };
+      return at.startsWith(quick ? "in the self-check" : "in the project check") ? die(OK) : OK;
+    };
+    const attempt = build(store, { ...request, runId: id, leaseId, git, verify, agent: async (_, args) => {
+      if (at === "while its agent runs") return die(OK);
+      act(args);
+      if (at === "before settling") during(sh);
+      settling = true;
+      return { ...OK, stdout: JSON.stringify({ result: "Done", session_id: "saved-session" }) };
+    } });
+    attempt.catch(() => {});
+    gone.push(async () => { dead.reject(Error("the dead worker's process is gone")); await attempt.catch(() => {}); });
+    wake = async () => {
+      dead.resolve();
+      return disposeBuildOutcome({ ...request, store, runId: id, leaseId, policy: "tick", origin: "direct", provider: "claude", worktreePath: wt, repo }, await attempt);
+    };
+    await Promise.race([reached.promise, attempt.then(ended => { throw Error(`the build ended first: ${JSON.stringify(ended)}`); })]);
+    return (hosts ?? childHosts(store, id, evidence, now)).install(id, at === "while its agent runs" ? "crashed" : "exited", false).args;
   };
-  let settling = false;
-  const git: Runner = async (file, args, options) => {
-    if (point === "before settling" && settling) return die();
-    const ran = await run(file, args, options);
-    return point === "after the commit" && args.includes("commit") && ran.code === 0 ? die() : ran;
+  const says = (status: "completed" | "no-change", conclusion: string) => (args: readonly string[]) => {
+    writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status, conclusion }));
   };
-  const verify: Runner = async (_, args) => {
-    const quick = args.join(" ").includes("quick-check");
-    return point.startsWith(quick ? "in the self-check" : "in the project check") ? die() : OK;
-  };
-  const first = build(store, { ...request, runId, leaseId: "lease-sc", git, verify, agent: async (file, args, options) => {
-    const said = await agent(file, args, options);
-    settling = true;
-    return said;
-  } });
-  first.catch(() => {});
-  await Promise.race([reached.promise, first.then(ended => { throw Error(`the build ended first: ${JSON.stringify(ended)}`); })]);
-  const { args } = hosts.install(runId, "exited", false);
+  const args = await dies(runId, "lease-sc", point, argv => {
+    writeFileSync(join(wt, "names.ts"), `export const name = '${argv.includes("saved-session") ? "fixed" : "new"}';\n`);
+    says("completed", "Updated names.")(argv);
+  }, during(wt));
 
-  /** The attempt after recovery, through its own claim: its agent finds the work there and changes nothing. */
-  const again = async (status: "completed" | "no-change") => {
+  /** The attempt after a recovery, through its own claim: its agent finds the work there and changes nothing. */
+  let leases = 1;
+  const waits: number[] = [];
+  const next = () => {
     vi.restoreAllMocks();
-    const checked: string[] = [];
-    const lease = acquire(store, taskRef, "builder-1", { token: "tok-b1", now: T0, ttlMs: 60 * 60_000, newLeaseId: () => "lease-2" });
+    const leaseId = `lease-${++leases}`;
+    const claim = () => acquireIfReady(store, taskRef, "builder-1", { token: "tok-b1", now, ttlMs: 60 * 60_000, newLeaseId: () => leaseId });
+    // Every try after the first waits, as after a failure.
+    const until = store.handle.prepare("SELECT until FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND until > ?").get(taskRef, now.toISOString())?.["until"];
+    if (until !== undefined) {
+      expect(claim()).toMatchObject({ ok: false });
+      waits.push(Date.parse(String(until)) - now.getTime());
+      now = new Date(String(until));
+    }
+    const lease = claim();
     if (!lease.ok) throw Error(lease.reason);
-    store.saveWorktree({ ...store.getWorktree(wt)!, leasedAt: T0.toISOString(), releasedAt: null, verified: true });
-    const next = store.startRun({ taskRef, role: "builder", leaseId: "lease-2", runner: "builder-1", branch: "feat/a", worktree: wt, now: T0, ...presented(store, taskRef, "builder") });
-    const result = await build(store, { ...request, runId: next, leaseId: "lease-2",
+    store.saveWorktree({ ...store.getWorktree(wt)!, leasedAt: now.toISOString(), releasedAt: null, verified: true });
+    const id = store.startRun({ taskRef, role: "builder", leaseId, runner: "builder-1", branch: "feat/a", worktree: wt, now, ...presented(store, taskRef, "builder") });
+    return { id, leaseId };
+  };
+  const diesAgain = async (at: Point) => {
+    const { id, leaseId } = next();
+    return { id, args: await dies(id, leaseId, at, says("completed", "The name is there."), () => {}) };
+  };
+  const again = async (status: "completed" | "no-change", meanwhile: () => Promise<unknown> = async () => {}) => {
+    const { id, leaseId } = next();
+    const checked: string[] = [];
+    const result = await build(store, { ...request, runId: id, leaseId,
       verify: async (_, command) => { checked.push(`${command.join(" ").includes("quick-check") ? "quick" : "full"} ${sh("rev-parse", "HEAD")}`); return OK; },
       agent: async (_, argv) => {
-        writeFileSync(join(wt, doneFrom(promptOf(argv))), JSON.stringify({ version: 2, status, conclusion: "The name is there." }));
-        return { ...OK, stdout: JSON.stringify({ result: "Done", session_id: "next-session" }) };
+        await meanwhile();
+        says(status, "The name is there.")(argv);
+        return { ...OK, stdout: JSON.stringify({ result: "Done", session_id: argv.includes("saved-session") ? "saved-session" : "next-session" }) };
       } });
-    disposeBuildOutcome({ ...request, store, runId: next, leaseId: "lease-2", policy: "tick", origin: "direct", provider: "claude", worktreePath: wt, repo }, result);
-    return { result, run: store.getRun(next)!, checked };
+    disposeBuildOutcome({ ...request, store, runId: id, leaseId, policy: "tick", origin: "direct", provider: "claude", worktreePath: wt, repo }, result);
+    return { result, run: store.getRun(id)!, checked };
   };
-  const close = async () => { dead.reject(Error("the dead worker's process is gone")); await first.catch(() => {}); store.close(); };
-  return { ...made, args, again, close };
+  const records = () => store.handle.prepare("SELECT key FROM housekeeping_cursor WHERE key GLOB 'handoff-taken:*'").all().map(row => row["key"]);
+  const close = async () => { for (const end of gone) await end(); store.close(); };
+  return { ...made, args, again, diesAgain, records, waits, wakes: () => wake(), close };
 }
 
 /** Two workers start at once, as after a restart that overlaps: one of them recovers it. */
@@ -89,7 +135,7 @@ async function recover(store: Parameters<typeof adoptStartupRunsForRepo>[0], arg
 
 describe("a worker dies after taking the build's handoff", () => {
   test.each(POINTS.flatMap(point => (["completed", "no-change"] as const).map(status => [point, status] as const)))("%s, then the agent says %s", async (point, status) => {
-    const { store, taskRef, runId, args, sh, again, close } = await died(point);
+    const { store, taskRef, runId, args, sh, again, records, waits, close } = await died(point);
     try {
       const head = sh("rev-parse", "HEAD"), commits = sh("rev-list", "--count", "HEAD");
       await recover(store, args);
@@ -99,13 +145,84 @@ describe("a worker dies after taking the build's handoff", () => {
       expect(store.handle.prepare("SELECT count(*) AS n FROM claim WHERE released_at IS NULL").get()).toEqual({ n: 0 });
 
       const { result, run: next, checked } = await again(status);
-      expect(result).toMatchObject({ ok: true, committed: true });
+      expect(result).toEqual(expect.objectContaining({ ok: true, committed: true }));
       // "built", never "no-change": only a built result is reviewed and published (dispose.ts).
       expect(next).toMatchObject({ outcome: "built", headRevision: head });
       expect(checked).toEqual([`quick ${head}`, `full ${head}`]);
       expect(store.runCheckFor(next.id)).toMatchObject({ status: "passed" });
       expect([sh("rev-parse", "HEAD"), sh("rev-list", "--count", "HEAD")]).toEqual([head, commits]);
       expect(store.refForId(taskRef)).toMatchObject({ strikes: 0 });
+      expect(waits).toEqual([60_000]);
+      if (point.includes("with main")) expect(wholeChangeBaseOf(store, taskRef, "feat/a")).toBe(sh("rev-parse", "main"));
+      expect(records()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  test("a check that stops the worker every time ends after three builds, with a person told, and their Retry finishes the same commit", async () => {
+    const { store, taskRef, args, sh, again, diesAgain, waits, close } = await died("in the project check");
+    try {
+      const head = sh("rev-parse", "HEAD");
+      await recover(store, args);
+      for (const strikes of [0, 3]) {
+        const next = await diesAgain("in the project check");
+        await recover(store, next.args);
+        expect(store.refForId(taskRef)).toMatchObject({ strikes });
+      }
+      expect(waits).toEqual([60_000, 120_000]);
+      expect(store.getTask("turn")?.state).toBe("failed");
+      expect(store.handle.prepare("SELECT kind, push_class FROM notification WHERE kind = 'attempts-exhausted'").all()).toEqual([{ kind: "attempts-exhausted", push_class: "attention" }]);
+
+      expect(store.requeueTask("turn", "alex", T0)).toMatchObject({ ok: true });
+      const { run: next } = await again("no-change");
+      expect(next).toMatchObject({ outcome: "built", headRevision: head });
+      expect(store.refForId(taskRef)).toMatchObject({ strikes: 0 });
+    } finally { await close(); }
+  });
+
+  test.each(["during", "after"] as const)("the first worker was only slow, and goes on %s the next attempt", async when => {
+    const { store, taskRef, runId, args, sh, again, records, wakes, close } = await died("after the commit");
+    try {
+      const head = sh("rev-parse", "HEAD");
+      await recover(store, args);
+      const { run: next } = await again("completed", when === "during" ? wakes : undefined);
+      if (when === "after") expect(await wakes()).toMatchObject({ kind: expect.stringContaining("fenced") });
+      expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+      expect(next).toMatchObject({ outcome: "built", headRevision: head });
+      expect(store.refForId(taskRef)).toMatchObject({ strikes: 0 });
+      expect(records()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  test.each(["while its agent runs", "in the self-check", "in the project check"] as const)("the next worker dies too, %s, and the attempt after that finishes the same commit", async point => {
+    const { store, taskRef, args, sh, again, diesAgain, records, close } = await died("after the commit");
+    try {
+      const head = sh("rev-parse", "HEAD");
+      await recover(store, args);
+      const second = await diesAgain(point);
+      await recover(store, second.args);
+      expect(store.getRun(second.id)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+      // One record for the task, however often it's interrupted.
+      expect(records()).toEqual([`handoff-taken:${second.id}`]);
+
+      const { result, run: next, checked } = await again("no-change");
+      expect(result).toEqual(expect.objectContaining({ ok: true, committed: true }));
+      expect(next).toMatchObject({ outcome: "built", headRevision: head });
+      expect(checked).toEqual([`quick ${head}`, `full ${head}`]);
+      expect(store.refForId(taskRef)).toMatchObject({ strikes: 0 });
+      expect(records()).toEqual([]);
+    } finally { await close(); }
+  });
+
+  test("a finished commit that holds a protected file is refused", async () => {
+    const { store, runId, sh, args, again, close } = await died("after the commit");
+    try {
+      sh("update-index", "--add", "--cacheinfo", `100644,${sh("hash-object", "-w", "names.ts")},.envrc`);
+      sh("commit", "-q", "--amend", "--no-edit");
+      sh("checkout", "-q", "--", ".envrc");
+      recordOwnCommit(store, runId, sh("rev-parse", "HEAD"), T0);
+      await recover(store, args);
+      const { result } = await again("completed");
+      expect(result).toMatchObject({ ok: false, reason: "commit-failure", message: expect.stringContaining(".envrc") });
     } finally { await close(); }
   });
 
@@ -127,9 +244,15 @@ describe("a worker dies after taking the build's handoff", () => {
 
   // Toolroll refuses protected files as it commits. A commit the build's own code made never met that rule.
   const own = (sh: (...args: string[]) => string) => { sh("commit", "-q", "--allow-empty", "-m", "made by the build"); };
-  test.each(["in the self-check", "in the project check"] as const)("a commit the check added %s isn't taken for Toolroll's", async point => {
+  /** On the same base as Toolroll's would be, before it was made. */
+  const ownInstead = (wt: string) => (sh: (...args: string[]) => string) => {
+    writeFileSync(join(wt, "extra.ts"), "export const extra = 1;\n");
+    sh("add", "names.ts", "extra.ts");
+    own(sh);
+  };
+  test.each(["before staging", "before the commit", "in the self-check", "in the project check"] as const)("a commit the build's own code made %s isn't taken for Toolroll's", async point => {
     for (const status of ["completed", "no-change"] as const) {
-      const { store, args, again, close } = await died(point, own);
+      const { store, args, again, close } = await died(point, point.startsWith("before") ? ownInstead : () => own);
       try {
         await recover(store, args);
         const { run: next } = await again(status);
@@ -140,7 +263,7 @@ describe("a worker dies after taking the build's handoff", () => {
   });
 
   test("a commit the agent made is still refused when the worker died before reading its handoff", async () => {
-    const { store, runId, args, close } = await died("before settling", sh => { sh("add", "names.ts"); own(sh); });
+    const { store, runId, args, close } = await died("before settling", () => sh => { sh("add", "names.ts"); own(sh); });
     try {
       await recover(store, args);
       expect(store.getRun(runId)).toMatchObject({ outcome: "failed" });

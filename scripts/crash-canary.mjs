@@ -287,6 +287,22 @@ async function one(stage, round) {
       await cli(["task", "resume", "work", "--run", String(record.checks.stopTarget), ...auth]);
       assert.notEqual(rows("SELECT resumed_at FROM run_stop")[0]?.resumed_at, null);
     }
+    // A build lost after its handoff was taken waits like a failed one before it goes on (operate.ts endLostBuild).
+    const waiting = () => rows("SELECT until FROM hold WHERE owner_kind='backoff'")[0]?.until ?? null;
+    if (stage === "verification") {
+      // Its check held the build until just now, so only this worker can hand it back.
+      successor = start([...workerArgs, "--for", "15000"], opts);
+      await until(() => !children.has(successor.child) || waiting(), 20_000, "the lost build's hand-back");
+      successor.child.kill("SIGTERM");
+      writeFileSync(join(control,"hand-back-result.json"), JSON.stringify(await workerExit(successor)));
+    }
+    const waits = waiting();
+    record.checks.recoveryWait = waits;
+    if (["after-commit", "verification"].includes(stage)) assert(waits, "the lost build goes on without a wait");
+    if (waits) {
+      assert(Date.parse(waits) - Date.now() <= 60_000, "a first recovery waits a minute at most");
+      while (Date.now() <= Date.parse(waits)) await sleep(Math.min(1000, Date.parse(waits) + 10 - Date.now()));
+    }
     // This one too stays up until the work is saved, and never past its own 15 seconds.
     successor = start([...workerArgs, "--for", "15000"], opts);
     await until(() => !children.has(successor.child) || saved(), 20_000, "recovery worker");

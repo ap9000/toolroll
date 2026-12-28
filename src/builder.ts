@@ -3,7 +3,7 @@ import { ownCommand } from "./toolroll-guard.js";
 import { personPath } from "./program-folders.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { endedInterrupted } from "./run-ending.js";
-import { isLostAttemptsCommit, recordTakenHandoff } from "./handoff-taken.js";
+import { carryOwnCommit, recordNextCommit, recordOwnCommit, recordTakenHandoff, startedOnOwnCommit, type CommitFacts } from "./handoff-taken.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems, scrubSecrets } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
@@ -1191,6 +1191,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       message: `${taskId} ${requirement} — \`toolroll cap probe\` after supplying it`,
     };
   }
+
+  // Before setup or an agent runs: whether this attempt starts on a commit Toolroll made for the one it takes over from.
+  if (request.adoptRunHost === undefined) await carryOwnCommit(store, { repo: leased.repo, taskId, taskRef, runId: request.runId, branch }, () => readHeadCommit(git, worktree, branch), request.clock ?? (() => now));
 
   // A coding handoff must keep the native session's original base. Its
   // immutable filing marker makes a missing receipt a refusal, never a
@@ -2904,7 +2907,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   const spoken = investigateDonePath !== null && existsSync(investigateDonePath)
     ? readMailbox(investigateDonePath)
     : readMailbox(join(worktree, done));
-  recordTakenHandoff(store, request.runId, null, clock());
+  recordTakenHandoff(store, request.runId, clock());
   try {
     if (investigateDonePath !== null) unlinkSync(investigateDonePath);
   } catch { /* ignore */ }
@@ -3012,10 +3015,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // "no-change", it's a finished build: checked, reviewed and published like any other. Never for a Flexible Ship's check
   // task, which takes only its Ship's imported commit (below).
   const finishesLostCommit = dirty.length === 0 && pinnedBase !== baseRevision && captured.investigate === undefined && !observation
-    && flexibleAdoption(store, taskId, null, null) === null && await isLostAttemptsCommit(store, { taskRef, runId: request.runId, branch, head: baseRevision }, async commit => {
-      const read = await git(GIT, ["--no-optional-locks", "rev-list", "--parents", "-n", "1", commit], { cwd: worktree });
-      return read.code === 0 ? read.stdout.trim().split(" ").slice(1) : null;
-    });
+    && flexibleAdoption(store, taskId, null, null) === null && startedOnOwnCommit(store, request.runId, baseRevision);
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
   if (handoff.status === "no-change" && !finishesLostCommit && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
@@ -3116,14 +3116,15 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // Kept work that is already complete is already committed: the attempt's
   // result is that commit, sealed below against the task's original base.
   const made = finishesKeptWork
-    ? await keptWorkResult(captured, baseRevision, handoff.conclusion)
+    ? await keptWorkResult(captured, pinnedBase, baseRevision, handoff.conclusion)
     : await commit(git, worktree, branch, taskId, scope as Scope, handoff.conclusion, scope?.candidate ?? null,
-      words => store.addRunNote(request.runId, "Toolroll", words, clock()), flexibleAdopt === null ? null : flexibleAdopt.adopt);
+      words => store.addRunNote(request.runId, "Toolroll", words, clock()), flexibleAdopt === null ? null : flexibleAdopt.adopt,
+      tree => recordNextCommit(store, request.runId, { tree, onto: baseRevision }, clock()));
   if (made.ok && made.parked === undefined && made.committed) {
     const newHead = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
     if (newHead.code === 0) {
       let head = newHead.stdout.trim();
-      recordTakenHandoff(store, request.runId, head, clock());
+      recordOwnCommit(store, request.runId, head, clock());
       // The builder's self-check on current main (builder-self-check.ts): merge trusted current main, run the
       // project's approved quick check, and on failure send back to the builder in the same session once before handoff.
       let finalHandoff = handoff;
@@ -4115,9 +4116,14 @@ async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string,
   return changed.code === 1;
 }
 
-/** The accepted result of an attempt that finished kept work with nothing left to change. An exact prepared candidate must still match it. */
-async function keptWorkResult(captured: CapturedBuild, head: string, summary: string): Promise<BuildResult> {
+/**
+ * The accepted result of an attempt that finished kept work with nothing left to change. Its whole change from `base`
+ * meets the protected names' rule again, as a new commit would. An exact prepared candidate must still match it.
+ */
+async function keptWorkResult(captured: CapturedBuild, base: string, head: string, summary: string): Promise<BuildResult> {
   const { git, worktree, branch, scope } = captured;
+  const refused = await protectedRefusal(git, worktree, [base, head]);
+  if (refused !== null) return refused;
   const candidate = scope?.candidate ?? null;
   if (candidate !== null) {
     const exact = await git(GIT, ["--no-optional-locks", "diff", "--quiet", candidate, head, "--"], { cwd: worktree });
@@ -4356,11 +4362,15 @@ async function selfCheckBuild(
       if (lapsed !== null) return { ok: false, ending: lapsed };
       const moved = await standsAt(captured, head);
       if (moved !== null) return { ok: false, ending: moved };
+      recordNextCommit(store, request.runId, { merge: caught.commit, main: caught.main, onto: head }, clock());
       const reset = await git(GIT, ["reset", "--keep", caught.commit], { cwd: worktree });
       const after = await git(GIT, ["--no-optional-locks", "rev-parse", "--verify", "-q", `refs/heads/${branch}^{commit}`], { cwd: worktree });
       const at = after.stdout.trim();
       if (reset.code === 0 && after.code === 0 && at === caught.commit && await standsAt(captured, caught.commit) === null) {
-        recordBuildCatchUp(store, { repo: repo ?? worktree, taskId, taskRef, runId: request.runId, branch, head }, caught, clock());
+        store.transact(() => {
+          recordBuildCatchUp(store, { repo: repo ?? worktree, taskId, taskRef, runId: request.runId, branch, head }, caught, clock());
+          recordOwnCommit(store, request.runId, caught.commit, clock());
+        });
         head = caught.commit;
         base = caught.main;
         baseState = "merged";
@@ -4587,11 +4597,13 @@ async function selfCheckBuild(
 
   const fixes = await unhandedChanges(git, worktree);
   if (fixes !== null && fixes.length > 0) {
-    const made = await commit(git, worktree, branch, taskId, scope as Scope, second.conclusion, null, words => store.addRunNote(request.runId, "Toolroll", words, clock()));
+    const made = await commit(git, worktree, branch, taskId, scope as Scope, second.conclusion, null, words => store.addRunNote(request.runId, "Toolroll", words, clock()), null,
+      tree => recordNextCommit(store, request.runId, { tree, onto: head }, clock()));
     if (!made.ok) return { ok: false, ending: made };
     const nowHead = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
     if (nowHead.code !== 0 || nowHead.stdout.trim() === "") return { ok: false, ending: { ok: false, reason: "git", message: `could not re-read HEAD in ${worktree} (${gitFailureWords(nowHead)})` } };
     head = nowHead.stdout.trim();
+    recordOwnCommit(store, request.runId, head, clock());
   }
 
   // Re-run the approved quick check ONCE on the updated commit so the recorded status is truthful.
@@ -5759,6 +5771,8 @@ async function commit(
   /** A Flexible Ship's check task (flexible-merge-guard.ts flexibleAdoption): its result is the Ship's imported commit
    * itself, read from the Ship's import ref, never a new one. */
   adopt: { importRef: string; candidate: string } | null = null,
+  /** Told the exact tree just before it's committed. When this throws, nothing is. */
+  committing?: (tree: string) => void,
 ): Promise<BuildResult> {
   const status = await git(GIT, ["--no-optional-locks", "status", "--porcelain"], { cwd: worktree });
   if (status.code !== 0) {
@@ -5804,18 +5818,8 @@ async function commit(
   // The protected names' backstop: a result that wrote a hook, Git config, editor or tool settings, a shell profile or
   // an `.envrc` is refused, however it got written (the sandbox runtime holds the names there when a launch starts; one
   // made after that, or by Codex, gets through it). The checkout is kept; nothing is committed.
-  const staged = await git(GIT, ["--no-optional-locks", "diff", "--cached", "--name-only", "--no-renames", "-z"], { cwd: worktree });
-  if (staged.code !== 0) return { ok: false, reason: "commit-failure", message: firstLine(staged.stderr) };
-  // And any staged link at a protected name or a folder on the way to one (mode 120000, from the raw listing).
-  const raw = await git(GIT, ["--no-optional-locks", "diff", "--cached", "--raw", "--no-renames", "-z"], { cwd: worktree });
-  if (raw.code !== 0) return { ok: false, reason: "commit-failure", message: firstLine(raw.stderr) };
-  const rawParts = raw.stdout.split("\0");
-  const links: string[] = [];
-  for (let at = 0; at + 1 < rawParts.length; at += 2) if (rawParts[at]!.split(" ")[1] === "120000") links.push(rawParts[at + 1]!);
-  const forbidden = [...new Set([...protectedChanges(staged.stdout.split("\0").filter(one => one !== "")), ...protectedLinks(links)])];
-  if (forbidden.length > 0) {
-    return { ok: false, reason: "commit-failure", message: `The result changes ${forbidden.slice(0, 3).join(", ")}${forbidden.length > 3 ? ` and ${forbidden.length - 3} more` : ""}, which builds may not write (they run code or change tools for whoever opens the project next). Nothing was committed; the work is kept in ${worktree}.` };
-  }
+  const refused = await protectedRefusal(git, worktree, ["--cached"]);
+  if (refused !== null) return refused;
 
   // Setup can create untracked files as well as edit tracked manifests.
   // Re-prove the whole staged tree after the normal path exclusions, before
@@ -5845,6 +5849,11 @@ async function commit(
   // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
   // The task id (a slug, often cut mid-word) is a trailer, never the start of the subject.
   const message = withTrailer([firstSentence(scope.goal), "", summary].join("\n"), `Toolroll-Task: ${taskId}`);
+  if (committing !== undefined) {
+    const tree = await git(GIT, ["write-tree"], { cwd: worktree });
+    if (tree.code !== 0) return { ok: false, reason: "commit-failure", message: `${firstLine(tree.stderr)} — the work is preserved in ${worktree}` };
+    committing(tree.stdout.trim());
+  }
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
@@ -5862,6 +5871,32 @@ async function commit(
   }
 
   return { ok: true, committed: true, branch, summary };
+}
+
+/** Refuses changes (`git diff` of `range`) to a protected name, or links at one or on the way to one (mode 120000). */
+async function protectedRefusal(git: Runner, worktree: string, range: readonly string[]): Promise<Extract<BuildResult, { ok: false }> | null> {
+  const raw = await git(GIT, ["--no-optional-locks", "--no-replace-objects", "diff", ...range, "--raw", "--no-renames", "-z", "--"], { cwd: worktree });
+  if (raw.code !== 0) return { ok: false, reason: "commit-failure", message: firstLine(raw.stderr) };
+  const parts = raw.stdout.split("\0"), changed: string[] = [], links: string[] = [];
+  for (let at = 0; at + 1 < parts.length; at += 2) {
+    changed.push(parts[at + 1]!);
+    if (parts[at]!.split(" ")[1] === "120000") links.push(parts[at + 1]!);
+  }
+  const forbidden = [...new Set([...protectedChanges(changed), ...protectedLinks(links)])];
+  if (forbidden.length === 0) return null;
+  return { ok: false, reason: "commit-failure", message: `The result changes ${forbidden.slice(0, 3).join(", ")}${forbidden.length > 3 ? ` and ${forbidden.length - 3} more` : ""}, which builds may not write (they run code or change tools for whoever opens the project next). ${range[0] === "--cached" ? "Nothing was committed; the" : "The"} work is kept in ${worktree}.` };
+}
+
+/** The commit `branch`, checked out here, stands at, as its own object says it, never through a replacement or graft kept in the checkout. */
+async function readHeadCommit(git: Runner, worktree: string, branch: string): Promise<CommitFacts | null> {
+  const on = await readBranch(git, worktree);
+  if (!on.ok || on.branch !== branch) return null;
+  const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
+  const commit = head.stdout.trim();
+  const read = head.code === 0 && commit !== "" ? await git(GIT, ["--no-optional-locks", "--no-replace-objects", "cat-file", "-p", commit], { cwd: worktree }) : head;
+  if (read.code !== 0) return null;
+  const headers = read.stdout.split("\n\n", 1)[0]!.split("\n").map(line => line.split(" "));
+  return { commit, tree: headers.find(one => one[0] === "tree")?.[1] ?? "", parents: headers.filter(one => one[0] === "parent").map(one => one[1]!) };
 }
 
 /** The plain words for images left out of a commit. */
