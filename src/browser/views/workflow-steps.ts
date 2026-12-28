@@ -29,7 +29,7 @@ export function withoutStep(draft: Draft, removed: Step): Draft {
  * choice has no "Then", so its first answer leads there, and so does each other one that led nowhere yet. */
 export function withKind(step: Step, { kind, defaults = {} }: StepKind, stages: Step[]): Step {
   const kept = Object.fromEntries(Object.entries(defaults).map(([key, value]) => [key, step[key as keyof Step] ?? value]));
-  const next: Step = { ...step, options: undefined, repo: undefined, subagent: undefined, sort: null, ...kept, kind };
+  const next: Step = { ...step, options: undefined, repo: undefined, subagent: undefined, skill: undefined, model: undefined, sort: null, ...kept, kind };
   if (kind === "done") return { ...next, next: null, onFail: null, limit: undefined };
   if (kind === "wait") next.limit = undefined;
   else if (step.limit && !["inbox", "approval", "choose"].includes(kind)) next.limit = { ...step.limit, to: null };

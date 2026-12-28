@@ -165,7 +165,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "approval.challenge",
   "task.approve",
   "release.approve",
-  "workflow.list", "workflow.open", "workflow.preview", "workflow.confirm", "workflow.say",
+  "workflow.list", "workflow.open", "workflow.preview", "workflow.confirm", "workflow.say", "workflow.presets", "workflow.skill.read", "workflow.skill.act",
   "flow.card.read",
   "flow.card.decide",
   "flow.card.choose",
@@ -1712,6 +1712,7 @@ export class CompanionDaemonEngine {
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
             "workflow.list": () => a.workflowList(p, params), "workflow.open": () => a.workflowOpen(p, params), "workflow.preview": () => a.workflowPreview(p, params), "workflow.confirm": () => a.workflowConfirm(p, params), "workflow.say": () => a.workflowSay(p, params),
+            "workflow.presets": () => a.workflowPresets(p, params), "workflow.skill.read": () => a.workflowSkillRead(p, params), "workflow.skill.act": () => a.workflowSkillAct(p, params),
             "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "flow.card.read": () => a.flowCardRead(p, params), "flow.card.decide": () => a.flowCardDecide(p, params), "flow.card.choose": () => a.flowCardChoose(p, params),
             "release.approve": () => a.releaseApprove(p, params), "task.accept": () => a.taskAccept(p, params),
             "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
@@ -1776,6 +1777,7 @@ export class CompanionDaemonEngine {
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
     if (this.actions?.workflowOpen && !features.includes("workflows.v2")) features.push("workflows.v2");
     if (this.actions?.workflowSay && !features.includes("workflows.say.v1")) features.push("workflows.say.v1");
+    if (this.actions?.workflowPresets && !features.includes("workflows.skills.v1")) features.push("workflows.skills.v1");
     if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);

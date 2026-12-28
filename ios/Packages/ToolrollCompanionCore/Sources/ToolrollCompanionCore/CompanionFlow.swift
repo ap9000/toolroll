@@ -321,9 +321,39 @@ private struct WorkflowParams: Encodable, Sendable {
     var idempotencyKey: String?
 }
 
+private struct WorkflowPresetsQuery: Encodable, Sendable {
+    let project: String?
+}
+
+private struct WorkflowSkillActParams: Encodable, Sendable {
+    let flow: Int
+    let card: Int
+    let action: SkillStepAction
+}
+
 extension DemoCompanionSource {
     public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
-        try WorkflowEdit.example(id)
+        if ["t-new-feature", "t-bug-fix", "t-refactor", "new-feature", "bug-fix", "refactor"].contains(id) {
+            return WorkflowEdit.presetExample(for: id)
+        }
+        return try WorkflowEdit.example(id)
+    }
+    public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
+        WorkflowPresetsResponse(presets: WorkflowPresetSummary.builtInPresets)
+    }
+    public func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
+        if flow == 12 && card == 48 {
+            return SkillStepReadResponse(session: SkillStepSession.grillMeExample())
+        }
+        return SkillStepReadResponse(session: nil)
+    }
+    public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+        let base = SkillStepSession.grillMeExample()
+        let updated = base.applying(action)
+        if case .approveSpec = action {
+            return SkillStepActionResponse(session: updated, nextSession: SkillStepSession.mockABCExample(), movedTo: "mock-abc")
+        }
+        return SkillStepActionResponse(session: updated, nextSession: nil, movedTo: nil)
     }
 }
 
@@ -339,6 +369,15 @@ public extension CompanionDataSource {
     }
     func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
+    }
+    func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
+        WorkflowPresetsResponse(presets: WorkflowPresetSummary.builtInPresets)
+    }
+    func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
+        SkillStepReadResponse(session: nil)
+    }
+    func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to interact with modular skill steps.")
     }
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
@@ -360,6 +399,15 @@ extension LiveCompanionSource {
     }
     public func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": ask]) }
     public func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid { try await client.call("workflow.say", params: ["say": read]) }
+    public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
+        try await client.call("workflow.presets", params: WorkflowPresetsQuery(project: project))
+    }
+    public func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
+        try await client.call("workflow.skill.read", params: FlowCardParams(flow: flow, card: card))
+    }
+    public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+        try await client.call("workflow.skill.act", params: WorkflowSkillActParams(flow: flow, card: card, action: action))
+    }
     public func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         do { return try await client.call("workflow.preview", params: WorkflowParams(workflow: input)) }
         catch let error as CompanionRPCError where error.code == "invalid_params" {

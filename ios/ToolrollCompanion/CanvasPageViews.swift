@@ -1360,19 +1360,23 @@ private struct PageImage: Transferable {
     }
 }
 
-struct PhoneWorkflowButton: View {
+/// Apple-native toolbar button for Workflows, matching `PagesButton` in visual hierarchy and accessibility.
+struct PhoneWorkflowToolbarButton: View {
     let app: CompanionAppState
+    var onOpenRun: ((String) -> Void)? = nil
     @State private var presented = false
     @State private var handoff = false
 
     var body: some View {
         if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
-            Button { presented = true } label: {
-                Text(Vocabulary.Verbs.workflow).font(.subheadline.weight(.medium))
-                    .padding(.horizontal).frame(minHeight: 44).contentShape(Rectangle())
+            Button("Workflows", systemImage: "arrow.triangle.branch") {
+                dismissKeyboard()
+                presented = true
             }
             .accessibilityIdentifier("workflow.open")
-            .sheet(isPresented: $presented) { PhoneWorkflowSheet(app: app, onMac: { handoff = true }) }
+            .sheet(isPresented: $presented) {
+                PhoneWorkflowSheet(app: app, onMac: { handoff = true }, onOpenRun: onOpenRun)
+            }
             .confirmationDialog("Open on your Mac", isPresented: $handoff, titleVisibility: .visible) {
                 if let base = CompanionHandoff.chatURL(consoleUrl: app.consoleUrl, thread: .lead),
                    let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
@@ -1389,14 +1393,18 @@ struct PhoneWorkflowSheet: View {
     var proposal: Int? = nil
     let onMac: () -> Void
     var dismissDraft: (() -> Void)? = nil
+    var onOpenRun: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openRoute) private var openRoute
     @State private var say: WorkflowSay
 
-    init(app: CompanionAppState, proposal: Int? = nil, onMac: @escaping () -> Void, dismissDraft: (() -> Void)? = nil) {
+    init(app: CompanionAppState, proposal: Int? = nil, onMac: @escaping () -> Void,
+         dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil) {
         self.app = app
         self.proposal = proposal
         self.onMac = onMac
         self.dismissDraft = dismissDraft
+        self.onOpenRun = onOpenRun
         let voice = VoiceInputController()
         _say = State(initialValue: WorkflowSay(ask: { try await app.workflowSay($0) }, read: { try await app.workflowSay($0) },
                                               microphone: { AnyView(VoiceInputButton(controller: voice, text: $0)) },
@@ -1409,7 +1417,18 @@ struct PhoneWorkflowSheet: View {
                       preview: { try await app.workflowPreview($0) },
                       confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
                       openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil, say: app.saysWorkflows ? say : nil,
-                      dismissDraft: dismissDraft)
+                      dismissDraft: dismissDraft,
+                      onOpenRun: onOpenRun ?? { href in
+                          if href.hasPrefix("/t/") {
+                              let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""
+                              if !taskId.isEmpty { openRoute(.task(taskId)); return }
+                          }
+                          Task {
+                              if let error = await app.openFlowDecision(href: href) {
+                                  app.notice = error
+                              }
+                          }
+                      })
             .onChange(of: app.canvasSession) { _, _ in dismiss() }
     }
 }

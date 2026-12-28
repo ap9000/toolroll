@@ -344,6 +344,10 @@ struct WorkflowBlockCard<Actions: View>: View {
     /// Kept from someone's words just now.
     var untried = false
     let identifier: String
+    /// Thumb-friendly explicit step controls on iPhone (Move up, Move down, Add step after).
+    var onMoveUp: (() -> Void)? = nil
+    var onMoveDown: (() -> Void)? = nil
+    var onInsertAfter: (() -> Void)? = nil
     let tap: () -> Void
     @ViewBuilder let actions: () -> Actions
     @Environment(\.dynamicTypeSize) private var size
@@ -411,11 +415,74 @@ struct WorkflowBlockCard<Actions: View>: View {
                     .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
             }
             ForEach(notes, id: \.self) { said($0, "exclamationmark.triangle") }
+            #if os(iOS)
+            if narrow && (howWords != nil || hasPhoneControls) {
+                HStack(spacing: 8) {
+                    if let howWords { howLabel(howWords) }
+                    Spacer(minLength: 4)
+                    if hasPhoneControls { phoneStepControls }
+                }
+            }
+            #else
             if narrow, let howWords { howLabel(howWords) }
+            #endif
         }
         .font(DesignTokens.typeBody)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    #if os(iOS)
+    private var hasPhoneControls: Bool {
+        onMoveUp != nil || onMoveDown != nil || onInsertAfter != nil
+    }
+
+    private var phoneStepControls: some View {
+        HStack(spacing: 4) {
+            if let onMoveUp {
+                Button(action: onMoveUp) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(colors.surfaceField, in: Circle())
+                        .frame(minWidth: 38, minHeight: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Move up")
+                .accessibilityIdentifier("workflow.moveUp." + step)
+            }
+            if let onMoveDown {
+                Button(action: onMoveDown) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.textSecondary)
+                        .frame(width: 34, height: 34)
+                        .background(colors.surfaceField, in: Circle())
+                        .frame(minWidth: 38, minHeight: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Move down")
+                .accessibilityIdentifier("workflow.moveDown." + step)
+            }
+            if let onInsertAfter {
+                Button(action: onInsertAfter) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(DesignTokens.tintAction)
+                        .frame(width: 34, height: 34)
+                        .background(colors.tint.opacity(0.12), in: Circle())
+                        .frame(minWidth: 38, minHeight: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add step after")
+                .accessibilityIdentifier("workflow.insertAfter." + step)
+            }
+        }
+    }
+    #endif
 
     private func said(_ words: String, _ symbol: String, before: String = "") -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
