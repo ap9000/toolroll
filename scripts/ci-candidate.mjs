@@ -182,6 +182,16 @@ const flagsOf = args => {
 const must = (value, name) => { if (value === undefined) throw new Error(`--${name} is needed`); return value; };
 const sh = (file, args, options = {}) => { const out = spawnSync(file, args, { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], ...options }); if (out.status !== 0) throw new Error(`${file} ${args.join(" ")} ended ${out.status}`); return out.stdout.trim(); };
 
+/**
+ * The runner's Node, as a system would install it. GitHub's images leave their tool cache writable by everyone, and a
+ * copy may keep that for its files: the candidate could then change the Node its tests run, and Toolroll rightly calls
+ * such a Node one that a build can change.
+ */
+export function copyToolchain(from, to) {
+  cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+  sh("chmod", ["-R", "go-w", to]);
+}
+
 function makeUser(name, home) {
   if (process.platform === "linux") {
     if (spawnSync("id", ["-u", name], { stdio: "ignore" }).status !== 0) sh("useradd", ["--no-create-home", "--home-dir", home, "--user-group", "--shell", "/usr/sbin/nologin", name]);
@@ -220,7 +230,7 @@ function prepare(flags) {
   const tools = flags.one("tool-cache");
   if (tools !== undefined && process.execPath.startsWith(`${resolve(tools)}/`)) {
     state.toolchain = join(root, "toolchain");
-    cpSync(dirname(dirname(process.execPath)), state.toolchain, { recursive: true, verbatimSymlinks: true });
+    copyToolchain(dirname(dirname(process.execPath)), state.toolchain);
   }
   for (const one of [state.checkout, state.home, state.tmp, state.cache]) sh("chown", ["-hR", `${uid}:${gid}`, one]);
   const file = join(temp, "candidate-state.json");

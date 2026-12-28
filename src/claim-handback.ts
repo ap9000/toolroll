@@ -106,7 +106,7 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       const row = store.getWorktree(checkout.path);
       if (row !== null && row.releasedAt === null && row.leaseEpoch === checkout.epoch) {
         // A checkout that can't be handed back for any other reason never keeps the task: the next lease inspects it.
-        try { await checkout.pool.release(checkout.path, clock()); } catch (problem) { if (isDatabaseBusy(problem)) return false; }
+        try { await checkout.pool.release(checkout.path, clock(), checkout.epoch); } catch (problem) { if (isDatabaseBusy(problem)) return false; }
       }
       if (checkout.disposable === true && (taken.run === null || store.getRun(taken.run)?.providerStartedAt === null)) {
         try { await checkout.pool.discard(checkout.path, clock()); } catch { /* storage cleanup removes it later */ }
