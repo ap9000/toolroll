@@ -1,24 +1,19 @@
 /**
  * Modular skill workflow steps & composable native thread UI primitives.
  *
- * Skills never ship hardcoded one-off screens. Instead, any built-in, project, or community
- * skill declares which of the 7 reusable native SwiftUI/thread primitives it uses, along with
- * typed inputs and outputs so locked artifacts flow cleanly into downstream workflow steps.
+ * A skill declares which of these a step shows: questions with the brief they fill, or options to choose from. What they
+ * say is written for the card (skill-step-write.ts). Approving a result is an approval step's, never a skill's.
  */
 
 import { z } from "zod";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { limited } from "./contract.js";
 
-/** The 7 composable native thread step primitives any skill manifest may declare. */
+/** What a skill step can show. */
 export const SKILL_UI_PRIMITIVES = [
   "question-card",
   "live-spec",
   "ab-picker",
-  "diff-triage",
-  "approval-gate",
-  "screenshot-gallery",
-  "secret-input",
 ] as const;
 
 export type SkillUIPrimitive = (typeof SKILL_UI_PRIMITIVES)[number];
@@ -53,17 +48,11 @@ export const skillManifestMetadataSchema = z.strictObject({
 
 export type SkillManifestMetadata = z.infer<typeof skillManifestMetadataSchema>;
 
-/**
- * Saved configuration on a `kind: "skill"` workflow stage.
- * Pins the skill name and optional content version, maps typed inputs (e.g. `{{stage.research}}`),
- * declares named outputs (e.g. `brief`, `chosenOption`), and lists its UI primitives.
- */
+/** What a skill step saves: which skill, the version it was chosen at, and what it is given. What it shows and hands on is the skill's. */
 export const flowSkillSchema = z.strictObject({
   name: z.string().min(1).max(64).regex(SKILL_SLUG, { error: "must be a skill name like grill-me" }),
   version: z.string().regex(SKILL_VERSION_PIN, { error: "must be a pinned skill version" }).nullable().optional(),
   inputs: z.object({}).catchall(plain("skill input", "flowToolArgs")).optional(),
-  outputs: z.array(z.string().regex(SKILL_IO_KEY)).max(SKILL_IO_MAX).optional(),
-  primitives: z.array(z.enum(SKILL_UI_PRIMITIVES)).max(SKILL_PRIMITIVES_MAX).optional(),
 });
 
 // ------------------------------------------------------------------ runtime thread step session
@@ -127,78 +116,14 @@ const skillABOptionSchema = z.strictObject({
   pros: z.array(z.string().min(1).max(160)).max(6),
   cons: z.array(z.string().min(1).max(160)).max(6),
   recommended: z.boolean().optional(),
-  previewHint: z.string().max(240).optional(),
 });
 
 const skillABPickerPayloadSchema = z.strictObject({
-  pageSlug: z.string().max(120).nullable(),
   title: z.string().min(1).max(120),
   prompt: z.string().min(1).max(300),
   options: z.array(skillABOptionSchema).min(2).max(4),
   selectedOptionId: z.string().max(20).nullable(),
   locked: z.boolean(),
-});
-
-const skillDiffFindingSchema = z.strictObject({
-  id: z.string().min(1).max(40),
-  title: z.string().min(1).max(140),
-  severity: z.enum(["high", "medium", "low"]),
-  file: z.string().min(1).max(240),
-  line: z.int().min(1).nullable(),
-  detail: z.string().min(1).max(800),
-  decision: z.enum(["pending", "accept", "fix", "dismiss"]),
-});
-
-const skillDiffTriagePayloadSchema = z.strictObject({
-  summary: z.string().min(1).max(400),
-  filesChanged: z.int().min(0),
-  additions: z.int().min(0),
-  deletions: z.int().min(0),
-  findings: z.array(skillDiffFindingSchema).max(40),
-});
-
-const skillApprovalCheckSchema = z.strictObject({
-  name: z.string().min(1).max(120),
-  status: z.enum(["passed", "failed", "running", "pending"]),
-  detail: z.string().max(240).optional(),
-});
-
-const skillApprovalGatePayloadSchema = z.strictObject({
-  outcome: z.string().min(1).max(160),
-  summary: z.string().min(1).max(600),
-  facts: z.array(z.strictObject({ label: z.string().min(1).max(60), value: z.string().min(1).max(200) })).max(12),
-  checks: z.array(skillApprovalCheckSchema).max(16),
-  requiresPasskey: z.boolean(),
-  approved: z.boolean(),
-  approvedBy: z.string().max(80).nullable(),
-  approvedAt: z.string().max(40).nullable(),
-  digest: z.string().min(1).max(80),
-});
-
-const skillScreenshotCaptureSchema = z.strictObject({
-  id: z.string().min(1).max(40),
-  device: z.enum(["mac", "iphone", "web"]),
-  viewport: z.string().min(1).max(40),
-  caption: z.string().min(1).max(160),
-  href: z.string().max(300).nullable(),
-  verified: z.boolean(),
-  capturedAt: z.string().max(40),
-});
-
-const skillScreenshotGalleryPayloadSchema = z.strictObject({
-  title: z.string().min(1).max(120),
-  captures: z.array(skillScreenshotCaptureSchema).max(24),
-});
-
-/** Metadata only — secret values are never stored or echoed in workflow/thread session JSON. */
-const skillSecretInputPayloadSchema = z.strictObject({
-  secretName: z.string().min(1).max(64),
-  label: z.string().min(1).max(120),
-  why: z.string().min(1).max(300),
-  destination: z.enum(["keychain", "env", "github"]),
-  onePasswordRef: z.string().max(240).nullable(),
-  saved: z.boolean(),
-  macOnlyNote: z.string().max(200).nullable(),
 });
 
 export const SKILL_SESSION_VERSION = 1;
@@ -215,18 +140,12 @@ export const skillStepSessionSchema = z.strictObject({
   stepCount: z.int().min(1),
   skillName: z.string().min(1).max(64),
   skillVersion: z.string().min(1).max(80),
-  model: z.string().max(120).nullable(),
-  status: z.enum(["waiting", "ready", "locked", "handed-off"]),
+  status: z.enum(["waiting", "ready", "handed-off"]),
   primitives: z.array(z.enum(SKILL_UI_PRIMITIVES)).min(1).max(SKILL_PRIMITIVES_MAX),
   nextStepTitle: z.string().max(TEXT_LIMITS.flowTitle).nullable(),
   questionCard: skillQuestionCardPayloadSchema.optional(),
   liveSpec: skillLiveSpecPayloadSchema.optional(),
   abPicker: skillABPickerPayloadSchema.optional(),
-  diffTriage: skillDiffTriagePayloadSchema.optional(),
-  approvalGate: skillApprovalGatePayloadSchema.optional(),
-  screenshotGallery: skillScreenshotGalleryPayloadSchema.optional(),
-  secretInput: skillSecretInputPayloadSchema.optional(),
-  lockedOutputs: z.record(z.string(), z.string()).optional(),
   updatedAt: z.string().min(1).max(40),
 });
 
@@ -251,27 +170,6 @@ export const skillStepActionSchema = z.discriminatedUnion("action", [
     expectedRevision: z.int().min(1),
     optionId: z.string().min(1).max(20),
     lockAndContinue: z.boolean().optional(),
-  }),
-  z.strictObject({
-    action: z.literal("triage-finding"),
-    expectedRevision: z.int().min(1),
-    findingId: z.string().min(1).max(40),
-    decision: z.enum(["accept", "fix", "dismiss"]),
-  }),
-  z.strictObject({
-    action: z.literal("complete-triage"),
-    expectedRevision: z.int().min(1),
-  }),
-  z.strictObject({
-    action: z.literal("approve-gate"),
-    expectedRevision: z.int().min(1),
-    confirmationDigest: z.string().min(1).max(80),
-  }),
-  z.strictObject({
-    action: z.literal("confirm-secret"),
-    expectedRevision: z.int().min(1),
-    destination: z.enum(["keychain", "env", "github"]),
-    onePasswordRef: z.string().max(240).nullable().optional(),
   }),
 ]);
 

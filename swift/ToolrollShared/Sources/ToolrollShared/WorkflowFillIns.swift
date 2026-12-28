@@ -18,10 +18,10 @@ public enum WorkflowTextPiece: Equatable, Sendable {
 }
 
 extension WorkflowEdit {
-    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9\-]+(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?)\s*\}\}/
+    nonisolated(unsafe) private static let fillIn = /\{\{\s*(card\.(?:title|description|email|source)|note|stage\.[a-z0-9\-]+(?:\.(?:items|report|brief|decisions|chosenOption))?)\s*\}\}/
         .matchingSemantics(.unicodeScalar)
     nonisolated(unsafe) private static let inBraces = /\{\{[^}]*\}\}/
-    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[a-z0-9\-]+(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?\s*\}\}/
+    nonisolated(unsafe) private static let ofStep = /\{\{\s*stage\.[a-z0-9\-]+(?:\.(?:items|report|brief|decisions|chosenOption))?\s*\}\}/
     nonisolated(unsafe) private static let ofTemplate = /\{\{\s*param\.[^}]*\}\}/
 
     static func withoutFillIns(_ text: String) -> String { text.contains("{{") ? text.replacing(inBraces, with: "") : text }
@@ -84,11 +84,6 @@ extension WorkflowEdit {
                 "brief": "brief",
                 "decisions": "decisions",
                 "chosenOption": "chosen option",
-                "canvasPage": "canvas page",
-                "findings": "findings",
-                "verdict": "verdict",
-                "approvalDigest": "approval digest",
-                "artifact": "artifact",
             ]
             let made: String
             if let part, let label = partLabel[part] {

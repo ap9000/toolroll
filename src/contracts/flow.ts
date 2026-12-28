@@ -136,18 +136,17 @@ function zoneSchemas(instructions: z.ZodString) {
   const next = stageRef.nullable(), onFail = stageRef.nullable();
   const routes = z.array(flowRouteSchema).min(1).max(ROUTES_MAX).optional();
   const remind = limitRemind.optional(), move = limitMove.optional();
-  const model = words("model", "flowModel").min(1).optional();
   return [
     z.strictObject({ id, title, kind: z.literal("inbox"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, limit: move, next, onFail }),
-    z.strictObject({ id, title, kind: z.literal("task"), zone, instructions: text, planning: z.enum(FLOW_PLANNING), approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, repo: words("repo", "flowRepo").min(1).optional(), model, limit: remind, next, onFail }),
-    z.strictObject({ id, title, kind: z.literal("report"), zone, instructions: text, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, model, limit: remind, next, onFail }),
+    z.strictObject({ id, title, kind: z.literal("task"), zone, instructions: text, planning: z.enum(FLOW_PLANNING), approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, repo: words("repo", "flowRepo").min(1).optional(), limit: remind, next, onFail }),
+    z.strictObject({ id, title, kind: z.literal("report"), zone, instructions: text, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("approval"), zone, instructions: said, planning: nil, approver: words("approver", "flowDecider").min(1).nullable(), toOwner: z.literal(true).optional(), message: message.nullable(), close: nil, script: nil, sort: nil, subagent: zoneId.optional(), limit: move, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("check"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: scriptName, runIn: z.enum(FLOW_RUN_IN).optional(), routes, secrets: z.array(secretName).min(1).max(SECRETS_MAX).optional(), browser: z.literal(true).optional(), sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("pull-request"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, merge: z.enum(FLOW_MERGE_METHODS).optional(), limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("update"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: z.boolean(), script: nil, sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("notify"), zone, instructions: said, planning: nil, approver: nil, message, close: nil, script: nil, sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("sort"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: flowSortSchema, limit: remind, next: nil, onFail }),
-    z.strictObject({ id, title, kind: z.literal("draft"), zone, instructions: text, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, model, limit: remind, next, onFail }),
+    z.strictObject({ id, title, kind: z.literal("draft"), zone, instructions: text, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("request"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, request: flowRequestSchema, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("email"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, email: flowEmailSchema, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("tool"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, tool: flowToolSchema, limit: remind, next, onFail }),
@@ -155,7 +154,7 @@ function zoneSchemas(instructions: z.ZodString) {
     z.strictObject({ id, title, kind: z.literal("subagent"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, subagent: zoneId, routes, reply: z.literal(true).optional(), limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("send"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("choose"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, options: z.array(flowChoiceSchema).min(CHOICES_MIN).max(CHOICES_MAX), limit: move, next: nil, onFail }),
-    z.strictObject({ id, title, kind: z.literal("skill"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, skill: flowSkillSchema, model, limit: remind, next, onFail }),
+    z.strictObject({ id, title, kind: z.literal("skill"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, skill: flowSkillSchema, limit: remind, next, onFail }),
     z.strictObject({ id, title, kind: z.literal("done"), zone, instructions: said, planning: nil, approver: nil, message: message.nullable(), close: nil, script: nil, sort: nil, next: nil, onFail: nil }),
   ] as const;
 }
@@ -257,8 +256,6 @@ const STEP_FIELDS = {
   options: z.array(flowStepOptionSchema).min(CHOICES_MIN).max(CHOICES_MAX),
   ifReplied: ref,
   repo: short("flowRepo"),
-  /** Optional per-step model picked from the live model list. */
-  model: short("flowModel"),
   /** Modular skill step configuration: skill name or full version/IO/primitives object. */
   skill: z.union([flowSkillSchema.shape.name, flowSkillSchema]),
   next: ref,
@@ -275,15 +272,15 @@ function optional<const Keys extends readonly StepField[]>(keys: Keys): { [P in 
 /** What each kind of step takes, besides its id, title and kind. */
 const STEP_KINDS = {
   inbox: ["next", "ifFails", "remindAfter", "thenMoveTo"],
-  task: ["instructions", "planning", "repo", "model", "next", "ifFails", "remindAfter"],
-  report: ["instructions", "model", "next", "ifFails", "remindAfter"],
+  task: ["instructions", "planning", "repo", "next", "ifFails", "remindAfter"],
+  report: ["instructions", "next", "ifFails", "remindAfter"],
   approval: ["decider", "subagent", "next", "ifFails", "remindAfter", "thenMoveTo"],
   check: ["script", "runIn", "routes", "secrets", "browser", "next", "ifFails", "remindAfter"],
   "pull-request": ["merge", "next", "ifFails", "remindAfter"],
   update: ["message", "close", "next", "ifFails", "remindAfter"],
   notify: ["message", "next", "ifFails", "remindAfter"],
   sort: ["question", "answers", "sureAt", "alsoNote", "ifNotSure", "remindAfter"],
-  draft: ["instructions", "model", "next", "ifFails", "remindAfter"],
+  draft: ["instructions", "next", "ifFails", "remindAfter"],
   request: ["method", "url", "headers", "body", "next", "ifFails", "remindAfter"],
   email: ["to", "subject", "body", "next", "ifFails", "remindAfter"],
   tool: ["server", "tool", "args", "next", "ifFails", "remindAfter"],
@@ -291,7 +288,7 @@ const STEP_KINDS = {
   subagent: ["subagent", "instructions", "routes", "reply", "next", "ifFails", "remindAfter"],
   send: ["next", "ifFails", "remindAfter"],
   choose: ["options", "ifReplied", "remindAfter", "ifNoReply", "thenMoveTo"],
-  skill: ["skill", "instructions", "model", "next", "ifFails", "remindAfter"],
+  skill: ["skill", "instructions", "next", "ifFails", "remindAfter"],
   done: [],
 } as const satisfies Record<FlowStageKind, readonly StepField[]>;
 
@@ -486,3 +483,6 @@ export function flowFileJsonSchema(): Record<string, unknown> {
     ...toModelSchema(flowFileSchema),
   };
 }
+
+/** The canvas colour a new step of each kind gets. */
+export const KIND_COLORS: Record<FlowStageKind, FlowColor> = { inbox: "slate", task: "blue", report: "violet", approval: "amber", check: "blue", "pull-request": "blue", update: "green", notify: "green", sort: "violet", draft: "violet", request: "blue", email: "green", tool: "blue", wait: "slate", subagent: "violet", send: "green", choose: "amber", skill: "violet", done: "green" };

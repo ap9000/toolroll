@@ -23,18 +23,18 @@ export const stageHandoffSchema = z.strictObject({
   text: z.string().describe("{{stage.<id>}}: what the zone produced, whole up to TEXT_LIMITS.stageOutput characters; a longer one says where it is kept whole."),
   items: z.string().optional().describe("{{stage.<id>.items}}: what a research zone found, as a numbered list (title, why, link)."),
   report: z.string().optional().describe("{{stage.<id>.report}}: a research zone's whole report (REPORT_FILL_LIMIT)."),
-  brief: z.string().optional().describe("{{stage.<id>.brief}}: locked requirements brief produced by an interactive skill step (e.g. grill-me)."),
-  decisions: z.string().optional().describe("{{stage.<id>.decisions}}: locked decision summary from a skill step."),
-  chosenOption: z.string().optional().describe("{{stage.<id>.chosenOption}}: user's selected option from an A/B/C picker skill step."),
-  canvasPage: z.string().optional().describe("{{stage.<id>.canvasPage}}: Canvas page slug created or chosen by a skill step."),
-  findings: z.string().optional().describe("{{stage.<id>.findings}}: triaged findings summary from a review skill step."),
-  verdict: z.string().optional().describe("{{stage.<id>.verdict}}: review or launch verdict produced by a skill step."),
-  approvalDigest: z.string().optional().describe("{{stage.<id>.approvalDigest}}: cryptographic approval digest locked by a launch gate skill step."),
-  artifact: z.string().optional().describe("{{stage.<id>.artifact}}: primary locked markdown or JSON artifact from a skill step."),
+  brief: z.string().optional().describe("{{stage.<id>.brief}}: the brief a person approved in a skill step."),
+  decisions: z.string().optional().describe("{{stage.<id>.decisions}}: what the person decided in a skill step, one line each."),
+  chosenOption: z.string().optional().describe("{{stage.<id>.chosenOption}}: the option the person chose in a skill step."),
 });
 
 export type StageHandoff = z.infer<typeof stageHandoffSchema>;
 export type StageField = Exclude<keyof StageHandoff, "text">;
+/** Every field a step can hand on beside its text, as the part of a pattern that reads `{{stage.<id>.<field>}}`. */
+export const STAGE_FIELD_PATTERN = Object.keys(stageHandoffSchema.shape).filter(field => field !== "text").join("|");
+
+/** The outputs as data for a script or a person: without the ones Toolroll keeps for itself (`__…`). */
+export const shownOutputs = (outputs: Readonly<Record<string, string>>): [string, string][] => Object.entries(outputs).filter(([id]) => !id.startsWith("__"));
 
 const words = stageHandoffSchema.pick({ text: true });
 const reportHandoff = stageHandoffSchema.pick({ text: true, items: true, report: true });
@@ -43,11 +43,6 @@ const skillHandoff = stageHandoffSchema.pick({
   brief: true,
   decisions: true,
   chosenOption: true,
-  canvasPage: true,
-  findings: true,
-  verdict: true,
-  approvalDigest: true,
-  artifact: true,
 });
 
 /**
@@ -165,10 +160,8 @@ function stageReferenceProblem(definition: FlowDefinition, reference: string): s
   if (STAGE_HANDOFFS[stage.kind] === null) return `${reference} is not available: ${stage.title} hands nothing on`;
   if (field === "") return null;
   const fields = stageFieldsOf(stage.kind);
-  const customOutputs = stage.kind === "skill" ? (stage.skill?.outputs ?? []) : [];
-  if ((fields as string[]).includes(field) || customOutputs.includes(field)) return null;
-  const allFields = [...new Set([...fields, ...customOutputs])];
-  const offered = [`{{stage.${zone}}}`, ...allFields.map(one => `{{stage.${zone}.${one}}}`)];
+  if ((fields as string[]).includes(field)) return null;
+  const offered = [`{{stage.${zone}}}`, ...fields.map(one => `{{stage.${zone}.${one}}}`)];
   return `${reference} is not available (${stage.title} hands on ${offered.length === 1 ? offered[0] : `${offered.slice(0, -1).join(", ")} and ${offered.at(-1)}`})`;
 }
 

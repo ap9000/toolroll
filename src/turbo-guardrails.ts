@@ -1,6 +1,7 @@
 /**
- * Permission prompts for Claude Direct Chats. A check runs the project's own code.
- * Only the sandbox contains that code. A command classification is never a grant.
+ * Permission prompts for Direct Chats in Turbo mode. "Run tests and builds" runs the project's own code, and nothing
+ * contains that code: it can use the home folder and the internet like any program the person starts, but for the few
+ * places the guard closes (docs/guide/security.md, "What an agent can reach"; none on Windows). Allowing the scope trusts the project. A command classification is never a grant.
  */
 import { relative, resolve, isAbsolute, dirname, basename } from "node:path";
 import { PROTECTED_DIRS, PROTECTED_FILES } from "./agent-fence.js";
@@ -24,7 +25,7 @@ export type Context = {
 };
 type Verdict = { verdict: "auto"; scope: Scope | null; summary: string } | { verdict: "ask"; reason: string; summary: string };
 const unknown = "Toolroll couldn't verify this step.";
-const push = "This would send work off this computer. The chat has no connection to GitHub; use Ship instead.";
+const push = "This would send work off this computer. Use Ship to open a pull request.";
 const secretFolder = /^\.(?:ssh|aws|gnupg|kube|docker)$/i;
 const secretFile = /^(?:\.env(?:\..*)?|\.envrc|\.netrc|\.npmrc|\.yarnrc.*|\.pypirc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:_sk)?(?:\..*)?|.*\.(?:key|pem|p12|pfx|keystore|jks|kdbx|crt|cer|der|p7b|p7c|p8|ppk)|(?:credentials?|secrets?|service[-_]account)(?:\.(?:json|ya?ml|toml|ini|env|txt))?)$/i;
 export function secretName(name: string, directory = false) {
@@ -169,7 +170,7 @@ function classify(tool: string, input: unknown, ctx: Context): Verdict {
       if (words[0] === "git" && words[1] === "push") return ask(push);
       if (ctx.paused) return ask(paused);
       // Every path was checked before the chain runs. A copy or move changes what a later path means, so later
-      // paths need consent. Checks may change files too, but their code can already read what the sandbox allows.
+      // paths need consent. Checks may change files too, but nothing here contains their code anyway.
       if (moved) paths = nothing;
       if (words[0] === "cd" && moved) return ask();
       if (words[0] === "cd" && words.length === 2 && path(words[1]!)) {

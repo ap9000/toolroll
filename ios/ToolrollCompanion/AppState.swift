@@ -1583,14 +1583,13 @@ final class CompanionAppState {
     /// The workflow card open in its decision sheet, read fresh when opened.
     var flowDecision: FlowCardRead?
 
-    /// A live modular skill step open natively in-thread (e.g. Grill Me, Mock A/B/C, Review, Launch).
+    /// A step that asks this person something, open to answer: the card it is on, and the step as the Mac sent it.
     struct LiveSkillRun: Identifiable, Equatable {
-        let flowId: Int
-        let cardId: Int
-        let title: String
-        let workflowName: String
+        let read: FlowCardRead
         let session: SkillStepSession
-        var id: String { "\(flowId):\(cardId):\(session.stageId):\(session.entry)" }
+        /// The Mac it was opened on: its answers go nowhere else.
+        let scope: String?
+        var id: String { session.id }
     }
     var activeSkillRun: LiveSkillRun?
 
@@ -1598,26 +1597,20 @@ final class CompanionAppState {
 
     /// Reads the card behind a workflow ask and opens its live skill-step thread or decision sheet.
     func openFlowDecision(_ need: NeedRow) async -> String? {
-        await openFlowDecision(href: need.action?.href ?? need.href, title: need.title)
+        await openFlowDecision(href: need.action?.href ?? need.href)
     }
 
     /// The same, from a deck card's link or a started workflow's "Open run" card.
-    func openFlowDecision(href: String, title: String? = nil) async -> String? {
+    func openFlowDecision(href: String) async -> String? {
         guard let ref = flowCardRef(href) else { return nil }
-        if supportsSkillWorkflows,
-           let read = try? await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }),
-           let session = read.session {
-            activeSkillRun = LiveSkillRun(
-                flowId: ref.flow,
-                cardId: ref.card,
-                title: title ?? session.stepTitle,
-                workflowName: "Workflow #\(ref.flow)",
-                session: session
-            )
-            return nil
-        }
         do {
-            flowDecision = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
+            let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
+            if supportsSkillWorkflows,
+               let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
+                activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
+            } else {
+                flowDecision = read
+            }
             return nil
         } catch let rpc as CompanionRPCError {
             return rpc.message
@@ -1626,17 +1619,21 @@ final class CompanionAppState {
         }
     }
 
-    func workflowPresets(project: String? = nil) async -> [WorkflowPresetSummary] {
-        guard supportsSkillWorkflows else { return WorkflowPresetSummary.builtInPresets }
-        if let response = try? await fetch({ try await $0.workflowPresets(project: project) }), !response.presets.isEmpty {
-            return response.presets
-        }
-        return WorkflowPresetSummary.builtInPresets
+    /// The workflows this Mac offers for a project: none when it's too old to run them, nil when it couldn't say.
+    func workflowPresets(project: String?) async -> [WorkflowPresetSummary]? {
+        guard supportsSkillWorkflows else { return [] }
+        return try? await fetch { try await $0.workflowPresets(project: project) }.presets
     }
 
-    func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
+    func workflowSkillRead(_ run: LiveSkillRun) async throws -> SkillStepSession? {
+        try await chatFetch(scope: run.scope) { try await $0.workflowSkillRead(flow: run.read.flow.id, card: run.read.card.id) }.session
+    }
+
+    func workflowSkillAct(_ run: LiveSkillRun, action: SkillStepAction) async throws -> SkillStepActionResponse {
         do {
-            return try await fetch { try await $0.workflowSkillAct(flow: flow, card: card, action: action) }
+            let response = try await chatFetch(scope: run.scope) { try await $0.workflowSkillAct(flow: run.read.flow.id, card: run.read.card.id, action: action) }
+            if response.movedTo != nil { Task { await loadInbox(.needsYou, quiet: true) } }
+            return response
         } catch let error as CompanionRPCError {
             throw workflowError(error)
         }
@@ -3829,6 +3826,8 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        flowDecision = nil
+        activeSkillRun = nil
         releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()
@@ -3930,6 +3929,8 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
+        flowDecision = nil
+        activeSkillRun = nil
         releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()

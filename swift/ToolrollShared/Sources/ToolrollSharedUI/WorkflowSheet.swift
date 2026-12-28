@@ -218,7 +218,7 @@ public struct WorkflowSheet: View {
     }
 
     private var navigationTitle: String {
-        if result != nil { return "Started" }
+        if let result { return run(result) == nil ? Vocabulary.Verbs.workflow : "Started" }
         if let choiceRow { return choiceRow.name }
         if browsingTemplates || templatesOnly { return "New workflow" }
         return row == nil && proposal == nil ? "Workflows" : Vocabulary.Verbs.workflow
@@ -251,6 +251,11 @@ public struct WorkflowSheet: View {
         }
     }
 
+    /// The request a start made. A saved workflow answers with its own page, and nothing is running there yet.
+    private func run(_ result: WorkflowResult) -> String? {
+        result.href.flatMap { $0.hasPrefix("/t/") || $0.contains("card=") ? $0 : nil }
+    }
+
     private func resultView(_ result: WorkflowResult) -> some View {
         grouped {
             Section {
@@ -266,14 +271,14 @@ public struct WorkflowSheet: View {
                                 .foregroundStyle(DesignTokens.textPrimary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .accessibilityIdentifier("workflow.success")
-                            if result.href != nil {
+                            if run(result) != nil {
                                 Text("Your run is live and ready to follow.")
                                     .font(.footnote)
                                     .foregroundStyle(.secondary)
                             }
                         }
                     }
-                    if let href = result.href, let onOpenRun {
+                    if let href = run(result), let onOpenRun {
                         Button {
                             finish()
                             onOpenRun(href)

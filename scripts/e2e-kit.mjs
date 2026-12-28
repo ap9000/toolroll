@@ -56,6 +56,11 @@ export function codexJourneyModel(requested, configured) {
 const args = process.argv.slice(2);
 export const flag = name => args.includes(name);
 export const option = (name, fallback) => { const at = args.indexOf(name); return at === -1 ? fallback : args[at + 1]; };
+// Asking for help must never start a run: with no --journeys, that is real models.
+if ((process.argv[1] ?? "").endsWith("-e2e.mjs") && (flag("--help") || flag("-h"))) {
+  for (const file of [process.argv[1], fileURLToPath(import.meta.url)]) console.log(/\/\*\*\n([\s\S]*?)\n \*\//.exec(readFileSync(file, "utf8"))?.[1].replace(/^ \* ?/gm, "") + "\n");
+  process.exit(0);
+}
 export const sleep = ms => new Promise(done => setTimeout(done, ms));
 /** Easy-start C2: a request made beside a page (page.request) carries that page's browser mutation key, which the
  * console delivered into its origin's localStorage at sign-in (a protected loopback install asks every mutation for it). */

@@ -467,21 +467,13 @@
     {
       "kind": "skill",
       "label": "Run a skill",
-      "about": "Runs a modular, version-pinned skill natively inside the thread with interactive cards and typed output handoffs.",
+      "about": "Claude asks what must be decided, or offers options, and waits for a person's answer before the next step.",
       "symbol": "sparkles",
       "group": "agents",
       "defaults": {
         "skill": {
           "name": "grill-me",
-          "version": "builtin:18c751193bfb7544",
-          "primitives": [
-            "question-card",
-            "live-spec"
-          ],
-          "outputs": [
-            "brief",
-            "decisions"
-          ]
+          "version": "builtin:3db80665965e3488"
         },
         "instructions": null
       },
@@ -495,15 +487,7 @@
               "label": "Grill Me",
               "set": {
                 "skill.name": "grill-me",
-                "skill.version": "builtin:18c751193bfb7544",
-                "skill.primitives": [
-                  "question-card",
-                  "live-spec"
-                ],
-                "skill.outputs": [
-                  "brief",
-                  "decisions"
-                ]
+                "skill.version": "builtin:3db80665965e3488"
               },
               "say": "Grill Me"
             },
@@ -511,57 +495,17 @@
               "label": "Mock A / B / C",
               "set": {
                 "skill.name": "mock-abc",
-                "skill.version": "builtin:129efaa5e45ca9fb",
-                "skill.primitives": [
-                  "ab-picker",
-                  "live-spec"
-                ],
-                "skill.outputs": [
-                  "chosenOption",
-                  "canvasPage"
-                ]
+                "skill.version": "builtin:3291861303fecd05"
               },
               "say": "Mock A / B / C"
-            },
-            {
-              "label": "Review",
-              "set": {
-                "skill.name": "review-triage",
-                "skill.version": "builtin:6b3172b06f531591",
-                "skill.primitives": [
-                  "diff-triage",
-                  "screenshot-gallery"
-                ],
-                "skill.outputs": [
-                  "findings",
-                  "verdict"
-                ]
-              },
-              "say": "Review"
-            },
-            {
-              "label": "Launch",
-              "set": {
-                "skill.name": "launch-gate",
-                "skill.version": "builtin:b8aef73a6204e7f7",
-                "skill.primitives": [
-                  "screenshot-gallery",
-                  "approval-gate"
-                ],
-                "skill.outputs": [
-                  "approvalDigest"
-                ]
-              },
-              "say": "Launch"
             }
           ]
         },
         {
           "path": "instructions",
-          "label": "Step guidance (optional)",
+          "label": "What it should ask about (optional)",
           "input": "longText",
-          "max": 8000,
-          "hint": "Additional plain-language context for this skill step."
+          "max": 8000
         },
         {
           "path": "next",
@@ -572,7 +516,7 @@
         },
         {
           "path": "onFail",
-          "label": "If fixes are requested",
+          "label": "If it fails",
           "input": "step",
           "empty": "Wait here",
           "advanced": true
@@ -586,7 +530,7 @@
       ],
       "block": {
         "name": "Run a skill",
-        "does": "Runs a modular skill inside the thread and hands off its locked outputs.",
+        "does": "Claude asks what must be decided, or offers options, and a person answers.",
         "group": "make",
         "color": "make",
         "symbol": "sparkles",
@@ -600,12 +544,7 @@
         "hands": [
           "brief",
           "decisions",
-          "chosenOption",
-          "canvasPage",
-          "findings",
-          "verdict",
-          "approvalDigest",
-          "artifact"
+          "chosenOption"
         ]
       }
     },

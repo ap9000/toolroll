@@ -1,36 +1,35 @@
 import SwiftUI
 import ToolrollShared
 
-/// Native in-thread modular skill workspace for both Mac and iPhone.
-/// - On Mac: displays the thread conversation beside an optional collapsible Live Spec / Requirements Brief inspector (`HSplitView`).
-/// - On iPhone: displays the thread conversation with a compact collapsible Live Spec pill right under the quiet step header.
-/// Handles live interactive transitions (answering questions, "Decide for me", custom replies,
-/// locking the brief on "Approve & Continue" and handing off straight into Mock A / B / C).
+/// A skill step a person answers: its questions or options, with the brief beside them on Mac and behind a button on
+/// iPhone. Every act goes to `onPerformAction`, and the screen shows the step that answers.
 public struct SkillThreadWorkspaceView: View {
     public let threadTitle: String
     public let workflowSubtitle: String
+    /// What the step before this one said, under its own title.
     public let upstreamLabel: String?
     public let upstreamSummary: String?
     @State private var session: SkillStepSession
     @State private var showInspector: Bool
-    @State private var handoffBanner: String?
     @State private var actionBusy = false
     @State private var actionError: String?
-    public var onPerformAction: (@MainActor (SkillStepAction) async throws -> SkillStepActionResponse)?
-    public var onCompleted: ((String?) -> Void)?
+    @State private var movedOn = false
+    public let onPerformAction: @MainActor (SkillStepAction) async throws -> SkillStepActionResponse
+    /// The step as it is now, or nil once the card has moved on. Read after an act that wasn't confirmed.
+    public let onRead: @MainActor () async throws -> SkillStepSession?
     public var onClose: (() -> Void)?
 
     @Environment(\.toolrollThemeColors) private var colors
 
     public init(
-        threadTitle: String = "Offline Thread Sync",
-        workflowSubtitle: String = "New Feature workflow",
+        threadTitle: String,
+        workflowSubtitle: String,
         upstreamLabel: String? = nil,
-        upstreamSummary: String? = "Research mapped the local SwiftData thread cache on iPhone and SQLite WAL reads on Mac, with zero blocking locks in the UI layer.",
+        upstreamSummary: String? = nil,
         session: SkillStepSession,
         showInspector: Bool = true,
-        onPerformAction: (@MainActor (SkillStepAction) async throws -> SkillStepActionResponse)? = nil,
-        onCompleted: ((String?) -> Void)? = nil,
+        onPerformAction: @escaping @MainActor (SkillStepAction) async throws -> SkillStepActionResponse,
+        onRead: @escaping @MainActor () async throws -> SkillStepSession?,
         onClose: (() -> Void)? = nil
     ) {
         self.threadTitle = threadTitle
@@ -40,7 +39,7 @@ public struct SkillThreadWorkspaceView: View {
         _session = State(initialValue: session)
         _showInspector = State(initialValue: showInspector)
         self.onPerformAction = onPerformAction
-        self.onCompleted = onCompleted
+        self.onRead = onRead
         self.onClose = onClose
     }
 
@@ -76,6 +75,12 @@ public struct SkillThreadWorkspaceView: View {
                         .controlSize(.small)
                         .keyboardShortcut("i", modifiers: .command)
                     }
+                    if let onClose, session.status != .handedOff {
+                        Button("Close", action: onClose)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .keyboardShortcut(.cancelAction)
+                    }
                 }
                 .padding(.horizontal, DesignTokens.spaceXl)
                 .padding(.vertical, DesignTokens.spaceMd)
@@ -98,7 +103,7 @@ public struct SkillThreadWorkspaceView: View {
                     LiveSpecPreviewView(
                         spec: spec,
                         mode: .inspector,
-                        canApprove: !spec.locked && session.status != .handedOff,
+                        canApprove: session.canApproveBrief && !movedOn,
                         onApprove: { handle(.approveSpec(expectedRevision: session.revision)) }
                     )
                 }
@@ -134,40 +139,44 @@ public struct SkillThreadWorkspaceView: View {
 
     private func threadMessages(specPresentation: SkillThreadStepView.SpecPresentation, allowInlineToggle: Bool = true) -> some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
-            if let upstreamSummary, !upstreamSummary.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(DesignTokens.statusDone)
-                            .accessibilityHidden(true)
-                        Text(verbatim: upstreamLabel ?? (session.stepIndex > 2 ? "Step 2 of 6 · Grill Me · Locked" : "Step 1 of 6 · Research · Done"))
-                            .font(DesignTokens.typeFootnote.weight(.semibold))
-                            .foregroundStyle(DesignTokens.textSecondary)
-                    }
+            if let upstreamLabel, let upstreamSummary, !upstreamLabel.isEmpty, !upstreamSummary.isEmpty {
+                DisclosureGroup {
                     Text(verbatim: upstreamSummary)
                         .font(DesignTokens.typeCallout)
                         .foregroundStyle(DesignTokens.textPrimary)
+                        .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(DesignTokens.spaceMd)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-            }
-
-            if let handoffBanner {
-                HStack(spacing: DesignTokens.spaceSm) {
-                    Image(systemName: "arrow.right.circle.fill")
-                        .foregroundStyle(DesignTokens.statusDone)
-                        .accessibilityHidden(true)
-                    Text(verbatim: handoffBanner)
-                        .font(DesignTokens.typeFootnote.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.top, DesignTokens.spaceSm)
+                } label: {
+                    Text(verbatim: upstreamLabel)
+                        .font(DesignTokens.typeHeadline)
                         .foregroundStyle(DesignTokens.textPrimary)
                 }
-                .padding(.horizontal, DesignTokens.spaceMd)
-                .padding(.vertical, DesignTokens.spaceSm)
+                .padding(DesignTokens.spaceMd)
+                .background(colors.stepBlock, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+                .accessibilityIdentifier("skill.upstream")
+            }
+
+            if session.status == .handedOff {
+                VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+                    Label {
+                        Text(verbatim: session.nextStepTitle.map { "Your answers went on to \($0)." } ?? "Your answers are saved.")
+                            .foregroundStyle(DesignTokens.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
+                    }
+                    .font(DesignTokens.typeHeadline)
+                    if let onClose {
+                        Button("Done", action: onClose)
+                            .buttonStyle(ThemeButtonStyle(compact: false, expand: false))
+                            .accessibilityIdentifier("skill.finished")
+                    }
+                }
+                .padding(DesignTokens.spaceLg)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
+                .background(colors.stepBlock, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             }
 
             if let actionError {
@@ -183,7 +192,7 @@ public struct SkillThreadWorkspaceView: View {
                 .padding(.horizontal, DesignTokens.spaceMd)
                 .padding(.vertical, DesignTokens.spaceSm)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
+                .background(colors.stepBlock, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup, style: .continuous))
             }
 
             SkillThreadStepView(
@@ -193,43 +202,33 @@ public struct SkillThreadWorkspaceView: View {
                 onToggleInspector: allowInlineToggle ? { showInspector.toggle() } : nil,
                 onAction: handle
             )
-            .disabled(actionBusy)
+            .disabled(actionBusy || movedOn)
         }
     }
 
     private func handle(_ action: SkillStepAction) {
+        guard !actionBusy else { return }
         actionError = nil
-        if let onPerformAction {
-            guard !actionBusy else { return }
-            actionBusy = true
-            Task { @MainActor in
-                defer { actionBusy = false }
+        actionBusy = true
+        Task { @MainActor in
+            defer { actionBusy = false }
+            do {
+                session = try await onPerformAction(action).session
+            } catch {
+                let said = (error as? WorkflowEditError)?.said ?? (error as? LocalizedError)?.errorDescription
+                    ?? "Your answer wasn’t confirmed. Check the connection and try again."
                 do {
-                    let response = try await onPerformAction(action)
-                    if let next = response.nextSession {
-                        handoffBanner = "Locked \(session.stepTitle) outputs handed off to \(next.stepTitle)"
-                        session = next
-                    } else {
-                        session = response.session
-                        if let movedTo = response.movedTo {
-                            handoffBanner = movedTo == "done"
-                                ? "Workflow completed."
-                                : "Locked \(session.stepTitle) outputs handed off to the next step."
-                            onCompleted?(movedTo)
-                        }
+                    guard let now = try await onRead(), now.id == session.id else {
+                        movedOn = true
+                        actionError = "This step has moved on. Close it to see where the card is."
+                        return
                     }
+                    actionError = now.revision == session.revision ? said : "This step changed. This is the latest."
+                    session = now
                 } catch {
-                    actionError = error.localizedDescription.isEmpty ? "Couldn’t update this step. Reload and try again." : error.localizedDescription
+                    actionError = said
                 }
             }
-            return
         }
-        let next = session.applying(action)
-        if case .approveSpec = action, session.skillName == "grill-me" {
-            handoffBanner = "Locked Requirements Brief handed off to Mock A / B / C"
-            session = SkillStepSession.mockABCExample()
-            return
-        }
-        session = next
     }
 }

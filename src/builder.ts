@@ -775,7 +775,8 @@ export function launchInlineCheck(launch: InlineCheckLaunch): Promise<ExecResult
     envAllowlist: launch.envAllowlist ?? setupEnvAllowlistFor(launch.store),
     env: { ...checkoutResourceEnvFor(launch.cwd), ...launch.env, TOOLROLL_TASK_BASE: launch.taskBase },
     omitEnv: SETUP_ENV_DENYLIST,
-    ...(launch.stdin === undefined ? {} : { stdin: launch.stdin }),
+    // Most project checks never read the handshake. One that owes a report fails without it: only the handshake has its nonce.
+    ...(launch.stdin === undefined ? {} : { stdin: launch.stdin, stdinOptional: true as const }),
     ...(launch.onStdout === undefined ? {} : { onStdout: launch.onStdout }),
     ...(launch.onStderr === undefined ? {} : { onStderr: launch.onStderr }),
   });

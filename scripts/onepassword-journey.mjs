@@ -1,8 +1,9 @@
 import { randomBytes } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
+import { mkdirSync, symlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { fakeOp, idOf } from "../test/fake-op.mjs";
 import { until, waitFor } from "./e2e-kit.mjs";
+import { holding } from "./secret-entry-journey.mjs";
 import { probePage } from "./settings-journey/probes.mjs";
 
 /** Choosing a secret from 1Password on the card, with a stand-in `op`: the picker, the receipt, reuse and a locked vault. */
@@ -130,10 +131,6 @@ export async function onePasswordJourney(w, install, { on, start, verified, quie
   }
   const page = await on.content(), private_ = [value, half, ...names, "Live key"];
   if (private_.some(one => page.includes(one))) throw Error("The page still holds a value or an item's name");
-  for (const file of readdirSync(install.root, { recursive: true, encoding: "utf8" })) {
-    const path = join(install.root, file);
-    if (file.startsWith("op/") || !lstatSync(path).isFile()) continue;
-    const text = readFileSync(path);
-    if (private_.some(one => text.includes(one))) throw Error("A value or an item's name is in " + file);
-  }
+  const found = holding(install.root, private_, join(install.root, "op"));
+  if (found.length) throw Error("A value or an item's name is in " + found.join(", "));
 }

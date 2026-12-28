@@ -3,6 +3,9 @@ import { privateValue } from "./outbound-privacy.js";
 import type { Store } from "./store.js";
 import { classifyStep, scopeLabels, scopes, stepDetail, type Context, type Scope } from "./turbo-guardrails.js";
 
+/** The agents whose every step passes the step gate (agent-thread/turbo-gate.ts). The others get no Turbo at all. */
+export const hasTurbo = (provider: string) => provider === "claude";
+
 export function turboProject(store: Store, repo: string) {
   const row = store.handle.prepare("SELECT * FROM turbo_project WHERE repo=?").get(repo);
   const selected: unknown = row ? JSON.parse(String(row["scopes"])) : scopes;
@@ -142,10 +145,10 @@ export function decideStep(store: Store, threadId: string, actor: string, id: nu
 type Thread = { id: string; repo: string; provider: string };
 export function guardrails(store: Store, thread: Thread, label: string) {
   const p = turboProject(store,thread.repo);
-  const claude = thread.provider === "claude";
-  const channel = claude ? store.handle.prepare(`SELECT c.value FROM direct_chat_turn t
+  const covered = hasTurbo(thread.provider);
+  const channel = covered ? store.handle.prepare(`SELECT c.value FROM direct_chat_turn t
     JOIN service_cursor c ON c.key='turbo-turn:' || t.id WHERE t.thread_id=? AND t.status='running' LIMIT 1`).get(thread.id)?.["value"] : undefined;
-  const governed = claude && channel !== 0;
+  const governed = covered && channel !== 0;
   const pending = store.handle.prepare(`SELECT id,input_digest,summary,reason,detail,hidden,created_at FROM turbo_step
     WHERE thread_id=? AND state='pending' ORDER BY id LIMIT 10`).all(thread.id).map(r => ({
       id:Number(r["id"]),digest:String(r["input_digest"]),title:String(r["summary"]),reason:String(r["reason"]),
@@ -156,9 +159,9 @@ export function guardrails(store: Store, thread: Thread, label: string) {
   const paused = !p.enabled || p.pausedBy !== null;
   return { state: paused ? "paused" as const : "on" as const, governed,
     scopes:(p.enabled && governed ? p.selected : []).map(id => ({ id,label:scopeLabels[id] })),
-    line:!claude ? label + " runs without asking" : !governed ? "Turbo starts next message" :
+    line:!covered ? label + " runs without asking" : !governed ? "Turbo starts next message" :
       !p.enabled ? "Turbo mode off" : paused ? "Turbo mode paused" : "Turbo mode on",
-    note:!claude ? "Turbo mode covers Claude chats only for now." : !governed ? "Claude is using its usual permissions for this reply." :
+    note:!covered ? "Turbo mode covers Claude chats only for now." : !governed ? "Claude is using its usual permissions for this reply." :
       !p.enabled ? "Claude asks before each step for the rest of this reply." : null,
     canPause:governed && !paused,canResume:governed && p.enabled && paused,pending,
     autoCount:Number(store.handle.prepare("SELECT COUNT(*) AS n FROM (SELECT 1 FROM turbo_step WHERE thread_id=? AND state='auto' LIMIT 1000)").get(thread.id)?.["n"]) };

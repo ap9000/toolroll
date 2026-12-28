@@ -71,7 +71,7 @@ const STEP_BLOCKS: Partial<Record<FlowStageKind, StepBlock>> = {
   subagent: { name: "Hand to a subagent", does: "One of your subagents reads the request and handles it within its rules.",
     group: "make", color: "make", symbol: "person.fill", how: "ai", gives: "Answer",
     say: [{ text: "{subagent?A subagent} handles it: {instructions?what to do}" }] },
-  skill: { name: "Run a skill", does: "Runs a modular skill inside the thread and hands off its locked outputs.",
+  skill: { name: "Run a skill", does: "Claude asks what must be decided, or offers options, and a person answers.",
     group: "make", color: "make", symbol: "sparkles", how: "ai", gives: "Outputs",
     say: [{ text: "Run {skill.name?a skill}" }] },
   approval: { name: "Ask someone", does: "A person approves, or sends it back with a note.",

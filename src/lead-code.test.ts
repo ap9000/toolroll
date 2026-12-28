@@ -6,6 +6,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { performance as nodePerformance } from "node:perf_hooks";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { until } from "../test/flexible-thread-world.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, subscriptionCredentialKey } from "./converse.js";
@@ -678,7 +679,7 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  test("keeps the main event loop responsive while a slow search sleeps 1.5s (10ms timer never slips > 100ms)", async () => {
+  test("keeps the main event loop responsive while a slow search sleeps 1.5s (at work for at most 100ms of it)", async () => {
     const fakeBin = join(root, "slow-bin");
     const realGit = realGitPath();
     mkdirSync(fakeBin, { recursive: true });
@@ -704,30 +705,22 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     const warm = await callCode("list_files", { repo: "r1" });
     expect(warm.ok).toBe(true);
 
-    let lastTick = performance.now();
-    let maxSlip = 0;
+    // How long this loop was at work, not how late a timer came: the whole computer can pause for longer than that.
     let ticks = 0;
-    const interval = setInterval(() => {
-      const now = performance.now();
-      const slip = now - lastTick - 10;
-      if (slip > maxSlip) maxSlip = slip;
-      lastTick = now;
-      ticks++;
-    }, 10);
-
-    const started = performance.now();
+    const interval = setInterval(() => { ticks++; }, 10);
+    const started = performance.now(), before = nodePerformance.eventLoopUtilization();
     let res: LeadToolResult;
     try {
       res = await callCode("search_code", { repo: "r1", text: "VERSION" });
     } finally {
       clearInterval(interval);
     }
-    const elapsed = performance.now() - started;
+    const elapsed = performance.now() - started, busy = nodePerformance.eventLoopUtilization(before).active;
 
     expect(res.ok).toBe(true);
     expect(elapsed).toBeGreaterThanOrEqual(1_400);
     expect(ticks).toBeGreaterThanOrEqual(40);
-    expect(maxSlip).toBeLessThanOrEqual(100);
+    expect(busy).toBeLessThanOrEqual(100);
   }, 15_000);
 
   test("caps concurrent worker threads at 2, serves extras in FIFO order, and counts timeouts from when each read starts", async () => {

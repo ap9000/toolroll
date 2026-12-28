@@ -42,7 +42,7 @@ struct WorkflowSketch: Sendable {
     /// The fill-ins in each of its texts.
     let uses: [[(name: String, source: String)]]
 
-    nonisolated(unsafe) private static let source = /\{\{\s*(stage\.([a-z0-9\-]+)(?:\.(?:items|report|brief|decisions|chosenOption|canvasPage|findings|verdict|approvalDigest|artifact))?)\s*\}\}/
+    nonisolated(unsafe) private static let source = /\{\{\s*(stage\.([a-z0-9\-]+)(?:\.(?:items|report|brief|decisions|chosenOption))?)\s*\}\}/
 
     init(_ step: WorkflowValue, _ kind: WorkflowEdit.Kind?) {
         self.step = step

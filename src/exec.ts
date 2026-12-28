@@ -89,6 +89,8 @@ export type RunOptions = ProcessTreeObserver & {
   confinement?: "required";
   /** UTF-8 input for JSONL or buffered process-group transports; closed after delivery. */
   stdin?: string;
+  /** `stdin` is offered, not owed (buffered process groups only): a command that ends without reading it ends on its own exit code. */
+  stdinOptional?: true;
   /** Binary process-group streams. Apply backpressure and require delivery before reporting success. */
   pipes?: { stdin?: Readable; stdout?: Writable };
   /** One ACP conversation (runAcpSession only): the brief, the sealed model, and the agent the attestation names. */
@@ -916,6 +918,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
         maxBuffer,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
         ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+        ...(options.stdinOptional === true ? { stdinOptional: true as const } : {}),
         ...(options.pipes === undefined ? {} : { pipes: options.pipes }),
         ...(cwd === undefined ? {} : { cwd }),
         ...(childEnv === undefined ? {} : { childEnv }),
@@ -1060,7 +1063,7 @@ export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pip
 function runBufferedGroup(
   file: string,
   args: readonly string[],
-  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; pipes?: RunOptions["pipes"]; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; streamStdout?: boolean; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; guard?: GuardPaths; own?: OwnProgram; confinement?: "required" },
+  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; stdinOptional?: true; pipes?: RunOptions["pipes"]; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; streamStdout?: boolean; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; guard?: GuardPaths; own?: OwnProgram; confinement?: "required" },
 ): Promise<SpawnAttempt> {
   return new Promise(resolve => {
     let child!: ReturnType<typeof spawn>;
@@ -1191,6 +1194,7 @@ function runBufferedGroup(
       transfers.push(pipeline(bag.pipes.stdin, child.stdin).catch(failedTransfer));
     } else if (bag.stdin !== undefined && child.stdin !== null) {
       child.stdin.on("error", () => {
+        if (bag.stdinOptional === true) return;
         inputFailed = true;
         stderr = "prompt input failed: the provider closed its input before delivery completed";
         killGroup(child);
