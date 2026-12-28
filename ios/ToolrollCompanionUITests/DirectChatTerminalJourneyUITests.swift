@@ -5,7 +5,7 @@ import XCTest
 /// - Dual-view Direct Chat (Claude): opens chat, writes a half-written draft, switches to Terminal,
 ///   verifies the phone 8-key accessory row, types a message in the terminal, switches back via Chat
 ///   button and verifies the draft survived, the terminal stayed running, and both messages appear
-///   once and in order; verifies pendingPrompt ("Answer in terminal" + "Needs you" under Waiting for you),
+///   once and in order; verifies pendingPrompt ("Answer in terminal" + "Needs you" under its Needs you heading),
 ///   waiting message sent from Chat while busy, answering in terminal, and explicit End terminal.
 /// - Saves Light and Dark screenshots when `E2E_OUT` is set.
 @MainActor
@@ -353,9 +353,9 @@ final class DirectChatTerminalJourneyUITests: JourneyCase {
         XCTAssertTrue(answerInTerminal.waitForExistence(timeout: 5))
         captureBothAppearances("ios-pending-prompt")
 
-        // Check Threads list shows "Waiting for you" / "Claude · Needs you".
+        // Check Threads list shows "Needs you" / "Claude · Needs you".
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        waitFor("Waiting for you", timeout: 10)
+        waitFor("Needs you, ", timeout: 10)
         waitFor("Claude · Needs you", timeout: 10)
 
         // Re-open chat, tap "Answer in terminal", answer "1" in terminal, return to Chat -> prompt cleared.
