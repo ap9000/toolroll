@@ -259,6 +259,14 @@ Give the credential through `TOOLROLL_COORDINATOR` or `--token-file` (mode
 with "no credential — pass --token-file <path> (0600) or set
 TOOLROLL_COORDINATOR".
 
+Your client lists twelve tools: `status`, `list_repos`, `list_tasks`,
+`get_task`, `get_decision`, `file_proposal`, `claim_assignment`,
+`get_assignment_inbox`, `acknowledge_assignment_delivery`, and three that
+reach the rest. `find_tools` describes another tool and the input it takes.
+`call_read_tool` runs one that only reads; `call_write_tool` runs one that
+files, proposes or records a receipt. Calling any tool below by its own name
+works too, with the same checks.
+
 | Tool | Does |
 |---|---|
 | `status`, `recap` | what waits on the operator, what runs, what finished |

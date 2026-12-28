@@ -24,6 +24,7 @@ import { ASSIGNMENT_TOOLS, assignmentForCoordinator } from "./assignment-adapter
 import { parseContract, toModelSchema } from "./contracts/contract.js";
 import { GATEWAY_TOOL_INPUTS, GATEWAY_TOOL_OUTPUTS, type GatewayToolInput, type GatewayToolName, type ThreadTool } from "./contracts/gateway-tools.js";
 import { reportToolOutput } from "./contracts/lead-tools.js";
+import { openToolCall } from "./mcp-lookup.js";
 import { answerThreads, isThreadTool, THREAD_DESCRIPTIONS } from "./mcp-threads.js";
 
 import type { Store } from "./store.js";
@@ -100,6 +101,7 @@ type Tool = { name: GatewayToolName; description: string; inputSchema: Json };
 const CONTRACT_GUIDE = [
   "Toolroll MCP contract.",
   "You hold a coordinator credential: you may read inside your repo allowlist, file proposals, and record assignment ownership and receipt checks. Ownership and receipt checks grant no execution or approval authority.",
+  "tools/list names the tools used most. find_tools describes the others, call_read_tool runs a read and call_write_tool a filing, proposal or receipt; calling any tool by its own name works too, with the same checks.",
   "A filed proposal is an ordinary unapproved task: it is quarantined from planning, claiming, and running until the operator signs its scope in a password ceremony that shows them who asked. Modes never auto-admit coordinator filings.",
   "file_proposal requires an idempotency_key (8-64 printable chars, unique per request): replaying the same key+request returns the original task; the same key with a different request refuses. deliverable 'report' files a scout task: a read-only investigation whose only output is a report on the task page, never a branch.",
   "You are rate-limited per hour and capped on outstanding unapproved filings. Refusals say the limit and the road in words.",
@@ -509,7 +511,7 @@ const HANDLERS: { [N in OrdinaryTool]: Handler<N> } = {
   },
 };
 
-/** The local stdio server's tools in tools/list order, each inputSchema derived from its contract. */
+/** The local stdio server's tools, each inputSchema derived from its contract. tools/list names a few (mcp-lookup.ts). */
 export const LOCAL_TOOLS: Tool[] = (Object.keys(GATEWAY_TOOL_INPUTS) as GatewayToolName[]).map((name): Tool => {
   const description = isCanvasTool(name) ? CANVAS_DESCRIPTIONS[name] : isThreadTool(name) ? THREAD_DESCRIPTIONS[name] : HANDLERS[name].description;
   return { name, description, inputSchema: toModelSchema(GATEWAY_TOOL_INPUTS[name]) as Json };
@@ -604,9 +606,11 @@ type CoordinatorCall = Omit<ToolContext, "who" | "now"> & { clock: () => Date; c
 /** A call on the local stdio server: the Direct Chat reads, then every other tool. A wait settles later, or with null
  * once `signal` says its caller went away. */
 export function callLocalTool(call: CoordinatorCall, params: Record<string, unknown>, signal: AbortSignal): CallOutcome | Promise<CallOutcome | null> {
-  const name = params["name"];
-  if (!isThreadTool(name)) return callCoordinatorTool(call, params);
-  const answer = answerThreads({ store: call.store, token: call.token, clock: call.clock, enrolled: call.canvasRepos ?? (() => call.enrolled) }, name, callArguments(params), signal);
+  const opened = openToolCall(LOCAL_TOOLS, params);
+  if ("outcome" in opened) return opened.outcome;
+  const name = opened.params["name"];
+  if (!isThreadTool(name)) return callCoordinatorTool(call, opened.params);
+  const answer = answerThreads({ store: call.store, token: call.token, clock: call.clock, enrolled: call.canvasRepos ?? (() => call.enrolled) }, name, callArguments(opened.params), signal);
   return answer instanceof Promise ? answer.then(one => one === null ? null : adapterOutcome(name, one)) : adapterOutcome(name, answer);
 }
 

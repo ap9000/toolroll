@@ -138,7 +138,10 @@ claude mcp add --transport http toolroll https://<host>/mcp --header "Authorizat
   never a read-only fallback. Every `tools/call` re-authenticates;
   the filing transaction re-reads revocation (the law lives in the
   txn).
-- `tools/list` is presentation; authorization happens on every call.
+- `tools/list` is presentation; authorization happens on every call. It names
+  the tools used most plus `find_tools`, `call_read_tool` and
+  `call_write_tool` (`src/mcp-lookup.ts`); a call through either caller becomes
+  the direct call before any check, and every tool still answers to its name.
 
 ## Reads are allowlist-scoped in SQL (round 2 finding 2)
 

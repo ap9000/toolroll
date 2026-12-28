@@ -30,6 +30,7 @@
 import { PACKAGE_VERSION } from "./version.js";
 import type { Store } from "./store.js";
 import { authenticateCoordinator } from "./coordinator.js";
+import { listedTools } from "./mcp-lookup.js";
 import {
   LEGACY, LOCAL_TOOLS, META_CAPABILITIES, META_SERVER, META_VERSION, MODERN, UNSUPPORTED_VERSION,
   callLocalTool, capabilitiesShape, readMessage, shapeResult, toolsPayload, type CallOutcome, type Json,
@@ -216,7 +217,7 @@ export function serveMcp(
         supportedVersions: [MODERN, LEGACY],
         capabilities: { tools: {} },
         _meta: { [META_SERVER]: { name: "toolroll", version: PACKAGE_VERSION } },
-        ...toolsPayload(LOCAL_TOOLS),
+        ...toolsPayload(listedTools(LOCAL_TOOLS)),
       }, true);
       return;
     }
@@ -253,7 +254,7 @@ export function serveMcp(
       return;
     }
     if (method === "tools/list") {
-      respond(id, era, toolsPayload(LOCAL_TOOLS), true);
+      respond(id, era, toolsPayload(listedTools(LOCAL_TOOLS)), true);
       return;
     }
     if (method === "tools/call") {

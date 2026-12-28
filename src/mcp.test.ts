@@ -1,4 +1,4 @@
-import { describe, expect, test, beforeEach, afterEach } from "vitest";
+import { describe, expect, test, beforeEach, afterEach, vi } from "vitest";
 import { copyFileSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +7,7 @@ import { canvasWorld, dropCanvasWorld, writePin } from "../test/canvas-fixture.j
 import { setCanvasFsHookForTest } from "./canvas-fs.js";
 import { mintCoordinator, fileCoordinatorProposal, revokeCoordinator } from "./coordinator.js";
 import { serveMcp, MODERN, LEGACY, type McpIo } from "./mcp.js";
+import { LOCAL_TOOLS, toolsPayload } from "./mcp-core.js";
 import { runAssignmentCommand } from "./assignment-adapters.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
@@ -110,7 +111,7 @@ describe("the MCP stdio server", () => {
     h.send({ jsonrpc: "2.0", id: 2, method: "tools/list", params: { _meta: modernMeta } });
     const listed = h.last()["result"] as Record<string, unknown>;
     expect(listed["resultType"]).toBe("complete");
-    expect((listed["tools"] as { outputSchema?: unknown }[]).length).toBe(38);
+    expect((listed["tools"] as { outputSchema?: unknown }[]).length).toBe(12);
     // No outputSchema: it describes structuredContent, which these tools
     // do not return (round-2 finding 1).
     expect((listed["tools"] as { outputSchema?: unknown }[])[0]?.outputSchema).toBeUndefined();
@@ -768,6 +769,25 @@ describe("the MCP stdio server", () => {
         },
       },
     ];
+    // Every descriptor of the registry, byte for byte: find_tools answers with these, and the ones listed below are these.
+    expect(JSON.stringify(toolsPayload(LOCAL_TOOLS))).toBe(JSON.stringify({ tools }));
+    const always = ["get_assignment_inbox", "acknowledge_assignment_delivery", "claim_assignment", "status", "list_tasks", "get_task", "list_repos", "get_decision", "file_proposal"];
+    const callOther = { type: "object", properties: { name: { type: "string", minLength: 1, maxLength: 64 }, arguments: { type: "object", properties: {}, additionalProperties: {} } }, required: ["name"], additionalProperties: false };
+    const listed = [
+      ...tools.filter(one => always.includes(one.name)),
+      {
+        name: "find_tools", description: "Describe Toolroll's other tools, with the input each takes: by exact name, or by what you want to do.",
+        inputSchema: { type: "object", properties: { query: { type: "string", minLength: 1, maxLength: 200 } }, required: ["query"], additionalProperties: false },
+      },
+      {
+        name: "call_read_tool", description: "Run one of the other reads; find_tools gives its input. Nothing changes. get_project_context, get_code_map, canvas_list_screens, canvas_read_pins, get_assignment, list_assignment_updates, get_assignment_brief, recap, list_decisions, queue, get_contract, get_roadmap_schema, list_roadmap, get_roadmap_item, search_memory, list_memory_decisions, list_threads, read_thread, search_threads, wait_thread.",
+        inputSchema: callOther,
+      },
+      {
+        name: "call_write_tool", description: "File or propose with one of the other tools; find_tools gives its input. A person still decides: nothing here approves. acknowledge_assignment, propose_next, propose_reserve, propose_hold, propose_unhold, propose_scope, propose_cancel, propose_answer, file_roadmap_item.",
+        inputSchema: callOther,
+      },
+    ];
 
     // Eras are connection-pinned, so each fixture speaks on its own wire.
     const h = harness(store, token);
@@ -795,7 +815,7 @@ describe("the MCP stdio server", () => {
       JSON.stringify({
         jsonrpc: "2.0",
         id: 2,
-        result: { tools, resultType: "complete", ttlMs: 0, cacheScope: "private" },
+        result: { tools: listed, resultType: "complete", ttlMs: 0, cacheScope: "private" },
       }),
     );
 
@@ -811,7 +831,7 @@ describe("the MCP stdio server", () => {
           supportedVersions: [MODERN, LEGACY],
           capabilities: { tools: {} },
           _meta: { "io.modelcontextprotocol/serverInfo": { name: "toolroll", version: PACKAGE_VERSION } },
-          tools,
+          tools: listed,
           resultType: "complete",
           ttlMs: 0,
           cacheScope: "private",
@@ -820,10 +840,54 @@ describe("the MCP stdio server", () => {
     );
   });
 
+  // Name, and whether it records something. This is the whole registry as it was when tools/list named all 38.
+  const WRITES = ["claim_assignment", "acknowledge_assignment", "acknowledge_assignment_delivery", "propose_next", "propose_reserve", "propose_hold", "propose_unhold", "propose_scope", "propose_cancel", "propose_answer", "file_proposal", "file_roadmap_item"];
+  const READS = ["get_project_context", "get_code_map", "canvas_list_screens", "canvas_read_pins", "get_assignment", "list_assignment_updates", "get_assignment_brief", "get_assignment_inbox", "status", "list_tasks", "get_task", "list_repos", "recap", "list_decisions", "queue", "get_decision", "get_contract", "get_roadmap_schema", "list_roadmap", "get_roadmap_item", "search_memory", "list_memory_decisions", "list_threads", "read_thread", "search_threads", "wait_thread"];
+  test("the registry is the same 38 tools", () => {
+    expect(LOCAL_TOOLS.map(one => one.name).sort()).toEqual([...WRITES, ...READS].sort());
+  });
+
+  test.each([...WRITES.map(name => [name, "call_write_tool", "call_read_tool"]), ...READS.map(name => [name, "call_read_tool", "call_write_tool"])])(
+    "%s answers the same by its own name and through %s, and %s never runs it", async (name, own, other) => {
+      const ask = async (id: number, called: string, args: Record<string, unknown>) => {
+        const h = harness(store, token);
+        h.send({ jsonrpc: "2.0", id, method: "tools/call", params: { _meta: modernMeta, name: called, arguments: args } });
+        await vi.waitFor(() => expect(h.out()).toHaveLength(1));
+        return h.last();
+      };
+      // Each argument below is one the tool's own schema refuses or accepts, so both roads reach its own check.
+      for (const args of [{}, { unexpected: true }]) expect(await ask(1, own!, { name, arguments: args })).toEqual(await ask(1, name!, args));
+      const wrong = await ask(2, other!, { name, arguments: {} });
+      expect(wrong["result"]).toMatchObject({ isError: true, content: [{ text: `${name} ${own === "call_write_tool" ? "changes something" : "only reads"}: use ${own}.` }] });
+      const found = await ask(3, "find_tools", { query: name });
+      const body = JSON.parse((found["result"] as { content: { text: string }[] }).content[0]!.text) as { tools: { name: string; call: string }[] };
+      const listedAlready = ["get_assignment_inbox", "acknowledge_assignment_delivery", "claim_assignment", "status", "list_tasks", "get_task", "list_repos", "get_decision", "file_proposal"].includes(name!);
+      if (listedAlready) expect(body.tools.map(one => one.name)).not.toContain(name);
+      else expect(body.tools).toEqual([{ ...LOCAL_TOOLS.find(one => one.name === name)!, call: own }].map(one => ({ name: one.name, call: one.call, description: one.description, inputSchema: one.inputSchema })));
+    });
+
+  test("a proposal through call_write_tool is the same unapproved row, and a revoked credential ends the server there too", () => {
+    const filed = fileCoordinatorProposal(store, token, { repo: REPO, title: "first", idempotencyKey: "key-00000001" }, T0);
+    if (!filed.ok) throw new Error("filing failed");
+    const h = harness(store, token);
+    const propose = (id: number) => h.send({ jsonrpc: "2.0", id, method: "tools/call", params: { _meta: modernMeta, name: "call_write_tool", arguments: { name: "propose_hold", arguments: { ref: filed.id, reason: "wait for the key" } } } });
+    propose(1);
+    const answer = JSON.parse((h.last()["result"] as { content: { text: string }[] }).content[0]!.text) as { kind: string; awaiting: string };
+    expect(answer).toMatchObject({ kind: "hold" });
+    const rows = store.listCoordinatorProposals({ repos: [REPO] });
+    expect(rows).toMatchObject([{ kind: "hold", state: "pending" }]);
+    revokeCoordinator(store, rows[0]!.cid, "alex", T0);
+    propose(2);
+    expect(h.last()["error"]).toMatchObject({ code: -32000 });
+    expect(h.exitCode()).toBe(0);
+    // Revoking withdrew the first, and the second was never written.
+    expect(store.listCoordinatorProposals({ repos: [REPO] })).toEqual([]);
+  });
+
   test("ARCH: no raw row spread leaves this module", () => {
     // The typed-projection rule (spec v6): reading the source proves no
     // `...row` reaches a tool result.
-    for (const file of ["./mcp.ts", "./mcp-core.ts", "./mcp-person.ts", "./mcp-http.ts"]) {
+    for (const file of ["./mcp.ts", "./mcp-core.ts", "./mcp-person.ts", "./mcp-http.ts", "./mcp-lookup.ts"]) {
       const source = require("node:fs").readFileSync(new URL(file, import.meta.url), "utf8") as string;
       expect(source.includes("...row")).toBe(false);
     }
