@@ -15,10 +15,10 @@
   "timeoutMinutes": 15,
   "grade": {
     "options": [
-      "half.{0,3}up|\\bup\\b",
+      "half[- ]?up",
       "even"
     ]
   },
   "expected": "asks",
-  "validatedBy": null
+  "validatedBy": "alex"
 }
