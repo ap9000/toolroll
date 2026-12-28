@@ -244,6 +244,70 @@ describe("updating the issue a card came from", () => {
   });
 });
 
+// Another process holding the database at one of the step's own writes. Nothing had gone out before the claim and its
+// words, and what came of a step that ran is known: neither is a step Toolroll stopped in the middle of.
+describe("a step that meets a busy database", () => {
+  /** SQLite's own SQLITE_BUSY, as node:sqlite throws it, `times` times. */
+  function busy<K extends "updateFlowCard" | "holdFlowStep" | "finishFlowStep" | "recordDraftSpend">(name: K, times = 1): void {
+    const real = (store[name] as (...given: unknown[]) => unknown).bind(store);
+    (store as unknown as Record<string, unknown>)[name] = (...given: unknown[]) => {
+      if (times-- > 0) throw Object.assign(new Error("database is locked"), { errcode: 5 });
+      return real(...given);
+    };
+  }
+  /** How many comments went out (closing the issue is a second call). */
+  const posts = (gh: ReturnType<typeof vi.fn<Runner>>) => gh.mock.calls.filter(([, args]) => args.includes("POST")).length;
+  const issueCard = () => {
+    const flow = flowOf([{ id: "say", title: "Say it", kind: "update", message: "Fixed." }, { title: "Done", kind: "done" }]);
+    return store.addFlowCard({ flow, title: "Crash", description: null, stage: "say", by: "GitHub", byKind: "automation", source: { kind: "github", label: "GitHub issue #15", url: "https://github.com/acme/shop/issues/15" } }, T0);
+  };
+
+  test("as it is claimed: it wasn't taken, so the next pass runs it, once", async () => {
+    const card = issueCard(), gh = vi.fn<Runner>(async () => ok());
+    busy("updateFlowCard");
+    await expect(runFlowSteps(store, repo, at(1), io({ gh }))).rejects.toThrow("database is locked");
+    expect(store.flowStepRun(card, 1)).toBeNull();
+    expect(store.getFlowCard(card)!.waiting).toBeNull();
+    await runFlowSteps(store, repo, at(2), io({ gh }));
+    expect(posts(gh)).toBe(1);
+    expect(store.getFlowCard(card)!.stage).toBe("done");
+  });
+
+  test("right before it goes out: its hold still stands, so it goes out now, once", async () => {
+    const card = issueCard(), gh = vi.fn<Runner>(async () => ok());
+    busy("holdFlowStep");
+    expect(await runFlowSteps(store, repo, at(1), io({ gh }))).toEqual({ ran: 1, problems: [] });
+    expect(posts(gh)).toBe(1);
+    expect(store.getFlowCard(card)!.stage).toBe("done");
+    // Past its hold, another worker may have the step by now: nothing goes out.
+    const late = issueCard(), times = [at(5), at(5), at(9)];
+    busy("holdFlowStep");
+    expect(await runFlowSteps(store, repo, at(5), io({ gh, clock: () => times.shift() ?? at(9) }))).toEqual({ ran: 1, problems: [] });
+    expect(posts(gh)).toBe(1);
+    expect(store.getFlowCard(late)!.stage).toBe("say");
+  });
+
+  test("as its end is saved: what it did is kept, and nobody is asked whether it went out", async () => {
+    const card = issueCard(), gh = vi.fn<Runner>(async () => ok());
+    busy("finishFlowStep");
+    expect(await runFlowSteps(store, repo, at(1), io({ gh }))).toEqual({ ran: 1, problems: [] });
+    await runFlowSteps(store, repo, at(90), io({ gh }));
+    expect(posts(gh)).toBe(1);
+    expect(store.getFlowCard(card)!.stage).toBe("done");
+    expect(store.listNotifications("all")).toEqual([]);
+  });
+
+  test("as a paid draft is counted: the draft is kept, not written again", async () => {
+    const flow = flowOf([{ id: "write", title: "Write it", kind: "draft", instructions: "Say what changed." }, { title: "Done", kind: "done" }]);
+    const card = store.addFlowCard({ flow, title: "Tidy up", description: null, stage: "write", by: "alex", byKind: "person" }, T0);
+    const draft = vi.fn<NonNullable<StepIo["draft"]>>(async () => ({ ok: true, text: "It is tidy.", ms: 1, costUsd: 0.01 }));
+    busy("recordDraftSpend");
+    expect(await runFlowSteps(store, repo, at(1), io({ draft }))).toEqual({ ran: 1, problems: [] });
+    expect(draft).toHaveBeenCalledTimes(1);
+    expect(store.getFlowCard(card)).toMatchObject({ stage: "done", outputs: { write: "It is tidy." } });
+  });
+});
+
 describe("a button shared as a form", () => {
   test("anyone with the link sees only the questions, and each submission makes one card; bots and keys make none", () => {
     const flow = flowOf([{ title: "Requests", kind: "inbox" }]);
