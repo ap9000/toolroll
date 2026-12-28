@@ -1,3 +1,5 @@
+import { withoutKeys } from "./secret-shapes.js";
+
 /** Syntax-only wrappers shared by strict agent payload parsers. */
 type StructuredNormalization = {
   text: string;
@@ -58,3 +60,17 @@ export function normalizeStructuredJson(raw: string): StructuredNormalization {
   return { text, changed: changes.length > 0, changes };
 }
 
+/**
+ * Read what a build's agent handed in (its result, a question, a plan revision, a proof), with keys taken out of every
+ * text in it: what follows shortens those texts, and then they are kept, shown, sent and committed. Throws as JSON.parse
+ * does. `exact` names fields compared word for word with Toolroll's own records, which stay as written.
+ */
+export function parseAgentJson(raw: string, exact: readonly string[] = []): unknown {
+  return JSON.parse(normalizeStructuredJson(raw).text, (key, value: unknown) => typeof value === "string" && !exact.includes(key) ? withoutKeys(value) : value);
+}
+
+/** The same file as it is kept: its own bytes when no key is in it. One that can't be read as JSON goes whole. */
+export function agentFileWithoutKeys(raw: string): string {
+  if (withoutKeys(raw) === raw) return raw;
+  try { return JSON.stringify(parseAgentJson(raw), null, 2); } catch { return withoutKeys(raw); }
+}

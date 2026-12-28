@@ -32,6 +32,7 @@ import {
 } from "node:fs";
 import { join, sep } from "node:path";
 import { isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
+import { agentFileWithoutKeys } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
 import { LIMITS } from "./decision.js";
@@ -474,6 +475,7 @@ export function storeEvidence(
   options: { redacted?: boolean; captureStatus?: "ok" | "failed"; sourceBytesOriginal?: number; cap?: number } = {},
 ): number {
   const beforeMasking = content.length;
+  if (kind === "park-payload") content = Buffer.from(agentFileWithoutKeys(content.toString("utf8")), "utf8");
   if (kind === "terminal-diff" || kind === "diff") {
     const raw = content.toString("utf8");
     const safe = savedPatch(raw);

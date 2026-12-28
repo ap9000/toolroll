@@ -60,13 +60,6 @@ export function isPlaceholderSecret(name: string, line: string, match: RegExpExe
   return reservedHost(host) || repeatedFiller(password);
 }
 
-/** One field an agent wrote, without a key in it. The whole field goes: a key's end is never certain, and this runs before
- * anything shortens the text, because part of a key no longer looks like one. */
-export function withoutKeys(text: string): string {
-  const hit = SECRET_PATTERNS.find(one => one.pattern.test(text));
-  return hit === undefined ? text : `[redacted: ${hit.name} detected on this line]`;
-}
-
 /** A message with one kind of line ending. A form sends CR LF where its text field holds LF, so a place or a yes for one is wrong for the other. */
 export const plainLines = (text: string): string => text.replace(/\r\n?/g, "\n");
 
@@ -111,6 +104,34 @@ function* addresses(text: string) {
     const scheme = /[a-z][a-z0-9+.-]*$/i.exec(text.slice(Math.max(0, match.index - 40), match.index))?.[0];
     if (scheme) yield Object.assign([scheme + match[0]], { index: match.index - scheme.length, input: text }) as unknown as RegExpExecArray;
   }
+}
+
+/** Keys whose format fixes their length. */
+const EXACT = /^(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|AIza[0-9A-Za-z_-]{35})$/;
+
+/**
+ * One field an agent wrote, without the keys in it. Runs before anything shortens the text: part of a key no longer looks
+ * like one. A documented example or a password for a reserved host stays, as in a scan of a change.
+ *
+ * Only the key itself goes when it's certain that is all of it: a key of fixed length, standing alone, in text with no
+ * other unbroken run that could be the rest or its other half. Otherwise the whole field goes.
+ */
+export function withoutKeys(text: string): string {
+  const found: { name: string; start: number; key: string }[] = [];
+  for (const { name, pattern } of SECRET_PATTERNS) {
+    for (const match of name === "password-in-url" ? addresses(text) : text.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
+      if (!isPlaceholderSecret(name, text, match)) found.push({ name, start: match.index, key: match[0] });
+    }
+  }
+  if (found.length === 0) return text;
+  let rest = text;
+  for (const { name, start, key } of found.sort((a, b) => b.start - a.start)) {
+    const alone = /(?:^|[\s"'`([=:,])$/.test(text.slice(Math.max(0, start - 1), start)) && /^(?:$|[\s"'`)\],;:!?]|\.(?:\s|$))/.test(text.slice(start + key.length, start + key.length + 2));
+    if (!EXACT.test(key) || !alone) return `[redacted: ${name} detected on this line]`;
+    rest = `${rest.slice(0, start)}[redacted: ${name}]${rest.slice(start + key.length)}`;
+  }
+  const run = (rest.match(/[A-Za-z0-9/+_=-]{20,}/g) ?? []).some(one => /\d/.test(one));
+  return run ? `[redacted: ${found[0]!.name} detected on this line]` : rest;
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */
