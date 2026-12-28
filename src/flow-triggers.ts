@@ -314,9 +314,10 @@ export function triggerHeadline(config: TriggerConfig, store: Store): { name: st
   }
 }
 
-export function triggerConfigOf(trigger: FlowTriggerRow): TriggerConfig | null {
+export function triggerConfigOf(trigger: FlowTriggerRow): TriggerConfig | null { return triggerConfigFrom(trigger.configJson); }
+export function triggerConfigFrom(configJson: string): TriggerConfig | null {
   let raw: unknown;
-  try { raw = JSON.parse(trigger.configJson); } catch { return null; }
+  try { raw = JSON.parse(configJson); } catch { return null; }
   const read = readTriggerConfig(raw);
   return read.ok ? read.value : null;
 }

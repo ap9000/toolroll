@@ -119,10 +119,10 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   const edit: WorkflowEdit = { id, project, projectName: projectName(repo), revision, template: !flow, name, owner, owners,
     starts: manualStart, startSteps: [], button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), groups: STEP_GROUPS, kinds: stepKinds(store, repo, { projects, owners, phone, setup }) };
-  if (phone && flow) edit.intent = workflowIntent(store, flow, definition, false);
+  if (phone && flow) edit.intent = workflowIntent(store, who, flow, definition, false);
   const restricted = () => {
     if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
-    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
+    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, who, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {

@@ -8,8 +8,10 @@
  */
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
 import { parseSchedule } from "./flow-schedule.js";
-import { triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
+import { reachableWithout } from "./flow-reach.js";
+import { triggerConfigFrom, triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
 import { readFlowDefinition, type FlowDefinition, type FlowStageKind } from "./flows.js";
+import type { VerifiedApprover } from "./principal.js";
 import type { FlowRow, Store } from "./store.js";
 import { scheduleWords, stepBlockOf } from "./workflow-blocks.js";
 import { unsafeOnPhone } from "./workflow-secrets.js";
@@ -24,7 +26,7 @@ export type WorkflowIntent = {
   /** `schedule` as src/flow-schedule.ts writes it. `said`: why it can't be changed here. */
   when: { label: string; schedule?: string; paused?: true; pausable: boolean; editable: boolean; said?: string };
   /** Left out when no step opens a pull request. */
-  /** `after`: the steps that run on work nobody merged once merging is off, so turning it off adds something and is signed. */
+  /** `after`: what runs on work nobody merged once merging is off (runsUnmerged), so turning it off adds something and is signed. */
   approval?: { merges: boolean; editable: boolean; said?: string; after?: string };
   options: IntentOption[];
   steps: IntentStep[];
@@ -65,16 +67,41 @@ export const withMerge = (definition: FlowDefinition, on: boolean): FlowDefiniti
   return on ? { ...rest, merge: merge ?? "squash" } : rest;
 }) });
 
-/** The steps (not the end) a pull request goes on to without being merged, by name: with merging off, passing checks alone
- * move a request on, one already waiting too (flow-pull-request.ts). `losing`: only pull requests that merge now. */
-export function runsUnmerged(definition: FlowDefinition, losing: boolean): string | null {
-  const to = new Set(definition.stages.flatMap(stage => stage.kind === "pull-request" && (!losing || stage.merge !== undefined) ? [stage.next] : []));
-  const after = definition.stages.filter(stage => stage.kind !== "done" && to.has(stage.id)).map(stage => `“${unsafeOnPhone(stage.title) ? stepBlockOf(stage.kind).name : stage.title}”`);
-  return after.length === 0 ? null : list(after);
+type Viewer = Pick<VerifiedApprover, "name" | "repos">;
+const FOLLOWERS_MAX = 500;
+/** Other workflows, in any project, that start when a request reaches one of this one's steps (flow-triggers.ts
+ * followFlow), by the step. Null when there are too many to read, which counts as one on every step. */
+function followersOf(store: Store, flow: number): { when: string; name: string; repo: string }[] | null {
+  // Workflow by workflow through the index on their triggers; the limit bounds what is read back.
+  const rows = store.handle.prepare(`SELECT f.name, f.repo, t.config_json FROM flow f CROSS JOIN flow_trigger t INDEXED BY flow_trigger_live ON t.flow = f.id AND t.state = 'active'
+    WHERE f.state = 'active' AND t.kind = 'flow' LIMIT ?`).all(FOLLOWERS_MAX + 1);
+  return rows.length > FOLLOWERS_MAX ? null : rows.flatMap(row => {
+    const config = triggerConfigFrom(String(row["config_json"]));
+    return config?.kind === "flow" && config.flow === flow ? [{ when: config.when, name: String(row["name"]), repo: String(row["repo"]) }] : [];
+  });
+}
+
+/**
+ * What runs on work nobody merged, by name, or null for nothing. A pull request that doesn't merge moves its request on
+ * as soon as its checks pass, one already waiting too (flow-pull-request.ts). So: the step after it unless that is the
+ * end, and each other workflow that starts from any step the request can then reach, the end included.
+ * The one answer for the tap's check, the brief, the control and the review. `losing`: the pull requests that merge now,
+ * as if they didn't; otherwise those that don't merge already.
+ */
+export function runsUnmerged(store: Store, who: Viewer, flow: Pick<FlowRow, "id">, definition: FlowDefinition, losing: boolean): string | null {
+  const next = new Set(definition.stages.flatMap(stage => stage.kind === "pull-request" && (stage.merge !== undefined) === losing && stage.next !== null ? [stage.next] : []));
+  if (next.size === 0) return null;
+  const steps = definition.stages.filter(stage => stage.kind !== "done" && next.has(stage.id)).map(stage => `“${unsafeOnPhone(stage.title) ? stepBlockOf(stage.kind).name : stage.title}”`);
+  const reached = new Set([...next].flatMap(id => [...reachableWithout(definition.stages, id, () => false)]));
+  const opens = (repo: string) => who.repos.includes(repo) && store.accountCanAccess(who.name, repo);
+  const others = followersOf(store, flow.id)?.filter(one => reached.has(one.when))
+    .map(one => opens(one.repo) && !unsafeOnPhone(one.name) ? `the workflow “${one.name}”` : "another workflow") ?? ["another workflow"];
+  const all = [...new Set([...steps, ...others])];
+  return all.length === 0 ? null : list(all);
 }
 
 /** `restricted`: its settings are only on the Mac, so from here power can be taken away but not added. */
-export function workflowIntent(store: Store, flow: FlowRow, definition: FlowDefinition, restricted: boolean): WorkflowIntent {
+export function workflowIntent(store: Store, who: Viewer, flow: FlowRow, definition: FlowDefinition, restricted: boolean): WorkflowIntent {
   const starts = startsOf(store, flow), schedules = starts.filter(isSchedule), live = starts.filter(one => one.state === "active");
   const one = schedules.length === 1 ? schedules[0]! : null, running = schedules.some(start => start.state === "active");
   const words = live.map(start => isSchedule(start) ? scheduled(start.config.schedule) : start.config ? STARTS[start.config.kind as keyof typeof STARTS] : "On a start only your Mac can read");
@@ -85,7 +112,7 @@ export function workflowIntent(store: Store, flow: FlowRow, definition: FlowDefi
 
   const opens = definition.stages.filter(stage => stage.kind === "pull-request"), merges = opens.some(stage => stage.merge !== undefined);
   const decided = readFlowDefinition(withMerge(definition, true), { stored: true }).ok;
-  const after = runsUnmerged(definition, merges);
+  const after = runsUnmerged(store, who, flow, definition, merges);
   const approval = opens.length === 0 ? undefined : { merges, editable: !restricted && decided, ...(restricted ? { said: setOnMac } : decided ? {} : { said: needsDecision }), ...(after === null ? {} : { after }) };
 
   // One a phone can't show is one a person here can't have read: it stays as it is until someone changes it on the Mac.
@@ -97,7 +124,7 @@ export function workflowIntent(store: Store, flow: FlowRow, definition: FlowDefi
     const { name, does, symbol, color } = stepBlockOf(kind);
     return { id, title: unsafeOnPhone(title) ? name : title, name, does, symbol, color };
   });
-  return { brief: briefOf(definition, label, options), stamp: intentStamp(flow, starts), when, ...(approval ? { approval } : {}), options, steps };
+  return { brief: briefOf(definition, label, options, runsUnmerged(store, who, flow, definition, false)), stamp: intentStamp(flow, starts), when, ...(approval ? { approval } : {}), options, steps };
 }
 
 /** The options that are on, or set to something, by name. */
@@ -105,21 +132,20 @@ const activeOptions = (options: readonly IntentOption[]) => options.flatMap(opti
   option.kind === "choice" ? [`${option.label} set to ${option.values.find(one => one.id === option.value)?.label ?? option.value}`] : option.value === "on" ? [`${option.label} on`] : []);
 
 /** What happens to its pull requests, true for each of them. */
-function mergeWords(definition: FlowDefinition): string {
-  const opens = definition.stages.filter(stage => stage.kind === "pull-request"), merging = opens.filter(stage => stage.merge !== undefined).length;
-  const kept = opens.filter(stage => stage.merge === undefined), unmerged = runsUnmerged({ ...definition, stages: definition.stages.map(stage => stage.kind === "pull-request" && stage.merge !== undefined ? { ...stage, next: null } : stage) }, false);
-  if (merging === opens.length) return "Merges once it’s approved and its checks pass";
-  if (unmerged === null) return merging === 0 ? "Waits for you to merge" : `Merges some pull requests once approved, and leaves ${kept.length === 1 ? "one" : "the others"} for you to merge`;
-  return `${merging === 0 ? "Goes" : "Merges some pull requests, and goes"} on to ${unmerged} once checks pass, without waiting for a merge`;
+function mergeWords(definition: FlowDefinition, unmerged: string | null): string {
+  const opens = definition.stages.filter(stage => stage.kind === "pull-request"), kept = opens.filter(stage => stage.merge === undefined).length;
+  if (kept === 0) return "Merges once it’s approved and its checks pass";
+  if (unmerged === null) return kept === opens.length ? "Waits for you to merge" : `Merges some pull requests once approved, and leaves ${kept === 1 ? "one" : "the others"} for you to merge`;
+  return `${kept === opens.length ? "Goes" : "Merges some pull requests, and goes"} on to ${unmerged} once checks pass, without waiting for a merge`;
 }
 
-function briefOf(definition: FlowDefinition, start: string, options: readonly IntentOption[]): string {
+function briefOf(definition: FlowDefinition, start: string, options: readonly IntentOption[], unmerged: string | null): string {
   const does = [...new Set(definition.stages.flatMap(stage => DOES[stage.kind] ?? []))];
   // A long one is cut short, never by its pull request: the next sentence says what happens to that.
   const opens = DOES["pull-request"]!, pulls = does.includes(opens);
   const said = does.length <= 4 ? does : [...does.slice(0, 3).includes(opens) || !pulls ? does.slice(0, 3) : [...does.slice(0, 2), opens], "more"];
   const steps = does.length === 0 ? "keeps each request for a person" : list(said);
   const active = activeOptions(options), set = active.length === 0 ? "" : list(active.length > 3 ? [...active.slice(0, 2), `${active.length - 2} more`] : active);
-  const second = pulls ? `${mergeWords(definition)}${set === "" ? "" : `, with ${set}`}.` : set === "" ? "" : `Runs with ${set}.`;
+  const second = pulls ? `${mergeWords(definition, unmerged)}${set === "" ? "" : `, with ${set}`}.` : set === "" ? "" : `Runs with ${set}.`;
   return `${start}, this ${steps}.${second === "" ? "" : ` ${second}`}`;
 }

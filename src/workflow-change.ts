@@ -45,9 +45,9 @@ const optionMoved = "Someone else changed this option. Look again, then change i
 const endsApproval = (store: Store, flow: FlowRow, drawing: boolean) =>
   (store.handle.prepare("SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL LIMIT 1").get(flow.id) === undefined ? "" : " Scheduled runs need approving again before they work on their own.")
   + (drawing && liveBrowserGrant(store, flow.id)?.revision === flow.revision ? " Steps that start a browser need approving again on your Mac." : "");
-const notMerging = (definition: FlowDefinition) => {
-  const after = runsUnmerged(definition, false);
-  return after === null ? "Pull requests wait for you to merge." : `Pull requests aren’t merged for you. ${after} still runs once their checks pass.`;
+const notMerging = (store: Store, who: VerifiedApprover, flow: FlowRow, definition: FlowDefinition) => {
+  const after = runsUnmerged(store, who, flow, definition, false);
+  return after === null ? "Pull requests wait for you to merge." : `Pull requests aren’t merged for you. Once checks pass, a request goes on to ${after}.`;
 };
 
 /** A signed-in person's tap. One transaction: what was saved is read, checked and changed together. */
@@ -57,9 +57,9 @@ export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown
     const { flow, definition, starts } = savedFlow(store, who, change);
     if (change.act === "option") {
       // Only one this phone could show: nobody flips what they can't read.
-      if (!workflowIntent(store, flow, definition, true).options.some(one => one.id === change.option)) throw new EditProblem("options", optionMoved);
-      const next = (definition.options ?? []).map(one => one.id === change.option ? { ...one, value: change.to } : one);
-      if (tooLongWith({ stages: definition.stages, options: next }, one => one.values.find(each => each.id === one.value)?.says ?? ""))
+      if (!workflowIntent(store, who, flow, definition, true).options.some(one => one.id === change.option)) throw new EditProblem("options", optionMoved);
+      const full = (to?: string) => tooLongWith(definition, one => one.values.find(each => each.id === (to !== undefined && one.id === change.option ? to : one.value))?.says ?? "");
+      if (full(change.to) && !full())
         throw new EditProblem("options", "With this, a step’s instructions would be too long to run. Shorten them first.");
       const flipped = store.flipFlowOption(flow.id, { option: change.option, from: change.from, to: change.to, sawRevision: change.revision, by: who.name }, now);
       if (flipped === false) throw new EditProblem("options", optionMoved);
@@ -78,13 +78,13 @@ export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown
     }
     if (change.stamp !== intentStamp(flow, starts)) throw new EditProblem("revision", staleWorkflow);
     const waits = withMerge(definition, false);
-    if (JSON.stringify(waits) === JSON.stringify(definition)) return { said: notMerging(definition) };
+    if (JSON.stringify(waits) === JSON.stringify(definition)) return { said: notMerging(store, who, flow, definition) };
     // No reduction then: work nobody merged would go on, so it is reviewed and signed (prepareChange).
-    const after = runsUnmerged(definition, true);
-    if (after !== null) throw new EditProblem("merge", `${after} would then run without a merge. Review that first.`);
+    const after = runsUnmerged(store, who, flow, definition, true);
+    if (after !== null) throw new EditProblem("merge", `Requests would then go on to ${after} without a merge. Review that first.`);
     if (!store.saveFlow(flow.id, { name: flow.name, definitionJson: JSON.stringify(waits), sawRevision: flow.revision, by: who.name }, now)) throw new EditProblem("revision", staleWorkflow);
     record("workflow merging left to a person");
-    return { said: notMerging(waits) + again };
+    return { said: notMerging(store, who, flow, waits) + again };
   });
 }
 
@@ -93,12 +93,12 @@ export function prepareChange(store: Store, who: VerifiedApprover, selected: Pow
   const { change } = selected, source = savedFlow(store, who, selected), { flow, repo, definition, starts } = source;
   if (selected.stamp !== intentStamp(flow, starts)) throw new EditProblem("revision", staleWorkflow);
   if (change.act !== "schedule") {
-    const on = change.act === "merge", { start, stages } = withMerge(definition, on), after = on ? null : runsUnmerged(definition, true);
-    if (on && !workflowIntent(store, flow, definition, false).approval?.editable) throw new EditProblem("merge", needsDecision);
-    if (!on && !definition.stages.some(stage => stage.merge !== undefined)) throw new EditProblem("merge", notMerging(definition));
+    const on = change.act === "merge", { start, stages } = withMerge(definition, on), after = on ? null : runsUnmerged(store, who, flow, definition, true);
+    if (on && !workflowIntent(store, who, flow, definition, false).approval?.editable) throw new EditProblem("merge", needsDecision);
+    if (!on && !definition.stages.some(stage => stage.merge !== undefined)) throw new EditProblem("merge", notMerging(store, who, flow, definition));
     const text = on ? "Pull requests merge once a person approved them and their checks pass."
       : after === null ? "Off. Pull requests wait for you to merge."
-      : `Off. ${after} then runs as soon as a pull request’s checks pass, without a merge or another decision. That includes requests already waiting there.`;
+      : `Off. As soon as a pull request’s checks pass, its request goes on to ${after} without waiting for a merge. That includes requests already waiting there.`;
     rows?.push({ kind: "fact", label: "Merging", text });
     const edit = prepareWorkflowEdit(store, who, { project: selected.project, id: selected.id, revision: selected.revision, edit: { name: flow.name, owner: flow.owner, start, stages } }, now, phone, rows);
     return { ...edit, operation: change.act, button: on ? "Merge when checks pass" : "Stop merging", lines: [`Merging · ${text}`, ...edit.lines] };
