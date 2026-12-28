@@ -95,7 +95,8 @@ const timed = async (send: () => Promise<{ status: number }>): Promise<{ status:
 async function open(hungFromTheStart: boolean, onBackgroundPass = (): void => {}) {
   hang.on = hungFromTheStart;
   vi.spyOn(globalThis, "fetch").mockImplementation(async () => { throw new Error("no network in this test"); });
-  const identities = projectIdentities({ runner: looks, deadlineMs: 300 });
+  // Only a folder that hangs is given up on early. One that answers has the console's own time: its look is a real process.
+  const identities = projectIdentities({ runner: looks, get deadlineMs() { return hang.on ? 300 : 4_000; } });
   const opened = await openQuietWorld(() => {}, { identities, backgroundChecks: true, backgroundChecksMs: 200, onBackgroundPass });
   world = opened;
   return { world: opened, identities };
