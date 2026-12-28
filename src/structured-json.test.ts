@@ -123,6 +123,9 @@ describe("keys in what an agent wrote", () => {
     ...["ParameterValue", "content", "data", "default"].map((field): [string, object, string] => [`a name beside ${field}`, { name: "DEPLOY_TOKEN", [field]: `v1-${commit}` }, commit]),
     ["a description before the name", { description: "Rotate the SecretAccessKey too.", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
     ["two names of different kinds", { key: "SecretAccessKey", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
+    ...["variable", "env", "target"].map((field): [string, object, string] => [`a name in ${field}`, { [field]: "DEPLOY_TOKEN", value: `v1-${commit}` }, commit]),
+    ["a name of its own, of another kind than the one beside it", { name: "DEPLOY_TOKEN", secretAccessKeyNow: `v1-${commit.slice(0, 20)}` }, commit.slice(0, 20)],
+    ["a name of its own under another", { deploy_token: { name: "SecretAccessKey", now: `v1-${commit.slice(0, 20)}` } }, commit.slice(0, 20)],
     ["a name in small letters", { deploy_token: `v1-${commit}` }, commit],
     ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
     // One key in several texts, as files are quoted.
@@ -196,7 +199,7 @@ describe("keys in what an agent wrote", () => {
     for (const said of [
       { status: "completed", conclusion: "Done.", changes: ["Reads https://example.com"], verification: ["vitest@3 passes"] },
       { changes: ["Links to https://x.dev:8080", "logo@2x.png is new"] },
-      { harnessProblems: [{ kind: "credential", summary: "GITHUB_TOKEN is not set", target: "GITHUB_TOKEN", detail: `Checked at commit ${commit}.` }] },
+      { changes: ["Reads DEPLOY_TOKEN from the settings", `Follows ${commit}`], risks: [{ summary: "SecretAccessKey is read twice", detail: `Since ${commit}.` }] },
     ]) {
       const raw = JSON.stringify(said);
       expect(parseAgentJson(raw)).toEqual(said);
@@ -204,8 +207,14 @@ describe("keys in what an agent wrote", () => {
     }
   });
 
-  test.each(["{'name': 'DEPLOY_TOKEN', 'value': '#'}", "{DEPLOY_TOKEN: #}", "DEPLOY_TOKEN=#", "export deploy_token = '#'"])("a file that can't be read is hidden when a secret is named in it: %s", text => {
+  test.each(["{'name': 'DEPLOY_TOKEN', 'value': '#'}", "{DEPLOY_TOKEN: #}", "DEPLOY_TOKEN=#", "export deploy_token = '#'", "- name: DEPLOY_TOKEN, value: #"])("a file that can't be read is hidden when a secret is named in it: %s", text => {
     expect(agentFileWithoutKeys(text.replace("#", "v1-3f9a1c0be47d2"))).toEqual({ text: "[redacted: named-key detected on this line]", hidden: true });
+  });
+
+  test("beside a secret's name only what is shaped like its value goes", () => {
+    const problem = { kind: "credential", summary: "GITHUB_TOKEN is not set", target: "GITHUB_TOKEN", detail: "Sign in with gh, then run the build again." };
+    expect(parseAgentJson(JSON.stringify({ harnessProblems: [problem] }))).toEqual({ harnessProblems: [problem] });
+    expect(parseAgentJson(JSON.stringify({ harnessProblems: [{ ...problem, detail: `It was v1-${commit} yesterday.` }] }))).toEqual({ harnessProblems: [{ ...problem, detail: "It was [redacted: named-token] yesterday." }] });
   });
 
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {
