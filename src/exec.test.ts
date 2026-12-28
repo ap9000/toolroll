@@ -42,6 +42,11 @@ describe("run", () => {
     expect(result.timedOut).toBe(false);
     expect(result.stderr).toContain("prompt input failed");
   });
+  test("offered input that a command never reads doesn't change how it ended", async () => {
+    const ended = (code: number) => run(NODE, ["-e", `require('node:fs').closeSync(0);setTimeout(()=>process.exit(${code}),100);`], { processGroup: true, stdin: "x".repeat(2_000_000), stdinOptional: true, timeoutMs: 10_000 });
+    const [passed, failed] = await Promise.all([ended(0), ended(3)]);
+    expect([passed.code, passed.stderr, failed.code]).toEqual([0, "", 3]);
+  });
   test.each([run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl])("a late spawn fence creates no subprocess (%#)", async transport => {
     let spawned = false;
     const result = await transport(NODE, ["-e", "console.log('must not run')"], {

@@ -980,6 +980,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (presetRaw !== "" && preset === null) {
       return refuse(response, who, 400, "Unknown workflow preset.", "/tasks/new");
     }
+    // A workflow is a person's to start here, as on its own page: never an API token's.
+    if (preset !== null && (who.via !== "cookie" || who.role !== "approver")) return refuse(response, who, 403, "Sign in as an approver to start a workflow.", "/tasks/new");
+    // Its questions and approval take a password or passkey, so it isn't started where they can't be answered.
+    if (preset !== null && who.via === "cookie" && who.authority !== "full") return refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, "/tasks/new").message.replace("do this", "start a workflow"), "/tasks/new");
+    if (preset !== null && (repo === "" || (body.get("from") ?? "").trim() !== "" || body.get("scout") === "1" || (body.get("after") ?? "").trim() !== "" || (body.get("id") ?? "").trim() !== ""
+      || body.get("plan-first") === "1" || (body.get("not") ?? "").trim() !== "" || (body.get("touches") ?? "").trim() !== "")) {
+      return refuse(response, who, 400, "A workflow has its own steps. Start it in a project, with a title and details only.", "/tasks/new");
+    }
     // One filing door for every surface (Codex adoption review, finding 7).
     const after = (body.get("after") ?? "").trim();
     // As for task.create on the phone, match the request before preview work and claim it again
@@ -992,7 +1000,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const digest = key === null ? "" : createHash("sha256").update(JSON.stringify([
       repo, ...CONSOLE_FORMS.tasksAdd.fields.map(field => posted.getAll(field)),
     ])).digest("hex");
-    type Filing = { ok: true; id: string; problem: string | null } | { ok: false; reason: string; message: string };
+    type Filing = { ok: true; id: string; problem: string | null; card?: string } | { ok: false; reason: string; message: string };
     const fileOnce = (file: () => Filing): Filing => store.transact(() => {
       if (identities.generation() !== decidedOn || (rootMode && repo !== "" && !visible(repo))) {
         return { ok: false as const, reason: "changed", message: "A project folder changed. Check the project and send it again." };
@@ -1003,7 +1011,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       }, result => result.ok);
       if (saved.ok && key !== null) {
         const ref = store.lookupRef(saved.id);
-        if (saved.digest !== digest || ref === null || !visible(ref.repo)) {
+        if (saved.digest !== digest || (saved.card === undefined ? ref === null || !visible(ref.repo) : !visible(repo))) {
           return { ok: false as const, reason: "changed", message: "This draft was already filed. Check Tasks before filing another." };
         }
       }
@@ -1014,6 +1022,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const status = made.reason === "backlog-full" ? 429 : made.reason === "changed" || made.reason === "head-moved" ? 409 : 400;
         return newTaskScreen(ctx, status, made.message, draft);
       }
+      if (made.card !== undefined) return composer ? respond(response, 200, "application/json", JSON.stringify({ outcome: "started", href: made.card })) : redirect(response, made.card);
       const actionContext = requestContext.getStore();
       if (actionContext !== undefined) actionContext.createdTask = made.id;
       if (composer) return respond(response, 200, "application/json", JSON.stringify({ outcome: "filed", task: made.id, problem: made.problem }));
@@ -1074,6 +1083,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         });
       }
     }
+    if (preset !== null) {
+      // Its own steps file the work, so no task is filed beside it.
+      return answer(fileOnce(() => {
+        const started = startPresetWorkflow(store, { repo, preset, title, description: goal || null }, who.name, now);
+        if (started.ok && rootMode) store.upsertProject(repo, projectName(repo), now);
+        return started.ok ? { ok: true, id: "", problem: null, card: started.href } : { ok: false, reason: "invalid", message: started.message };
+      }));
+    }
     return answer(fileOnce(() => {
       let chainProblem: string | null = null;
       const filed = fileTaskProposal(
@@ -1110,9 +1127,6 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // never be silently dropped before automatic approval starts work.
       if (filed.ok && chainProblem === null && who.via === "cookie") applyModeToNewFiling(store, filed.id, who.name, now);
       if (!filed.ok) return filed;
-      if (preset !== null && repo !== "") {
-        startPresetWorkflow(store, { repo, preset, title, description: goal || null }, who.name, now);
-      }
       if (rootMode && repo !== "") store.upsertProject(repo, projectName(repo), now);
       const problem = chainProblem === null ? null : `the task was created, but could not be made to wait for ${after} — ${chainProblem}`;
       return { ok: true, id: filed.id, problem };

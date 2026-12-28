@@ -14,9 +14,16 @@ import struct ToolrollShared.TurboRequest
 import struct ToolrollShared.DirectChatStepsResponse
 import struct ToolrollShared.TurboStep
 import struct ToolrollShared.WhatsNew
+import struct ToolrollShared.SkillStepSession
 import struct ToolrollShared.WorkflowEdit
 @testable import ToolrollApp
 import ToolrollRoadmapUI
+
+@MainActor private func skillStep(_ session: SkillStepSession) -> AnyView {
+    AnyView(SkillThreadWorkspaceView(threadTitle: "Reply while offline", workflowSubtitle: "New Feature · Shop",
+        upstreamLabel: "Research", upstreamSummary: "Threads are already cached on the phone. Replies aren't.",
+        session: session, onPerformAction: { _ in throw CancellationError() }, onRead: { session }, onClose: {}))
+}
 
 private final class PreviewWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
@@ -111,6 +118,8 @@ func renderWindowsForReview() async throws {
         ("settings-appearance", CGSize(width: 640, height: 720), { AnyView(AppearanceSettings(store: $0)) }, { _ in }),
         ("settings-agents-form", CGSize(width: 640, height: 720), { s in AnyView(WorkspaceForm { SetupSections(store: s) }) }, { _ in }),
         ("sheet-newtask", CGSize(width: 620, height: 560), { AnyView(NewTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("sheet-newtask-preset", CGSize(width: 520, height: 560), { AnyView(NewTaskSheet(store: $0, preset: "new-feature").background(ToolrollPalette.ground)) },
+         { $0.selectedProject = $0.allProjects.first }),
         ("sheet-pair", CGSize(width: 560, height: 560), { AnyView(PairWorkspaceSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-fork", CGSize(width: 560, height: 520), { AnyView(ForkTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("flow-decision", CGSize(width: 520, height: 470), { s in
@@ -120,6 +129,8 @@ func renderWindowsForReview() async throws {
             let session = FlowDecisionSession(flow: view.flow, card: view.cards.first { $0.id == 6 }!)
             return AnyView(FlowDecisionSheet(store: s, session: session))
         }, { _ in }),
+        ("skill-questions", CGSize(width: 960, height: 680), { _ in skillStep(.grillMeExample()) }, { _ in }),
+        ("skill-options", CGSize(width: 960, height: 680), { _ in skillStep(.mockABCExample()) }, { _ in }),
         ("whats-new", CGSize(width: 768, height: 680), { _ in
             let sample = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
                 .appendingPathComponent("../../../test/fixtures/engine-api/whats-new.json").standardizedFileURL

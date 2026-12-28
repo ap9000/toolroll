@@ -43,6 +43,11 @@ function stepOf(stage: FlowStage, ask: (parameter: FlowFileParameter) => string)
   const words = (minutes: number) => durationMinutes(durationWords(minutes)) === minutes ? durationWords(minutes) : minutes;
   // Only what the step's kind says: words a zone kept from a kind it was before stay behind.
   if (stage.instructions !== null && (stage.kind === "task" || stage.kind === "report" || stage.kind === "draft" || stage.kind === "subagent")) step["instructions"] = stage.instructions;
+  if (stage.kind === "skill" && stage.skill !== undefined) {
+    step["skill"] = stage.skill.name;
+    if (stage.skill.inputs !== undefined) step["inputs"] = stage.skill.inputs;
+    if (stage.instructions !== null) step["instructions"] = stage.instructions;
+  }
   if (stage.kind === "task") step["planning"] = stage.planning;
   if (stage.kind === "approval") step["decider"] = stage.toOwner === true ? "owner" : stage.approver === null ? "anyone"
     : ask({ id: `decider-${stage.id}`.slice(0, 40), about: `Who decides at ${stage.title}: a person's sign-in name, owner (the flow's owner) or anyone`, default: "owner" });
@@ -268,6 +273,7 @@ function stageInputOf(step: Record<string, unknown>, index: number, find: (ref: 
     ...(kind === "email" ? { email: { to: step["to"], subject: step["subject"], body: step["body"] } } : {}),
     ...(kind === "tool" ? { tool: { server: step["server"], name: step["tool"], args: typeof step["args"] === "object" && step["args"] !== null ? JSON.stringify(step["args"]) : step["args"] } } : {}),
     ...(kind === "wait" ? { wait: step["waitFor"] === "hours" ? { for: "hours", from: step["from"], to: step["until"], timeZone: step["timeZone"] } : { for: step["waitFor"] ?? "reply", minutes: minutes(step["wait"] ?? "3 days", "wait") } } : {}),
+    ...(kind === "skill" ? { skill: { name: step["skill"], inputs: object("inputs") ?? {} } } : {}),
     merge: step["merge"], subagent: step["subagent"], reply: step["reply"],
     ...(kind === "choose" ? { options: (list("options") ?? []).map((one, n) => ({ label: one["label"], to: one["goesTo"] === "end" ? "end" : find(one["goesTo"], `${at}.options[${n}].goesTo`) })) } : {}),
     ...(step["remindAfter"] === undefined ? {} : { limit: { minutes: minutes(step["remindAfter"], "remindAfter"), to: find(step["thenMoveTo"], `${at}.thenMoveTo`) } }),

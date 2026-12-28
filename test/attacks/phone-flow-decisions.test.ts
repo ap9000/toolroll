@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { decisionsFlow, FLOW_NOW as NOW, FLOW_REPO } from "../flow-decisions.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey, type SimulatedPasskey } from "../webauthn-test-support.js";
 import { flowSendForStore } from "../../src/contracts/flow-send.js";
+import { startPresetWorkflow } from "../../src/flow-engine.js";
+import { workflowPresetOf } from "../../src/workflow-presets.js";
 import { addApprover } from "../../src/scope.js";
 import { openStore, type Store } from "../../src/store.js";
 import { createCompanionActions, type CompanionActionHandlers } from "../../src/companion/actions.js";
@@ -398,5 +400,32 @@ describe("a signed workflow", () => {
     expect(await codeOf(() => actions.workflowConfirm(phone, signed))).not.toBe("ok");
     expect(() => confirmWorkflow(store, who, { workflow, ...mac }, NOW, "/tmp/none")).toThrow();
     expect(unspent(signed.challenge)).toBe(true);
+  });
+});
+
+describe("a step's questions never stand in for an approval", () => {
+  const act = (card: number, action: Record<string, unknown>) => codeOf(async () => actions.workflowSkillAct(phone, { flow: flow.flow, card, action }));
+
+  test("no act on a step, old or new, moves a card that waits for a decision", async () => {
+    const card = flow.cards.sam!, before = store.getFlowCard(card)!;
+    for (const action of [{ action: "approve-spec" }, { action: "select-option", optionId: "A", lockAndContinue: true }, { action: "answer-question", questionId: "q1", decideForMe: true },
+      { action: "approve-gate", confirmationDigest: "0000000000000000" }, { action: "complete-triage" }, { action: "confirm-secret", destination: "keychain" }])
+      expect(await act(card, { ...action, expectedRevision: 1 }), action.action).not.toBe("ok");
+    expect(store.getFlowCard(card)).toEqual(before);
+  });
+
+  test("a preset's result moves on only with a proof made for that decision", async () => {
+    const preset = workflowPresetOf("bug-fix")!, started = startPresetWorkflow(store, { repo: REPO, preset, title: "Totals are wrong" }, "sam", NOW);
+    if (!started.ok) throw new Error(started.message);
+    const { flowId, cardId } = started;
+    expect(store.moveFlowCard(cardId, { to: "review", outcome: "ok", actor: "flow" }, NOW)).toBe(true);
+    const { digest } = await actions.flowCardRead(phone, { flow: flowId, card: cardId }) as { digest: string };
+    expect(await act(cardId, { action: "approve-gate", expectedRevision: 1, confirmationDigest: digest })).not.toBe("ok");
+    const other = await challengeFor({ action: "decide", card: flow.cards.sam, digest: await digestOf(flow.cards.sam!), decision: "approve" });
+    expect(await codeOf(() => actions.flowCardDecide(phone, { flow: flowId, card: cardId, digest, decision: "approve", ...proof(other) }))).toBe("passkey_failed");
+    expect([stageOf(cardId), unspent(other)]).toEqual(["review", true]);
+    const { challenge } = await actions.approvalChallenge(phone, { verb: "flow", flow: flowId, action: "decide", card: cardId, digest, decision: "approve" }) as { challenge: string };
+    expect(await codeOf(() => actions.flowCardDecide(phone, { flow: flowId, card: cardId, digest, decision: "approve", ...proof(challenge) }))).toBe("ok");
+    expect(stageOf(cardId)).toBe("done");
   });
 });

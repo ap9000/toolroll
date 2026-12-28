@@ -24,13 +24,15 @@ export type BuiltinSkill = {
   skillMd: string;
 };
 
+/** What a skill step hands on follows from what it shows, whatever its file says. */
+export const skillOutputs = (primitives: readonly SkillUIPrimitive[]): string[] => primitives.includes("ab-picker") ? ["chosenOption"] : ["brief", "decisions"];
+
 function makeBuiltin(spec: {
   name: string;
   label: string;
   description: string;
   uiPrimitives: SkillUIPrimitive[];
   inputs: string[];
-  outputs: string[];
   body: string;
 }): BuiltinSkill {
   const skillMd = [
@@ -39,7 +41,7 @@ function makeBuiltin(spec: {
     `description: ${JSON.stringify(spec.description)}`,
     `ui_primitives: [${spec.uiPrimitives.join(", ")}]`,
     `inputs: [${spec.inputs.join(", ")}]`,
-    `outputs: [${spec.outputs.join(", ")}]`,
+    `outputs: [${skillOutputs(spec.uiPrimitives).join(", ")}]`,
     "---",
     "",
     spec.body.trim(),
@@ -55,7 +57,7 @@ function makeBuiltin(spec: {
     metadata: skillManifestMetadataSchema.parse({
       uiPrimitives: spec.uiPrimitives,
       inputs: spec.inputs,
-      outputs: spec.outputs,
+      outputs: skillOutputs(spec.uiPrimitives),
     }),
     skillMd,
   };
@@ -66,67 +68,24 @@ export const BUILTIN_SKILLS: readonly BuiltinSkill[] = [
   makeBuiltin({
     name: "grill-me",
     label: "Grill Me",
-    description: "Interrogate requirements with sharp choices, fill a live Requirements Brief, and lock it before design or build.",
+    description: "Asks what must be decided before work starts, and turns the answers into a brief.",
     uiPrimitives: ["question-card", "live-spec"],
     inputs: ["context", "research"],
-    outputs: ["brief", "decisions"],
     body: `# Grill Me
 
-Interview the user one focused decision at a time inside the thread until scope, constraints, edge cases, and success criteria are unambiguous.
+Find what is still undecided about this work: its scope, its limits, the cases that are easy to miss, and how a person will know it is done.
 
-## How it runs
-1. Ask crisp, high-leverage questions with 2–4 concrete tappable choices, mark the pragmatic recommended default, and offer "Decide for me".
-2. Update the live Requirements Brief section by section as each answer lands.
-3. Never ask for secrets or passwords in prose.
-4. When the user taps **Approve & Continue**, lock the Requirements Brief with its digest and hand off \`brief\` and \`decisions\` to the next step.`,
+Ask the question whose answer changes the most first. Give each question two to four concrete choices that fit this project, and suggest the practical one. Leave out anything the card or the research already answers.`,
   }),
   makeBuiltin({
     name: "mock-abc",
     label: "Mock A / B / C",
-    description: "Present three concrete UX/design options on Toolroll Canvas Pages so the user can compare and lock one for Build.",
+    description: "Describes three ways to do the work, so a person can choose one.",
     uiPrimitives: ["ab-picker", "live-spec"],
     inputs: ["brief", "research"],
-    outputs: ["chosenOption", "canvasPage"],
     body: `# Mock A / B / C
 
-Turn the locked Requirements Brief into three distinct, realistic interface directions (Option A, Option B, Option C) backed by a Toolroll Canvas Page.
-
-## How it runs
-1. Highlight concrete tradeoffs, layout hierarchy, and platform ergonomics for Mac and iPhone.
-2. Mark one pragmatic recommended direction without hiding the alternatives.
-3. When the user picks an option and continues, lock \`chosenOption\` and \`canvasPage\` for Build.`,
-  }),
-  makeBuiltin({
-    name: "review-triage",
-    label: "Review",
-    description: "Cross-model diff and screenshot findings triage with Accept, Fix, or Dismiss per item.",
-    uiPrimitives: ["diff-triage", "screenshot-gallery"],
-    inputs: ["brief", "diff"],
-    outputs: ["findings", "verdict"],
-    body: `# Review
-
-Run an independent cross-model inspection of the diff, tests, and Mac/iPhone captures against the locked Requirements Brief.
-
-## How it runs
-1. Surface concrete findings with file, line, severity, and plain-English impact.
-2. Let the user Accept, mark Fix (sending back to Build with exact notes), or Dismiss each finding.
-3. Hand off \`findings\` and \`verdict\` to Launch or loop back to Build when fixes are requested.`,
-  }),
-  makeBuiltin({
-    name: "launch-gate",
-    label: "Launch",
-    description: "Final verification gallery and Touch ID / Face ID / passkey approval gate before shipping.",
-    uiPrimitives: ["screenshot-gallery", "approval-gate"],
-    inputs: ["brief", "findings"],
-    outputs: ["approvalDigest"],
-    body: `# Launch
-
-Present the final verification checklist, Mac and iPhone captures, and exact ship scope behind an explicit approval gate.
-
-## How it runs
-1. Show every check truthfully — never hide a failing or unverified check.
-2. Require explicit human approval (Touch ID / Face ID / passkey or password confirmation) bound to the exact digest.
-3. Record \`approvalDigest\` once approved and complete the workflow.`,
+Turn the approved brief into three clearly different ways to do the work. Say what a person would see or get with each, what it is good at and what it costs, in terms of this project. Suggest one without hiding what the others do better.`,
   }),
 ];
 

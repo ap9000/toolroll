@@ -25,8 +25,7 @@ import { chooseStep, flowPersonOf, sendStep } from "./flow-send.js";
 import { parseSoul, subagentLabel } from "./subagents.js";
 import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import { cardTaskArchived, taskArchived } from "./task-archive.js";
-import { withStageHandoff, type StageHandoff } from "./contracts/stage-output.js";
-import { ensureSkillStepSession } from "./skill-step-runtime.js";
+import { STAGE_FIELD_PATTERN, withStageHandoff, type StageHandoff } from "./contracts/stage-output.js";
 import type { WorkflowPreset } from "./workflow-presets.js";
 
 export type FlowAdvance = { moved: number; filed: string[]; problems: string[] };
@@ -234,10 +233,6 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
       // The same, with the zone's options as buttons: the card waits for the person's choice (chooseFlowCard).
       chooseStep(store, flow, definition, stage, card, now, options.evidenceRoot);
       return;
-    case "skill":
-      // Interactive modular skill step inside the thread: initializes its typed session once per entry and waits for user actions.
-      ensureSkillStepSession(store, flow, definition, stage, card, now);
-      return;
     case "task":
     case "report":
       workStage(store, flow, definition, stage, card, now, options, outcome, onward);
@@ -247,6 +242,7 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     case "update":
     case "sort":
     case "draft":
+    case "skill":
     case "request":
     case "email":
     case "tool":
@@ -380,6 +376,8 @@ export function flowGoalCuts(store: Store, taskId: string, goal: string): { labe
   return cuts;
 }
 
+const FILLED_IN = new RegExp(`\\{\\{\\s*(card\\.title|card\\.description|note|stage\\.([a-z0-9-]+)(?:\\.(${STAGE_FIELD_PATTERN}))?)\\s*\\}\\}`, "g");
+
 function goalCuts(store: Store, taskId: string, goal: string): { label: string; text: string }[] {
   const root = store.taskFamilyOf(taskId, null, true)?.root.id ?? taskId;
   const card = store.flowCardByTask(root);
@@ -389,7 +387,7 @@ function goalCuts(store: Store, taskId: string, goal: string): { label: string; 
   if (card === null || definition == null || stage === undefined || (stage.kind !== "task" && stage.kind !== "report")) return [];
   const cuts: { label: string; text: string }[] = [];
   const seen = new Set<string>();
-  for (const match of flowWorkTemplate(stage.instructions ?? card.title, card).matchAll(/\{\{\s*(card\.title|card\.description|note|stage\.([a-z0-9-]+)(?:\.(items|report))?)\s*\}\}/g)) {
+  for (const match of flowWorkTemplate(stage.instructions ?? card.title, card).matchAll(FILLED_IN)) {
     if (seen.has(match[1]!)) continue;
     seen.add(match[1]!);
     // An output too long to pass on is kept whole on the card (src/contracts/stage-output.ts): the agent gets it whole.
@@ -439,14 +437,17 @@ export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unkno
 /**
  * Start a workflow run for a chosen task preset inside the caller's existing store transaction.
  * Reuses an active workflow of the same preset name in `repo` (or creates it from the preset definition),
- * adds a card for the task, and initializes its skill session immediately when the starting stage is a skill step.
+ * and adds a card for the request: its own steps file the work, so no task is filed beside it.
  */
 export function startPresetWorkflow(
   store: Store,
   input: { repo: string; preset: WorkflowPreset; title: string; description?: string | null },
   actor: string,
   now: Date,
-): { flowId: number; cardId: number; href: string } | null {
+): { ok: true; flowId: number; cardId: number; href: string } | { ok: false; message: string } {
+  const title = input.title.replace(/[\r\n\t]+/g, " ").trim(), description = (input.description ?? "").trim();
+  if (title.length > TEXT_LIMITS.flowCardTitle) return { ok: false, message: `Keep the title to ${TEXT_LIMITS.flowCardTitle} characters; put the rest in the details.` };
+  if (description.length > TEXT_LIMITS.flowCardDescription) return { ok: false, message: `Keep the details to ${TEXT_LIMITS.flowCardDescription.toLocaleString("en-US")} characters to start a workflow.` };
   const existing = store.listFlows([input.repo]).find(f => f.state === "active" && f.name === input.preset.name);
   const flowId = existing?.id ?? store.createFlow({
     repo: input.repo,
@@ -455,22 +456,17 @@ export function startPresetWorkflow(
     by: actor,
   }, now);
   const flow = store.getFlow(flowId);
-  if (!flow) return null;
-  const cleanTitle = input.title.replace(/[\r\n\t]+/g, " ").trim().slice(0, TEXT_LIMITS.flowCardTitle);
-  const cleanDescription = input.description ? input.description.trim().slice(0, TEXT_LIMITS.flowCardDescription) : null;
+  if (!flow) return { ok: false, message: "That workflow couldn't be opened. Try again." };
   const added = addCardToFlow(store, flow, {
-    title: cleanTitle || input.preset.name,
-    description: cleanDescription && cleanDescription !== "" ? cleanDescription : null,
+    title: title || input.preset.name,
+    description: description || null,
     stage: null,
   }, actor, now);
-  if (!added.ok) return null;
-  const definition = flowDefinitionOf(flow);
-  const card = store.getFlowCard(added.card);
-  const startStage = definition?.stages.find(s => s.id === (card?.stage ?? definition.start));
-  if (definition && card && startStage?.kind === "skill") {
-    ensureSkillStepSession(store, flow, definition, startStage, card, now);
-  }
-  return { flowId: flow.id, cardId: added.card, href: flowCardHref(flow.id, added.card) };
+  if (!added.ok) return added;
+  if (added.card === undefined) return { ok: false, message: "That card couldn't be added. Try again." };
+  // The questions are for whoever started it, also in a workflow someone else owns.
+  if (flow.owner !== actor) store.setFlowCardOwner(added.card, actor, actor, now);
+  return { ok: true, flowId: flow.id, cardId: added.card, href: flowCardHref(flow.id, added.card) };
 }
 
 /** Move a card to another zone of its flow by hand; the zone's step runs on the next pass. */

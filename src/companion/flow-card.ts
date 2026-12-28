@@ -88,6 +88,9 @@ export function phoneFlowCard(store: Store, flowId: number, cardId: number, view
   } else if (waits.choose && card.choose?.mine === true) {
     // What the zone sent this person: its options to choose from, or (with none) a reply where replies go.
     ask = card.choose.options.length > 0 ? "choose" : card.choose.reply ? "reply" : "none";
+  } else if (waits.skill) {
+    ask = "elsewhere";
+    said = "This step has questions for you. Update the app to answer them here.";
   } else if (waits.reply) {
     ask = "elsewhere";
     said = "This step waits for a reply. Reply on your Mac.";

@@ -1,7 +1,6 @@
 /**
- * Preset customizable workflows per task type, built from the exact same modular
- * FlowDefinition + skill step primitives. Users pick a preset when starting a task
- * and can add, remove, reorder steps, swap skills, or pick a live per-step model.
+ * Ready-made workflows a person can start a request on. Each is an ordinary workflow: its result waits at an ordinary
+ * approval step, and its steps can be changed like any other's.
  */
 
 import { builtinSkillOf } from "./builtin-skills-catalog.js";
@@ -75,8 +74,6 @@ function skillStage(
       name: skillName,
       version: builtin?.version ?? null,
       ...(opts.inputs && Object.keys(opts.inputs).length > 0 ? { inputs: opts.inputs } : {}),
-      outputs: [...(builtin?.metadata.outputs ?? ["artifact"])],
-      primitives: [...(builtin?.metadata.uiPrimitives ?? ["question-card"])],
     },
     next: opts.next ?? null,
     onFail: opts.onFail ?? null,
@@ -93,31 +90,22 @@ const newFeatureDefinition: FlowDefinition = {
       next: "grill-me",
     }),
     skillStage("grill-me", "Grill Me", "grill-me", zone(320, 0, "violet"), {
-      instructions: "Interrogate requirements one decision at a time and build a crisp Requirements Brief.",
+      instructions: "Ask what must be decided before this is built.",
       inputs: { research: "{{stage.research}}" },
       next: "mock-abc",
     }),
     skillStage("mock-abc", "Mock A / B / C", "mock-abc", zone(640, 0, "violet"), {
-      instructions: "Design three distinct A/B/C UX options on Canvas Pages from the locked Requirements Brief.",
+      instructions: "Describe three distinct ways to do this from the approved brief.",
       inputs: { brief: "{{stage.grill-me.brief}}", research: "{{stage.research}}" },
       next: "build",
-      onFail: "grill-me",
     }),
     presetStage("build", "Build", "task", zone(960, 0, "blue"), {
       instructions:
-        "Implement {{card.title}} following the locked Requirements Brief and chosen UX option.\n\nRequirements Brief:\n{{stage.grill-me.brief}}\n\nChosen Option:\n{{stage.mock-abc.chosenOption}}\n\nReview feedback (if any): {{note}}",
+        "Implement {{card.title}} following the approved brief and the option a person chose.\n\nBrief:\n{{stage.grill-me.brief}}\n\nChosen option:\n{{stage.mock-abc.chosenOption}}\n\nReview feedback (if any): {{note}}",
       planning: "auto",
       next: "review",
     }),
-    skillStage("review", "Review", "review-triage", zone(960, 400, "violet"), {
-      instructions: "Run a cross-model review of the diff and captures against the locked Requirements Brief.",
-      inputs: { brief: "{{stage.grill-me.brief}}" },
-      next: "launch",
-      onFail: "build",
-    }),
-    skillStage("launch", "Launch", "launch-gate", zone(640, 400, "green"), {
-      instructions: "Verify checks and Mac/iPhone captures, then gate ship on explicit approval.",
-      inputs: { brief: "{{stage.grill-me.brief}}", findings: "{{stage.review.findings}}" },
+    presetStage("review", "Review", "approval", zone(960, 400, "amber"), {
       next: "done",
       onFail: "build",
     }),
@@ -140,14 +128,7 @@ const bugFixDefinition: FlowDefinition = {
       planning: "skip",
       next: "review",
     }),
-    skillStage("review", "Review", "review-triage", zone(640, 0, "violet"), {
-      instructions: "Inspect the fix and regression test for edge cases and side effects.",
-      next: "launch",
-      onFail: "fix",
-    }),
-    skillStage("launch", "Launch", "launch-gate", zone(960, 0, "green"), {
-      instructions: "Verify checks pass and confirm before shipping the fix.",
-      inputs: { findings: "{{stage.review.findings}}" },
+    presetStage("review", "Review", "approval", zone(640, 0, "amber"), {
       next: "done",
       onFail: "fix",
     }),
@@ -160,24 +141,16 @@ const refactorDefinition: FlowDefinition = {
   start: "grill-me",
   stages: [
     skillStage("grill-me", "Scope & Risks", "grill-me", zone(0, 0, "violet"), {
-      instructions: "Lock invariants, boundaries, and acceptable blast radius before touching code.",
+      instructions: "Ask what must stay the same, what may change, and how far the change may reach.",
       next: "refactor",
     }),
     presetStage("refactor", "Refactor", "task", zone(320, 0, "blue"), {
       instructions:
-        "Refactor {{card.title}} while preserving behavior and invariants.\n\nLocked scope:\n{{stage.grill-me.brief}}\n\nReview feedback (if any): {{note}}",
+        "Refactor {{card.title}} while preserving behavior and invariants.\n\nApproved scope:\n{{stage.grill-me.brief}}\n\nReview feedback (if any): {{note}}",
       planning: "required",
       next: "review",
     }),
-    skillStage("review", "Review", "review-triage", zone(640, 0, "violet"), {
-      instructions: "Verify zero behavior regressions and clean module boundaries.",
-      inputs: { brief: "{{stage.grill-me.brief}}" },
-      next: "launch",
-      onFail: "refactor",
-    }),
-    skillStage("launch", "Launch", "launch-gate", zone(960, 0, "green"), {
-      instructions: "Verify full checks and approve ship.",
-      inputs: { brief: "{{stage.grill-me.brief}}", findings: "{{stage.review.findings}}" },
+    presetStage("review", "Review", "approval", zone(640, 0, "amber"), {
       next: "done",
       onFail: "refactor",
     }),
@@ -191,16 +164,15 @@ export const WORKFLOW_PRESETS: readonly WorkflowPreset[] = [
     id: "new-feature",
     templateId: "t-new-feature",
     name: "New Feature",
-    tagline: "Research, interrogate requirements, compare A/B/C mocks, build, review, and launch.",
-    about: "Six modular steps from research through Grill Me, Mock A / B / C, Build, Review, and Launch.",
+    tagline: "Research it, answer a few questions, choose an option, build it, and review the result.",
+    about: "Claude researches the request, asks what it needs to know and offers options. An agent builds what you chose, and you review the result.",
     symbol: "sparkles",
     steps: [
       { id: "research", title: "Research", kind: "report", symbol: "magnifyingglass", summary: "Investigate codebase and constraints" },
-      { id: "grill-me", title: "Grill Me", kind: "skill", symbol: "bubble.left.and.text.bubble.right", skillName: "grill-me", primitives: ["question-card", "live-spec"], summary: "Interrogate requirements and lock a brief" },
-      { id: "mock-abc", title: "Mock A / B / C", kind: "skill", symbol: "square.grid.3x1.below.line.grid.1x2", skillName: "mock-abc", primitives: ["ab-picker", "live-spec"], summary: "Compare A/B/C UX options on Canvas" },
-      { id: "build", title: "Build", kind: "task", symbol: "hammer", summary: "Implement against the locked brief and option" },
-      { id: "review", title: "Review", kind: "skill", symbol: "checklist", skillName: "review-triage", primitives: ["diff-triage", "screenshot-gallery"], summary: "Cross-model findings triage" },
-      { id: "launch", title: "Launch", kind: "skill", symbol: "checkmark.seal", skillName: "launch-gate", primitives: ["screenshot-gallery", "approval-gate"], summary: "Verification and approval gate" },
+      { id: "grill-me", title: "Grill Me", kind: "skill", symbol: "bubble.left.and.text.bubble.right", skillName: "grill-me", primitives: ["question-card", "live-spec"], summary: "Answer questions and approve the brief" },
+      { id: "mock-abc", title: "Mock A / B / C", kind: "skill", symbol: "square.grid.3x1.below.line.grid.1x2", skillName: "mock-abc", primitives: ["ab-picker", "live-spec"], summary: "Choose one of three options" },
+      { id: "build", title: "Build", kind: "task", symbol: "hammer", summary: "Build what you chose" },
+      { id: "review", title: "Review", kind: "approval", symbol: "checkmark.seal", summary: "Read the result, then approve it or send it back" },
     ],
     definition: newFeatureDefinition,
   },
@@ -208,14 +180,13 @@ export const WORKFLOW_PRESETS: readonly WorkflowPreset[] = [
     id: "bug-fix",
     templateId: "t-bug-fix",
     name: "Bug Fix",
-    tagline: "Reproduce root cause, apply a targeted fix, triage review findings, and ship.",
-    about: "Four modular steps: Reproduce & Diagnose, Fix, Review, and Launch.",
+    tagline: "Find the cause, fix it, and review the result.",
+    about: "An agent finds the cause, fixes it with a test, and you review the result.",
     symbol: "ladybug",
     steps: [
       { id: "reproduce", title: "Reproduce & Diagnose", kind: "report", symbol: "magnifyingglass", summary: "Isolate root cause and regression test" },
       { id: "fix", title: "Fix", kind: "task", symbol: "hammer", summary: "Apply minimal fix and regression test" },
-      { id: "review", title: "Review", kind: "skill", symbol: "checklist", skillName: "review-triage", primitives: ["diff-triage", "screenshot-gallery"], summary: "Check edge cases and side effects" },
-      { id: "launch", title: "Launch", kind: "skill", symbol: "checkmark.seal", skillName: "launch-gate", primitives: ["screenshot-gallery", "approval-gate"], summary: "Verify checks and approve ship" },
+      { id: "review", title: "Review", kind: "approval", symbol: "checkmark.seal", summary: "Read the result, then approve it or send it back" },
     ],
     definition: bugFixDefinition,
   },
@@ -223,14 +194,13 @@ export const WORKFLOW_PRESETS: readonly WorkflowPreset[] = [
     id: "refactor",
     templateId: "t-refactor",
     name: "Refactor",
-    tagline: "Lock invariants first with Grill Me, refactor cleanly, verify parity, and ship.",
-    about: "Four modular steps: Scope & Risks (Grill Me), Refactor, Review, and Launch.",
+    tagline: "Agree what must not change, refactor, and review the result.",
+    about: "Claude asks what must stay the same, an agent refactors, and you review the result.",
     symbol: "arrow.triangle.2.circlepath",
     steps: [
-      { id: "grill-me", title: "Scope & Risks", kind: "skill", symbol: "bubble.left.and.text.bubble.right", skillName: "grill-me", primitives: ["question-card", "live-spec"], summary: "Lock invariants and blast radius" },
+      { id: "grill-me", title: "Scope & Risks", kind: "skill", symbol: "bubble.left.and.text.bubble.right", skillName: "grill-me", primitives: ["question-card", "live-spec"], summary: "Agree what must not change" },
       { id: "refactor", title: "Refactor", kind: "task", symbol: "hammer", summary: "Restructure code cleanly" },
-      { id: "review", title: "Review", kind: "skill", symbol: "checklist", skillName: "review-triage", primitives: ["diff-triage", "screenshot-gallery"], summary: "Verify zero behavior regressions" },
-      { id: "launch", title: "Launch", kind: "skill", symbol: "checkmark.seal", skillName: "launch-gate", primitives: ["screenshot-gallery", "approval-gate"], summary: "Verification and approval gate" },
+      { id: "review", title: "Review", kind: "approval", symbol: "checkmark.seal", summary: "Read the result, then approve it or send it back" },
     ],
     definition: refactorDefinition,
   },
@@ -240,14 +210,17 @@ export function workflowPresetOf(id: string): WorkflowPreset | null {
   return WORKFLOW_PRESETS.find((preset) => preset.id === id || preset.templateId === id) ?? null;
 }
 
-export function workflowPresetSummaries() {
-  return WORKFLOW_PRESETS.map(({ id, templateId, name, tagline, about, symbol, steps }) => ({
-    id,
-    templateId,
-    name,
-    tagline,
-    about,
-    symbol,
-    steps,
-  }));
+/** The presets as offered in a project: `workflow` is the saved one a start would use (by its name), with its own steps. */
+export function workflowPresetSummaries(saved: readonly { id: number; name: string; definition: FlowDefinition | null }[] = []) {
+  return WORKFLOW_PRESETS.map(({ id, templateId, name, tagline, about, symbol, steps }) => {
+    const own = saved.find(one => one.name === name);
+    // A saved workflow of that name runs as it was changed, so only its own steps are described.
+    const changed = own?.definition != null && !own.definition.stages.some(one => one.kind === "approval");
+    const words = changed ? { tagline: "Your saved workflow.", about: "Runs your saved workflow of this name. It has no approval step." } : { tagline, about };
+    return {
+      id, templateId, name, ...words, symbol, workflow: own === undefined ? null : String(own.id),
+      steps: own === undefined || own.definition === null ? steps : own.definition.stages.filter(one => one.kind !== "done")
+        .map(stage => ({ ...(steps.find(one => one.id === stage.id && one.kind === stage.kind) ?? { symbol: "circle", summary: "" }), id: stage.id, title: stage.title, kind: stage.kind })),
+    };
+  });
 }

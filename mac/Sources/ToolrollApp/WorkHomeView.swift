@@ -1232,12 +1232,7 @@ struct MacWorkflowSheet: View {
             if demo {
                 WorkflowSheet(proposal: card?.id, load: { _, _ in .example }, preview: { .example($0) },
                               confirm: { input, _ in .example(input) },
-                              openEdit: { _, id in
-                                  if ["t-new-feature", "t-bug-fix", "t-refactor", "new-feature", "bug-fix", "refactor"].contains(id) {
-                                      return WorkflowEdit.presetExample(for: id)
-                                  }
-                                  return try WorkflowEdit.example(id)
-                              }, save: { .example($0) },
+                              openEdit: { _, id in try WorkflowEdit.example(id) }, save: { .example($0) },
                               workflowID: workflowID, templatesOnly: templatesOnly,
                               onOpenRun: { href in openRun(href) }, close: close)
             } else if signedIn == nil {

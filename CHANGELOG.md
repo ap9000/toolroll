@@ -7,6 +7,13 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Start a task as a workflow.** In New task on Mac and iPhone, choose New Feature, Bug Fix or Refactor. Agents do the
+  steps, and the result waits for your approval with your passkey or password.
+- **Steps that ask you first.** Claude reads the request, then asks what must be decided or offers three options. You
+  answer on Mac or iPhone, and the build gets your answers.
+
 ### Changed
 
 - **Agents work with fewer limits.** On Mac and Linux, builds can use your files, tools and the internet as you can.
@@ -23,6 +30,7 @@ the older format.
   says its place is gone and keeps your words, so you can send them again.
 - **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
   save before they are ended, as on a Mac.
+- **Quick project checks.** A check that passes in a moment is no longer marked as failed on a busy computer.
 - **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or
   the computer was too busy for a moment to list its programs. If it has to stay, the message says why.
 - **Telegram replies on a busy computer.** A message no longer waits minutes for its answer because the database was

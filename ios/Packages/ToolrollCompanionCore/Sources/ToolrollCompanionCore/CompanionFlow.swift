@@ -264,6 +264,14 @@ public enum CompanionDemoFlow {
                     choose: nil, outputs: []),
         digest: "demo-flow-6")
 
+    /// A request at a step that asks questions (DemoSkillSteps).
+    public static let skill = FlowCardRead(
+        ask: "elsewhere",
+        flow: .init(id: 12, name: "New Feature", project: "web-console", href: "/flows/12"),
+        card: .init(id: 48, title: "Reply while offline", waiting: "Questions for you", stage: "grill-me", draft: nil, choose: nil,
+                    outputs: [.init(title: "Research", text: "Threads are already cached on the phone. Replies are sent one at a time and lost if the Mac can't be reached.")]),
+        digest: "demo-flow-48")
+
     public static let need = NeedRow(id: "flow:6", title: "Refund for order 42?", href: href, project: "web-console", age: "19m",
                                      state: .needs, ask: .flow, group: .decide, reason: nil,
                                      line: "Customer replies: Waiting for you to approve or send it back",
@@ -272,6 +280,7 @@ public enum CompanionDemoFlow {
 
 extension DemoCompanionSource {
     public func flowCard(flow: Int, card: Int) async throws -> FlowCardRead {
+        if flow == CompanionDemoFlow.skill.flow.id, card == CompanionDemoFlow.skill.card.id { return CompanionDemoFlow.skill }
         guard flow == CompanionDemoFlow.read.flow.id, card == CompanionDemoFlow.read.card.id else {
             throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That card isn't in this workflow.")
         }
@@ -333,27 +342,17 @@ private struct WorkflowSkillActParams: Encodable, Sendable {
 
 extension DemoCompanionSource {
     public func workflowOpen(project: String, id: String) async throws -> WorkflowEdit {
-        if ["t-new-feature", "t-bug-fix", "t-refactor", "new-feature", "bug-fix", "refactor"].contains(id) {
-            return WorkflowEdit.presetExample(for: id)
-        }
         return try WorkflowEdit.example(id)
     }
     public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
         WorkflowPresetsResponse(presets: WorkflowPresetSummary.builtInPresets)
     }
     public func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
-        if flow == 12 && card == 48 {
-            return SkillStepReadResponse(session: SkillStepSession.grillMeExample())
-        }
-        return SkillStepReadResponse(session: nil)
+        guard flow == CompanionDemoFlow.skill.flow.id, card == CompanionDemoFlow.skill.card.id else { return SkillStepReadResponse(session: nil) }
+        return SkillStepReadResponse(session: await DemoSkillSteps.shared.session)
     }
     public func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
-        let base = SkillStepSession.grillMeExample()
-        let updated = base.applying(action)
-        if case .approveSpec = action {
-            return SkillStepActionResponse(session: updated, nextSession: SkillStepSession.mockABCExample(), movedTo: "mock-abc")
-        }
-        return SkillStepActionResponse(session: updated, nextSession: nil, movedTo: nil)
+        await DemoSkillSteps.shared.act(action)
     }
 }
 
@@ -371,13 +370,13 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
     func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
-        WorkflowPresetsResponse(presets: WorkflowPresetSummary.builtInPresets)
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
     func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse {
         SkillStepReadResponse(session: nil)
     }
     func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse {
-        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to interact with modular skill steps.")
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to answer this step.")
     }
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")

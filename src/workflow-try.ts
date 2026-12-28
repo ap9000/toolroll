@@ -13,6 +13,7 @@
  * Asking starts the turns and reading them is a call of its own: a phone gives up on a call before Claude answers. An
  * answer is kept in memory for a few minutes, for the account that asked and the workflow as it was.
  */
+import { shownOutputs } from "./contracts/stage-output.js";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { CommandRunner } from "./claude-print.js";
@@ -208,7 +209,7 @@ const plainName = (name: string) => name.replace(/[_-]+/g, " ");
 /** What the block says for this example, as a run fills it in. `sample`: what a block that writes wrote for it. */
 function shownOf(kind: Kind, stage: Stage, sample: string | null, card: Example["card"], places: Destinations): Shown[] {
   const short = { ...card, title: clip(card.title, FILLED_MAX), description: clip(card.description ?? "", FILLED_MAX), note: clip(card.note ?? "", FILLED_MAX),
-    outputs: Object.fromEntries(Object.entries(card.outputs).map(([step, made]) => [step, clip(made, FILLED_MAX)])) };
+    outputs: Object.fromEntries(shownOutputs(card.outputs).map(([step, made]) => [step, clip(made, FILLED_MAX)])) };
   const words = (label: string, path: string, value: string, encode?: (value: string) => string): Shown => {
     const { parts, ...filled } = places.filled(value, short, encode ?? filledAs(value)), text = safe(filled.text);
     return { label, path, ...filled, text, ...(parts && text === filled.text ? { parts } : {}), ...(filled.text === value ? {} : { saved: value }) };
