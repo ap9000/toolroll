@@ -51,7 +51,7 @@ else
     "test01bOpenAndReadWithoutAPrompt test02ReversibleAnswer test03IrreversibleRefusedThenAllowed test04ReleaseHold test05RetryWithDigestPin test06PlanAgain test11iEditWorkflowSteps test11jSayAWorkflowStep"
     "test07SteerAndStop test08LeadCardsConfirmDismissStop test09ApproveCardWithPasskey test09bWorkflowDecisionWithPasskey test10ResumeCardWithPasskey test11MessageFromThePhoneGetsACard test11cSlowReplyUpdatesWithoutLeavingTheScreen test11bNewConversationKeepsTheEarlierOne test11dDirectChat test11eDirectChatScrollsAtTheLargestText testDirectSecretCard testDirectSecretEntry testOnePasswordItem"
     "test12ApprovalsPolicyTightenFreelyLoosenWithPasskey test12bProjectLeadAndReset test12cWhatsNewFromSettings test11lWorkflowIntent test11mWorkflowIntentAtALargeSize test11nAskForAWorkflowChange test17bBeforeAndAfter test17cPicturesThatDoNotLoad test17ResultEvidenceAndDraftSurvivesRestart test18SwipeToDecideJourney test19RoadmapTabBoardQuickAddPromoteAndDraft test21ApproveTheFirstItemAndTheNextOneLeads"
-    "test13PairASecondMac test14SwitchMidActionNothingCrosses test15SiriDraftGoesToTheChosenMac test15bSiriOverflowKeepsItsMac test16RemoveOneMac"
+    "test01aThreadAlertsAcrossDevices test13PairASecondMac test14SwitchMidActionNothingCrosses test15SiriDraftGoesToTheChosenMac test15bSiriOverflowKeepsItsMac test16RemoveOneMac"
   )
   # Fewer shards than groups: groups share a shard, in order.
   for ((i = 0; i < shards && i < ${#all[@]}; i++)); do plan+=(""); done

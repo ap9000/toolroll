@@ -220,6 +220,7 @@ public enum ToolrollPalette {
     public static var ink: Color { pick(\.ink, theme == .system ? DesignTokens.textPrimary : label) }
     public static var inverseInk: Color { base.surfaceContent }
     public static var muted: Color { pick(\.muted, theme == .system ? DesignTokens.textSecondary : ink.opacity(0.8)) }
+    static var seenTitle: Color { pick(\.muted, theme == .system ? DesignTokens.textSecondaryOpaque : ink.opacity(0.8)) }
     static func secondary(_ opacity: Double) -> Color {
         theme == .system ? muted.opacity(opacity) : muted
     }

@@ -371,6 +371,7 @@ public struct TaskMessage: Codable, Equatable, Sendable {
 }
 
 public struct StepCards: Codable, Equatable, Sendable {
+    public private(set) var opening: String?
     public let version: Int
     public let task: StepTask
     public let chain: StepChain

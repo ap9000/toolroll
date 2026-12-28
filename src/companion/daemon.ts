@@ -317,6 +317,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
 export interface CompanionReadHandlers {
   /** The Canvas reads (companion/canvas.ts); absent: PAIRED_DEVICE_CANVAS_ROUTES are refused. */
   canvas?: CompanionCanvasHandlers;
+  threadOpened?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   appearance?: (principal: PairedDevicePrincipal, params: Record<string, unknown>, save: boolean) => unknown;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   whatsNew?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -1556,7 +1557,8 @@ export class CompanionDaemonEngine {
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
     const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
     const isUpdate = this.update !== null && PAIRED_DEVICE_UPDATE_ROUTES.has(method);
-    if (!isAppearance && !isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isDirect && !isWork && !isBrowser && !isPush && !isUpdate) {
+    const isOpening = method === "thread.opened" && this.handlers.threadOpened !== undefined;
+    if (!isOpening && !isAppearance && !isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isDirect && !isWork && !isBrowser && !isPush && !isUpdate) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1697,6 +1699,7 @@ export class CompanionDaemonEngine {
         default: {
           const r = this.handlers, a = this.actions!, c = this.chat!, p = principal;
           const calls: Record<string, () => unknown> = {
+            "thread.opened": () => r.threadOpened!(p, params),
             "appearance.read": () => r.appearance!(p, params, false),
             "appearance.save": () => r.appearance!(p, params, true),
             "work.rows": () => r.workRows(p, params),

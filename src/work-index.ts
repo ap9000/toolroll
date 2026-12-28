@@ -981,6 +981,18 @@ export type WorkStateRow = { repo: string | null; rootId: string; code: string; 
   standing: "ready" | "approved" | "approval" | "unready" | "plan";
   /** A hold or an open question stops it, whatever else does. */
   held: boolean };
+// Reuse the page's admitted families. Only marks on current needs or promoted heads affect its badge.
+export function openedWorkNeeds(store: Store, now: Date, access: WorkSummaryAccess, project: string | null, account: string, heads: string[]) {
+  const reads = workReadsOf(store);
+  return projectionRows(store, now, access, { project }, custodyOf(store, reads), reads, () => ({
+    cached: true, params: { $account: account, $heads: JSON.stringify(heads) },
+    sql: ` SELECT repo,root_id,id,needs,${ASK_AT} ask_at FROM ranked r
+      CROSS JOIN thread_read m ON m.thread_key='alerts:task:'||r.id AND m.account=$account
+      WHERE archived=0 AND (needs OR root_id IN (SELECT value FROM json_each($heads)))`,
+  })).map(row => ({ repo: s(row, 'repo'), rootId: String(row['root_id']), taskId: String(row['id']),
+    needs: n(row, 'needs') === 1, at: String(row['ask_at']) }));
+}
+
 export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess): WorkStateRow[] {
   const held = prefetchedPage<WorkStateRow[]>(store, access, {}, 'states');
   if (held !== undefined) return held;

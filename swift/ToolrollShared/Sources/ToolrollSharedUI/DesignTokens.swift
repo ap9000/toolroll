@@ -124,6 +124,7 @@ public enum DesignTokens {
     public static let presence6 = Color.indigo
     public static let presence7 = Color.mint
     public static let presence8 = Color.brown
+    public static let textSecondaryOpaque = ToolrollColor.dynamic(light: 5789791, dark: 12369092)
     public static let typeLargeTitle = Font.largeTitle.bold()
     public static let typeTitle2 = Font.title2.weight(.semibold)
     public static let typeHeadline = Font.headline.weight(.semibold)

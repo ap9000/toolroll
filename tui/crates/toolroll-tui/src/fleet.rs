@@ -213,6 +213,7 @@ pub fn synthesize_tiles(app: &App) -> Vec<LiveFleetTile> {
                     .unwrap_or(0)
             };
             LiveFleetTile {
+                seen: None,
                 run_id,
                 task_id: i.id.clone(),
                 title: i.title.clone(),

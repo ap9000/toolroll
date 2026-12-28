@@ -87,6 +87,7 @@ public struct ThreadLive: Decodable, Sendable {
 }
 
 public struct ThreadCard: Identifiable, Equatable, Sendable {
+    public private(set) var seen: Bool?
     public enum Destination: Hashable, Sendable { case task(String), direct(String) }
     public private(set) var runId: Int?
     public let id: Destination
@@ -97,6 +98,8 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let agent: String
     public let status: ThreadStatus
     public let summary: String
+
+    public var isUnread: Bool { seen == false && status.group != .busy }
 
     /// Whose face it wears: the agent on the work or, before one has started, the lead that brings it to you.
     public var face: String { Self.face(agent: agent, status: status) }
@@ -112,6 +115,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
 
     public init(_ chat: DirectChatSummary, turboPending: Bool = false, host: String? = nil) {
         retryAt = nil
+        seen = chat.seen
         id = .direct(chat.id)
         project = chat.project.isEmpty ? nil : chat.project
         self.host = host
@@ -167,6 +171,7 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     }
 
     public init(_ row: WorkRow, tile: LiveFleetTile?, host: String? = nil) {
+        seen = row.isUnread || row.seen == true ? row.seen : nil
         id = .task(row.id)
         if row.kind == .running, let tile, tile.isActive { runId = tile.runId }
         title = row.title

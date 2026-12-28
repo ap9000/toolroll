@@ -103,7 +103,7 @@ export type WorkspaceWatermark = {
 
 /** Shared wave prepared ONCE per `workspace` change tick, then filtered per viewer in `viewerFrame`. */
 export type WorkspaceWave =
-  | { kind: "noop" }
+  | { kind: "noop"; readers?: Set<string> }
   | { kind: "resync" }
   | { kind: "task-state"; tasks: TaskStateDeltaItem[] }
   | {
@@ -561,7 +561,20 @@ export class WorkspaceDeltaTracker {
     // script exec, or placement bump), fail closed to resync rather than guessing single-category scope.
     if (commits === null || commits.length === 0) return { kind: "resync" };
 
-    const allChat = commits.every(tx => tx.size > 0 && [...tx].every(t => CHAT_AND_AUDIT_TABLES.has(t)));
+    // An opening can mark the finished run in the same commit. Its HTTP audits alone change no badge.
+    if (!dirtyMoved && !liveNowMoved) {
+      const readers = new Set<string>();
+      const receipts = commits.every(tx => {
+        let opened = false;
+        for (const tag of tx) {
+          if (tag.startsWith("thread_read:")) { readers.add(tag.slice("thread_read:".length)); opened = true; }
+          else if (tag !== "action_ledger:chat-read" && tag !== "agent_seen") return false;
+        }
+        return opened || !tx.has("agent_seen");
+      });
+      if (receipts) return { kind: "noop", readers };
+    }
+    const allChat = commits.every(tx => tx.size > 0 && [...tx].every(t => CHAT_AND_AUDIT_TABLES.has(t) || t.startsWith("thread_read:")));
     const allLiveNow = commits.every(tx => tx.size > 0 && [...tx].every(t => LIVE_NOW_TABLES.has(t)));
     const allTaskState = commits.every(tx => tx.size > 0
       && (tx.has("task") || tx.has("task_archive"))

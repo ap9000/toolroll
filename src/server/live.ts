@@ -204,6 +204,7 @@ type WorkspaceViewer = LiveViewer & {
   localOwner: boolean;
   scopeTag: () => string | null;
   lastScope: string | null;
+  skipped?: number;
 };
 type FlowRoomViewer = LiveViewer & { card: number | null; editing: boolean };
 type ChatTurnAnchor = { cursor: number; version: string | null; sessionId: number; threadId: number | null };
@@ -295,6 +296,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         return { wave: deltaTracker.advance(revision ?? next.rev, expiryCrossed, now), scopes: new Map(), access: new Map() };
       },
       viewerFrame: ({ viewer, fingerprint, previous, revision, cursor, initial, wave }) => {
+        // Skipped receipts must not leave a gap in this stream's delta cursor.
+        cursor -= viewer.skipped ?? 0;
         const prev = splitWorkspaceFp(previous);
         const next = splitWorkspaceFp(fingerprint);
         const at = !initial && prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp
@@ -321,6 +324,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           return { at, cursor, revision, delta: { kind: "resync" } satisfies LiveDelta };
         }
         if (shared.kind === "noop") {
+          if (shared.readers && !shared.readers.has(viewer.name)) {
+            viewer.skipped = (viewer.skipped ?? 0) + 1;
+            return null;
+          }
           return { at, cursor, revision, delta: { kind: "noop" } satisfies LiveDelta };
         }
         const canSee = (repo: string | null): boolean => {

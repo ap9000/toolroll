@@ -3,6 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { BuildDecideDeckInput } from "../decide-deck.js";
 import { EngineError } from "../engine-service.js";
 import { ReadExecutorError, ReadQueueFull } from "../read-executor.js";
+import { withWorkReads } from "../work-reads.js";
 import { WorkIndexCursorError } from "../work-index.js";
 import { SNAPSHOT_MAX_AGE_MS, type SnapshotJob, type WorkSnapshot } from "../work-snapshots.js";
 import { parseWorkspaceRevision } from "../workspace-revision.js";
@@ -61,7 +62,7 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
       if (process.env["VITEST"] === undefined && !store.isDemo() && store.databaseFile() !== null)
         throw new ReadExecutorError("No reader for this console.");
       if (prove?.() === false) return null;
-      ready = readWork(store, started, initial);
+      ready = initial.kind === "list" && initial.rows ? withWorkReads(() => readWork(store, started, initial)) : readWork(store, started, initial);
       if (ready.kind === "previews" && initial.kind === "deck" && preview) {
         const previews = new Map(ready.plans.map(id => [id, preview(id)]));
         ready = readWork(store, started, { ...initial, previews });

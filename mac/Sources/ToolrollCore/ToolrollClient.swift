@@ -692,6 +692,15 @@ public actor ToolrollClient {
         return state
     }
 
+    public func openedThread(_ opening: String) async throws {
+        guard let thread = opening.split(separator: "|").first,
+              let key = String(thread).addingPercentEncoding(withAllowedCharacters: .alphanumerics) else { return }
+        let request = try makeRequest(path: "/engine/chat/thread/\(key)/read", method: "POST",
+                                      body: JSONEncoder().encode(["opening": opening]))
+        struct Receipt: Decodable { let ok: Bool }
+        _ = try await send(request, as: Receipt.self, allowRedirects: false)
+    }
+
     public func fetchLeadChat(project: String? = nil, past: Int? = nil) async throws -> LeadChatResponse {
         try await send(try makeRequest(path: Self.leadChatPath(project: project, past: past)), as: LeadChatResponse.self)
     }

@@ -349,7 +349,7 @@ export type LiveRoomOptions<K = unknown, V extends LiveViewer = LiveViewer, W = 
   /** Optional wave builder: runs ONCE per emitted change wave (only while valid viewers remain) to collect shared delta facts. */
   prepareWave?: (context: { key: K; fingerprint: string | null; previous: string | null; revision: string | null; cursor: number }) => W;
   /** Optional per-viewer frame builder: runs ONLY after `viewer.valid()` succeeds so no unauthorized delta ever builds or leaves. */
-  viewerFrame?: (context: { key: K; viewer: V; fingerprint: string | null; previous: string | null; revision: string | null; cursor: number; initial: boolean; wave: W | undefined }) => Record<string, unknown> };
+  viewerFrame?: (context: { key: K; viewer: V; fingerprint: string | null; previous: string | null; revision: string | null; cursor: number; initial: boolean; wave: W | undefined }) => Record<string, unknown> | null };
 
 const PRESENCE_SETTLE_MS = 150;
 
@@ -413,7 +413,7 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
     if (rooms.size === 0 && unsubscribe !== null) { unsubscribe(); unsubscribe = null; }
   };
   /** The final delivery boundary, including queued frames and sends that may overflow. */
-  const deliver = (key: K, room: Room<V>, viewer: V, event?: "change" | "here" | "gone", data: Record<string, unknown> | (() => Record<string, unknown>) = {}, order?: number): boolean => {
+  const deliver = (key: K, room: Room<V>, viewer: V, event?: "change" | "here" | "gone", data: Record<string, unknown> | (() => Record<string, unknown> | null) = {}, order?: number): boolean => {
     if (rooms.get(key) !== room || !room.viewers.has(viewer)) return false;
     if (!viewer.connection.open) { leave(key, viewer); return false; }
     let valid = false;
@@ -424,7 +424,10 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
       finally { if (valid) leave(key, viewer); else viewer.connection.refuse(() => leave(key, viewer)); }
       return false;
     }
-    if (event !== undefined) viewer.connection.send(viewer.room, event, typeof data === "function" ? data() : data, order);
+    if (event !== undefined) {
+      const frame = typeof data === "function" ? data() : data;
+      if (frame !== null) viewer.connection.send(viewer.room, event, frame, order);
+    }
     return viewer.connection.open && room.viewers.has(viewer);
   };
   // An async room never serves a prior snapshot on join. New readers may share the current read. Signals
