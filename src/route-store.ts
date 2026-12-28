@@ -28,7 +28,9 @@ export const EXEC_CLASS_OF_REASON: Readonly<Record<string, ExecClass>> = Object.
   timeout: "model", agent: "model", "agent-reported": "model", "no-op": "model", "no-handoff": "model",
   "moved-head": "model", "moved-branch": "model", "commit-failure": "model",
   git: "infrastructure", setup: "infrastructure", "provider-init": "infrastructure", "agent-error": "model", "provider-unattested": "infrastructure",
-  "provider-protocol": "infrastructure", "tool-denied": "infrastructure", stopped: "infrastructure", "environment-blocked": "infrastructure",
+  "provider-protocol": "infrastructure", "tool-denied": "infrastructure", stopped: "infrastructure",
+  // Only the agent says so; a cause Toolroll saw itself has its own reason above.
+  "environment-blocked": "model",
 });
 /** The gateway's terminal classes that say the provider, not the model, ended the attempt. */
 export const INFRASTRUCTURE_TERMINALS: ReadonlySet<string> = new Set(["auth-expired", "usage-exhausted", "credits-depleted", "transient-throttle"]);
