@@ -5,6 +5,15 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.258 — 2026-12-27
+
+`toolroll release` works again.
+
+### Fixed
+
+- **Releases from a Mac.** `toolroll release` finds GitHub's `gh` when Homebrew installed it. In 0.9.256 it stopped at
+  its first step.
+
 ## 0.9.257 — 2026-12-27
 
 Threads on iPhone say how they stand again.

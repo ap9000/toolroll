@@ -54,7 +54,7 @@ import { checkoutBusy, teardownGit, refusal as gitRefusal } from "./teardown-git
 import { CheckoutBusy } from "./git-views.js";
 import { NotYetPublished } from "./release-stops.js";
 import { supersedeReleaseTask } from "./release-supersede.js";
-import { RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
+import { ownGh, RELEASE_REMOTE, releaseConfigProblem, releaseGitArgs, releaseGitEnv, releaseRemote, releaseTools, type ReleaseRepo, type ReleaseTools } from "./release-git.js";
 import { guardedSsh } from "./toolroll-guard.js";
 import { ciEnv, exec, githubReads, type Exec } from "./github-read.js";
 export { exec, githubReads, type Exec } from "./github-read.js";
@@ -280,9 +280,9 @@ export function releaseAdapters(options: AdapterOptions): ReleaseAdapters {
   };
   const toolroll = (...args: string[]) => asked(cli, ...args);
   const refused = (answer: Json) => `${String(answer["message"] ?? answer["reason"] ?? "refused")}`;
-  /** gh for every CI and merge-base read (auto-approve-green.md): found only in the system's own folders, never the
+  /** gh for every CI and merge-base read (auto-approve-green.md): found only in Toolroll's own folders, never the
    * caller's PATH (a test hands its own). */
-  const ciGh = options.tools?.gh ?? releaseTools("").gh;
+  const ciGh = options.tools?.gh ?? ownGh();
   const releaseFiles = (repo: string, pr: number, head: string, merge: string | null) =>
     readReleaseFiles(githubJson(reads, ciGh), repo, pr, head, merge);
   const observeCi = async (sha: string, pr?: number): Promise<CiObservation> => {
