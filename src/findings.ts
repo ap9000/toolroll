@@ -19,6 +19,7 @@ import { fence } from "./brief-fence.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { readingFleet } from "./fleet-schema.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { buildReviewOf } from "./review-switch.js";
 import { failedVerificationEvidence } from "./verification-evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
@@ -1033,6 +1034,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
     const finding = findingOf(store, row);
     const detail = cleanFindingText(answer.detail, ANSWER_TEXT_LIMIT);
     if (detail === "") return false;
+    const file = answer.file === undefined ? null : withoutKeys(answer.file);
     if (answer.answer === "question") {
       appendFindingEvent(store, {
         findingId: finding.id,
@@ -1040,7 +1042,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
         runId,
         round: finding.rounds,
         kind: "question",
-        file: answer.file ?? finding.file,
+        file: file ?? finding.file,
         line: answer.line ?? finding.line,
         detail,
         at: now.toISOString(),
@@ -1052,7 +1054,7 @@ export function saveFindingAnswer(store: Store, runId: number, answer: FindingAn
     const normalized: "accepted" | "rejected" = answer.answer === "fixed" || answer.answer === "accepted" ? "accepted" : "rejected";
     const saved = store.handle.prepare(`INSERT INTO finding_answer (finding, round, run, answer, detail, file, line, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (finding, round, run) DO UPDATE SET answer = excluded.answer, detail = excluded.detail, file = excluded.file, line = excluded.line, at = excluded.at WHERE state = 'saved'`)
-      .run(answer.finding, finding.rounds, runId, normalized, detail, answer.file ?? null, answer.line ?? null, now.toISOString());
+      .run(answer.finding, finding.rounds, runId, normalized, detail, file, answer.line ?? null, now.toISOString());
     return Number(saved.changes) === 1;
   });
 }
