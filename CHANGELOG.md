@@ -12,6 +12,15 @@ the older format.
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
 
+## 0.9.259 — 2026-12-27
+
+Releases can be checked again.
+
+### Fixed
+
+- **The release check runs again.** 0.9.256 stopped each one at its start. For a release you approve with your passkey,
+  the check now runs outside the agent protection. Every other check stays inside it.
+
 ## 0.9.258 — 2026-12-27
 
 `toolroll release` works again.
