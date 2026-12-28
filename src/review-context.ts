@@ -245,7 +245,7 @@ function historicalReviewerLineage(store: Store, reviewerId: number) {
 
 /** Fingerprint every input the ancestor review depended on, including
  * absent inputs and later additions. No transcript or checkout is copied. */
-function reviewContextBindingOf(store: Store, runId: number, candidate = false): { run: number; sha256: string; candidate?: true } {
+export function reviewContextBindingOf(store: Store, runId: number, candidate = false): { run: number; sha256: string; candidate?: true } {
   const run = store.getRun(runId);
   const taskId = run === null ? null : store.externalIdFor(run.taskRef);
   const scope = taskId === null ? null : store.getScope(taskId);

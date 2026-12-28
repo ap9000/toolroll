@@ -19,6 +19,11 @@ the older format.
 - **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
   `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
 
+### Fixed
+
+- **Starts no longer block others.** Starting a plan or build could stop other work with "database is locked" while
+  Toolroll read your project. It now reads the project first and saves in a moment.
+
 ### Action needed
 
 - **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
