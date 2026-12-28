@@ -5118,6 +5118,27 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(store.artifactsFor(runId).find(one => one.kind === "proof")).toMatchObject({ redacted: from !== "the build's own turn" });
   });
 
+  test.each([
+    ["an AWS secret with words after it", "SecretAccessKey", `${"wJ4x".repeat(10)} (old)`],
+    ["an AWS secret with a line after it", "SecretAccessKey", `${"wJ4x".repeat(10)}\nold`],
+    ["an AWS secret of letters only", "SecretAccessKey", "wJax".repeat(10)],
+    ["a short npm token", "note", ["_auth", "Token=abcdef"].join("")],
+  ])("a proof that breaks the rules is saved without the line that holds %s", async (_name, field, value) => {
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it." }));
+      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify({ version: 1, criteria: "Every line.", [field]: value }, null, 2));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    expect(await result).toMatchObject({ ok: true, committed: true });
+    const proof = store.artifactsFor(runId).find(one => one.kind === "proof")!, read = readVerifiedArtifact(evidence, proof);
+    expect(proof).toMatchObject({ captureStatus: "failed", redacted: true });
+    const saved = read.ok ? read.content.toString("utf8") : "";
+    expect(saved).toContain("Every line.");
+    expect(saved).toContain("detected on this line]");
+    expect(saved).not.toContain(value.slice(-6));
+  });
+
   test("a key an agent writes in a question is not in the decision, its message or its saved record", async () => {
     const option = (id: string) => ({ id, label: `Use ${keyShaped}`, consequence: `It keeps ${keyShaped}.`, reversible: true });
     const question = { urgency: "blocking", recap: `The service refused ${keyShaped}.`, question: `Replace ${keyShaped}?`, [`\n${keyShaped}`]: 1, options: [option("yes"), option("no")], recommendation: "yes" };
