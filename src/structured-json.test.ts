@@ -7,7 +7,7 @@ import { hiddenByAny, redactSecretLines, savedAgentAnswer, scanForSecrets } from
 import { cleanFindingText } from "./findings.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
-import { parseProof, parseProofAsWritten, proofKeeper, proofSubmissionProblems } from "./proof.js";
+import { parseProof, parseProofAsWritten, proofKeeper, proofSubmissionProblems, serializeProof } from "./proof.js";
 import { parseReview } from "./reviewer.js";
 import { parseReport } from "./scout-report.js";
 import { keyPlaces, without, withoutKeys } from "./secret-shapes.js";
@@ -335,6 +335,29 @@ describe("keys in what an agent wrote", () => {
     expect(proofKeeper(judged, new Set())([`${token} exited 1`])).toEqual(["[redacted: named-secret] exited 1"]);
   });
 
+  test("a name that only starts like a named secret stays as it is, and one cut short doesn't", () => {
+    const shots = ["settings-preview-desktop.png", "settings-preview-phone.png"].map(path => ({ path, caption: `Shows ${path}.` }));
+    const file = { version: 1, DEPLOY_TOKEN: "settings-preview-123", criteria: [], checks: [], changed: [], caveats: [], screenshots: shots };
+    const judged = parseProofAsWritten(JSON.stringify(file));
+    if (!judged.ok) throw Error("refused");
+    expect(proofKeeper(judged, new Set())(judged.proof).screenshots).toEqual(shots);
+    const token = "Zk3v".repeat(9), keep = proofKeeper({ held: { beside: true, named: [token, "settings-preview-123"] } }, new Set());
+    for (const said of [token, token.slice(0, 20), `${token.slice(0, 20)}...`, `${token}and`, `${token.slice(0, 20)}and`, "settings-preview-123.png", "settings-preview-12"]) expect(keep(said)).toBe("[redacted: named-secret]");
+  });
+
+  test("a saved proof whose names were cleaned to the same words can still be read, and a written one can't repeat a name", () => {
+    const criteria = ["a", "b"].map(end => ({ id: `${aws}-${end}`, statement: "It works.", verdict: "met", how: "Looked.", evidence: [] }));
+    const written = (names: string[]) => JSON.stringify({ version: 1, criteria, checks: [], changed: [], caveats: [], screenshots: names.map((path, at) => ({ path, caption: `Shot ${at}.` })) });
+    const token = "Zk3v".repeat(9), judged = parseProofAsWritten(written([`${token}/a.png`, `${token}/b.png`]).replace("{", `{"DEPLOY_TOKEN":"${token}",`));
+    if (!judged.ok) throw Error("refused");
+    const kept = proofKeeper(judged, new Set())(judged.proof), again = parseProof(serializeProof(kept));
+    expect(new Set(kept.screenshots.map(one => one.path)).size).toBe(1);
+    expect(again).toEqual({ ok: true, proof: kept });
+    expect(JSON.stringify(kept)).not.toMatch(/Zk3v|AKIA/);
+    for (const name of ["a.png", kept.screenshots[0]!.path]) expect(parseProofAsWritten(written([name, name]))).toMatchObject({ ok: false, problems: [{ reason: "screenshots[1]-duplicate-path" }] });
+    expect(parseProof(written(["a.png", "a.png"]))).toMatchObject({ ok: false });
+  });
+
   test("a part that is written twice is read both times", () => {
     const key = `\\u0041${aws.slice(1)}`;
     const files = [`{"version":1,"note":"${key}","note":"none","criteria":"With ${secret}."}`, `{"version":1,"a":{"name":"DEPLOY_TOKEN","name":"x","caption":"${"Zk3v".repeat(9)}"},"criteria":"With ${"Zk3v".repeat(9)}."}`];
@@ -368,6 +391,14 @@ describe("keys in what an agent wrote", () => {
       return Math.min(...[0, 1, 2].map(() => { const from = performance.now(); proofKeeper({ held: { beside: true, named: said } }, paths)(said); return performance.now() - from; }));
     };
     expect(fastest(2_400) / fastest(1_200)).toBeLessThan(3);
+  });
+
+  test("one long run that keeps starting like many named secrets takes time only as it grows", () => {
+    const fastest = (n: number) => {
+      const named = Array.from({ length: n / 100 }, (_, at) => `${"a".repeat(60)}-${at}`), said = "a".repeat(n);
+      return Math.min(...[0, 1, 2].map(() => { const from = performance.now(); proofKeeper({ held: { beside: true, named } }, new Set())(said); return performance.now() - from; }));
+    };
+    expect(fastest(80_000) / fastest(40_000)).toBeLessThan(3);
   });
 
   test("a key in a part no reader knows still takes its other half with it", () => {
