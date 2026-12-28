@@ -326,6 +326,16 @@ describe("keys in what an agent wrote", () => {
     expect(fastest("a-".repeat(32_000)) / fastest("a-".repeat(16_000))).toBeLessThan(3);
   });
 
+  test("a key in a part no reader knows still takes its other half with it", () => {
+    const file = JSON.stringify({ version: 1, note: `Used ${aws}.`, criteria: [{ id: "c1", statement: "It works.", verdict: "met", how: `With ${secret}.` }], checks: [], changed: [], caveats: [], screenshots: [] });
+    // Written twice, only the last of a part is read.
+    for (const raw of [file, file.replace('{"version"', `{"checks":["${aws}"],"version"`).replace(`Used ${aws}.`, "Used none.")]) {
+      const read = parseProof(raw), judged = parseProofAsWritten(raw);
+      if (!read.ok || !judged.ok) throw Error("refused");
+      for (const kept of [read.proof, proofKeeper(judged, [])(judged.proof)]) expect(kept.criteria[0]!.how).toBe("With [redacted: long-value].");
+    }
+  });
+
   test("a file is kept as it was read, so a property written twice keeps only what counts", () => {
     const twice = (json: string) => json.replace("{", '{"note":"Reads postgres://app:hunter22@db.internal/app",');
     for (const spaces of [0, 2]) {
@@ -353,7 +363,7 @@ describe("keys in what an agent wrote", () => {
     const read = parseProofAsWritten(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }));
     if (!read.ok) throw Error(JSON.stringify(read.problems));
     expect(read.proof).toMatchObject({ checks: [{ command }], criteria: [{ evidence: [{ ref: command }] }] });
-    expect(proofKeeper(read.proof, [])(read.proof)).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
+    expect(proofKeeper(read, [])(read.proof)).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
     expect(proofSubmissionProblems(read.proof, signed)).toEqual([]);
   });
 
@@ -420,8 +430,8 @@ describe("keys in what an agent wrote", () => {
     expect(revised).toMatchObject({ ok: true, proposal: { reason: clean, evidenceLink: clean, document: { approach: clean, risks: ["Use [redacted: openai-key] here."] } } });
     expect(JSON.stringify(revised)).not.toMatch(new RegExp(`${aws}|${long}`));
     expect(parseProgressSnapshot(JSON.stringify({ revisionHash: "r1", milestones: [{ id: "m1", state: "current", note: said }] }), "r1", ["m1"])).toMatchObject({ ok: true, snapshot: { milestones: [{ note: clean }] } });
-    const proof = parseProof(JSON.stringify({ version: 1, criteria: [], checks: [{ command: `KEY=${aws} npm test`, exitCode: 0, summary: said }], changed: [], caveats: [said], screenshots: [{ path: "a.png", caption: said }] }));
+    const proof = parseProofAsWritten(JSON.stringify({ version: 1, criteria: [], checks: [{ command: `KEY=${aws} npm test`, exitCode: 0, summary: said }], changed: [], caveats: [said], screenshots: [{ path: "a.png", caption: said }] }));
     if (!proof.ok) throw Error(JSON.stringify(proof.problems));
-    expect({ ok: true, proof: proofKeeper(proof.proof, [])(proof.proof) }).toMatchObject({ ok: true, proof: { checks: [{ command: "KEY=[redacted: aws-access-key] npm test", summary: clean }], caveats: [clean], screenshots: [{ caption: clean }] } });
+    expect({ ok: true, proof: proofKeeper(proof, [])(proof.proof) }).toMatchObject({ ok: true, proof: { checks: [{ command: "KEY=[redacted: aws-access-key] npm test", summary: clean }], caveats: [clean], screenshots: [{ caption: clean }] } });
   });
 });

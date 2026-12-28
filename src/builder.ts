@@ -3506,11 +3506,11 @@ async function settleProof(
   if (read.ok) {
     proofParse = parseProofAsWritten(read.raw.toString("utf8"));
     if (proofParse.ok) {
-      keep = proofKeeper(proofParse.proof, diffStat?.paths ?? []);
+      keep = proofKeeper(proofParse, diffStat?.paths ?? []);
       // An attempt told of one result file hands in pictures there, and nothing else that counts as proof: this computer
       // runs the checks and reads the change itself. That attempt's files share one nonce; an older brief named its own.
       if (captured.preparedEvidence === undefined && proofFile === sameAttempt(captured.done, PROOF_PREFIX)) {
-        proofParse = { ok: true, proof: { ...proofParse.proof, criteria: [], checks: [], changed: [], caveats: [] } };
+        proofParse = { ...proofParse, proof: { ...proofParse.proof, criteria: [], checks: [], changed: [], caveats: [] } };
         proofArtifactPresent = proofParse.proof.screenshots.length > 0;
       }
     }

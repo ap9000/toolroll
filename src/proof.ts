@@ -20,6 +20,7 @@
  */
 
 import { hasForbiddenControls } from "./decision.js";
+import { heldKey } from "./secret-shapes.js";
 import { agentFileWithoutKeys, agentValueWithoutKeys, parsedJson } from "./structured-json.js";
 import type { EvidenceKind } from "./scope.js";
 import { contractProblemOf, type ContractProblem } from "./contracts/contract.js";
@@ -164,17 +165,20 @@ function proofRuleProblems(body: Record<string, unknown>, contract: readonly Pro
  */
 export function parseProof(raw: string): ProofParseResult {
   const read = parseProofAsWritten(raw);
-  return read.ok ? { ok: true, proof: agentValueWithoutKeys(read.proof) } : read;
+  return read.ok ? { ok: true, proof: proofKeeper(read, [])(read.proof) } : read;
 }
+
+/** A proof with every word as written, and whether a key was anywhere in its file: parsing drops parts it doesn't know. */
+export type ProofAsWritten = { ok: true; proof: ParsedProof; beside: boolean };
 
 /**
  * The same proof with every word as written, keys too, for the one place that judges it (builder.ts settleProof): what
  * cites a command or names a file is compared with exactly that. Only what `proofKeeper` leaves of it is saved or shown.
  * Why one is refused quotes it, so those words never hold a key.
  */
-export function parseProofAsWritten(raw: string): ProofParseResult {
-  const read = readProof(raw);
-  return read.ok ? read : { ok: false, problems: agentValueWithoutKeys(read.problems, { beside: agentFileWithoutKeys(raw).hidden }) };
+export function parseProofAsWritten(raw: string): ProofAsWritten | Extract<ProofParseResult, { ok: false }> {
+  const read = readProof(raw), beside = agentFileWithoutKeys(raw).hidden || heldKey(raw) !== null;
+  return read.ok ? { ...read, beside } : { ok: false, problems: agentValueWithoutKeys(read.problems, { beside }) };
 }
 
 function readProof(raw: string): ProofParseResult {
@@ -199,10 +203,10 @@ function readProof(raw: string): ProofParseResult {
   return { ok: true, proof: read.value };
 }
 
-/** How a build's proof and what was decided on it are saved: without the keys anywhere in the proof. `paths`: the files the
- * change touches, which stay as they are named. */
-export function proofKeeper(proof: ParsedProof, paths: Iterable<string>): <T>(said: T) => T {
-  const read = { beside: agentValueWithoutKeys(proof) !== proof, known: [...paths].join("\n") };
+/** How a build's proof and what was decided on it are saved: without the keys anywhere in the proof's file. `paths`: the
+ * files the change touches, which stay as they are named. */
+export function proofKeeper({ beside }: Pick<ProofAsWritten, "beside">, paths: Iterable<string>): <T>(said: T) => T {
+  const read = { beside, known: [...paths].join("\n") };
   return said => agentValueWithoutKeys(said, read);
 }
 
