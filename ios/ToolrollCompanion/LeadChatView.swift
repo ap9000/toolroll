@@ -32,7 +32,8 @@ struct VisibleThread: UIViewControllerRepresentable {
         private var appeared = false
         private let reporter = ThreadOpening()
         private weak var cover: Cover?
-        private var modeChange: NSKeyValueObservation?
+        private var modeChange: ObjectIdentifier?
+        private var layoutCheckPending = false
 
         override func viewDidLoad() {
             super.viewDidLoad()
@@ -59,6 +60,33 @@ struct VisibleThread: UIViewControllerRepresentable {
             show?()
         }
 
+        private func recheckAfterLayout() {
+            guard !layoutCheckPending else { return }
+            layoutCheckPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                splitViewController?.viewIfLoaded?.layoutIfNeeded()
+                show?()
+                // Keep the guard through show so a sidebar that stays open cannot schedule itself again.
+                layoutCheckPending = false
+            }
+        }
+
+        private func watchSidebar(_ split: UISplitViewController) {
+            if let coordinator = split.transitionCoordinator {
+                let id = ObjectIdentifier(coordinator)
+                guard modeChange != id else { return }
+                modeChange = id
+                if coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                    guard let self, modeChange == id else { return }
+                    modeChange = nil
+                    recheckAfterLayout()
+                }) { return }
+            }
+            modeChange = nil
+            recheckAfterLayout()
+        }
+
         private var visible: Bool {
             guard appeared, UIApplication.shared.applicationState == .active,
                   let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
@@ -66,12 +94,7 @@ struct VisibleThread: UIViewControllerRepresentable {
                 switch split.displayMode {
                 case .oneOverSecondary, .twoOverSecondary, .twoDisplaceSecondary:
                     // SwiftUI can announce detailOnly before UIKit finishes dismissing the overlay.
-                    if modeChange == nil {
-                        modeChange = split.observe(\.displayMode) { [weak self] _, _ in
-                            Task { @MainActor in self?.show?() }
-                        }
-                        split.transitionCoordinator?.animate(alongsideTransition: nil) { [weak self] _ in self?.show?() }
-                    }
+                    watchSidebar(split)
                     return false
                 default: modeChange = nil
                 }
