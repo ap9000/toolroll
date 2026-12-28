@@ -198,32 +198,71 @@ function endOf(name: string, text: string, from: number): number {
 }
 
 /** Beside a key, a long unbroken run in mixed case is taken for its other half. A commit id isn't one. */
-const withoutLongRuns = (text: string): string => text.replace(/[\w+/=-]{40,}/g, run => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run) ? "[redacted: long-value]" : run);
+const longRuns = (text: string, from: number): Hidden[] => [...text.matchAll(/[\w+/=-]{40,}/g)].filter(([run]) => /[A-Z]/.test(run) && /[a-z]/.test(run) && /\d/.test(run))
+  .map(({ 0: run, index }) => ({ start: from + index, end: from + index + run.length, shown: "[redacted: long-value]" }));
+
+/** A place in a text that is not shown, and what stands there instead. */
+export type Hidden = { start: number; end: number; shown: string };
+
+/** The text without its hidden places. Where two overlap both go, under the longer one's words. */
+export function without(text: string, places: readonly Hidden[]): string {
+  const joined: (Hidden & { length: number })[] = [];
+  for (const { start, end, shown } of [...places].sort((a, b) => a.start - b.start)) {
+    const last = joined.at(-1), length = end - start;
+    if (last === undefined || start >= last.end) { joined.push({ start, end, shown, length }); continue; }
+    if (length > last.length) Object.assign(last, { shown, length });
+    last.end = Math.max(last.end, end);
+  }
+  let rest = "", at = 0;
+  for (const { start, end, shown } of joined) { rest += text.slice(at, start) + shown; at = end; }
+  return rest + text.slice(at);
+}
 
 /**
- * One text an agent wrote, without the keys in it, and with every other word kept. Runs before anything shortens the text:
- * part of a key no longer looks like one. A key that only shows behind escapes or unseen characters takes its line, and a
- * private key, which runs over many, the whole text. A documented example stays, and so does a word like "password" in an
- * address of this computer.
+ * Where the keys are in one text an agent wrote, as it was written. A key that only shows behind escapes or unseen
+ * characters takes its line, and a private key, which runs over many, the whole text. A documented example stays, and so
+ * does a word like "password" in an address of this computer. `beside`: a key is in what was written with it.
+ * `apart`: places already hidden, each in its own way, so an address whose password is one of them needs no more.
  */
-export function withoutKeys(text: string): string {
-  const held = heldKey(text);
-  if (held === null) return text;
-  if (isPrivate(held)) return allRedacted(held);
-  let rest = "", at = 0;
+export function keyPlaces(text: string, { beside = false, apart = [] }: { beside?: boolean; apart?: readonly Hidden[] } = {}): Hidden[] {
+  const held = heldKey(text), whole = (name: string): Hidden[] => [{ start: 0, end: text.length, shown: allRedacted(name) }];
+  if (held === null && !beside) return [...apart];
+  if (held !== null && isPrivate(held)) return whole(held);
+  const places: Hidden[] = [];
   for (const { name, start, end } of [...keysIn(text)].sort((a, b) => a.start - b.start)) {
-    if (start >= at) rest += `${text.slice(at, start)}[redacted: ${name}]`;
-    if (end > at) at = endOf(name, text, end);
+    if (name === "password-in-url" && apart.some(one => one.start >= start && one.end <= end)) continue;
+    const last = places.at(-1);
+    if (last === undefined || start >= last.end) places.push({ start, end: endOf(name, text, end), shown: `[redacted: ${name}]` });
+    else if (end > last.end) last.end = endOf(name, text, end);
   }
-  rest = withoutLongRuns(rest + text.slice(at));
-  const left = heldKey(rest);
-  if (left === null) return rest;
-  const lines = rest.replace(/^([ \t]*(?:[-*]|\d+[.)])[ \t]+)?(.+)$/gm, (line: string, bullet: string | undefined, words: string) => {
-    const name = heldKey(words);
-    return name === null ? line : (bullet ?? "") + allRedacted(name);
-  });
-  return isPrivate(left) || heldKey(lines) !== null ? allRedacted(left) : lines;
+  places.push(...apart);
+  let from = 0;
+  for (const { start, end } of [...places, { start: text.length, end: text.length }].sort((a, b) => a.start - b.start)) {
+    if (start > from) places.push(...longRuns(text.slice(from, start), from));
+    from = Math.max(from, end);
+  }
+  const rest = without(text, places), left = heldKey(rest);
+  if (left === null) return places;
+  // Each line as it was, read as it is shown now. A place that runs over lines joins them.
+  for (let start = 0; start < text.length; ) {
+    let end = start;
+    for (;;) {
+      end = /[\n\r\u2028\u2029]|$/.exec(text.slice(end))!.index + end;
+      const over = places.find(one => one.start <= end && end < one.end);
+      if (over === undefined) break;
+      end = over.end;
+    }
+    const inside = places.filter(one => one.start >= start && one.end <= end).map(one => ({ ...one, start: one.start - start, end: one.end - start }));
+    const line = text.slice(start, end), bullet = /^[ \t]*(?:[-*]|\d+[.)])[ \t]+(?=.)/.exec(line)?.[0].length ?? 0;
+    const name = heldKey(without(line, inside).slice(bullet));
+    if (name !== null) places.push({ start: start + bullet, end, shown: allRedacted(name) });
+    start = end + 1;
+  }
+  return isPrivate(left) || heldKey(without(text, places)) !== null ? whole(left) : places;
 }
+
+/** One text without the keys in it, and with every other word kept. Runs before anything shortens the text: part of a key no longer looks like one. */
+export const withoutKeys = (text: string): string => without(text, keyPlaces(text));
 
 /** Whether a name is a secret's. Only the ends of a long one are read. */
 const namesSecret = (name: string): boolean => {
@@ -268,7 +307,7 @@ export function valueWithoutKeys(value: unknown): unknown {
   look(value, 0);
   if (!held) return value;
   const clean = (one: unknown, level: number): unknown => {
-    if (typeof one === "string") return withoutLongRuns(withoutKeys(one));
+    if (typeof one === "string") return without(one, keyPlaces(one, { beside: true }));
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
     if (Array.isArray(one)) return one.map(inside => clean(inside, level + 1));
