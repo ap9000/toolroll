@@ -84,7 +84,9 @@ describe("Toolroll stops in the middle of a workflow", () => {
   test.each(["draft", ...Object.values(ONCE)].flatMap(act => [`before ${act}`, `after ${act}`]))("killed %s", async at => {
     seed();
     const killed = spawnSync(process.execPath, ["--import", import.meta.resolve("tsx"), join(import.meta.dirname, "../test/flow-crash-world.ts"), dir, repo, CRASH_T0.toISOString(), at, "die"], { encoding: "utf8", timeout: 60_000 });
-    expect({ signal: killed.signal, stderr: killed.stderr }).toEqual({ signal: "SIGKILL", stderr: "" });
+    // Node 22 says so of its own SQLite, once; nothing else may be said.
+    const said = killed.stderr.replace(/^\(node:\d+\) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n\(Use `node --trace-warnings \.\.\.` to show where the warning was created\)\n/, "");
+    expect({ signal: killed.signal, stderr: said }).toEqual({ signal: "SIGKILL", stderr: "" });
     const went = await restarted(new Date(CRASH_T0.getTime() + STEPS.length * 60_000));
     const act = at.replace(/^(before|after) /, ""), step = Object.keys(ONCE).find(one => ONCE[one] === act);
     expect(went.asked).toEqual(step === undefined ? [] : [step]);

@@ -2808,6 +2808,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     } finally { indexing = false; }
   }
   let backgroundChecks: ReturnType<typeof startMaintenance> | null = null;
+  // The processes that read a project for the console (learning-look.ts) end with it: one has the database open.
+  const looksStop = new AbortController(), looks = new Set<Promise<unknown>>();
+  const look = <T>(work: Promise<T>): Promise<T> => { looks.add(work); void work.catch(() => {}).finally(() => looks.delete(work)); return work; };
   let signInChecks: ReturnType<typeof startMaintenance> | null = null;
   let agentsCheckedAt = 0;
   if (options.backgroundChecks === true && options.rehearsal !== true) server.once('listening', () => {
@@ -2886,7 +2889,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             firstTasks.set(repo, reading);
             // A test's runner reads in-process; otherwise in a process of its own (learning-look.ts), so the hardened
             // git's synchronous reads of the project's folder never hold the console's thread.
-            waits.push((options.firstTaskRunner !== undefined ? findFirstTasks(repo, options.firstTaskRunner) : firstTasksOffThread(repo)).then(found => { reading.found = found; }, () => {}).finally(() => { reading.reading = false; }));
+            waits.push((options.firstTaskRunner !== undefined ? findFirstTasks(repo, options.firstTaskRunner) : look(firstTasksOffThread(repo, undefined, looksStop.signal))).then(found => { reading.found = found; }, () => {}).finally(() => { reading.reading = false; }));
           }
         }
         // Learning recovered from reviewed runs (and a project's saved rows carried to its current identity), which
@@ -2897,7 +2900,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // their own (learning-look.ts): a folder that doesn't answer costs its own recovery, never the console. An
             // in-memory database (a test) can't be shared, so it is read here.
             if (databaseFile !== null) {
-              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.localCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
+              await look(recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.localCheckpointerActive() ? {} : { disableCheckpointer: true }) }, { stop: looksStop.signal, ...(options.learningRunner === undefined ? {} : { runner: options.learningRunner }) }));
               return;
             }
             for (const repo of managedRepos()) {
@@ -2970,7 +2973,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     detachReads();
     liveFollower.close();
     if (libraryFirst !== null) { clearTimeout(libraryFirst); libraryFirst = null; }
-    void Promise.all([stopLibraryIndexing(), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(signInChecks?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    looksStop.abort();
+    void Promise.all([stopLibraryIndexing(), bounded(Promise.allSettled(looks)), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(signInChecks?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.

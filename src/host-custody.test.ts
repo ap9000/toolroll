@@ -2,14 +2,15 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inject, test } from "vitest";
+import { inject, test, vi } from "vitest";
 
 declare module "vitest" { interface ProvidedContext { custodySeed: string } }
 import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch } from "./store.js";
-import { hostedLeaseHeld, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
+import { endedLaunches, hostedLeaseHeld, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
 import { legacyRunHostCustodyCallbacks, launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
 import { register } from "./runner.js";
 import { acquire, reap, release } from "./claim.js";
+import * as checkouts from "./worktree.js";
 import { fakePid } from "../test/fake-pid.js";
 
 test("expired hosted claims and ordered receipts survive interleaved recovery writers", () => {
@@ -167,6 +168,46 @@ test("pre-spawn failure clears host-reserved while post-spawn failure preserves 
     store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
       .run(`run_host_cursor:${runId}:${hostIdentityKey(launch1)}`, JSON.stringify({ terminal: true, hostSeq: 1, engineEventSeq: Number(term1.lastInsertRowid) }), at);
     cb1.sealExit(1);
+    // Another worker takes the run's next launch while this one asks what still runs: the lease stays held.
+    const ask = checkouts.worktreeProcessOccupancy;
+    let asked = 0, taken = 0;
+    const probe = vi.spyOn(checkouts, "worktreeProcessOccupancy").mockImplementation((...args) => {
+      const answer = ask(...args);
+      if (++asked === 1) taken = reserveHostedLaunch(store, runId, now);
+      return answer;
+    });
+    assert.equal(hostedLeaseHeld(store, "l-gate", now), true);
+    assert.ok(taken > 0);
+    assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);
+    store.finishUnspawnedProcess(taken, now);
+    // And when that launch comes and goes between two reads: the first one's proof isn't its own.
+    const launch2 = { ...launch1, pid: fakePid(3), specDigest: "c".repeat(64) };
+    const bind = (one: typeof launch1) => store.handle.prepare("UPDATE housekeeping_cursor SET value = ? WHERE key = ?").run(JSON.stringify({ ...one, phase: "host-launch-started" }), `run_launch:${runId}`);
+    const prepare = store.handle.prepare.bind(store.handle);
+    let replaced = false;
+    const reads = vi.spyOn(store.handle, "prepare").mockImplementation(sql => {
+      const statement = prepare(sql);
+      if (!sql.startsWith("WITH RECURSIVE owned") || replaced) return statement;
+      return Object.assign(Object.create(statement) as typeof statement, { all: (...given: string[]) => {
+        const rows = statement.all(...given);
+        if (!replaced) { replaced = true; store.finishUnspawnedProcess(reserveHostedLaunch(store, runId, now), now); bind(launch2); }
+        return rows;
+      } });
+    });
+    assert.equal(hostedLeaseHeld(store, "l-gate", now), true);
+    reads.mockRestore();
+    assert.ok(replaced);
+    assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);
+    bind(launch1);
+    // So it does when the answer is only used later, under the lock.
+    const ended = endedLaunches(store, "l-gate", [runId], now);
+    assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 0);
+    taken = reserveHostedLaunch(store, runId, now);
+    assert.equal(hostedLeaseHeld(store, "l-gate", now, ended), true);
+    store.finishUnspawnedProcess(taken, now);
+    assert.equal(hostedLeaseHeld(store, "l-gate", now, ended), true);
+    store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-quiescent:${runId}`);
+    probe.mockRestore();
     // Quiescence settles once sealed + unoccupied; re-reserving the same runId then succeeds and re-holds the lease.
     assert.equal(hostedLeaseHeld(store, "l-gate", now), false);
     assert.equal(store.serviceCursor(`host-quiescent:${runId}`), 1);

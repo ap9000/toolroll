@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Runner } from "./builder.js";
+import { finalize } from "./claim.js";
 import { handBack, settleOwedHandBacks, takeTask } from "./claim-handback.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { run as exec } from "./exec.js";
@@ -268,6 +269,20 @@ describe("a claimed task whose start failed goes straight back", () => {
     await tick();
     expect(payload().dispatched, lines.join("\n")).toContainEqual(expect.objectContaining({ id: "limiter", outcome: DONE[kind] }));
   }, 120_000);
+
+  for (const kind of KINDS) test(`${kind}: a slow worker leaves the checkout alone once it's leased to somebody else`, async () => {
+    await ready(kind);
+    const tree = (store: Store) => store.listWorktrees().find(one => one.repo === repo)!;
+    whenAgentRuns = () => read((store, ref) => {
+      // Another worker recovered this attempt, and the same checkout was leased again, all while this one was away.
+      const lost = store.runsFor(ref)[0]!, now = new Date(T0.getTime() + 1_000);
+      finalize(store, lost.leaseId, { kind: "hand-back", runId: lost.id, taskId: "limiter", message: "", now });
+      store.saveWorktree({ ...tree(store), leasedAt: now.toISOString(), releasedAt: null, leaseEpoch: "the next lease" });
+    });
+    await tick();
+    expect(agentRuns).toBe(1);
+    expect(read(tree)).toMatchObject({ leaseEpoch: "the next lease", runner: "builder-1", releasedAt: null });
+  }, 60_000);
 
   test("a start that fails for any other reason goes back too, and backs off as a failed launch instead of looping", async () => {
     await ready("planner");
