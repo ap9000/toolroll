@@ -671,6 +671,15 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Also bring the docs up to date with what changed.")
         XCTAssertFalse(app.switches["workflow.option.update-docs"].exists)
         workflowShots("workflow-ask-proposed", at: 0.2)
+        workflowField("workflow.adjust").tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        workflowShots("workflow-ask-keyboard")
+        // Nobody acted on it yet: leaving asks first.
+        tapDoneInFront()
+        let leaving = app.alerts["Discard your request?"]
+        XCTAssertTrue(leaving.waitForExistence(timeout: 10))
+        leaving.buttons["Keep editing"].tap()
+        waitFor("Proposed change")
         tap("workflow.adjust.apply")
         // The Mac's own review of exactly that, then Face ID.
         waitFor("Option added")
