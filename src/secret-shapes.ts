@@ -337,13 +337,40 @@ export function heldIn(value: unknown, nameOf = (key: string): string => key): H
   return { beside, named: [...named] };
 }
 
-/** Every place a text repeats one of those words, also cut short: they are at least 16 long, and the first 16 say which. */
+/** The first 16 letters say which word a text may repeat; what it shares is compared up to 64, so a long text is read once. */
+const [NAMED_START, NAMED_COMPARED] = [16, 64];
+
+/** What two words share when it is a piece of a key: letters and digits mixed, not only words or numbers. */
+const keyPiece = (shared: string): boolean => shared.split(/[^a-z0-9]+/i).some(part => part.length > 3 && /\d/.test(part) && /[a-z]/i.test(part));
+
+/** Every place a text repeats one of those words, also cut short. A text that starts with the same plain words and then
+ * goes on as another name is that other name, and stays. */
 export function namedPlaces(named: readonly string[]): (text: string) => Hidden[] {
-  const starts = new Set(named.map(one => one.slice(0, 16)));
+  // Each start of a word, and whether it already holds a whole one.
+  const compared = named.map(one => one.slice(0, NAMED_COMPARED)), whole = new Set(compared), starts = new Map<string, boolean>();
+  for (const one of whole) {
+    let held = false;
+    for (let to = Math.min(NAMED_START, one.length); to <= one.length; to += 1) {
+      const start = one.slice(0, to);
+      held ||= whole.has(start);
+      starts.set(start, held);
+    }
+  }
+  /** The longest start of a word that stands here. Every shorter one stands here too, so half of them are left out each time. */
+  const sharedAt = (text: string, at: number): string => {
+    let from = NAMED_START, to = Math.min(NAMED_COMPARED, text.length - at);
+    while (from < to) {
+      const middle = Math.ceil((from + to) / 2);
+      if (starts.has(text.slice(at, at + middle))) from = middle; else to = middle - 1;
+    }
+    return text.slice(at, at + from);
+  };
   return text => {
     const places: Hidden[] = [], space = /\s|$/g;
-    for (let at = 0; starts.size > 0 && at + 16 <= text.length; at += 1) {
-      if (!starts.has(text.slice(at, at + 16))) continue;
+    for (let at = 0; starts.size > 0 && at + NAMED_START <= text.length; at += 1) {
+      if (!starts.has(text.slice(at, at + NAMED_START))) continue;
+      const shared = sharedAt(text, at), next = text.slice(at + shared.length, at + shared.length + 2);
+      if (starts.get(shared) !== true && /^[\p{L}\p{N}]/u.test(next) && !keyPiece(shared)) continue;
       space.lastIndex = at;
       const end = space.exec(text)!.index;
       places.push({ start: at, end, shown: "[redacted: named-secret]" });

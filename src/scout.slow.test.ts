@@ -490,10 +490,11 @@ describe("scout tasks, against real git", () => {
     } finally { store.close(); }
   });
 
-  test.each(["with or without slashes", "the same for a token", "in other letters, or beside a user", "but an ordinary one stays whole"])("a link whose site is itself a key, or its other half, keeps none of it: %s", async which => {
+  test.each(["with or without slashes", "the same for a token", "after a letter a browser rewrites", "in other letters, or beside a user", "but an ordinary one stays whole"])("a link whose site is itself a key, or its other half, keeps none of it: %s", async which => {
     const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5), token = ["ghp", "_", "a1B2".repeat(9)].join("");
     const { runnerToken } = await setup();
-    const sites = /slashes|token/.test(which) ? ["https:", "https:/", "https:///", "https:\\\\"].map(start => `${start}${which.includes("token") ? token : key}.example.org/a`)
+    const sites = which.startsWith("after") ? ["\u00b2", "%C2%B2", "\uff21"].map(before => `https:///${before}ghp_${"abcd12".repeat(6)}.example.org/a`)
+      : /slashes|token/.test(which) ? ["https:", "https:/", "https:///", "https:\\\\"].map(start => `${start}${which.includes("token") ? token : key}.example.org/a`)
       : which.startsWith("in") ? [`https://${key}.example.com/a`, `https://${half}.example.com/a`, `https://%41${key.slice(1)}.example.com/`, `https://@${key}.example.org/a`, `https:@${key}.example.org:8080/a`, `https:${half}.example.org`]
       : ["https://files.example.com/a", "https:files.example.com/a", "https://Files.Example.com:8080/a", "https://m\u00fcnchen.example/a", "https://xn--mnchen-3ya.example/a", "https://[2001:db8::1]:8080/a"];
     const items = sites.map(url => ({ title: "A page", why: "It shows it.", url, image: null }));
