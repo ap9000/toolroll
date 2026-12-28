@@ -5,6 +5,7 @@
 import { afterEach, expect, test } from "vitest";
 import { mintCoordinator, revokeCoordinator } from "../../src/coordinator.js";
 import { callCoordinatorTool, LOCAL_TOOLS, TOOLS } from "../../src/mcp-core.js";
+import { listedTools, openToolCall } from "../../src/mcp-lookup.js";
 import { threadWorld, type Reply } from "../thread-fixture.js";
 
 let world: ReturnType<typeof threadWorld>;
@@ -163,5 +164,19 @@ test("no tool sends to, forks, stops or answers a chat, and none reads one over 
     // The call the HTTP gateway makes (mcp-http.ts).
     const outcome = callCoordinatorTool({ store: world.store, token: world.token, enrolled: ["/work/shop"], clock: () => world.at.now, readDecisions: new Set() }, { name, arguments: { thread: id } });
     expect(outcome, name).toEqual({ kind: "error", code: -32602, message: `no tool \`${name}\``, fatal: false });
+  }
+});
+
+test("looking a tool up opens nothing: over HTTP no chat tool is found, named or run, and a caller never runs another caller", () => {
+  expect(JSON.stringify(listedTools(TOOLS))).not.toMatch(/_threads?\b/);
+  for (const query of ["list_threads", "read_thread", "direct chat", "zzzz"]) expect(JSON.stringify(openToolCall(TOOLS, { name: "find_tools", arguments: { query } })), query).not.toMatch(/"name\\?":\\?"[a-z]+_threads?/);
+  for (const name of ["list_threads", "read_thread", "search_threads", "wait_thread", "call_write_tool", "find_tools", "send_thread", "__proto__", "constructor"]) {
+    for (const caller of ["call_read_tool", "call_write_tool"]) {
+      expect(openToolCall(TOOLS, { name: caller, arguments: { name, arguments: {} } }), `${caller} ${name}`).toEqual({ outcome: { kind: "error", code: -32602, message: `no tool \`${name}\``, fatal: false } });
+    }
+  }
+  // The caller a client may allow for good is the one that can't file or propose.
+  for (const name of ["file_proposal", "propose_answer", "propose_cancel", "claim_assignment", "file_roadmap_item"]) {
+    expect(openToolCall(LOCAL_TOOLS, { name: "call_read_tool", arguments: { name, arguments: {} } }), name).toMatchObject({ outcome: { kind: "result", result: { isError: true } } });
   }
 });
