@@ -40,8 +40,11 @@ import ToolrollShared
     private(set) var problem: (control: Control, said: String)?
     /// What the last change to when it runs, or who merges, came to: it can end an approval given before.
     private(set) var note = ""
-    /// Said once, for VoiceOver.
-    private(set) var spoken = ""
+    /// The options whose last flip wasn't saved, and why: another one's success says nothing about them.
+    private(set) var unsaved: [String: String] = [:]
+    /// For VoiceOver, and how often something was said: the same words twice are two things that happened.
+    private(set) var spoken = "" { didSet { times += 1 } }
+    private(set) var times = 0
 
     @ObservationIgnored private let tap: Tap
     @ObservationIgnored private let preview: WorkflowSheet.Preview
@@ -65,7 +68,7 @@ import ToolrollShared
 
     func flip(_ id: String, to value: String) {
         flips[id] = value
-        after(.option) { [self] in
+        after(.option, option: id) { [self] in
             guard let from = source.intent?.options.first(where: { $0.id == id })?.value else { return }
             defer { if flips[id] == value { flips[id] = nil } }
             guard from != value else { return }
@@ -73,7 +76,8 @@ import ToolrollShared
         }
     }
 
-    func pause() { choose(.when, "When you start it") { [self] in try await take(.pause(source)) } }
+    static let manual = "When you start it"
+    func pause() { choose(.when, Self.manual) { [self] in try await take(.pause(source)) } }
     func waitToMerge() { choose(.approval, "Open PR & wait") { [self] in try await take(.waitToMerge(source)) } }
     func schedule(_ clock: WorkflowClock) { schedule(clock.text, clock.words) }
     func schedule(_ text: String, _ words: String) { ask(.schedule(text), .when, words) }
@@ -87,7 +91,8 @@ import ToolrollShared
     private func take(_ change: WorkflowTap) async throws {
         keep(try await tap(change, source))
         note = spoken
-        try await refresh()
+        // Saved, whether or not this read answers.
+        try? await refresh()
     }
 
     // MARK: What takes a passkey
@@ -113,7 +118,7 @@ import ToolrollShared
                 signing?.stage = .review(review)
             } catch {
                 guard signing?.id == asked.id else { return }
-                refused(error)
+                refused(error, or: Self.unread)
             }
         }
     }
@@ -143,15 +148,20 @@ import ToolrollShared
             } catch is CancellationError {
                 // Face ID was closed: the review is still there.
                 if signing?.id == asked.id { signing?.stage = .review(review) }
-            } catch { refused(error) }
+            } catch { refused(error, or: Self.unconfirmed, again: false) }
         }
     }
 
     /// A new look, asked for by the person: the workflow as it is now, and a review of its own.
     func lookAgain() {
         guard let old = signing, case .stopped = old.stage, let power = old.input.change else { return }
+        signing?.stage = .loading
         last = Task {
-            guard (try? await refresh()) != nil, signing?.id == old.id else { return }
+            do { try await refresh() } catch {
+                if signing?.id == old.id { stop("Couldn’t load the workflow. Check your connection, then look again.") }
+                return
+            }
+            guard signing?.id == old.id else { return }
             signing = nil
             ask(power, old.control, old.label)
         }
@@ -178,10 +188,15 @@ import ToolrollShared
         spoken = said
     }
 
-    private func refused(_ error: any Error) {
+    /// Sent, and no answer came back. Nothing here may call it unsaved, or offer to send it twice.
+    private static let unconfirmed = "Couldn’t confirm it saved. Check the workflow before trying again."
+    private static let unread = "Couldn’t load the review. Check your connection, then look again."
+
+    /// `words`: for an error the server didn't give.
+    private func refused(_ error: any Error, or words: String, again: Bool = true) {
         if case WorkflowProblem.mac = error { return stop("This change needs a full review on your Mac.", again: false) }
-        let issue = error as? WorkflowEditError
-        stop(issue?.said ?? "Couldn’t save. Check your connection, then look again.", again: issue?.onMac != true)
+        guard let issue = error as? WorkflowEditError else { return stop(words, again: again) }
+        stop(issue.said, again: !issue.onMac)
     }
 
     private func choose(_ control: Control, _ label: String, _ work: @escaping @MainActor () async throws -> Void) {
@@ -194,11 +209,11 @@ import ToolrollShared
     }
 
     /// One at a time, in the order they were made: each starts from what the one before it saved.
-    private func after(_ control: Control?, _ work: @escaping @MainActor () async throws -> Void) {
+    private func after(_ control: Control?, option: String? = nil, _ work: @escaping @MainActor () async throws -> Void) {
         let before = last
         last = Task {
             await before?.value
-            if problem != nil, problem?.control == control || control == nil { problem = nil }
+            if let option { unsaved[option] = nil } else if control == nil || problem?.control == control { problem = nil }
             saved = nil
             if control != .option { note = "" }
             do {
@@ -207,9 +222,14 @@ import ToolrollShared
             } catch is CancellationError {
                 // Face ID was closed. What is saved is on screen again, which says it.
             } catch {
-                let issue = error as? WorkflowEditError
-                problem = (control ?? .when, issue?.said ?? "Couldn’t save. Check your connection and try again.")
-                spoken = problem?.said ?? ""
+                let said = (error as? WorkflowEditError)?.said ?? (control == nil ? "Couldn’t refresh. Check your connection." : Self.unconfirmed)
+                if let option {
+                    unsaved[option] = said
+                    spoken = [source.intent?.options.first { $0.id == option }?.label, said].compactMap { $0 }.joined(separator: ": ")
+                } else {
+                    problem = (control ?? .when, said)
+                    spoken = said
+                }
                 // Someone else's change, or an answer that never came: show what is really saved.
                 try? await refresh()
             }

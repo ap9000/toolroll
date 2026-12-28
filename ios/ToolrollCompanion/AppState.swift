@@ -2,11 +2,11 @@ import Foundation
 import LocalAuthentication
 import Network
 import Observation
+import os
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WorkflowList
 import struct ToolrollShared.WorkflowEdit
-import struct ToolrollShared.WorkflowEditError
 import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
 import struct ToolrollShared.WorkflowResult
@@ -1643,7 +1643,7 @@ final class CompanionAppState {
             if response.movedTo != nil { Task { await loadInbox(.needsYou, quiet: true) } }
             return response
         } catch let error as CompanionRPCError {
-            throw workflowError(error)
+            throw workflowIssue(error)
         }
     }
 
@@ -1664,7 +1664,7 @@ final class CompanionAppState {
     func workflowOpen(_ project: String, _ id: String) async throws -> WorkflowEdit {
         guard editsWorkflows else { throw WorkflowProblem.unavailable }
         do { return try await fetch { try await $0.workflowOpen(project: project, id: id) } }
-        catch let error as CompanionRPCError { throw workflowError(error) }
+        catch let error as CompanionRPCError { throw workflowIssue(error) }
     }
 
     /// A saved workflow opens on what it is for, with quick changes. An older Mac opens its steps.
@@ -1672,10 +1672,14 @@ final class CompanionAppState {
 
     func workflowChange(_ tap: WorkflowTap, _ edit: WorkflowEdit) async throws -> WorkflowTapped {
         if usesDemoData { return .example(tap, edit) }
-        guard canRunActions else { throw OfflineError() }
-        let key = UUID().uuidString.lowercased()
-        do { return try await fetch { try await $0.workflowChange(tap, key: key) } }
-        catch let error as CompanionRPCError { throw workflowError(error) }
+        guard canRunActions else { throw workflowSaveFailure(OfflineError(), sent: false) }
+        let key = UUID().uuidString.lowercased(), sent = OSAllocatedUnfairLock(initialState: false)
+        do {
+            return try await fetch {
+                sent.withLock { $0 = true }
+                return try await $0.workflowChange(tap, key: key)
+            }
+        } catch { throw workflowSaveFailure(error, sent: sent.withLock { $0 }) }
     }
 
     /// The Mac turns words into a step. Nothing is said in the demo, which would answer the same to anything.
@@ -1683,31 +1687,27 @@ final class CompanionAppState {
 
     func workflowSay(_ ask: WorkflowAsk) async throws -> WorkflowSaid {
         do { return try await fetch { try await $0.workflowSay(ask) } }
-        catch let error as CompanionRPCError { throw workflowError(error) }
+        catch let error as CompanionRPCError { throw workflowIssue(error) }
     }
 
     func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid {
         do { return try await fetch { try await $0.workflowSay(read) } }
-        catch let error as CompanionRPCError { throw workflowError(error) }
-    }
-
-    private func workflowError(_ error: CompanionRPCError) -> any Error {
-        if error.code == "refused" { return WorkflowEditError(said: error.message, onMac: true) }
-        if let issue = try? JSONDecoder().decode(WorkflowEditError.self, from: Data(error.message.utf8)) { return issue }
-        if ["changed", "stale", "invalid_params"].contains(error.code) { return WorkflowEditError(said: error.message) }
-        return error
+        catch let error as CompanionRPCError { throw workflowIssue(error) }
     }
 
     func workflowPreview(_ input: WorkflowInput) async throws -> WorkflowReview {
         if usesDemoData { return .example(input) }
         do { return try await fetch { try await $0.workflowPreview(input) } }
-        catch let error as CompanionRPCError where input.edit != nil || input.change != nil || error.code == "refused" { throw workflowError(error) }
+        catch let error as CompanionRPCError where input.edit != nil || input.change != nil || error.code == "refused" { throw workflowIssue(error) }
     }
 
     func workflowConfirm(_ input: WorkflowInput, _ review: WorkflowReview) async throws -> WorkflowResult {
         if usesDemoData { return .example(input) }
+        // A change to a saved workflow says whether it can have been saved. A start keeps its own words.
+        let changes = input.edit != nil || input.change != nil
         let ticket = sessions.ticket()
-        guard !actionInFlight, canRunActions, let session = sessions.current(ticket) else { throw OfflineError() }
+        guard !actionInFlight, canRunActions, let session = sessions.current(ticket) else { throw changes ? workflowSaveFailure(OfflineError(), sent: false) : OfflineError() }
+        var sent = false
         actionInFlight = true
         defer { actionInFlight = false }
         do {
@@ -1717,10 +1717,12 @@ final class CompanionAppState {
                   challenge.userVerification == "required", !challenge.challenge.isEmpty else { throw WorkflowProblem.unavailable }
             let assertion = try await confirmWithPasskey(challenge, demo: false)
             guard isCurrent(ticket, session), canRunActions else { throw OfflineError() }
+            sent = true
             let result = try await session.source.workflowConfirm(input, review: review, challenge: challenge.challenge, assertion: assertion)
             guard isCurrent(ticket, session) else { throw OfflineError() }
             return result
-        } catch let error as CompanionRPCError where input.edit != nil || input.change != nil || error.code == "refused" { throw workflowError(error) }
+        } catch where changes { throw workflowSaveFailure(error, sent: sent) }
+        catch let error as CompanionRPCError where error.code == "refused" { throw workflowIssue(error) }
     }
 
     func decideFlow(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async -> FlowDecisionResult {

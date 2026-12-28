@@ -10,7 +10,7 @@ private func intents() throws -> [WorkflowIntent] {
 struct WorkflowIntentTests {
     @Test func readsWhatTheMacSends() throws {
         let sent = try intents(), open = sent[0], held = sent[1]
-        #expect(open.brief == "Every Monday at 9:00, this looks into it, builds the change, asks a person to decide and opens a pull request. Waits for you to merge, with Depth set to Quick.")
+        #expect(open.brief == "Every Monday at 9:00, this looks into it, builds the change, asks a person to decide and opens a pull request. It waits for you to merge, with Depth set to Quick.")
         #expect(open.summary == "1 active · Depth: Quick")
         #expect(open.options.map(\.isToggle) == [true, false])
         #expect(open.options[0].says == "Also check for known security problems.", "a switch says what it would add while it is off")
@@ -38,6 +38,9 @@ struct WorkflowIntentTests {
 @MainActor private final class Saving {
     var intent: WorkflowIntent
     var refuses: (any Error)?
+    var refusesOnly: Set<String> = []
+    /// Whether a read answers.
+    var answers = true
     var taps: [WorkflowTap] = [], reviews: [WorkflowInput] = [], signed: [(input: WorkflowInput, nonce: String)] = []
     var session = "Mac A", revision = 1
     /// What a review says, by default something.
@@ -52,6 +55,7 @@ struct WorkflowIntentTests {
     lazy var model = WorkflowIntentModel(source: edit, tap: { [unowned self] tap, _ in
         taps.append(tap)
         if let refuses { throw refuses }
+        if refusesOnly.contains(tap.option ?? "") { throw WorkflowEditError(said: "Refused.") }
         if let index = intent.options.firstIndex(where: { $0.id == tap.option }) { intent.options[index].value = tap.to ?? "" }
         return WorkflowTapped(said: "Saved.", revision: 1, intent: intent)
     }, preview: { [unowned self] input in
@@ -63,7 +67,10 @@ struct WorkflowIntentTests {
         if let refuses { throw refuses }
         signed.append((input, review.nonce))
         return .example(input)
-    }, reload: { [unowned self] _, _ in edit.with(intent, revision: revision) }, session: { [unowned self] in session })
+    }, reload: { [unowned self] _, _ in
+        guard answers else { throw URLError(.timedOut) }
+        return edit.with(intent, revision: revision)
+    }, session: { [unowned self] in session })
     var shown: [String] { model.intent?.options.map(\.value) ?? [] }
 }
 
@@ -87,11 +94,83 @@ struct WorkflowIntentTests {
         mac.model.flip("photos", to: "off")
         await mac.model.last?.value
         #expect(mac.shown == ["on", "brief"], "with the other phone's change")
-        #expect(mac.model.problem?.said == "Someone else changed this option." && mac.model.problem?.control == .option)
+        #expect(mac.model.unsaved == ["photos": "Someone else changed this option."] && mac.model.problem == nil)
+        #expect(mac.model.spoken == "Ask for photos: Someone else changed this option.")
         mac.refuses = nil
         mac.model.flip("photos", to: "off")
         await mac.model.last?.value
-        #expect(mac.model.problem == nil && mac.shown == ["off", "brief"])
+        #expect(mac.model.unsaved.isEmpty && mac.shown == ["off", "brief"])
+    }
+
+    @Test func oneOptionsSuccessDoesNotHideAnothersFailure() async throws {
+        let mac = try Saving()
+        mac.refusesOnly = ["photos"]
+        mac.model.flip("photos", to: "off")
+        mac.model.flip("tone", to: "brief")
+        await mac.model.last?.value
+        #expect(mac.shown == ["on", "brief"] && mac.taps.count == 2)
+        #expect(mac.model.unsaved == ["photos": "Refused."], "the row that failed still says so")
+        mac.model.pause()
+        await mac.model.last?.value
+        #expect(mac.model.unsaved == ["photos": "Refused."])
+    }
+
+    static let maybe = "Couldn’t confirm it saved. Check the workflow before trying again."
+
+    @Test func aTapWithNoAnswerIsNotCalledUnsaved() async throws {
+        let mac = try Saving(), model = mac.model
+        (mac.refuses, mac.answers) = (URLError(.networkConnectionLost), false)
+        model.flip("photos", to: "off")
+        await model.last?.value
+        #expect(model.unsaved == ["photos": Self.maybe] && mac.shown == ["on", "friendly"], "what is known to be saved")
+        model.pause()
+        await model.last?.value
+        #expect(model.problem?.control == .when && model.problem?.said == Self.maybe && model.choosing == nil && model.saved == nil)
+    }
+
+    @Test func aSavedTapIsSavedWhenTheReadAfterItFails() async throws {
+        let mac = try Saving(), model = mac.model
+        mac.answers = false
+        model.pause()
+        await model.last?.value
+        #expect(model.saved == .when && model.problem == nil && model.note == "Saved.")
+        let times = model.times
+        model.pause()
+        await model.last?.value
+        #expect(model.spoken == "Saved." && model.times == times + 1, "the same words again are heard again")
+    }
+
+    @Test func aSignedChangeWithNoAnswerIsNotOfferedTwice() async throws {
+        let mac = try Saving(), model = mac.model
+        model.schedule(monday)
+        await model.last?.value
+        model.shown(try #require(model.signing?.review))
+        mac.refuses = URLError(.timedOut)
+        model.confirmShown()
+        await model.last?.value
+        guard case .stopped(Self.maybe, again: false) = model.signing?.stage else { Issue.record("says \(String(describing: model.signing?.stage))"); return }
+        mac.revision = 2
+        model.cancelSigning()
+        await model.last?.value
+        #expect(model.signing == nil && model.source.revision == 2, "closing it shows what is really saved")
+    }
+
+    @Test func aPasskeyThatFailsSaysSo() async throws {
+        let mac = try Saving(), model = mac.model, said = "Your passkey couldn't be used. Try again, or add a passkey in Settings."
+        model.schedule(monday)
+        await model.last?.value
+        model.shown(try #require(model.signing?.review))
+        mac.refuses = WorkflowEditError(said: said)
+        model.confirmShown()
+        await model.last?.value
+        guard case .stopped(said, again: true) = model.signing?.stage else { Issue.record("says \(String(describing: model.signing?.stage))"); return }
+        // Looking again needs the Mac. Without it, that is said, and can be tried again.
+        mac.answers = false
+        let times = model.times
+        model.lookAgain()
+        await model.last?.value
+        guard case .stopped("Couldn’t load the workflow. Check your connection, then look again.", again: true) = model.signing?.stage else { Issue.record("says \(String(describing: model.signing?.stage))"); return }
+        #expect(model.times == times + 1 && mac.reviews.count == 1 && mac.signed.isEmpty)
     }
 
     @Test func whatAPauseEndedStaysOnScreen() async throws {
