@@ -366,7 +366,7 @@ import { stopProcessTree } from "./process-tree.js";
 import { mintCoordinator, revokeCoordinator, listCoordinators } from "./coordinator.js";
 import { createInterface } from "node:readline";
 import { hashPassword } from "./scope.js";
-import { noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
+import { type WorktreeRow, noticeDueOnce, CONTAINMENT_NOTICE_FACT, passwordResetRefusal, resetAccountPassword, runningAcpCheckForWatch, waitUntilLandedProblem, waitUntilLandedReason, watchLeaseRow } from "./store.js";
 import { propose, approve, addApprover, authenticateAccount, authenticateApprover as passwordApprover, approvalOf, hashToken as hashApproverToken, type ExecutionProfile, modeFilingCoverage, acceptanceLinesToInput, parseAcceptanceCriteria, splitAcceptanceRubric, rubricIsPlaceholder, isCommitSha, credentialProof, rememberedLogin, personApprovalOf } from "./scope.js";
 import { CHAT_APPROVE_ALL, presetTerms, modeTermsJson, modeDigestOf, modeTermsFromJson, modeWords, MODE_MAX_DAYS, type ModeName } from "./modes.js";
 import { WorktreePool, type BaseStanding } from "./worktree.js";
@@ -2622,7 +2622,7 @@ async function buildCommand(
   const standaloneModel = text(flags, "model");
   const authority = store.routeAuthorityFor(ref.id, "builder", { provider: "claude", model: standaloneModel ?? null });
   if (authority !== null && !authority.ok) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "admission-refused", `${id}: ${authority.problem}`, EXIT.refused);
   }
   // The auth mode, strictly, before any row (atomic authority closure):
@@ -2630,14 +2630,14 @@ async function buildCommand(
   // neither word — the same reader every other door uses.
   const standaloneMode = readAuthModeStrict(authority === null ? "claude" : (authority.stamp.provider as ProviderId));
   if (!standaloneMode.ok) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "auth-mode", `${id}: ${standaloneMode.problem}`, EXIT.refused);
   }
   // v105: a used-up budget holds this road too, when the work is billed to an API key.
   const standaloneProvider = authority === null ? "claude" : authority.stamp.provider;
   const standaloneHold = store.budgetGate(now)({ ...store.budgetSubject(ref.id), agents: [{ provider: standaloneProvider, billing: standaloneMode.mode === "api-key" ? "api-key" : billingOf(standaloneProvider, store.handle) }] });
   if (standaloneHold.over !== null) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "budget", `${id}: ${budgetHoldWords(standaloneHold, monthOf(now).name)}`, EXIT.refused);
   }
   let runId: number;
@@ -2653,7 +2653,7 @@ async function buildCommand(
       now,
     });
   } catch (error) {
-    await worktrees.release(leased.worktree.path, now);
+    await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
     return fail(write, json, "build", "admission-refused", error instanceof Error ? error.message : String(error), EXIT.refused);
   }
 
@@ -2684,7 +2684,7 @@ async function buildCommand(
 
   // Handed back either way. A tree with work still in it comes back
   // unverified and is reported rather than cleaned.
-  const handedBack = await worktrees.release(leased.worktree.path, now);
+  const handedBack = await worktrees.release(leased.worktree.path, now, leased.worktree.leaseEpoch);
 
   // Disposition through the shared service (Phase 2C), on the standalone
   // policy: run records only — no task completion, no strikes, no
@@ -3086,7 +3086,7 @@ async function tickCommand(
   };
 
   /** Hand a finished agent's checkout back: its work is behind these writes, so a busy database is waited out. */
-  const returnCheckout = (path: string) => writeOrWait(store, () => worktrees.release(path, clock()));
+  const returnCheckout = ({ path, leaseEpoch }: WorktreeRow) => writeOrWait(store, () => worktrees.release(path, clock(), leaseEpoch));
   /** Save how a finished agent's attempt ended. The task's run of launch failures ends with that write and never before
    * it: work that can't be saved keeps its count, so a paid agent isn't run again without end (claim-handback.ts). */
   const saveEnding = <T extends { ok: true } | { ok: false; reason: string }>(taskRef: number, write: () => T): Promise<T> => writeOrWait(store, () => store.transact(() => {
@@ -3620,7 +3620,7 @@ async function tickCommand(
       } catch (error) {
         // A busy database is no fault of the plan's: handed back whole, no strike.
         if (isDatabaseBusy(error)) throw error;
-        await worktrees.release(planLeased.worktree.path, clock());
+        await worktrees.release(planLeased.worktree.path, clock(), planLeased.worktree.leaseEpoch);
         const unrecorded = finalize(store, lease, {
           kind: "plan-failure",
           runId: planRunId,
@@ -3669,7 +3669,7 @@ async function tickCommand(
         await recoverTurn(planRunId, error);
         break;
       }
-      await returnCheckout(planLeased.worktree.path);
+      await returnCheckout(planLeased.worktree);
 
       if (outcome.ok && "parked" in outcome) {
         const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
@@ -3916,7 +3916,7 @@ async function tickCommand(
         return null;
       });
       if (scouted === null) break;
-      await returnCheckout(scoutLeased.worktree.path);
+      await returnCheckout(scoutLeased.worktree);
       // Throwing it away never costs the report: a database busy just then leaves its record for storage cleanup.
       const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock()).catch((error: unknown) => {
         if (!isDatabaseBusy(error)) throw error;
@@ -4079,7 +4079,7 @@ async function tickCommand(
       else if (leased.ok && leased.created) {
         // Made at the merge, but not proved there: no attempt opens on an unrecorded base. The next pass finds the branch
         // and records the move from the merge it stands at (above), or builds on whatever it is.
-        await worktrees.release(leased.worktree.path, clock());
+        await worktrees.release(leased.worktree.path, clock(), leased.worktree.leaseEpoch);
         dispatched.push({ id, outcome: "failed", reason: "git", detail: launchFailed(ref.id, id, "git", "Toolroll couldn't confirm the new branch stands at its merge of main", lease) });
         broke++;
         continue;
@@ -4136,7 +4136,7 @@ async function tickCommand(
       }
     } catch (error) {
       if (isDatabaseBusy(error)) throw error;
-      await worktrees.release(leased.worktree.path, clock());
+      await worktrees.release(leased.worktree.path, clock(), leased.worktree.leaseEpoch);
       release(store, lease, clock());
       dispatched.push({ id, outcome: "skipped", reason: "admission-refused", detail: error instanceof Error ? error.message : String(error) });
       continue;
@@ -4167,7 +4167,7 @@ async function tickCommand(
       // would read as a vanished attempt everywhere else.
       store.finishRun(runId, { outcome: "refused", reason: "budget-unenforceable", now: clock() });
       release(store, lease, clock());
-      await worktrees.release(leased.worktree.path, clock());
+      await worktrees.release(leased.worktree.path, clock(), leased.worktree.leaseEpoch);
       dispatched.push({ id, outcome: "skipped", reason: "budget-unenforceable" });
       continue;
     }
@@ -4216,7 +4216,7 @@ async function tickCommand(
 
     // Handed back either way; a tree with somebody's work in it comes back
     // unverified rather than cleaned, same as `build`.
-    await returnCheckout(leased.worktree.path);
+    await returnCheckout(leased.worktree);
 
     // Disposition through the ONE shared service (Phase 2C): sealing,
     // completion fences, publication intents, strikes, and failure classes
@@ -20118,7 +20118,7 @@ export async function adoptStartupRunsForRepo(
 
     const releaseAdoptedTree = async (path: string) => {
       if (!ownsAttempt()) return false;
-      const result = await worktrees.release(path, args.clock());
+      const result = await worktrees.release(path, args.clock(), checkout?.path === path ? checkout.leaseEpoch : undefined);
       if (!ownsAttempt()) return false;
       // Dirty checkouts are released unverified. A refusal before the release
       // must go through the same retriable hand-back as a failed settlement.
