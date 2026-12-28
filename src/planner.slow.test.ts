@@ -32,6 +32,7 @@ import { decodePlanContractRecord, decodePlannerSource, PLANNER_SOURCE_LIMITS } 
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { termsArgs } from "../test/approval-terms.js";
+import { keptText } from "../test/kept-text.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-08-12T22:00:00.000Z");
@@ -216,6 +217,26 @@ describe("planning mode, against real git", () => {
       agent,
       now,
     );
+
+  test("a key a planner writes, in any field, is kept nowhere: not in the terms, the plan, the message or a file", async () => {
+    // Built here, so no key-shaped text sits in the source. The goal's sits across the length a message is cut to.
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), start = key.slice(0, 8), plan = validPlanPayload();
+    const { runnerToken, approverToken } = await setup();
+    await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
+    await tick(runnerToken, async (_file, args, options) => {
+      const name = PLAN_FILE.exec(String(args[args.indexOf("-p") + 1] ?? ""))![0];
+      await writeFile(join(options!.cwd!, name), JSON.stringify({ ...plan, goal: `${"Guard it. ".repeat(19)}${key} is gone`, outOfScope: `Not ${key}`, touches: [`src/${key}.ts`],
+        acceptance: [{ ...plan.acceptance[0], statement: `Without ${key}.` }], plan: plan.plan.replace("limiter.", `limiter with ${key}.`) }));
+      return { ...OK, stdout: SAID };
+    });
+    const saved = openStore(db);
+    try {
+      const kept = keptText(saved, join(base, "evidence"));
+      expect(saved.listNotifications("all").some(one => one.body.includes("The planner proposes"))).toBe(true);
+      expect(kept).toContain("[redacted: aws-access-key");
+      expect(kept).not.toContain(start);
+    } finally { saved.close(); }
+  });
 
   test("unreadable skill context settles a failed attempt without provider spend", async () => {
     const { runnerToken, approverToken } = await setup();

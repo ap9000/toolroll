@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 import { parseDecision, parseHandoff } from "./decision.js";
-import { parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
+import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
 import { parseProof, proofSubmissionProblems } from "./proof.js";
+import { parseReview } from "./reviewer.js";
 import { parseReport } from "./scout-report.js";
 import { documentWithoutKeys, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, parseAgentJson } from "./structured-json.js";
@@ -176,6 +177,39 @@ describe("keys in what an agent wrote", () => {
     if (!read.ok) throw Error(JSON.stringify(read.problems));
     expect(read.proof).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
     expect(proofSubmissionProblems(read.proof, [{ id: "c1", statement: answer.statement, evidence: ["check"] }])).toEqual([]);
+  });
+
+  test("what sits too deep to read is hidden, and the rest is kept", () => {
+    const deep = `${"[".repeat(20_000)}"${aws}"${"]".repeat(20_000)}`, kept = JSON.stringify(parseAgentJson(`{"conclusion":"It works.","more":${deep}}`));
+    expect(kept).toContain('"conclusion":"It works."');
+    expect(kept).toContain("unreadable-text");
+    expect(kept).not.toContain(aws);
+  });
+
+  test("a plan or report that is refused never quotes a key", () => {
+    for (const parse of [parsePlan, parseReport]) {
+      for (const raw of [`{"goal":"It is ${aws}`, `{"goal": ${aws}}`, `{"${aws}":1}`, `{"version":"${aws}"}`]) {
+        const read = parse(raw);
+        expect(read.ok).toBe(false);
+        expect(JSON.stringify(read)).not.toContain(aws.slice(0, 8));
+      }
+    }
+  });
+
+  test("a review is read without them", () => {
+    const read = parseReview(JSON.stringify({ version: 1, comments: [{ path: "src/a.ts", line: 3, note: `It logs ${aws}.` }] }), new Set(["src/a.ts"]));
+    expect(JSON.stringify(read)).toContain("[redacted: aws-access-key");
+    expect(JSON.stringify(read)).not.toContain(aws);
+  });
+
+  test("a plan that repeats the contract a person filed keeps their words, and nobody else's", () => {
+    const theirs = "Works with postgres://app:hunter22@localhost/app.", plan = ["Approach", "Milestones", "Dependencies", "Risks", "Proof"].map(name => `## ${name}\n${name === "Approach" ? "It." : "- c1: It."}`).join("\n");
+    const raw = JSON.stringify({ goal: theirs, outOfScope: "Nothing.", touches: ["src/a.ts"], acceptance: [{ id: "c1", statement: theirs, evidence: ["check"] }], plan: plan.replace("It.", theirs) });
+    const filed = { goal: theirs, outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: theirs, evidence: ["check" as const], how: null }] };
+    const kept = parsePlan(raw, filed), cleaned = parsePlan(raw);
+    expect(kept).toMatchObject({ ok: true, plan: { goal: theirs, acceptance: [{ statement: theirs }], plan: expect.not.stringContaining("hunter22") } });
+    expect(cleaned).toMatchObject({ ok: true, plan: { goal: expect.stringContaining("[redacted") } });
+    expect(JSON.stringify(cleaned)).not.toContain("hunter22");
   });
 
   test("every part is read without them", () => {

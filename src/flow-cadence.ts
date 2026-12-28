@@ -46,7 +46,7 @@ const NO_REQUESTS: YouiyouxPass = NO_YOUIYOUX_PASS;
  * everything that reaches outside; moves still run. */
 export async function flowHousekeeping(store: Store, repo: string, clock: () => Date, io: FlowIo, halted: () => boolean): Promise<FlowHousekeeping> {
   const triggers = halted() ? { added: 0, checked: 0, problems: [] }
-    : await alone<TriggerPass>("triggers", repo, { added: 0, checked: 0, problems: [] }, () => runFlowTriggers(store, repo, clock(), io.triggers));
+    : await alone<TriggerPass>("triggers", repo, { added: 0, checked: 0, problems: [] }, () => runFlowTriggers(store, repo, clock(), { clock, ...io.triggers }));
   const youiyoux = halted() ? NO_REQUESTS
     : await alone<YouiyouxPass>("youiyoux", repo, NO_REQUESTS, async () => {
       try { return await runYouiyoux(store, repo, clock(), { dir: io.triggers.dir, env: process.env, git: io.youiyouxGit ?? gitOf(), evidenceRoot: io.evidenceRoot ?? null }); }
@@ -56,7 +56,7 @@ export async function flowHousekeeping(store: Store, repo: string, clock: () => 
   const replies = halted() ? { read: 0, taken: 0, problem: null }
     : await alone<ReplyWatch>("replies", "*", { read: 0, taken: 0, problem: null }, () => watchFlowReplies(store, clock(), io.replies));
   const steps = halted() ? { ran: 0, problems: [] }
-    : await alone<StepPass>("steps", repo, { ran: 0, problems: [] }, () => runFlowSteps(store, repo, clock(), io.steps));
+    : await alone<StepPass>("steps", repo, { ran: 0, problems: [] }, () => runFlowSteps(store, repo, clock(), { clock, ...io.steps }));
   // Last, so a step that just finished, or a card a trigger just added, moves now.
   const flows = io.controlLoop ? await moveCardsOnBeat(store, repo, clock, io.evidenceRoot)
     : moveCards(store, repo, clock(), io.evidenceRoot);

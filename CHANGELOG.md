@@ -7,8 +7,15 @@ the older format.
 
 ## Unreleased
 
+### New
+
+- **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
+  tap Inspect to compare them full screen.
+
 ### Changed
 
+- **Workflows carry on after a restart.** A step that can safely run twice runs again. A script, email or call that may
+  have gone through never repeats by itself: the card says where to look, or takes its own path for a failure.
 - **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
   `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
 

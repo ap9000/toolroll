@@ -42,7 +42,6 @@ import { parseAsked } from "./asked-question.js";
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
 import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQuestions, type PlanOwnerQuestion } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
-import { documentWithoutKeys } from "./secret-shapes.js";
 import { hostedLeaseHeld } from "./host-custody.js";
 import { AbortedHostLaunch } from "./process-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
@@ -668,7 +667,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
     }
 
     const anchor = planAuthorityAnchor(decoded.text);
-    const parsedShape = parsePlan(normalized.text);
+    const parsedShape = parsePlan(normalized.text, source.contract.scope);
     // A well-formed plan that silently amends the filed contract or names an
     // invalid waitsOn dependency is a malformed plan: the shape passed, the
     // contract or dependency check did not.
@@ -851,7 +850,7 @@ function draftedOutcome(root: string, runId: number, plan: ParsedPlan, repairRun
     capture: string;
   } | null = null;
   try {
-    const content = Buffer.from(documentWithoutKeys(plan.plan), "utf8");
+    const content = Buffer.from(plan.plan, "utf8");
     const key = writeEvidenceFile(root, runId, "plan.md", content);
     artifact = {
       key,

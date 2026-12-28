@@ -10,7 +10,7 @@ import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromF
 import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
 import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
 import { parseLiveRecords } from "./live-records.js";
-import { clearResolvedAgentRequests, fileAgentRequest, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
+import { clearResolvedAgentRequests, fileAgentRequest, REQUEST_HOLDS_KEY, requestHoldsKey, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
 import { readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usage.js";
 import { liveCommandsShown } from "./live-detail.js";
 import { directChatArmedPass, flexibleArmedPass, flexibleSavedWords, flexibleUncommittedFiles, saveFlexibleBranch } from "./agent-thread/ship.js";
@@ -6550,15 +6550,16 @@ async function setupCommand(
     const reqTimeoutSeconds = Number(text(flags, "timeout-seconds") ?? "300");
     if (!Number.isInteger(reqTimeoutSeconds) || reqTimeoutSeconds < 1 || reqTimeoutSeconds > 3600) return fail(write, json, "setup set", "invalid", "--timeout-seconds is 1..3600", EXIT.usage);
     const resolvedRepo = (await knownProject(context, repo, { listed: true, canonical: true })) ?? resolve(repo);
-    const req = fileAgentRequest(context.databaseFile, {
+    const asked: Parameters<typeof fileAgentRequest>[1] = {
       kind: "worktree-setup",
       repo: resolvedRepo,
       ...(text(flags, "by") === undefined ? {} : { requester: text(flags, "by")! }),
       summary: `Set worktree setup: ${reqCmd}`,
       why: text(flags, "why") ?? text(flags, "request") ?? "",
       params: { command: reqCmd, timeoutSeconds: reqTimeoutSeconds },
-    }, clock());
-    return finishFiledRequest("setup set", req, flags, context);
+    };
+    if (requestHoldsKey(asked)) return fail(write, json, "setup set", "credential-shaped", REQUEST_HOLDS_KEY, EXIT.usage);
+    return finishFiledRequest("setup set", fileAgentRequest(context.databaseFile, asked, clock()), flags, context);
   }
 
   const acting = await askCredentials(flags, context);
@@ -14009,7 +14010,7 @@ async function projectNetworkCommand(positional: readonly string[], flags: Map<s
     if (flags.has("allowlist")) parts.push("Switch build network to allowlist");
     if (add.length > 0) parts.push(`Allow hosts: ${add.join(", ")}`);
     if (remove.length > 0) parts.push(`Remove hosts: ${remove.join(", ")}`);
-    const req = fileAgentRequest(context.databaseFile, {
+    const asked: Parameters<typeof fileAgentRequest>[1] = {
       kind: "network",
       repo,
       ...(text(flags, "by") === undefined ? {} : { requester: text(flags, "by")! }),
@@ -14020,8 +14021,9 @@ async function projectNetworkCommand(positional: readonly string[], flags: Map<s
       params: { local: next.loopback, mode: next.mode, hosts: next.hosts, change: { add, remove,
         ...(flags.has("open") ? { mode: "open" as const } : flags.has("allowlist") ? { mode: "allowlist" as const } : {}),
         ...(local === "any" ? { local: "any" as const } : local === "none" ? { local: "proxy-only" as const } : {}) } },
-    }, context.clock());
-    return finishFiledRequest(command, req, flags, context);
+    };
+    if (requestHoldsKey(asked)) return fail(context.write, context.json, command, "credential-shaped", REQUEST_HOLDS_KEY, EXIT.usage);
+    return finishFiledRequest(command, fileAgentRequest(context.databaseFile, asked, context.clock()), flags, context);
   }
   const acting = await askCredentials(flags, context);
   const verified = acting === null ? null : credentialApprover(context.store, acting.name, acting.token, repo);
@@ -19078,15 +19080,16 @@ async function projectLiveViewCommand(
     return fail(context.write, context.json, command, "refused", "Changing Live View shell commands takes operator approval in Toolroll.app → Project Settings, or pass --request \"<why>\" to ask for 1-click approval.", EXIT.refused);
   }
   const showCommands = wanted === "on";
-  const req = fileAgentRequest(context.databaseFile, {
+  const asked: Parameters<typeof fileAgentRequest>[1] = {
     kind: "live-view",
     repo,
     ...(text(flags, "by") === undefined ? {} : { requester: text(flags, "by")! }),
     summary: showCommands ? "Show live shell commands in Activity" : "Hide live shell commands in Activity",
     why: text(flags, "why") ?? text(flags, "request") ?? "",
     params: { showCommands },
-  }, context.clock());
-  return finishFiledRequest(command, req, flags, context);
+  };
+  if (requestHoldsKey(asked)) return fail(context.write, context.json, command, "credential-shaped", REQUEST_HOLDS_KEY, EXIT.usage);
+  return finishFiledRequest(command, fileAgentRequest(context.databaseFile, asked, context.clock()), flags, context);
 }
 
 async function requestCommand(

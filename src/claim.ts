@@ -57,6 +57,7 @@ import {
   taskStateForClaim,
 } from "./store.js";
 import type { ParsedDecision, Problem } from "./decision.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { checksOnlyRelease, digestOf } from "./scope.js";
 import type { ParsedPlan } from "./plan.js";
 import { parseExecutionPlanDocument } from "./plan.js";
@@ -1455,7 +1456,9 @@ function limitUnconfirmed(store: Store, run: Run): boolean {
 }
 
 /** Untrusted text on its way into a subject line: one line, bounded. */
-function oneLine(text: string, cap: number): string {
+function oneLine(given: string, cap: number): string {
+  // Before the cut: half a key no longer looks like one.
+  const text = withoutKeys(given);
   const flat = text.replace(/\s+/g, " ").trim();
   return flat.length <= cap ? flat : `${flat.slice(0, cap)}…`;
 }
