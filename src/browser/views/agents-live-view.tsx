@@ -4,6 +4,7 @@
  * (four reads at most, one per file, a deadline each, backoff on failure, all stopped when the page goes), and hears
  * its own room. Tiles keep their order; nothing leaves while the grid is being looked at (pointer over it or focus in
  * it) — changes wait, and the header says so. */
+import type { AgentLiveTile } from "../../agents-live.js";
 import { FileOverlap } from "./file-overlap.js";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
@@ -20,7 +21,7 @@ import { useBrowserState } from "../render-env.js";
 import { SharedBrowserDrawer } from "./shared-browser-panel.js";
 
 type Tile = { runId: number; role: string; taskId: string; title: string; project: string | null; agent: string; model: string | null; modelChange?: string; startedAt: string; endedAt: string | null;
-  state: "working" | "needs-you" | "done" | "failed" | "stopped" | "parked"; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
+  state: AgentLiveTile["state"]; why: "quiet" | "question" | null; quietSince: string | null; local: boolean; parentRun: number | null;
   taskHref: string | null;
   /** Optional peek summary metadata emitted by the live fleet endpoint (graceful fallback when omitted). */
   now?: string | null;
@@ -71,7 +72,7 @@ type RunActionState = {
 export const FULL_LINES = 2_000;
 export const KEEP_LINES = 200, STREAMED = 24, MAX_READS = 4, READ_DEADLINE_MS = 10_000, CHILD_DONE_MS = 30_000, MAX_BACKOFF_MS = 30_000;
 const LIVE_DIFF_POLL_MS = 5_000;
-const STATE_WORDS: Record<Tile["state"], string> = { working: "Working", "needs-you": "Needs you", done: "Done", failed: "Failed", stopped: "Stopped", parked: "Parked" };
+const STATE_WORDS: Record<Tile["state"], string> = { working: "Working", paused: "Paused", "needs-you": "Needs you", done: "Done", failed: "Failed", stopped: "Stopped", parked: "Parked" };
 const emptyFeed = (): Feed => ({ lines: [], open: [], editedFiles: [] });
 /** One stream's record, folded into its feed: words, steps (a one-off step opens nothing), closes by id, output. */
 function fold(feed: Feed, one: Wire, keep: number): Feed {
@@ -200,7 +201,7 @@ export function createScheduler(onRead: (key: string, answer: Answer) => void, f
  * ink words and the tone in the dot. "Needs you" (DESIGN.md, waits on you) is solid ink with paper words; the
  * tile that waits takes the thin full ink outline, never a fill or a stripe. */
 type ChipTone = "info" | "success" | "danger" | "neutral" | "needs";
-const TONE: Record<string, ChipTone> = { working: "info", done: "success", failed: "danger", stopped: "neutral", parked: "neutral" };
+const TONE: Record<Tile["state"], ChipTone> = { working: "info", paused: "neutral", "needs-you": "needs", done: "success", failed: "danger", stopped: "neutral", parked: "neutral" };
 const NEEDS_TILE = "border-wait";
 
 function Chip({ tone, children }: { tone: ChipTone; children: string }) {
@@ -249,7 +250,7 @@ function ChildTile({ child, all, now, last }: { child: Child; all: Child[]; now:
     <article className="flex flex-col gap-2 rounded-card border border-border bg-card p-3">
       <header className="flex items-start gap-2">
         <h3 className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-[1.35]" title={child.desc}>{child.desc}</h3>
-        {words && <Chip tone={TONE[key] ?? "info"}>{words}</Chip>}
+        {words && <Chip tone={TONE[key]}>{words}</Chip>}
       </header>
       <p className="flex gap-2 text-[12px] text-muted-foreground"><span className="min-w-0 flex-1 truncate">{child.endedAt === null ? stepNow(child) ?? "" : ""}</span>
         <span className="shrink-0 tabular-nums">{elapsedWords(new Date(child.startedAt).toISOString(), child.endedAt ?? now)}</span></p>
@@ -327,7 +328,7 @@ function RunActionButtons({
       <button type="button" className={ACT_BTN} data-live-inspect={tile.runId} onClick={onInspect}>Inspect</button>
     </div>;
   }
-  const paused = actionState?.paused ?? (tile.paused === true || tile.pauseState === "paused");
+  const paused = actionState?.paused ?? (tile.state === "paused" || tile.paused === true || tile.pauseState === "paused");
   const busy = actionState?.busy ?? null;
   return <div className="agents-live-tile-acts flex flex-wrap items-center gap-2 border-t border-border pt-2.5" data-live-actions={tile.runId}>
     {onInspect !== undefined && <button type="button" className={ACT_BTN_PRIMARY} data-live-inspect={tile.runId}
@@ -359,7 +360,6 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
   const children = [...stream.children.values()].filter(child => !child.expired).sort((a, b) => a.s - b.s);
   const top = children.filter(child => child.via === undefined || !children.some(one => one.s === child.via));
   const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.modelChange ?? tile.model].filter(Boolean).join(" · ");
-  const key = needsYou ? "needs" : tile.state;
   return <li className={cn("flex min-w-0 flex-col gap-2", nested !== undefined && elbow(nested.last))} data-live-tile={tile.runId} data-live-state={tile.state}>
     <article className={cn("flex min-w-0 flex-col gap-2.5 rounded-card border bg-card p-3.5", needsYou ? NEEDS_TILE : "border-border")}>
       <header className="flex flex-col gap-1">
@@ -367,7 +367,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
           <h2 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-[1.3]" title={tile.title}>
             <button type="button" data-live-open={tile.runId} onClick={() => openRun(tile.runId)} className="text-left hover:underline hover:underline-offset-4 phone:min-h-11">{tile.title}</button>
           </h2>
-          {tile.state !== "working" && <Chip tone={key === "needs" ? "needs" : TONE[key] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
+          {tile.state !== "working" && <Chip tone={TONE[tile.state]}>{STATE_WORDS[tile.state]}</Chip>}
         </div>
         <p className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{meta}</p>
       </header>
@@ -598,7 +598,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
             <DialogPrimitive.Title className="text-[18px] font-semibold leading-[1.3]" data-live-full-title>{tile?.title ?? "This agent isn't on the grid anymore"}</DialogPrimitive.Title>
             {tile !== null && <p className="font-mono text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.modelChange ?? tile.model].filter(Boolean).join(" · ")}</p>}
           </div>
-          {tile !== null && tile.state !== "working" && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
+          {tile !== null && tile.state !== "working" && <Chip tone={TONE[tile.state]}>{STATE_WORDS[tile.state]}</Chip>}
           <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
         <KTabs
@@ -666,7 +666,7 @@ function LeadArticle({ lead, now, openLead }: { lead: Lead; now: number; openLea
         <h2 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-[1.3]" title={lead.title}>
           <button type="button" data-live-open-lead={lead.thread} onClick={() => openLead(lead.thread)} className="text-left hover:underline hover:underline-offset-4 phone:min-h-11">{lead.title}</button>
         </h2>
-        <Chip tone={TONE[lead.state] ?? "info"}>{STATE_WORDS[lead.state]}</Chip>
+        <Chip tone={TONE[lead.state]}>{STATE_WORDS[lead.state]}</Chip>
       </div>
       <p className="truncate font-mono text-[11px] text-muted-foreground">{leadMeta(lead)}</p>
     </header>
@@ -710,7 +710,7 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
             <DialogPrimitive.Title className="text-[18px] font-semibold leading-[1.3]" data-live-full-title>{lead?.title ?? "This reply isn't on the grid anymore"}</DialogPrimitive.Title>
             {lead !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{leadMeta(lead)}</p>}
           </div>
-          {lead !== null && <Chip tone={TONE[lead.state] ?? "info"}>{STATE_WORDS[lead.state]}</Chip>}
+          {lead !== null && <Chip tone={TONE[lead.state]}>{STATE_WORDS[lead.state]}</Chip>}
           <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
         {lead !== null && <>
@@ -730,8 +730,8 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
             <h3 className="text-[13px] font-semibold">Tasks it filed <span className="font-normal tabular-nums text-muted-foreground">{filed.length}</span></h3>
             <ul className="flex flex-col gap-1.5">{filed.map(tile => <li key={tile.runId} className="flex items-center gap-2 text-[13px]">
               <span className="min-w-0 flex-1"><span className="block truncate" title={tile.title}>{tile.title}</span><FileOverlap line={tile.current?.fileOverlap} /></span>
-              {tile.state === "working" ? <span className="min-w-0 flex-1 break-words text-muted-foreground">{fleetLine(tile, now)}</span>
-                : <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
+              {(tile.state === "working" || tile.state === "paused") && <span className="min-w-0 flex-1 break-words text-muted-foreground">{fleetLine(tile, now)}</span>}
+              {tile.state !== "working" && <Chip tone={TONE[tile.state]}>{STATE_WORDS[tile.state]}</Chip>}
               {tile.taskHref !== null && <a href={tile.taskHref} className={link}>Open task</a>}
             </li>)}</ul>
           </section>}
@@ -1129,7 +1129,7 @@ export function LiveGrid() {
   const filedOf = (thread: number) => parents.filter(tile => tile.filedBy?.thread === thread);
   const renderRun = (tile: Tile, last: boolean) => <LiveTile key={tile.runId} tile={tile} stream={streams.get(tile.runId) ?? EMPTY} streamed={streamedIds.has(tile.runId)} now={now}
     repairs={repairsOf(tile.runId)} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} actionStates={actionStates} onAction={onAction} nested={{ last }} />;
-  const working = shown.filter(tile => tile.endedAt === null).length + leads.filter(lead => lead.endedAt === null).length;
+  const working = shown.filter(tile => tile.endedAt === null && tile.state !== "paused").length + leads.filter(lead => lead.endedAt === null).length;
   const needsYou = shown.filter(tile => tile.state === "needs-you").length;
   const waiting = tiles.length !== shown.length || tiles.some(tile => !ids.has(tile.runId));
   return <section className="flex w-full flex-col gap-4 outline-none" data-live-grid aria-label="Live" tabIndex={-1}>

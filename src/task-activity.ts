@@ -82,7 +82,7 @@ function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnTyp
     const reason = { code, text: shorten(text, 120), since, ...(code === "agent-blocked" && board?.blockedOn ? { on: board.blockedOn } : {}) };
     const line = nowLineOf({ state, reason, lastSignalAt, now: clock.getTime(), step,
       ...(plan ? { plan } : {}), ...(intent && board?.intentAt ? { intent: { text: intent, at: board.intentAt } } : {}) });
-    return { ...line, state, reason, lastSignalAt, helpers: { active: null }, ...(board?.diffFiles != null ? { changedFiles: board.diffFiles } : {}), ...(step ? { step } : {}) };
+    return { ...line, state, reason, lastSignalAt, ...(index >= 0 && board?.activeStepAt ? { activeStepAt: board.activeStepAt } : {}), helpers: { active: null }, ...(board?.diffFiles != null ? { changedFiles: board.diffFiles } : {}), ...(step ? { step } : {}) };
   };
   if (run.finishedAt) {
     lastSignalAt = run.finishedAt;
@@ -93,12 +93,12 @@ function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnTyp
     return make("failed", "failed", "Failed: " + (prose(run.reason) || "The agent could not finish"));
   }
   if (saved.question) return make("waiting-you", "question", prose(saved.question) || "Waiting for an answer");
+  if (saved.paused) return make("paused", "paused-by-you", "Paused by request", saved.paused);
   if (saved.stopping) return make("stopping", "stop-requested", "Waiting for the agent to stop", saved.stopping);
   if (activity.worker === "offline") return make("blocked", "worker-offline", "Worker offline" + (step ? " · " + step : ""));
   if (phase && saved.phase !== "agent-running") return make("running", "phase:" + saved.phase, phase.live);
   if (board?.said === "blocked") return make("blocked", "agent-blocked", "Blocked: " + (prose(board.saidNote) || "the agent needs help"), board.saidAt ?? lastSignalAt);
   if (board?.stuckAt) return make("blocked", "quiet", "Quiet · " + (step || "No steps yet"), board.stuckAt);
-  if (saved.paused) return make("paused", "paused-by-you", "Paused by request", saved.paused);
   if (board?.toolAt && clock.getTime() - Date.parse(board.toolAt) >= 60_000)
     return make("running", "tool-open", board.toolKind === "command" ? "Running a command" : "Waiting on a tool", board.toolAt);
   const start = role === "planner" ? "Drafting the plan" : role === "reviewer" ? "Reviewing the result" : role === "scout" ? "Investigating the task" : "No steps yet";

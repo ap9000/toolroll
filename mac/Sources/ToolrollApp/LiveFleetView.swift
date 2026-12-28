@@ -199,10 +199,10 @@ public struct LiveFleetView: View {
         .background(ToolrollPalette.ground)
         .watchSessionUsage(scope: usageScope) {
             guard let client = store.client else { return [:] }
-            let fleet = try await client.fetchAgentsLive(usage: true)
+            await store.refreshLiveFleet(usage: true)
             guard store.client === client else { return [:] }
             var readings: [Int: SessionUsage] = [:]
-            for tile in fleet.tiles where tile.isActive {
+            for tile in store.usageTiles where tile.isActive {
                 if let run = tile.runId { readings[run] = tile.usage }
             }
             return readings
@@ -221,7 +221,7 @@ public struct LiveFleetView: View {
                 Text(project).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
-            Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.refreshLiveFleet() } }
+            Button("Refresh", systemImage: "arrow.clockwise") { Task { await store.refreshLiveFleet(pushed: true) } }
                 .disabled(store.isLoadingLiveFleet)
             Button("Done") { store.workspaceMode = .workbench }
         }

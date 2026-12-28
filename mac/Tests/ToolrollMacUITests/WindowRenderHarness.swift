@@ -171,6 +171,20 @@ func renderWindowsForReview() async throws {
         }, { _ in }),
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
+        ("shelf-projects", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            $0.openLeadCanvas()
+            $0.primaryShelf.selection.expanded = true
+        }),
+        ("shelf-seen", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            $0.openLeadCanvas()
+            $0.demoShelfSeen = true
+            $0.primaryShelf.selection.expanded = true
+        }),
+        ("shelf-steps", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            $0.openLeadCanvas()
+            $0.primaryShelf.selection.expanded = true
+            $0.primaryShelf.selection.project = "toolroll"
+        }),
         ("lead-builders", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
             LeadWorkFixtures.open($0, builderMessages)
         }),
