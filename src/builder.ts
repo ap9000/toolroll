@@ -170,6 +170,7 @@ import {
   type Milestone,
   type MilestoneState,
 } from "./plan.js";
+import { agentFileWithoutKeys } from "./structured-json.js";
 import { maybeSettleRepairChain } from "./dispose.js";
 import { settleCheckRepairs } from "./check-repair.js";
 import { followThroughBrief } from "./follow-through-brief.js";
@@ -3456,10 +3457,10 @@ async function settleProof(
       // — a person reviewing the run should see what the agent tried to
       // say, scanned for secrets like every other captured artifact.
       const raw = read.raw.toString("utf8");
-      const hits = scanForSecrets(raw);
-      const preserved = Buffer.from(hits.length > 0 ? redactSecretLines(raw, hits) : raw, "utf8");
+      const kept = agentFileWithoutKeys(raw);
+      const preserved = Buffer.from(kept, "utf8");
       storeEvidence(store, root, runId, "proof", "proof.json", preserved, "agent-authored proof (malformed)", now(), {
-        redacted: hits.length > 0,
+        redacted: kept !== raw,
         captureStatus: "failed",
       });
       store.createIncident({ run: runId, kind: "malformed-proof" }, now());

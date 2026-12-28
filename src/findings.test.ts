@@ -49,6 +49,16 @@ beforeEach(() => {
 });
 afterEach(() => { store.close(); rmSync(worktree, { recursive: true, force: true }); });
 
+test.each(["accepted", "question"] as const)("an answer (%s) is kept without a key it names, in its words or its file", which => {
+  const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+  const id = send(), run = startRun();
+  attachFindings(store, taskRef, run, T0);
+  expect(saveFindingAnswer(store, run, answer(id, { answer: which, detail: `Took out\n${key}`, file: `src/${key}` } as never), T0)).toBe(true);
+  const kept = ["finding", "finding_answer", "finding_event", "notification"].map(name => JSON.stringify(store.handle.prepare(`SELECT * FROM ${name}`).all())).join("");
+  expect(kept).toContain("[redacted: aws-access-key");
+  expect(kept).not.toContain(key.slice(0, 8));
+});
+
 describe("an answer counts against what the machine saw", () => {
   test.each([
     ["accepted, and the run committed past the finding's revision", { answer: "accepted" }, () => head, true, "accepted", "counted"],

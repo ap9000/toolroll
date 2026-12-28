@@ -6,7 +6,7 @@ import { checkedEnv, ownRoot } from "./e2e-kit.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, mkdtempSync, realpathSync, readdirSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, mkdtempSync, realpathSync, readdirSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createFixtureLead, completeFixtureAssignment } from "./canary-assertions.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const fixture = join(root, "scripts/fixtures/crash-process.mjs");
+const fixtureSource = join(root, "scripts/fixtures/crash-process.mjs");
 const bin = join(root, "dist/bin.js");
 const stages = ["planning", "setup", "building", "repair", "after-commit", "verification"];
 let selected = stages;
@@ -49,6 +49,9 @@ assert(!autoApprove || selected.length === 1 && selected[0] === "planning", "--a
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const base = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-crash-canary-")));
 ownRoot(base);
+// Copied into this run's own folder: a build's commands run in the agent guard, which hides Toolroll's package folder.
+const fixture = join(base, "crash-process.mjs");
+copyFileSync(fixtureSource, fixture);
 const world = isolatedEnvironment({ root: base });
 const gitBinary = realpathSync(join(world.tools, "git"));
 const revision = execFileSync(gitBinary, ["rev-parse", "HEAD"], { cwd: root, env: checkedEnv(world.env), encoding: "utf8" }).trim();

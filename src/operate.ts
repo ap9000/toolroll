@@ -2441,6 +2441,9 @@ async function mcpCommand(
     return EXIT.refused;
   };
 
+  const tools = flags.get("tools");
+  if (tools !== undefined && tools !== "all") return said("--tools takes only `all`, which lists every tool. Leave it out for the short list.");
+
   const fromFile = text(flags, "token-file");
   const fromEnv = envValue(process.env, "COORDINATOR");
   if (fromFile !== undefined && fromEnv !== undefined && fromEnv !== "") {
@@ -2526,7 +2529,7 @@ async function mcpCommand(
         store.close();
         resolvePromise(code);
       },
-    }, undefined, enrolled, join(dirname(file), "evidence"), () => canvasEnrollment(store));
+    }, undefined, enrolled, join(dirname(file), "evidence"), () => canvasEnrollment(store), tools === "all");
     if (!outcome.ok) {
       reader.close();
       store.close();
@@ -14804,7 +14807,7 @@ async function reviewSwitchCommand(positional: readonly string[], flags: Map<str
   const changed = store.setReviewSwitch(repo, action === "on", acting.name, context.clock());
   return succeed(write, json, command, { repo, ...changed.after, before: changed.before }, () => [
     words(changed.after.on, changed.after.source),
-    changed.after.on ? "Each finished build whose check passes gets a read-only review; a HIGH finding sends it back once, and one still open on that revision comes to you." : "Finished builds go straight to you.",
+    changed.after.on ? "Each finished build whose check passes gets a read-only review; HIGH findings send it back up to twice." : "Finished builds go straight to you.",
   ]);
 }
 

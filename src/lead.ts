@@ -68,6 +68,8 @@ import {
   settleWithCache,
   subscriptionCredentialKey,
   supportsAnthropicDeferredTools,
+  unwrapLeadCall,
+  LEAD_USE_TOOL,
   type LeadEffort,
   type LeadHistoryMessage,
   type LeadImageAttachment,
@@ -843,8 +845,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || (one.text !== undefined && (scanForSecrets(one.text).length > 0 || scanForSecrets(redactForLead(one.text, view)).length > 0))))
     || scanForSecrets(document).length > 0;
   const historyTextOnly = (): LeadHistoryMessage[] => history.map(one => (one.role === "operator" && "images" in one ? { role: one.role, text: one.text, ...(one.stepBudget === undefined ? {} : { stepBudget: one.stepBudget }) } : one));
-  // Tools on demand (docs/plans/lead-deferred-tools.md): a request advertises the core tools, then the ones find_tools
-  // found earlier in this reply, in that order (so the core prefix stays the same as tools are found).
+  // Tools on demand: a reply may use the core tools, then the ones loaded in its earlier steps, in that order.
   // An update holding stuck work may set it going again (lead-unstick.ts), so that one tool is offered from the start.
   const findTools = { searches: 0, found: new Set<string>(input.stuckTasks?.length ? ["try_stuck_again"] : []) };
   const advertisedTools = (): LeadToolSchema[] => [
@@ -852,25 +853,31 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     ...[...findTools.found].map(name => LEAD_TOOL_SCHEMAS.find(one => one.name === name)).filter((one): one is LeadToolSchema => one !== undefined),
   ];
   const anthropicCached = directProvider === "anthropic-api" || (directProvider === "openrouter-api" && stepModel.startsWith("anthropic/"));
-  // Supported direct Anthropic models declare EVERY tool up front (non-core tools with `defer_loading: true`) and offer
-  // tools found by `find_tools` via mid-conversation `tool_addition` system messages so `tools[]` never changes mid-reply.
+  // `tools[]` is the front of every direct request, so it never changes mid-reply: a change re-bills all of it. Supported
+  // Anthropic models get every tool declared up front (non-core ones with `defer_loading: true`) and see a loaded one
+  // announced by a `tool_addition` system message; every other direct model gets the core tools and `use_tool`, and
+  // reads a loaded tool's schema in a message.
   const useDeferredToolAdditions = direct && !isQuick && supportsAnthropicDeferredTools(directProvider as DirectChatProviderId, stepModel);
+  // The whole registry: what the first kind of model is sent, and the most any reply can load (the reservation).
   const allToolsOrdered: readonly LeadToolSchema[] = useDeferredToolAdditions
     ? [
         ...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)),
         ...LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)),
       ]
-    : LEAD_TOOL_SCHEMAS;
+    : [...LEAD_TOOL_SCHEMAS, LEAD_USE_TOOL];
+  const fixedDirectTools: readonly LeadToolSchema[] = useDeferredToolAdditions
+    ? allToolsOrdered
+    : [...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)), LEAD_USE_TOOL];
   const deferredToolNames: ReadonlySet<string> = useDeferredToolAdditions
     ? new Set(LEAD_TOOL_SCHEMAS.filter(one => !LEAD_CORE_TOOLS.has(one.name)).map(one => one.name))
     : new Set();
-  // These models see a tool only once it is announced.
-  if (useDeferredToolAdditions && findTools.found.size > 0) history.push({ role: "tool_addition", tools: [...findTools.found] });
+  // A direct model sees a loaded tool only once it is announced.
+  if (direct && findTools.found.size > 0) history.push({ role: "tool_addition", tools: [...findTools.found] });
   const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number; effortSent: LeadEffort | null } => {
     if (!direct) throw new Error("not a direct chat provider");
-    // Anthropic prompt caching (direct and via OpenRouter): core tools end the first breakpoint (or all tools on the
-    // fixed-tools deferred path), system the second, history before DATA the third, and the growing tail the fourth.
-    const cache = anthropicCached ? { coreTools: tools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length } : undefined;
+    // Anthropic prompt caching (direct and via OpenRouter): the last tool that isn't deferred ends the first breakpoint,
+    // system the second, history before DATA the third, and the growing tail the fourth.
+    const cache = anthropicCached ? { coreTools: tools.filter(one => !deferredToolNames.has(one.name)).length } : undefined;
     return composeLeadRequest({
       provider: directProvider as DirectChatProviderId,
       model: stepModel,
@@ -882,7 +889,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       tools,
       dataAnchor,
       ...(cache === undefined ? {} : { cache }),
-      ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : {}),
+      ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : { loadedTools: LEAD_TOOL_SCHEMAS }),
       ...(replyEffort === null ? {} : { effort: replyEffort }),
       ...(stepBudget === undefined ? {} : { stepBudget }),
     });
@@ -1313,7 +1320,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (claim === null || dispatcher.shownControl() || replyCarriesDeliverable(text) || store.listLeadTurnEvidence(turnId).length > 0) return null;
     return claim;
   };
-  let lastAdvertisedPrefix: string | null = null;
   let subSessionFallenBack = false;
   const subSessionToolsSent = new Set<string>(
     (isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name))).map(one => one.name),
@@ -1335,20 +1341,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     // Tools available to execute in this step: core tools plus any tools `find_tools` found in earlier steps.
     // Model and effort (`stepModel`, `replyEffort`) are fixed for the whole reply before step 1.
     const activeTools = isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
-    // On supported direct Anthropic models, the wire `tools` array stays fixed (every Lead tool declared up front with
-    // `defer_loading` on non-core ones) and newly found tools are offered via `tool_addition` system messages.
-    const wireTools = useDeferredToolAdditions ? allToolsOrdered : activeTools;
+    const wireTools = direct ? fixedDirectTools : activeTools;
     const coreToolsCount = isQuick ? wireTools.length : wireTools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
     const advertisedNames = new Set(activeTools.map(one => one.name));
-    // Fallback path (models without `tool_addition` support): `find_tools` expands `tools[]` mid-reply, so drop earlier
-    // signed thinking blocks bound to the old tools prefix. Supported models keep `tools[]` fixed and never strip thinking.
-    if (!useDeferredToolAdditions) {
-      const advertisedPrefix = `${stepModel}\0${wireTools.map(one => one.name).join(",")}`;
-      if (lastAdvertisedPrefix !== null && advertisedPrefix !== lastAdvertisedPrefix) {
-        stripAssistantThinking(history);
-      }
-      lastAdvertisedPrefix = advertisedPrefix;
-    }
     const elapsedMs = Math.max(0, now.getTime() - turnStartedAt);
     const remainingBudgetUsd = direct && startingRemainingMicrousd !== null
       ? Math.max(0, startingRemainingMicrousd - settled) / 1_000_000
@@ -1664,7 +1659,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       return malformed("reportedCostUsd" in result ? result.reportedCostUsd : null);
     }
-    const answer = result.answer;
+    const answer: LeadProviderAnswer = { ...result.answer, calls: result.answer.calls.map(one => {
+      const meant = unwrapLeadCall(one);
+      // A name that is no tool stays a `use_tool` call, which the dispatcher refuses and the model can correct.
+      return isLeadTool(meant.name) ? meant : one;
+    }) };
     const halted = answer.stopReason === "refusal" || answer.stopReason === "max_tokens" || answer.stopReason === "schema_enforcement_failed";
     // The streamed reply's finished narration beside tool calls, once, secret-checked whole.
     // Final answers (calls.length === 0) are recorded once below after repair/shorten/secret checks so `answer: true`
@@ -1836,10 +1835,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     if (answer.calls.length > LEAD_MAX_CALLS_PER_STEP) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     for (const call of answer.calls) {
-      if (!isLeadTool(call.name)) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
+      if (!isLeadTool(call.name) && call.name !== LEAD_USE_TOOL.name) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
     }
     history.push(assistantEntry(answer.calls));
-    const foundBeforeStep = useDeferredToolAdditions ? new Set(findTools.found) : null;
+    const foundBeforeStep = direct ? new Set(findTools.found) : null;
     for (const [index, call] of answer.calls.entries()) {
       if (index > 0) {
         const changed = guard(await revalidated());
@@ -1877,7 +1876,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     if (foundBeforeStep !== null) {
       const newlyFound = [...findTools.found]
-        .filter(name => !foundBeforeStep.has(name) && deferredToolNames.has(name))
+        .filter(name => !foundBeforeStep.has(name))
         .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
       if (newlyFound.length > 0) {
         history.push({ role: "tool_addition", tools: newlyFound });

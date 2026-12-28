@@ -51,6 +51,9 @@ const answer = (blocks: Block[], usage: unknown = { input_tokens: 100, output_to
 const text = (value: string) => answer([{ type: "text", text: value }]);
 const call = (name: string, input: Record<string, unknown> = {}, id = `${name}-${Math.random().toString(36).slice(2, 8)}`): Block => ({ type: "tool_use", id, name, input });
 
+/** A step that loads these tools by name, for the next one to call. */
+const load = (...names: string[]) => answer([call("find_tools", { query: names.join(", ") })]);
+
 /** A scripted provider: each request pops the next response; every outbound body is kept for the canary. */
 function scripted(responses: (Response | (() => Response))[]) {
   const bodies: string[] = [];
@@ -305,50 +308,59 @@ describe("the lead's turn", () => {
     expect(secretScript.bodies).toHaveLength(1);
   });
 
-  test("signed thinking blocks are dropped from prior steps when find_tools changes the tools array, and preserved when tools stay stable", async () => {
-    const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_before_find_blob" };
-    const thought1 = { type: "thinking" as const, thinking: "Searching for flow tools.", signature: "sig-before-find" };
-    const thought2 = { type: "thinking" as const, thinking: "Now reading flows.", signature: "sig-after-find" };
+  test.each([
+    ["anthropic-api", "claude-opus-5"], ["anthropic-api", "claude-sonnet-5"], ["openrouter-api", "anthropic/claude-sonnet-5"], ["openrouter-api", "openai/gpt-5"],
+  ] as const)("loading a tool changes nothing already sent: the next step's request starts with the same bytes (%s %s)", async (provider, model) => {
+    const thought = { type: "thinking" as const, thinking: "Looking for the flow tools.", signature: "sig-load" };
+    const viaUseTool = model !== "claude-opus-5", anthropic = provider === "anthropic-api";
+    const flows = (id: string) => viaUseTool ? { id, name: "use_tool", input: { name: "get_flows", input: { flow: 999 } } } : { id, name: "get_flows", input: { flow: 999 } };
+    const say = (calls: { id: string; name: string; input: Record<string, unknown> }[]) => anthropic
+      ? answer([thought, ...calls.map(one => ({ type: "tool_use" as const, ...one }))])
+      : json({ choices: [{ message: { content: null, tool_calls: calls.map(one => ({ id: one.id, type: "function", function: { name: one.name, arguments: JSON.stringify(one.input) } })) } }], usage: { prompt_tokens: 100, completion_tokens: 20 } });
     const script = scripted([
-      answer([redacted, thought1, { type: "text", text: "Let me look up flow tools." }, call("find_tools", { query: "read the flows" }, "toolu_find")]),
-      answer([thought2, call("get_flows", {}, "toolu_flows")]),
-      text("No flows yet."),
+      say([{ id: "t1", name: "find_tools", input: { query: "get_flows, propose_flow" } }]),
+      say([flows("t2")]),
+      anthropic ? text("No such flow.") : json({ choices: [{ message: { content: "No such flow." } }], usage: { prompt_tokens: 100, completion_tokens: 20 } }),
     ]);
-    const outcome = await turn("what flows do I have?", script.fetcher, { session: session(25_000_000) });
-    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "No flows yet." });
-    type ReqBody = { tools: { name: string }[]; messages: { role: string; content: Record<string, unknown>[] }[] };
-    const req1 = JSON.parse(script.bodies[0]!) as ReqBody;
-    const req2 = JSON.parse(script.bodies[1]!) as ReqBody;
-    const req3 = JSON.parse(script.bodies[2]!) as ReqBody;
-    expect(req1.tools.map(t => t.name)).not.toContain("get_flows");
-    expect(req2.tools.map(t => t.name)).toContain("get_flows");
-    // Step 2 has a changed tools array, so step 1's signed thinking and redacted_thinking blocks must not be replayed.
-    const req2Assistants = req2.messages.filter(m => m.role === "assistant");
-    expect(req2Assistants).toHaveLength(1);
-    expect(req2Assistants[0]!.content).toEqual([
-      { type: "text", text: "Let me look up flow tools." },
-      { type: "tool_use", id: "toolu_find", name: "find_tools", input: { query: "read the flows" } },
-    ]);
-    // Step 3 keeps the exact same tools array as step 2, so step 2's signed thinking is preserved unchanged while step 1 stays stripped.
-    const req3Assistants = req3.messages.filter(m => m.role === "assistant");
-    expect(req3Assistants).toHaveLength(2);
-    expect(req3Assistants[0]!.content).toEqual(req2Assistants[0]!.content);
-    expect(req3Assistants[1]!.content).toEqual([
-      thought2,
-      { type: "tool_use", id: "toolu_flows", name: "get_flows", input: {} },
-    ]);
+    const key = anthropic ? KEY : "or-key";
+    const outcome = await turn("what does flow 999 do?", script.fetcher, {
+      config: { ...CONFIG, provider, model, weeklyCeilingMicrousd: 200_000_000 }, key, session: session(200_000_000, "alex", credentialKeyOf(provider, key)) });
+    expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, steps: 3, reply: "No such flow." });
+    // The loaded tool itself ran, whichever way it was called, and is recorded under its own name.
+    expect(script.bodies[2]).toContain("No such flow in your projects.");
+    expect(store.handle.prepare("SELECT tools FROM chat_turn ORDER BY id").all().map(row => row["tools"])).toEqual(['["find_tools"]', '["get_flows"]', "[]"]);
+    // A cache mark isn't part of what is cached, so it may move; everything else is compared byte for byte.
+    type Sent = { system?: unknown; tools: unknown[]; messages: unknown[] };
+    const sent = script.bodies.map(body => JSON.parse(body, (name, value: unknown) => name === "cache_control" ? undefined : value) as Sent);
+    for (const [before, after] of [[sent[0]!, sent[1]!], [sent[1]!, sent[2]!]] as const) {
+      expect(JSON.stringify([after.tools, after.system])).toBe(JSON.stringify([before.tools, before.system]));
+      expect(after.messages.length).toBeGreaterThan(before.messages.length);
+      expect(JSON.stringify(after.messages.slice(0, before.messages.length))).toBe(JSON.stringify(before.messages));
+    }
+    expect(JSON.stringify(sent[0]!.tools).includes('"name":"use_tool"')).toBe(viaUseTool);
+    if (anthropic) expect(script.bodies[2]!.split("sig-load").length - 1).toBe(2);
+  });
 
-    // When find_tools matches nothing (tools array unchanged), signed thinking stays intact.
-    const noMatchScript = scripted([
-      answer([{ type: "thinking", thinking: "Trying search.", signature: "sig-unchanged" }, call("find_tools", { query: "zzzz qqqq" }, "toolu_miss")]),
-      text("Nothing matched."),
+  test("use_tool reaches only what a direct call would: an unloaded tool is refused and drafts nothing, a bad input is checked by the tool", async () => {
+    const via = (name: string, input?: unknown) => call("use_tool", { name, ...(input === undefined ? {} : { input }) });
+    const script = scripted([
+      answer([via("propose_cancel", { task: "in-1", reason: "not needed" })]),
+      answer([via("propose_cancel")]),
+      answer([via("propose_cancel", { task: "in-1", reason: "not needed" })]),
+      text("Drafted."),
     ]);
-    expect(await turn("find something unknown", noMatchScript.fetcher, { session: session(25_000_000) })).toMatchObject({ ok: true, steps: 2 });
-    const noMatchReq2 = JSON.parse(noMatchScript.bodies[1]!) as ReqBody;
-    expect(noMatchReq2.messages.filter(m => m.role === "assistant").at(-1)!.content).toEqual([
-      { type: "thinking", thinking: "Trying search.", signature: "sig-unchanged" },
-      { type: "tool_use", id: "toolu_miss", name: "find_tools", input: { query: "zzzz qqqq" } },
-    ]);
+    expect(await turn("cancel in-1", script.fetcher)).toMatchObject({ ok: true, proposals: 1 });
+    // Asked for by name, it loads for the next step; that call itself ran nothing.
+    expect(script.bodies[1]).toContain("propose_cancel isn't available in this step, so nothing ran. It is loaded now");
+    expect(script.bodies[2]).toContain("reason: required");
+    expect(store.listLeadProposals(thread().id, ["pending"]).map(one => one.kind)).toEqual(["cancel"]);
+    // A misspelled or missing name runs nothing, loads nothing and can be corrected; called directly, it ends the reply.
+    const corrected = scripted([answer([via("propose_cancle", { task: "in-1", reason: "x" }), call("use_tool", { input: {} }, "toolu_nameless")]), text("Which task?")]);
+    expect(await turn("cancel it", corrected.fetcher)).toMatchObject({ ok: true, steps: 2, proposals: 0, reply: "Which task?" });
+    expect(corrected.bodies[1]!.split("Nothing ran: `name` must be a tool's exact name.")).toHaveLength(3);
+    expect(corrected.bodies[1]).not.toContain("TOOLS LOADED");
+    expect(corrected.bodies[1]).toContain('"input":{"input":{"reason":"x","task":"in-1"},"name":"propose_cancle"}');
+    expect(await turn("x", scripted([answer([call("no_such_tool", {})])]).fetcher)).toMatchObject({ ok: false, failed: "malformed-reply" });
   });
 
   test("fixed tools array on supported direct Anthropic models: declares all tools with defer_loading, offers found tools via tool_addition, keeps signed thinking", async () => {
@@ -381,7 +393,8 @@ describe("the lead's turn", () => {
     expect(req1.tools).toHaveLength(LEAD_TOOL_SCHEMAS.length);
     expect(req1.tools.filter(t => !LEAD_CORE_TOOLS.has(t.name)).every(t => t.defer_loading === true)).toBe(true);
     expect(req1.tools.filter(t => LEAD_CORE_TOOLS.has(t.name)).every(t => t.defer_loading === undefined)).toBe(true);
-    expect(req1.tools.at(-1)?.cache_control).toEqual({ type: "ephemeral" });
+    // One cache mark, on the last tool that isn't deferred: the API refuses a request that marks a deferred one.
+    expect(req1.tools.flatMap(t => t.cache_control === undefined ? [] : [t.name])).toEqual([req1.tools.filter(t => t.defer_loading === undefined).at(-1)!.name]);
     expect(JSON.stringify(req2.tools)).toBe(JSON.stringify(req1.tools));
     expect(JSON.stringify(req3.tools)).toBe(JSON.stringify(req1.tools));
     // Found tools are offered via a mid-conversation role:"system" message with tool_addition blocks.
@@ -411,13 +424,13 @@ describe("the lead's turn", () => {
     expect(unfoundScript.bodies[1]).toContain("propose_flow isn't available in this step");
   });
 
-  test.each([["claude-opus-5", true], ["claude-sonnet-5", false]] as const)("stuck work in an update offers one direct retry, for those tasks only (%s)", async (model, announced) => {
+  test.each([["claude-opus-5", true], ["claude-sonnet-5", false]] as const)("stuck work in an update offers one direct retry, for those tasks only (%s)", async (model, declared) => {
     const config: ChatConfig = { ...CONFIG, model };
     const script = scripted([answer([call("try_stuck_again", { task: "in-1" })]), text("Nothing to do.")]);
     await turn("Look at the update", script.fetcher, { config, session: session(200_000_000), automatic: true, updateTasks: ["in-1"], stuckTasks: ["other"] } as never);
     const first = JSON.parse(script.bodies[0]!) as { tools: { name: string }[]; messages: { role: string }[] };
-    expect(first.tools.map(one => one.name)).toContain("try_stuck_again");
-    if (announced) expect(JSON.stringify(first.messages.at(-1))).toContain("try_stuck_again");
+    expect(first.tools.some(one => one.name === "try_stuck_again")).toBe(declared);
+    expect(JSON.stringify(first.messages.at(-1))).toContain("try_stuck_again");
     // Work that isn't stuck in this update is refused, whatever the model asks.
     expect(script.bodies[1]).toContain("isn't stuck work in this update");
 
@@ -973,7 +986,7 @@ describe("the lead's turn", () => {
     const script=scripted([answer([call('find_tools',{query:'project knowledge'})]),answer([call('get_project_knowledge',{repo:'r1'})]),text('Project knowledge is unavailable; no changes made.')]);
     const outcome=await turn('Read project knowledge',script.fetcher);
     expect(outcome).toMatchObject({ok:true,activity:expect.stringContaining('read 1'),proposals:0});
-    expect(script.bodies[0]).not.toContain('"name":"get_project_knowledge"');expect(script.bodies[1]).toContain('"name":"get_project_knowledge"');
+    expect(script.bodies[0]).not.toContain('"name":"get_project_knowledge"');expect(script.bodies[1]).toContain('\\"name\\":\\"get_project_knowledge\\"');
     expect(script.bodies[2]).not.toContain("get_project_knowledge isn't available");
     for(const body of script.bodies)expect(body).not.toContain('save_project_knowledge');
   });
@@ -985,12 +998,12 @@ describe("the lead's turn", () => {
     ["get_decision", { decision: 999 }, "not-found: no such decision in your projects", "That decision isn't available in your projects."],
   ])("a failed %s step reports a human reason while keeping retry instructions for the model", async (name, args, diagnostic, reason) => {
     const events: leadProgress.LeadProgress[] = [];
-    const script = scripted([answer([call(name, args)]), text("I couldn't read that.")]);
+    const script = scripted([...(LEAD_CORE_TOOLS.has(name) ? [] : [load(name)]), answer([call(name, args)]), text("I couldn't read that.")]);
     expect(await turn("Read it", script.fetcher, { onProgress: event => events.push(event) })).toMatchObject({ ok: true });
-    expect(events.filter(event => event.kind === "tool-result")).toEqual([
+    expect(events.filter(event => event.kind === "tool-result" && event.outcome.state === "failed")).toEqual([
       expect.objectContaining({ outcome: { state: "failed", reason } }),
     ]);
-    expect(script.bodies[1]).toContain(diagnostic);
+    expect(script.bodies.at(-1)).toContain(diagnostic);
   });
 
   test.each([
@@ -1104,6 +1117,7 @@ describe("the lead's turn", () => {
   test("canary: only admitted project display metadata names basenames; paths, accounts and free text stay scrubbed", async () => {
     store.hold(store.refFor("built-in", "in-3").id, `blocked on ${OTHER} per alex`, null, T0);
     const script = scripted([
+      load("list_decisions", "queue", "propose_next"),
       answer([call("recap"), call("list_repos"), call("list_decisions"), call("queue", { repo: "r1" })]),
       answer([call("get_capabilities", { repo: "r2" })]),
       answer([call("get_task", { task: "in-3" }), call("list_tasks", {}), call("propose_next", { task: "in-2" }), call("propose_task", { repo: "r2", title: "a new one", goal: "do the thing", touches: ["src/a.ts"], acceptance: [{ id: "c1", statement: "the thing is done", evidence: ["manual-review"] }] })]),
@@ -1173,6 +1187,7 @@ describe("the lead's turn", () => {
   test("proposals draft under the turn and go pending only when it answers, carrying their CAS material", async () => {
     store.hold(store.refFor("built-in", "in-2").id, "wait for the key rotation", null, T0);
     const script = scripted([
+      load("propose_next", "propose_unhold", "propose_reserve"),
       answer([call("propose_next", { task: "in-2" }), call("propose_unhold", { task: "in-2" }), call("propose_hold", { task: "other-1", reason: "not this week" }), call("propose_reserve", { task: "in-2", worker: null })]),
       () => {
         // Mid-turn: every row is still `drafting` — inert.
@@ -1181,9 +1196,9 @@ describe("the lead's turn", () => {
       },
     ]);
     const outcome = await turn("tidy the queue", script.fetcher);
-    expect(outcome).toMatchObject({ ok: true, proposals: 3, activity: "read 0 · proposed 3 · 2 steps" });
+    expect(outcome).toMatchObject({ ok: true, proposals: 3, activity: "read 0 · proposed 3 · 3 steps" });
     // The fourth call was refused (already in the shared column) and drafted nothing.
-    expect(script.bodies[1]).toContain("already in that column");
+    expect(script.bodies[2]).toContain("already in that column");
     const rows = store.listLeadProposals(thread().id, ["pending"]);
     expect(rows.map(one => one.kind)).toEqual(["next", "unhold", "hold"]);
     expect(rows[0]?.payload).toMatchObject({ task: "in-2", repoId: "r1", queueRevision: store.queueRevision(), position: 2, of: 3, column: null });
@@ -1590,14 +1605,14 @@ describe("the lead's turn", () => {
       return { fetcher, bodies };
     };
     const toolNames = (body: string): string[] => (JSON.parse(body) as { tools: { name: string }[] }).tools.map(one => one.name);
-    test("a request advertises the core tools; a tool found by find_tools is advertised from the next request, after the core", async () => {
+    test("a request carries the core tools; one find_tools loads arrives with the next request, as a message", async () => {
       const script = scripted([answer([call("find_tools", { query: "make a flow that sorts my inbox" })]), text("I can draft that flow.")]);
       expect(await turn("set up a flow", script.fetcher)).toMatchObject({ ok: true });
       const first = toolNames(script.bodies[0]!), second = toolNames(script.bodies[1]!);
-      expect(first).toEqual(LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)).map(one => one.name));
-      expect(first).not.toContain("propose_flow");
-      expect(second.slice(0, first.length)).toEqual(first);
-      expect(second.slice(first.length)).toContain("propose_flow");
+      expect(first).toEqual([...LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)).map(one => one.name), "use_tool"]);
+      expect(second).toEqual(first);
+      expect(script.bodies[0]).not.toContain("TOOLS LOADED");
+      expect(JSON.stringify((JSON.parse(script.bodies[1]!) as { messages: unknown[] }).messages.at(-1))).toMatch(/TOOLS LOADED.*propose_flow.*inputSchema/s);
     });
     test("a tool found in a response can't be called in that same response; it works from the next step, and the reply goes on", async () => {
       const script = scripted([
@@ -1607,7 +1622,7 @@ describe("the lead's turn", () => {
       ]);
       const outcome = await turn("what flows do I have?", script.fetcher);
       expect(outcome).toMatchObject({ ok: true });
-      expect(script.bodies[1]).toContain("get_flows isn't available in this step. Call find_tools");
+      expect(script.bodies[1]).toContain("get_flows isn't available in this step, so nothing ran.");
       // Refused once (step 1); the history carries that refusal forward, and the step-2 call ran (no second refusal).
       const refusals = (body: string) => body.split("get_flows isn't available in this step").length - 1;
       expect(refusals(script.bodies[1]!)).toBe(1);
@@ -1627,7 +1642,7 @@ describe("the lead's turn", () => {
         text("done"),
       ]);
       expect(await turn("look around", script.fetcher)).toMatchObject({ ok: true });
-      expect(script.bodies[1]).toContain("Nothing matched. The other tools cover flows, subagents, sweeps");
+      expect(script.bodies[1]).toMatch(/Nothing matched\. Ask for one of these by name: .*get_flows.*propose_sweep/);
       expect(script.bodies[3]).toContain("You have searched 3 times this reply");
     });
     test("find_tools ranks by what you want to do, and never returns a core tool", () => {
@@ -1645,9 +1660,10 @@ describe("the lead's turn", () => {
       type Block = { type: string; text?: string; cache_control?: unknown };
       type Body = { system: unknown; tools: { name: string; cache_control?: unknown }[]; messages: { role: string; content: Block[] | string }[] };
       const bodies = script.bodies.map(one => JSON.parse(one) as Body);
+      // use_tool follows the core tools, so the mark sits on it.
       const core = LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
       for (const body of bodies) {
-        expect(body.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core - 1]);
+        expect(body.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core]);
         expect(body.system).toEqual([expect.objectContaining({ type: "text", cache_control: { type: "ephemeral" } })]);
       }
       // Step 1: operator text gets the history-boundary breakpoint, trailing DATA gets the tail breakpoint, and the per-step stamp sits uncached after it.
@@ -1658,14 +1674,14 @@ describe("the lead's turn", () => {
         { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · \d+s elapsed · \d+s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
       // Step 2: tail breakpoint moves onto the growing tool_result so steps 2-8 read history & tool results from cache.
-      const step2Tail = bodies[1]!.messages.at(-1)!.content as Block[];
+      const step2Tail = bodies[1]!.messages.at(-2)!.content as Block[];
       expect(step2Tail).toEqual([
         expect.objectContaining({ type: "tool_result", cache_control: { type: "ephemeral" } }),
         { type: "text", text: expect.stringMatching(/^\[Step 2\/8 · \d+s elapsed · \d+s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
-      // The second request's prefix up to the first breakpoint is byte-identical to the first's; propose_flow follows it.
-      expect(JSON.stringify(bodies[1]!.tools.slice(0, core))).toBe(JSON.stringify(bodies[0]!.tools.slice(0, core)));
-      expect(bodies[1]!.tools.slice(core).map(one => one.name)).toContain("propose_flow");
+      // The second request's tools are the first's, byte for byte; what was loaded follows as the last message.
+      expect(JSON.stringify(bodies[1]!.tools)).toBe(JSON.stringify(bodies[0]!.tools));
+      expect(JSON.stringify(bodies[1]!.messages.at(-1))).toContain("propose_flow");
 
       // Next reply on the same thread: DATA rides AFTER prior turns so messages[0..1] stay a stable cacheable prefix.
       const followUp = scripted([text("sure")]);
@@ -1697,7 +1713,7 @@ describe("the lead's turn", () => {
         tools: { cache_control?: unknown }[];
         messages: { role: string; content: Block[] }[];
       };
-      expect(orBody.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core - 1]);
+      expect(orBody.tools.flatMap((one, index) => one.cache_control === undefined ? [] : [index])).toEqual([core]);
       expect(orBody.messages[0]!.content).toEqual([expect.objectContaining({ type: "text", cache_control: { type: "ephemeral" } })]);
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
@@ -1742,7 +1758,8 @@ describe("the lead's turn", () => {
     test("an overage stops the reply and debits the full usage", async () => {
       const live = session(700_000);
       const script = overReporting();
-      const outcome = await turn("hello", script.fetcher, { session: live });
+      // A model sent the whole registry, which is what is reserved for: the others are sent far less than that.
+      const outcome = await turn("hello", script.fetcher, { session: live, config: { ...CONFIG, model: "claude-opus-5" } });
       expect(script.bodies).toHaveLength(1);
       expect(outcome).toMatchObject({ ok: false, failed: "over-reservation", unknownSpend: false });
       if (outcome.ok || "refused" in outcome) throw new Error("unreachable");
@@ -1811,12 +1828,9 @@ describe("the lead's turn", () => {
       expect(findLeadTools("plug-ins").map(one => one.name)).toContain("get_skills");
       expect(LEAD_CORE_TOOLS.has("propose_action")).toBe(true);
       const bytes = (list: readonly unknown[]) => list.reduce<number>((sum, one) => sum + JSON.stringify(one).length, 0);
-      // 27,000 since the follow-through acts (finding_send, finding_resend: their finding, file, line and pointer fields)
-      // joined propose_action, a core tool chat parity needs; was 26,000. 27,500 since propose_start (one-step chat): a
-      // "just do it" request is answered in the reply's first steps, never behind find_tools. 28,600 since HandoffBrief v2
-      // typed intent fields joined propose_task. 31,200 since list_files, search_code and read_code: a question about the
-      // code is answered by reading it in the first step, never behind find_tools (inside lead-budget.ts's +5% ceiling).
-      expect(bytes(LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)))).toBeLessThan(31_200);
+      // propose_start and reading code are core so "just do it" and a question about the code are answered in the first
+      // step. 24,400 (was 31,200) since the queue, agent, evidence and plan-edit tools load on demand.
+      expect(bytes(LEAD_TOOL_SCHEMAS.filter(one => LEAD_CORE_TOOLS.has(one.name)))).toBeLessThan(24_400);
       expect(bytes(LEAD_TOOL_SCHEMAS)).toBeGreaterThan(60_000);
     });
   });

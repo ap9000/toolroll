@@ -452,17 +452,24 @@ describe("Hole 4 — repeated HIGH reuses the finding and records the new review
 
     const rev1 = buildReviewOf(store, run1)!.sentBackAs!;
     const head2 = git.commit({ "src/auth.ts": "v3\n" }, "r2");
-    const { run: run2, scopeDigest: scope2 } = finishBuild(rev1, { base: head1, head: head2, worktree: git.dir });
+    const { run: run2 } = finishBuild(rev1, { base: head1, head: head2, worktree: git.dir });
     const [original] = findingsOfTask(store, rev1);
     attachFindings(store, store.lookupRef(rev1)!.id, run2, at(2));
     saveFindingAnswer(store, run2, { key: "k", finding: original!.id, answer: "fixed", detail: "Added session guard" }, at(2));
     settleFindingAnswers(store, run2, git.dir, at(3));
 
-    // Round 2 raises the same auth HIGH again with drifted wording: the one send-back is used, so it stays on the result.
+    // Round 2 raises the same auth HIGH again with drifted wording -> sends back (2nd and last auto send-back).
     maybeRequestAutoReview(store, repo, run2, true, false, at(3), root);
     await runReview([{ severity: "HIGH", file: "src/auth.ts", line: 12, scenario: "Missing auth check still exposes private records." }]);
 
-    const allFindings = findingsOfTask(store, rev1);
+    const rev2 = buildReviewOf(store, run2)!.sentBackAs!;
+    const head3 = git.commit({ "src/auth.ts": "v4\n" }, "r3");
+    const { run: run3, scopeDigest: scope3 } = finishBuild(rev2, { base: head2, head: head3, worktree: git.dir });
+    // Round 3 raises the same auth HIGH a third time (send-backs exhausted -> stays on result).
+    maybeRequestAutoReview(store, repo, run3, true, false, at(4), root);
+    await runReview([{ severity: "HIGH", file: "src/auth.ts", line: 11, scenario: "Private records remain reachable without login." }]);
+
+    const allFindings = findingsOfTask(store, rev2);
     expect(allFindings).toHaveLength(1);
     const finding = allFindings[0]!;
     expect(finding.id).toBe(original!.id);
@@ -472,9 +479,10 @@ describe("Hole 4 — repeated HIGH reuses the finding and records the new review
     expect(occurrences).toEqual([
       `build-review:${run1}:0`,
       `build-review:${run2}:0`,
+      `build-review:${run3}:0`,
     ].sort());
 
-    const beforeClose = candidateReviewStanding(store, run2, head2, scope2);
+    const beforeClose = candidateReviewStanding(store, run3, head3, scope3);
     expect(beforeClose.passed).toBe(false);
     expect(beforeClose.unresolvedBlockers).toHaveLength(1);
     expect(beforeClose.unresolvedBlockers[0]?.id).toBe(finding.id);
@@ -483,14 +491,14 @@ describe("Hole 4 — repeated HIGH reuses the finding and records the new review
     expect(closeFinding(store, {
       id: finding.id,
       expectedRound: finding.rounds,
-      runId: run2,
-      head: head2,
-      scopeDigest: scope2,
+      runId: run3,
+      head: head3,
+      scopeDigest: scope3,
       by: "alex",
       note: "Verified route is intentionally public for health probe.",
     }, at(5))).toEqual({ ok: true });
 
-    const afterClose = candidateReviewStanding(store, run2, head2, scope2);
+    const afterClose = candidateReviewStanding(store, run3, head3, scope3);
     expect(afterClose.unresolvedBlockers).toEqual([]);
     expect(afterClose.passed).toBe(true);
   });

@@ -5115,6 +5115,18 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     }) };
   };
 
+  // Built here, so no key-shaped text sits in the source. Cut short, its start no longer matches a key's pattern.
+  const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+  const keyStart = keyShaped.slice(0, 8);
+  /** Every saved file and every table that holds the start of that key. */
+  const keptWithKey = (): string[] => {
+    const files = readdirSync2(evidence, { recursive: true, withFileTypes: true }).filter(one => one.isFile());
+    const tables = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
+    expect([files.length > 0, tables.length > 50]).toEqual([true, true]);
+    return [...files.filter(one => readFileSync(join2(one.parentPath, one.name), "utf8").includes(keyStart)).map(one => one.name),
+      ...tables.filter(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all()).includes(keyStart)).map(one => one.name)];
+  };
+
   test("nothing on disk while the agent works gives away its result file's name, and a planted part is set aside", async () => {
     let early: string[] = [];
     const { runId, result } = buildWith(async (_file, args) => {
@@ -5149,8 +5161,6 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(sh("status", "--porcelain")).toContain("names.ts");
   });
 
-  // Built here, so no key-shaped text sits in the source. Cut short, its start no longer matches a key's pattern.
-  const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
   test.each([
     ["conclusion", 0], ["summary", 0], ["target", 0], ["detail", 0],
     // Across the length each field is shortened to.
@@ -5165,47 +5175,56 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     });
     const ended = await result;
     expect(ended).toMatchObject({ ok: false, reason: "environment-blocked" });
-    const start = keyShaped.slice(0, 8);
-    expect(JSON.stringify(ended)).not.toContain(start);
+    expect(JSON.stringify(ended)).not.toContain(keyStart);
     // The part without a key still says what happened.
     if (field === "conclusion") expect(ended).toMatchObject({ message: expect.stringContaining("The compiler is not here. [redacted") });
     if (field === "summary") expect(ended).toMatchObject({ message: expect.stringMatching(/^\[redacted.*Nothing was changed\.$/) });
-    const kept = store.handle.prepare("SELECT body FROM notification WHERE kind = 'harness-problem' AND source_run = ?").all(runId);
-    expect(kept).toHaveLength(1);
-    const tables = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
-    expect(tables.length).toBeGreaterThan(50);
-    expect(tables.filter(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all()).includes(start))).toEqual([]);
+    expect(store.handle.prepare("SELECT body FROM notification WHERE kind = 'harness-problem' AND source_run = ?").all(runId)).toHaveLength(1);
+    expect(keptWithKey()).toEqual([]);
   });
 
   test.each(["the build's own turn", "the turn that finishes a missing handoff"])("a key an agent writes in its result is in no commit, no saved file and no row: %s", async from => {
-    // Built here, so no key-shaped text sits in the source. Cut short, its start no longer matches a key's pattern.
-    const keyShaped = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
-    const start = keyShaped.slice(0, 8);
-    const list = [`Used ${keyShaped}`, `${"x".repeat(230)} ${keyShaped}`];
-    let turns = 0;
-    const { result } = buildWith(async (_file, args) => {
+    const list = [`Used ${keyShaped}`, `${"x".repeat(230)}\n${keyShaped}`];
+    let turns = 0, proof = "";
+    const { runId, result } = buildWith(async (_file, args) => {
       turns++;
+      if (turns === 1) proof = doneFrom(promptOf(args)).replace("-DONE-", "-PROOF-");
       writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
       if (turns === 1 && from !== "the build's own turn") return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
       writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: `Renamed it with ${keyShaped}.`,
         changes: [...list, { path: "names.ts", summary: list[0] }], verification: [...list, { command: list[0], status: "passed", detail: list[0] }], followUps: list,
         decisions: list, assumptions: list, notDone: list, risks: list, rootCause: list[0], checkedSurfaces: list,
         harnessProblems: [{ kind: "other", summary: list[0], target: list[1], detail: list[0] }] }));
+      writeSync2(join2(wt, proof), JSON.stringify(from === "the build's own turn"
+        ? { version: 1, screenshots: [{ path: "a.png", caption: list[0] }], criteria: [], checks: [{ command: list[0], exitCode: 0, summary: list[1] }], changed: [], caveats: list }
+        // One that breaks the rules is kept as the agent wrote it.
+        : { version: 1, criteria: `Line one.\n${keyShaped}` }));
       return { ...OK, stdout: JSON.stringify({ result: "Renamed.", session_id: "sess-1" }) };
     });
     const ended = await result;
     expect(ended).toMatchObject({ ok: true, committed: true });
     expect(turns).toBe(from === "the build's own turn" ? 1 : 2);
-    expect(JSON.stringify(ended)).not.toContain(start);
+    expect(JSON.stringify(ended)).not.toContain(keyStart);
     expect(sh("log", "--format=%B")).toContain("[redacted: aws-access-key");
-    expect(sh("log", "--format=%B")).not.toContain(start);
-    const saved = readdirSync2(evidence, { recursive: true, withFileTypes: true }).filter(one => one.isFile())
-      .map(one => ({ name: one.name, text: readFileSync(join2(one.parentPath, one.name), "utf8") }));
-    expect(saved.map(one => one.name).some(name => name.includes("handoff"))).toBe(true);
-    expect(saved.filter(one => one.text.includes(start)).map(one => one.name)).toEqual([]);
-    const tables = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[];
-    expect(tables.length).toBeGreaterThan(50);
-    expect(tables.filter(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all()).includes(start))).toEqual([]);
+    expect(sh("log", "--format=%B")).not.toContain(keyStart);
+    expect(keptWithKey()).toEqual([]);
+    expect(sh("show", "--format=", "--name-only", "HEAD").split("\n")).toEqual(["names.ts"]);
+    expect(store.artifactsFor(runId).find(one => one.kind === "proof")).toMatchObject({ redacted: from !== "the build's own turn" });
+  });
+
+  test("a key an agent writes in a question is not in the decision, its message or its saved record", async () => {
+    const option = (id: string) => ({ id, label: `Use ${keyShaped}`, consequence: `It keeps ${keyShaped}.`, reversible: true });
+    const question = { urgency: "blocking", recap: `The service refused ${keyShaped}.`, question: `Replace ${keyShaped}?`, [`\n${keyShaped}`]: 1, options: [option("yes"), option("no")], recommendation: "yes" };
+    const { runId, result } = buildWith(async (_file, args) => {
+      writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "needs-decision", decision: question }));
+      return { ...OK, stdout: AGENT_SAID };
+    });
+    const ended = await result;
+    expect(ended).toMatchObject({ ok: true, parked: {} });
+    disposeBuildOutcome({ store, policy: "tick", leaseId: "test-lease", runId, taskId: "t-1", taskRef, runner: "builder-1", repo: REPO, branch: "feat/a", origin: "ours", provider: "claude", model: "sonnet", worktreePath: wt, clock: () => T0 } as never, ended);
+    expect(JSON.stringify(store.handle.prepare("SELECT question FROM decision").all())).toContain("Replace [redacted: aws-access-key]?");
+    expect(JSON.stringify(store.handle.prepare("SELECT body FROM notification WHERE kind = 'decision'").all())).toContain("[redacted: aws-access-key]");
+    expect(keptWithKey()).toEqual([]);
   });
 
   test.each([null, "{broken", "x".repeat(16 * 1024 + 1), JSON.stringify({ version: 2, status: "completed", conclusion: "" })])("an absent or invalid handoff %# resumes in the same session and preserves its work", async invalid => {

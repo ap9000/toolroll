@@ -5322,7 +5322,8 @@ await journey("pages", SCRIPTED, "A running release check: a release stopped at 
   // A prepared candidate whose project check runs until this journey says it has read the page (a gate file it makes
   // after the desktop and phone reads), so the page is read while the check really runs and the check ends the moment
   // the journey is done with it. Bounded at a minute, then it fails: it never waits on a clock for the journey.
-  const gate = join(w.out, `release-check-gate-${process.pid}`);
+  // In the run's own world: the check runs in the agent guard, which hides Toolroll's package folder, this output included.
+  const gate = join(w.root, `release-check-gate-${process.pid}`);
   rmSync(gate, { force: true });
   const gitShop = (...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
   gitShop("checkout", "-q", "-b", "release/shop-1.0.2");
