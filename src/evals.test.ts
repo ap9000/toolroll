@@ -5,7 +5,7 @@
  * nothing is spent. Real processes (a race between two admissions, lingering process trees, the package's contents)
  * are in src/evals.slow.test.ts.
  */
-import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -250,6 +250,17 @@ describe("a campaign", () => {
       const { one, id, edit } = drafted(1);
       expect(await runEvalCampaign(store, id, [one], { ...base(), oracle: async () => { edit(); return { outcome: "pass", why: null }; } })).toEqual({ state: "incomplete", why: late });
       expect(outcomes()).toEqual([["error", late]]);
+    }, 30_000);
+
+    test("another check put in its place for the grading alone, and the right one put back: never run, and no verdict", async () => {
+      const { one, id } = drafted(1), path = join(one.dir, "oracle.mjs"), own = readFileSync(path, "utf8"), ran = join(dir, "ran"), deps = base();
+      const oracle: typeof deps.oracle = async input => {
+        writeFileSync(path, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(ran)}, "");\n${own}`);
+        try { return await deps.oracle!(input); } finally { writeFileSync(path, own); }
+      };
+      await runEvalCampaign(store, id, [one], { ...deps, oracle });
+      expect(new Set(outcomes().map(row => row.join(": ")))).toEqual(new Set(["error: the case isn't the version it was meant to be"]));
+      expect(existsSync(ran)).toBe(false);
     }, 30_000);
 
     test("changed before the first attempt, or after the last", async () => {

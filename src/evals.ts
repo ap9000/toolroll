@@ -28,7 +28,7 @@ import { identityProvider, lstartToIso, processIdentity } from "./process-identi
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, writeSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { homedir, hostname } from "node:os";
 import { sameMachineHost } from "./machine-identity.js";
 import { fileURLToPath } from "node:url";
@@ -36,7 +36,7 @@ import { createRequire } from "node:module";
 import { readVerifiedCommit, verifiedBlobs } from "./commit-extract.js";
 import { updateAdmissionPaused } from "./update-gate.js";
 import { EVAL_GATE_ENV, evalGateOverLimit, evalGateSlots, limiter, openEvalGate, readNoFollow } from "./eval-gate.js";
-import { runOracle, type OracleVerdict } from "./eval-oracle.js";
+import { digestOf, folderFiles, runOracle, type OracleVerdict } from "./eval-oracle.js";
 import { personProof } from "./person-proof.js";
 import { observeProcessTree, stopProcessTree } from "./process-tree.js";
 import { processMayBeAlive } from "./process-liveness.js";
@@ -60,8 +60,6 @@ export const CASE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const FIXTURE_PATH = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}(\/[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}){0,3}$/;
 /** Names that pick a model for you: never a pin. */
 const MODEL_ALIASES = new Set(["sonnet", "opus", "haiku", "default", "best", "opusplan", "sonnet[1m]", "opus[1m]"]);
-const MAX_CASE_FILES = 64;
-export const MAX_CASE_FILE_BYTES = 256 * 1024;
 
 type EvalCaseKind = "build" | "ask";
 export type EvalCase = {
@@ -86,37 +84,6 @@ export type EvalCase = {
 export type EvalSet = { ok: true; root: string; manifestDigest: string; cases: EvalCase[] } | { ok: false; problem: string };
 
 const sha256 = (value: string | Buffer): string => createHash("sha256").update(value).digest("hex");
-
-/** Every regular file under `dir` (relative path → bytes), never through a link; null with why when anything else is
- * there or a limit is passed. */
-function folderFiles(dir: string, limit = MAX_CASE_FILES): { ok: true; files: Map<string, Buffer> } | { ok: false; problem: string } {
-  const files = new Map<string, Buffer>();
-  const walk = (at: string, depth: number): string | null => {
-    if (depth > 4) return `${relative(dir, at)} is nested too deep`;
-    let names: string[];
-    try { names = readdirSync(at).sort(); } catch { return `${relative(dir, at) || "the case folder"} can't be read`; }
-    for (const name of names) {
-      const path = join(at, name);
-      const stat = lstatSync(path);
-      if (stat.isDirectory()) { const problem = walk(path, depth + 1); if (problem !== null) return problem; continue; }
-      if (!stat.isFile()) return `${relative(dir, path)} is a link or not a regular file`;
-      const bytes = readNoFollow(path, MAX_CASE_FILE_BYTES);
-      if (bytes === null) return `${relative(dir, path)} can't be read or is over ${MAX_CASE_FILE_BYTES} bytes`;
-      files.set(relative(dir, path).split(sep).join("/"), bytes);
-      if (files.size > limit) return `the folder holds more than ${limit} files`;
-    }
-    return null;
-  };
-  const problem = walk(dir, 0);
-  return problem === null ? { ok: true, files } : { ok: false, problem };
-}
-
-/** A folder's digest: every file's path and bytes, in path order. */
-function digestOf(files: Map<string, Buffer>): string {
-  const hash = createHash("sha256");
-  for (const [path, bytes] of [...files].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) hash.update(path).update("\0").update(sha256(bytes)).update("\0");
-  return hash.digest("hex");
-}
 
 /** Why a pin isn't an exact model id, or null. An alias, an empty or odd value, or a non-Claude provider is no pin. */
 export function exactModelProblem(pin: { provider?: unknown; model?: unknown } | null | undefined): string | null {
@@ -508,7 +475,7 @@ type AttemptCommand = (input: { campaign: string; caseId: string; caseVersion: s
 export type AttemptDeps = {
   command: AttemptCommand;
   /** The oracle (eval-oracle.ts runOracle by default: a separate process from the installed release). */
-  oracle?: (input: { databaseFile: string | null; caseDir: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }) => Promise<OracleVerdict>;
+  oracle?: (input: { databaseFile: string | null; caseDir: string; version: string; inputDir: string; timeoutMs: number; deny?: readonly string[] }) => Promise<OracleVerdict>;
   /** Where worlds are made (a folder the plane owns). */
   workRoot: string;
   /** How long the world's processes get to end after its child does, before the attempt is an error. */
@@ -743,7 +710,7 @@ async function grade(world: Store, worldDir: string, one: EvalCase, deps: Attemp
   const inputDir = realpathSync(mkdtempSync(join(worldDir, "graded-")));
   const extracted = extractGraded(join(worldDir, "repo"), String(built["head_revision"]), one.grade.files, inputDir);
   if (!extracted.ok) return { outcome: "fail", why: extracted.why };
-  const verdict = await (deps.oracle ?? runOracle)({ databaseFile, caseDir: one.dir, inputDir, timeoutMs: 60_000, deny: databaseFile === null ? [] : [dirname(databaseFile)] });
+  const verdict = await (deps.oracle ?? runOracle)({ databaseFile, caseDir: one.dir, version: one.version, inputDir, timeoutMs: 60_000, deny: databaseFile === null ? [] : [dirname(databaseFile)] });
   return { outcome: verdict.outcome, why: verdict.why };
 }
 

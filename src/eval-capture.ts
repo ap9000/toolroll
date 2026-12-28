@@ -29,8 +29,8 @@ import { verifiedRange, verifiedView, type VerifiedCommit, type VerifiedView } f
 import { envelopeJson } from "./envelope.js";
 import { MAX_CALLS, probeSource, recorderSource, surroundings, TS_IMPORTS } from "./eval-capture-programs.js";
 import { inEvalWorld, readNoFollow } from "./eval-gate.js";
-import { canonical, fencedGradeRunner, gradeCase, type GradeRunner } from "./eval-oracle.js";
-import { CASE_ID, FIXTURE_PATH, MAX_CASE_FILE_BYTES } from "./evals.js";
+import { canonical, fencedGradeRunner, gradeHeld, MAX_CASE_FILE_BYTES, type GradeRunner } from "./eval-oracle.js";
+import { CASE_ID, FIXTURE_PATH } from "./evals.js";
 import { scanForSecrets } from "./evidence.js";
 import { OVERFLOW_CODE } from "./exec.js";
 import { redactKeyShapes } from "./export.js";
@@ -53,7 +53,7 @@ const CLOCKS = [0, 31.55, 400.3, -200.8];
 const GRADINGS = 3;
 const RUN_MS = 30_000;
 const EXIT = { ok: 0, usage: 2, refused: 3 } as const;
-const STAGING = /^\.capture-(\d+)-/;
+const STAGING = /^\.capture-(\d+)-/, RUNS = /^so-cmd-eval-(?:capture|grade)-(\d+)-/;
 
 type Call = { module: string; name: string; args: unknown[] };
 export type CaptureAsk = {
@@ -222,7 +222,7 @@ function suggestions({ view, before, after, now }: OpenedFix, test: string | und
 
 /** Run one program over `files` in a folder of its own, through the oracle's runner, and read its last line. */
 async function runOver(files: ReadonlyMap<string, string | Buffer>, program: string, input: unknown, context: CaptureContext, hidden: string): Promise<Record<string, unknown> | string> {
-  const cwd = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-eval-capture-")));
+  const cwd = realpathSync(mkdtempSync(join(checkLaunchRoot(), `so-cmd-eval-capture-${process.pid}-`)));
   try {
     for (const [path, body] of [...files, ["probe.mjs", program] as const]) writeNew(join(cwd, path), body);
     const ran = await (context.runner ?? fencedGradeRunner)({ databaseFile: context.databaseFile, cwd, stdin: `${JSON.stringify(input)}\n`, timeoutMs: RUN_MS, deny: [hidden] })
@@ -299,12 +299,18 @@ function checkPrivate(files: ReadonlyMap<string, string>): void {
   }
 }
 
+/** Remove what a stopped capture or grading left in `folder`: each names the process that made it, and that one is gone. */
+function clearLeft(folder: string, named: RegExp): void {
+  for (const name of readdirSync(folder)) {
+    const pid = named.exec(name)?.[1];
+    // Another account's stays: only its own can remove it.
+    if (pid !== undefined && !processMayBeAlive(Number(pid), false)) try { rmSync(join(folder, name), { recursive: true, force: true }); } catch { /* as said */ }
+  }
+}
+
 /** Move the whole case into `evals/drafts/<id>` in one rename. Two captures of one id: the second finds it taken. */
 function place(checkout: Checkout, id: string, files: ReadonlyMap<string, string>, beforePlace: (() => void) | undefined): string {
-  for (const name of readdirSync(checkout.evals)) {
-    const pid = STAGING.exec(name)?.[1];
-    if (pid !== undefined && !processMayBeAlive(Number(pid), false)) rmSync(join(checkout.evals, name), { recursive: true, force: true });
-  }
+  clearLeft(checkout.evals, STAGING);
   const staged = mkdtempSync(join(checkout.evals, `.capture-${process.pid}-`)), dir = join(checkout.evals, "drafts", id);
   try {
     const made = join(staged, id);
@@ -416,6 +422,7 @@ async function capture(ask: CaptureAsk, context: CaptureContext): Promise<Captur
   const reads = [...testTree.text(test!).matchAll(/["'`]([\w@./-]+)["'`]/g)].flatMap(match => [posix.join(posix.dirname(test!), match[1]!), posix.normalize(match[1]!)]);
   const support = testTree.read([...new Set([...helpers, ...reads])].filter(path => !files.includes(path)));
 
+  clearLeft(checkLaunchRoot(), RUNS);
   // The calls the test makes, listed twice in different surroundings.
   const typescript = files.some(path => path.endsWith(".ts")), probe = probeSource(typescript);
   const recorded: { calls: Call[]; left: number; tests: number }[] = [];
@@ -496,20 +503,14 @@ Draft: no canonical campaign counts it. Once the goal is right, a person moves t
   ]);
   checkPrivate(out);
 
-  // The oracle's own verdict on the case as written, from a copy outside the checkout. Its folder isn't named as a
-  // launch's own (RUN_FOLDER_PREFIXES): on Linux the guard starts nothing that is told to hide a path inside one of those.
-  const trial = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-eval-trial-")));
-  try {
-    const versions = { pass: fixed, fail: broken } as const;
-    for (const [path, body] of out) writeNew(join(trial, "evals", id, path), body);
-    for (const [outcome, version] of Object.entries(versions)) for (const [path, body] of version) writeNew(join(trial, outcome, path), body);
-    const graded = await Promise.all((["pass", "fail"] as const).flatMap(outcome => Array.from({ length: GRADINGS }, async () => ({ outcome,
-      said: await gradeCase({ databaseFile: context.databaseFile, caseDir: join(trial, "evals", id), evalsRoot: join(trial, "evals"), inputDir: join(trial, outcome), timeoutMs: RUN_MS, deny: [checkout.evals, ...Object.keys(versions).map(name => join(trial, name))], ...(context.runner === undefined ? {} : { runner: context.runner }) }) }))));
-    for (const { outcome, said } of graded) {
-      if (said.outcome === "error") refuse(`The case couldn't be graded here: ${said.why ?? "the oracle gave no reason"}. Nothing was captured.`);
-      if (said.outcome !== outcome) refuse(`The case doesn't hold: the ${outcome === "pass" ? "fixed version didn't pass" : "version before the fix didn't fail"} its hidden check${said.why === null ? "" : ` (${said.why})`}. Nothing was captured.`);
-    }
-  } finally { rmSync(trial, { recursive: true, force: true }); }
+  // The oracle's own verdict on the case as it will be written. All of it stays in memory: its check runs in this
+  // process, outside the guard, so no other program may ever hold it, and there is no folder for one to find.
+  const oracle = Buffer.from(out.get("oracle.mjs")!), graded = await Promise.all((["pass", "fail"] as const).flatMap(outcome => Array.from({ length: GRADINGS }, async () => ({ outcome,
+    said: await gradeHeld({ databaseFile: context.databaseFile, oracle, probe: Buffer.from(probe), files: outcome === "pass" ? fixed : broken, timeoutMs: RUN_MS, deny: [checkout.evals], ...(context.runner === undefined ? {} : { runner: context.runner }) }) }))));
+  for (const { outcome, said } of graded) {
+    if (said.outcome === "error") refuse(`The case couldn't be graded here: ${said.why ?? "the oracle gave no reason"}. Nothing was captured.`);
+    if (said.outcome !== outcome) refuse(`The case doesn't hold: the ${outcome === "pass" ? "fixed version didn't pass" : "version before the fix didn't fail"} its hidden check${said.why === null ? "" : ` (${said.why})`}. Nothing was captured.`);
+  }
   return { id, dir: place(checkout, id, out, context.beforePlace), fix, before: before.id, files, calls: kept.length, added: extra.size, changed: changed.length, goalGiven: ask.goal !== undefined };
 }
 

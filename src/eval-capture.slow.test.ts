@@ -6,14 +6,15 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { plain } from "../test/eval-worlds.js";
-import { linuxFenceAvailable, macosFenceAvailable, RUN_FOLDER_PREFIXES } from "./agent-fence.js";
+import { checkLaunchRoot, linuxFenceAvailable, macosFenceAvailable, RUN_FOLDER_PREFIXES, runFolders } from "./agent-fence.js";
 import { captureCase, captureCommand, machineNames, openFix, privateValue, type CaptureAsk, type CaptureContext, type OpenedFix } from "./eval-capture.js";
-import { gradeCase, type GradeRunner } from "./eval-oracle.js";
+import { fencedGradeRunner, gradeCase, type GradeRunner } from "./eval-oracle.js";
 import { EVALS_ROOT, loadDraftCases, loadEvalSet, planCampaign, type EvalCase } from "./evals.js";
+import { run } from "./exec.js";
 import { openStore } from "./store.js";
 
 const CLAMP = (body: string) => `import { whole } from "./whole.js";
@@ -249,15 +250,21 @@ describe("what is refused writes nothing", () => {
 
   test("a case the oracle itself doesn't settle, though both versions answered alike every time; and no run may read the set", async () => {
     const denied: (readonly string[])[] = [], before = held();
-    const runner: GradeRunner = async input => { denied.push(input.deny); const said = await plain(input); return input.cwd.includes("so-cmd-eval-grade-") ? { ...said, code: 1 } : said; };
-    expect(await capture(asked(), { runner })).toMatchObject({ ok: false, message: expect.stringMatching(/The case doesn't hold: the fixed version didn't pass its hidden check/) });
+    // Off a Mac that is the temporary folder itself, which other test files use meanwhile: this test gets its own.
+    const temp = process.env["TMPDIR"], mine = join(dir, "temp");
+    mkdirSync(mine);
+    process.env["TMPDIR"] = mine;
+    // What a run puts in the shared temporary folder is named as a launch's own: the guard keeps every other launch out
+    // of those (below, with the real guard), and out of nothing else there.
+    const seen = () => readdirSync(checkLaunchRoot()).filter(name => name.includes("eval") && !RUN_FOLDER_PREFIXES.some(prefix => name.startsWith(prefix))), earlier = new Set(seen());
+    const runner: GradeRunner = async input => { denied.push(input.deny); expect(seen().filter(name => !earlier.has(name))).toEqual([]); const said = await plain(input); return input.cwd.includes("so-cmd-eval-grade-") ? { ...said, code: 1 } : said; };
+    try { expect(await capture(asked(), { runner })).toMatchObject({ ok: false, message: expect.stringMatching(/The case doesn't hold: the fixed version didn't pass its hidden check/) }); }
+    finally { if (temp === undefined) delete process.env["TMPDIR"]; else process.env["TMPDIR"] = temp; }
     expect(held()).toEqual(before);
     expect(denied).toHaveLength(16);
     for (const paths of denied) expect(paths).toContain(join(repo, "evals"));
-    // On Linux the guard refuses to start anything that hides a path in another launch's folder, which these would be.
+    // On Linux the guard refuses to start anything that hides a path in another launch's folder.
     expect(denied.flat().filter(path => path.split(sep).some(name => RUN_FOLDER_PREFIXES.some(prefix => name.startsWith(prefix))))).toEqual([]);
-    // Each grading is kept from both versions and from the case's answers.
-    for (const name of ["pass", "fail", "evals"]) expect(denied.filter(paths => paths.some(path => basename(path) === name && path !== join(repo, "evals")))).toHaveLength(6);
   });
 
   test.each([["the test's calls", "so-cmd-eval-capture-", "The project's code couldn't be started: no guard here"], ["the grading", "so-cmd-eval-grade-", "The case couldn't be graded here: the graded program couldn't be started: no guard here. Nothing was captured."]])(
@@ -367,12 +374,40 @@ await captureCase(${JSON.stringify(asked())}, { cwd: ${JSON.stringify(repo)}, da
     expect(left).toHaveLength(1);
     expect(loadDraftCases(join(repo, "evals"))).toEqual({ drafts: [], problems: [] });
     expect(loadEvalSet(join(repo, "evals"))).toMatchObject({ ok: true, cases: [{ id: "paginate" }] });
-    expect(await capture(asked())).toMatchObject({ ok: true });
+    // A run stopped in the shared temporary folder is cleared the same way; one still going is not.
+    const runs = [`so-cmd-eval-capture-${child.pid}-abc123`, `so-cmd-eval-grade-${child.pid}-abc123`, `so-cmd-eval-grade-${process.pid}-abc123`].map(name => join(checkLaunchRoot(), name));
+    try {
+      for (const path of runs) mkdirSync(path);
+      expect(await capture(asked())).toMatchObject({ ok: true });
+      expect(runs.map(path => existsSync(path))).toEqual([false, false, true]);
+    } finally { for (const path of runs) rmSync(path, { recursive: true, force: true }); }
     expect(held().filter(name => name.startsWith("."))).toEqual([]);
   });
 });
 
 describe.skipIf(!(macosFenceAvailable() || linuxFenceAvailable()))("the command itself, with the real guard", () => {
+  test("another launch running meanwhile, as a build does, can neither read nor change what a capture runs or grades", async () => {
+    const databaseFile = join(dir, "launches", "orders.db"), own = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-eval-other-")));
+    mkdirSync(dirname(databaseFile));
+    writeFileSync(databaseFile, "");
+    writeFileSync(join(own, "probe.mjs"), "");
+    const tried = `const fs = require("node:fs"), at = process.argv[1], said = act => { try { act(); return "did"; } catch { return "refused"; } };
+      console.log(JSON.stringify([() => fs.readdirSync(at), () => fs.readFileSync(at + "/probe.mjs"), () => fs.appendFileSync(at + "/probe.mjs", "//"), () => fs.writeFileSync(at + "/new", "")].map(said)));`;
+    const other = async (at: string): Promise<unknown> => JSON.parse((await run(process.execPath, ["-e", tried, at], { cwd: own, timeoutMs: 20_000, guard: { databaseFile, runFolders: runFolders(own) }, confinement: "required" })).stdout);
+    const met = new Map<string, unknown>();
+    const runner: GradeRunner = async input => {
+      const kind = /so-cmd-eval-[a-z]+/.exec(input.cwd)![0];
+      if (!met.has(kind)) { met.set(kind, null); met.set(kind, await other(input.cwd)); }
+      return fencedGradeRunner(input);
+    };
+    try {
+      expect(await other(own)).toEqual(["did", "did", "did", "did"]);
+      expect(await capture(asked(), { runner, databaseFile })).toMatchObject({ ok: true });
+      const none = ["refused", "refused", "refused", "refused"];
+      expect(Object.fromEntries(met)).toEqual({ "so-cmd-eval-capture": none, "so-cmd-eval-grade": none });
+    } finally { rmSync(own, { recursive: true, force: true }); }
+  });
+
   test("captures from the checkout it is run in, and the project's code can write nothing outside its own folder", async () => {
     const escaped = join(dir, "escaped"), state = join(dir, "state");
     mkdirSync(state);
