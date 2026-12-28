@@ -52,10 +52,10 @@ function selection({ id, revision, name, owner, start, stages }: WorkflowEdit) {
   return { project, id, revision, edit: { name, owner, start, stages } };
 }
 async function sign(workflow: unknown) {
-  const { digest, nonce, lines } = actions.workflowPreview(phone, { workflow }) as WorkflowReview;
+  const { digest, nonce, lines, rows } = actions.workflowPreview(phone, { workflow }) as WorkflowReview;
   const review = { workflow, digest, nonce };
   const { challenge } = await actions.approvalChallenge(phone, { ...review, verb: "flow", action: "workflow" }) as { challenge: string };
-  return { review, lines, proof: { challenge, assertion: assertionPayload(key, challenge, handle()) } };
+  return { review, lines, rows, proof: { challenge, assertion: assertionPayload(key, challenge, handle()) } };
 }
 const confirm = async (fields: Record<string, unknown>) => actions.workflowConfirm(phone, { ...fields, idempotencyKey: crypto.randomUUID() });
 
@@ -483,6 +483,7 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
 
   const monday = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" })), daily = await sign(ask({ act: "schedule", schedule: "daily:09:00@Europe/London" }));
   expect(monday.lines[0]).toBe("Runs · When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)");
+  expect(monday.rows[0]).toEqual({ kind: "fact", label: "Runs", text: "When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)" });
   await expect(confirm({ ...daily.review, ...monday.proof })).rejects.toThrow();
   await expect(confirm({ ...monday.review, workflow: daily.review.workflow, ...monday.proof })).rejects.toThrow();
   expect(store.flowTriggers(id)).toEqual([]);

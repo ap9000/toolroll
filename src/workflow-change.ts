@@ -110,7 +110,8 @@ export function prepareChange(store: Store, who: VerifiedApprover, selected: Pow
   const drawing = phoneDrawing(store, who, source, phone, rows);
   const was = !old ? manualStart : (old.state === "paused" ? "Paused · " : "") + scheduled(old.config.schedule);
   const line = `Runs · ${was} → ${scheduled(change.schedule)} (${describeSchedule(when)})`;
-  rows?.push({ kind: "fact", label: "Runs", text: line.slice(7) });
+  // What changes comes first, above the workflow as it is.
+  rows?.unshift({ kind: "fact", label: "Runs", text: line.slice(7) });
   // What each run is called and told stays as it was signed. Only the clock changes.
   const { title, description, zone } = old?.config.kind === "schedule" ? old.config : { title: flowReviewLabel(flow.name), description: null, zone: null };
   return { repo, revision: flow.revision, title: flow.name, operation: "schedule", button: "Set schedule", lines: [line, ...drawing.lines],
