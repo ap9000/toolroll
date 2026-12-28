@@ -650,6 +650,27 @@ jobs:
           "$RUNNER_TEMP/candidate" run --env CI=true --env TOOLROLL_REQUIRE_NATIVE=darwin --env TOOLROLL_TEST_LANE="$LANE" --report "$RUNNER_TEMP/shard-report.json" -- npm run test:all -- --shard=${{ matrix.shard }}/${{ matrix.total }}
         env:
           LANE: ${{ inputs.macos_lane || 'macos-pr' }}
+      # Where the scout's Chrome crashed: macOS keeps the report for the system (read as the runner) or in the candidate's
+      # home (read as the candidate, never as the runner). Only names and numbers are printed.
+      - name: Why Chrome crashed
+        if: ${{ failure() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        shell: bash
+        run: |
+          frames='
+            const { readdirSync, readFileSync } = require("node:fs"), folder = process.argv[1] ?? process.env.HOME + "/Library/Logs/DiagnosticReports";
+            const plain = value => String(value ?? "").replace(/[^A-Za-z0-9 _.,+=()-]+/g, " ").slice(0, 300);
+            try {
+              const names = readdirSync(folder).filter(name => /^(chrome-headless-shell|Google Chrome for Testing).*\.ips$/.test(name)).sort().slice(-2);
+              console.log(plain(folder) + " has " + names.length + " of the newest Chrome crash reports");
+              for (const name of names) {
+                const text = readFileSync(folder + "/" + name, "utf8"), report = JSON.parse(text.slice(text.indexOf("\n")));
+                console.log(plain(name) + " " + plain(JSON.stringify([report.exception, report.termination, report.asi])));
+                for (const frame of report.threads[report.faultingThread].frames.slice(0, 20)) console.log("  " + plain(report.usedImages[frame.imageIndex]?.name) + " " + plain(frame.symbol ?? "+" + frame.imageOffset));
+              }
+            } catch (error) { console.log(plain(folder) + " " + plain(error.message)); }
+          '
+          node -e "$frames" /Library/Logs/DiagnosticReports
+          "$RUNNER_TEMP/candidate" run -- node -e "$frames"
       # Preserve a failing suite's diagnostic JSON; a cancelled old head must not hold the runner.
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}

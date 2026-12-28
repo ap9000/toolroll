@@ -80,6 +80,8 @@ const REUSE_STEP = "${{ needs.scope.result == 'success' && needs.scope.outputs.r
 const NOT_REUSE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const NOT_REUSE_OR_RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && !(needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true') }}";
 const RELEASE_FILES_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && needs.scope.result == 'success' && needs.scope.outputs.release_files == 'true' }}";
+/** Reads crash reports once the shard has already failed, so it can't turn a red shard green. */
+const CRASH_REPORT_STEP = "${{ failure() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const REPORT_AFTER_FAILURE_STEP = "${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}";
 const TYPECHECK_ONCE_STEP = "${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') && matrix.shard == 1 }}";
 const UPGRADE = "${{ always() && !(needs.scope.result == 'success' && needs.scope.outputs.upgrade == 'skip') }}";
@@ -1094,7 +1096,7 @@ describe("the CI workflows", () => {
             const typecheckOnce = (step.run ?? "").endsWith("npm run typecheck'") || (step.run ?? "").endsWith("npm run typecheck");
             if (file === "ci.yml") {
               const report = step.uses?.startsWith("actions/upload-artifact@") && step.with?.["path"] === "${{ runner.temp }}/shard-report.json";
-              expect(typecheckOnce ? [TYPECHECK_ONCE_STEP] : report ? [REPORT_AFTER_FAILURE_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP, NOT_REUSE_OR_RELEASE_FILES_STEP, RELEASE_FILES_STEP], `${file} ${job.name}`).toContain(step.if);
+              expect(typecheckOnce ? [TYPECHECK_ONCE_STEP] : report ? [REPORT_AFTER_FAILURE_STEP] : step.name === "Why Chrome crashed" ? [CRASH_REPORT_STEP] : [undefined, REUSE_STEP, NOT_REUSE_STEP, NOT_REUSE_OR_RELEASE_FILES_STEP, RELEASE_FILES_STEP], `${file} ${job.name}`).toContain(step.if);
             }
             else expect(step.if).toBe(typecheckOnce ? "${{ matrix.shard == 1 }}" : undefined);
             expect(step["continue-on-error"] ?? false).toBe(false);
