@@ -67,7 +67,6 @@ public struct LivePlan: Codable, Hashable, Sendable {
 /// One live or recently ended agent from `agents.live` (`GET /agents/live`).
 /// Defensively decoded so older Macs or extra future fields never fail decoding.
 public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiable {
-    public private(set) var seen: Bool?
     public var id: String { runId > 0 ? "run-\(runId)" : "task-\(taskId)" }
 
     public let runId: Int
@@ -169,7 +168,6 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     private enum CodingKeys: String, CodingKey {
-        case seen
         case signalAt, activity, stepStates, fileOverlap
         case seen, rootId, activeStepAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
@@ -199,7 +197,6 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
-        seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
         rootId = try c.decodeIfPresent(String.self, forKey: .rootId)
         activeStepAt = try c.decodeIfPresent(String.self, forKey: .activeStepAt)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
@@ -237,7 +234,6 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
-        try c.encodeIfPresent(seen, forKey: .seen)
         try c.encodeIfPresent(rootId, forKey: .rootId)
         try c.encodeIfPresent(activeStepAt, forKey: .activeStepAt)
         try c.encode(state, forKey: .state)

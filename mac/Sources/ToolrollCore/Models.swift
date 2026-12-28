@@ -2345,7 +2345,6 @@ extension WorkRowsResponse {
 }
 
 public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
-    public private(set) var seen: Bool?
     public let runId: Int?
     public let tileId: String?
     public let taskId: String
@@ -2509,7 +2508,6 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         provider = prov ?? ag ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
-        seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
         rootId = try c.decodeIfPresent(String.self, forKey: .rootId)
         activeStepAt = try c.decodeIfPresent(String.self, forKey: .activeStepAt)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
@@ -2545,7 +2543,6 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
-        try c.encodeIfPresent(seen, forKey: .seen)
         try c.encodeIfPresent(rootId, forKey: .rootId)
         try c.encodeIfPresent(activeStepAt, forKey: .activeStepAt)
         try c.encode(state, forKey: .state)
