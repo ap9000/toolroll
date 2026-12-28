@@ -5,7 +5,9 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.260 — 2026-12-28
+
+Workflows you can read, adjust and ask about on iPhone, and work that survives crashes and a busy database.
 
 ### New
 
@@ -41,8 +43,8 @@ the older format.
 
 ### Action needed
 
-- **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
-  With the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
+- **MCP clients that allow or deny tools by name.** Start it with `toolroll mcp --tools all` to list all 38 again. With
+  the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
 - **If you go back to an older version.** Saving a workflow there drops its options. Weekly upkeep then runs **Do the
   extras** every week, so pause it or remove that step.
 
