@@ -34,6 +34,8 @@ the older format.
   It used to wait 15 minutes while its page said an agent was working on it.
 - **Finished builds survive a crash.** A build stopped right after its work was saved could fail or run again. It now
   carries on from the saved work. After three stops in a row, Toolroll keeps the work and tells you.
+- **Messages and steps survive a busy database.** A chat message or workflow step that meets one now waits a moment and
+  runs once. A finished answer is kept. Before, an answer could be lost, and a running chat could stop the console.
 
 ### Action needed
 

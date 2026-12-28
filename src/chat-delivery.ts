@@ -75,7 +75,7 @@ import { chatOutcome, isAdmittedWait, isLeadWait, type ChatDoneOutcome, type Cha
 import { phoneText, PHONE_HELP, phoneCommand, phoneStatus, phoneTaskView, phoneTaskChoices, phoneTaskListText, resolvePhoneTask, phoneFocusText, PHONE_NO_MATCH, PHONE_BACK_TO_LEAD } from "./telegram-status.js";
 import { keyboardWith, linkNote, phoneLinkButton, type CallbackKeyboard, type InlineButton } from "./telegram-api.js";
 import { applyRoomInbound, conversationRow, roomCardApprover, roomCommand, roomGrantAllowed, roomMessagesAfter, roomMessageText, teamDomain } from "./chat-rooms.js";
-import { CONFIRM_TTL_MS, isTelegramProgressNotification, proposalTaskOf, type LeadProposal, type Notification, type Store, type TelegramConversation } from "./store.js";
+import { briefly, CONFIRM_TTL_MS, isDatabaseBusy, isTelegramProgressNotification, proposalTaskOf, type LeadProposal, type Notification, type Store, type TelegramConversation } from "./store.js";
 import { TeamLeads } from "./team-leads.js";
 import { typedStartOf } from "./typed-start.js";
 import { isShotsKind, resultShotsFor } from "./result-shots.js";
@@ -983,7 +983,8 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
   };
   if (!tg.bindSession(row.id, session.id)) return true;
   state.pinReplyCeiling(identity.installation, row.id, session.ceilingDigest, who.ceilingDigest, now());
-  const heartbeat = setInterval(() => { tg.renew(row.id); }, 30_000);
+  // A busy database skips this beat: the claim outlasts it, and a throw from a timer would end the console.
+  const heartbeat = setInterval(() => { try { briefly(store, () => tg.renew(row.id), 50); } catch (error) { if (!isDatabaseBusy(error)) throw error; } }, 30_000);
   heartbeat.unref?.();
   const live = tg.liveTurn(row, binding, session.id, thread.id, who.repos);
   const replyImage = tg.replyImageFor(row, binding);

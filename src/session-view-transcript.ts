@@ -580,25 +580,27 @@ export class ClaudeTranscriptFollower {
       const consumed = lastNl >= 0 ? lastNl + 1 : bytesRead >= MAX_LINE_BYTES ? bytesRead : 0;
       if (consumed === 0) return { advanced, removed: false, unsafeDetail: null, turnsTouched: 0 };
 
-      this.state.byteOffset += consumed;
-      advanced = true;
-
       const lines = slice.subarray(0, consumed).toString("utf8").split("\n");
-      for (const rawLine of lines) {
-        const trimmed = rawLine.trim();
-        if (trimmed === "" || Buffer.byteLength(trimmed, "utf8") > MAX_LINE_BYTES) continue;
-        let parsed: unknown;
-        try { parsed = JSON.parse(trimmed); } catch { continue; }
-        const json = objOrNull(parsed);
-        if (json === null) continue;
-        const outcome = this.ingestLine(json, trimmed, threadRow);
-        if (outcome.turnId !== null) {
-          turnsTouched += 1;
-          lastTurnId = outcome.turnId;
+      // One save: a busy database stops it before its first line, and the next look reads the same lines.
+      this.store.transact(() => {
+        this.state.byteOffset += consumed;
+        advanced = true;
+        for (const rawLine of lines) {
+          const trimmed = rawLine.trim();
+          if (trimmed === "" || Buffer.byteLength(trimmed, "utf8") > MAX_LINE_BYTES) continue;
+          let parsed: unknown;
+          try { parsed = JSON.parse(trimmed); } catch { continue; }
+          const json = objOrNull(parsed);
+          if (json === null) continue;
+          const outcome = this.ingestLine(json, trimmed, threadRow);
+          if (outcome.turnId !== null) {
+            turnsTouched += 1;
+            lastTurnId = outcome.turnId;
+          }
+          if (outcome.filesMayHaveChanged) filesChanged = true;
+          if (outcome.settled) settledAny = true;
         }
-        if (outcome.filesMayHaveChanged) filesChanged = true;
-        if (outcome.settled) settledAny = true;
-      }
+      });
 
       this.persist();
     } finally {

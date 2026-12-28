@@ -307,6 +307,8 @@ export class TeamLeads {
   }
   private claimed(claim:TeamClaim):Row|undefined {return this.db.prepare(`SELECT q.* FROM team_message q JOIN team_conversation c ON c.id=q.conversation WHERE q.message=? AND q.conversation=? AND q.generation=? AND q.revision=? AND q.runner=? AND q.status='running' AND c.lead=? AND c.thread=? AND q.author=? AND q.author_generation=? AND q.request_id=?`).get(claim.messageId,claim.conversationId,claim.generation,claim.messageRevision,claim.runner,claim.leadId,claim.threadId,claim.actor.name,claim.actor.generation,claim.requestId);}
   current(claim:TeamClaim):boolean {const row=this.claimed(claim);return row!==undefined&&Number(row['stop_requested'])===0&&this.authorStillAllowed(row);}
+  /** Whether this claim's message has its turn: before that, nothing of it was sent. */
+  admitted(claim:TeamClaim):boolean {return this.claimed(claim)?.['turn_id']!=null;}
   bindTurn(claim:TeamClaim,turnId:number):boolean {
     return this.store.transact(()=>{if(!this.current(claim))return false;const turn=this.store.getLeadTurn(turnId);if(!turn||turn.thread!==claim.threadId||turn.approver!==claim.actor.name)return false;const changed=this.db.prepare('UPDATE team_message SET turn_id=? WHERE message=? AND turn_id IS NULL').run(turnId,claim.messageId);return Number(changed.changes)===1;});
   }

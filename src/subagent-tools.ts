@@ -16,6 +16,7 @@
  * so a limit holds in code, not only in the soul file's words. Every call,
  * made or not, is a receipt on the card and on the subagent's page.
  */
+import { writeOrWait } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { ToolCaller } from "./flow-actions.js";
@@ -300,7 +301,8 @@ export async function makeCall(store: Store, call: SubagentCallRow, repo: string
   const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim()
     : answer.unanswered === true ? `${answer.problem} ${MAY_HAVE_ACTED}` : answer.problem;
   const kept = text.length <= RESULT_CHARS ? text : `${text.slice(0, RESULT_CHARS - 1)}…`;
-  return end(["running"], answer.ok && !answer.isError ? "done" : "failed", kept || (answer.ok ? "(no answer)" : "It couldn't be reached."));
+  // The call was made: how it ended is worth waiting out a busy database for.
+  return writeOrWait(store, () => end(["running"], answer.ok && !answer.isError ? "done" : "failed", kept || (answer.ok ? "(no answer)" : "It couldn't be reached.")));
 }
 
 /** A receipt in words: what happened to the call. */
