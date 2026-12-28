@@ -98,7 +98,7 @@ import { cardOutputsForStore, cardOutputsFromStore } from "./contracts/stage-out
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
 import { actorLabel, currentActor, type Actor } from "./actor.js";
 import { scanForSecrets } from "./evidence.js";
-import { documentWithoutKeys, withoutKeys } from "./secret-shapes.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live.js";
 import { hashSecret, mintGrokToken, mintLeadToken, parseCredential, secretMatches, tokenPurpose, tokenRotationProblem, type CredentialKind, type TokenPurpose } from "./api-tokens.js";
 import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRules, liveTrialFor, noteExposureCancelled, noteExposureFiled, noteExposureSealed, releaseTrialPlaces, reserveTrialPlace, ruleHoldOf, settleTrialPlaces, trialSealProblem, writeRunCohort } from "./route-store.js";
@@ -6137,7 +6137,7 @@ export class Store {
   addRunNote(runId: number, author: string, note: string, now: Date): number {
     const run = this.getRun(runId);
     if (run === null) throw new Error(`run ${runId} does not exist — a note needs a record to sit next to`);
-    return this.insertId("INSERT INTO run_note (run, author, note, created_at) VALUES (?, ?, ?, ?)", runId, author, author === "Toolroll" ? documentWithoutKeys(note) : note, now.toISOString());
+    return this.insertId("INSERT INTO run_note (run, author, note, created_at) VALUES (?, ?, ?, ?)", runId, author, author === "Toolroll" ? withoutKeys(note) : note, now.toISOString());
   }
 
   // ---- intake grants (M8.16) ---------------------------------------------
@@ -9218,7 +9218,7 @@ export class Store {
     // A put-away task (v145) nudges nobody: no notification about it is enqueued, whoever produced it. The check is
     // part of the insert itself, so a put away that commits first always wins.
     const { changes, lastInsertRowid } = this.runSql(`INSERT OR IGNORE INTO notification (dedupe_key, kind, subject, body, created_at, push_class, link, provenance_scope, project, task_ref, task_id, source_run, recipient)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ?)`, notification.dedupeKey, notification.kind, withoutKeys(notification.subject), documentWithoutKeys(notification.body), now.toISOString(), notification.pushClass ?? null, notification.link ?? null, scope, project, ref === undefined ? null : taskRef, ref === undefined ? null : String(ref["external_id"]), run?.id ?? null, notification.recipient ?? null, ref === undefined ? null : Number(ref["id"]));
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ?)`, notification.dedupeKey, notification.kind, withoutKeys(notification.subject), withoutKeys(notification.body), now.toISOString(), notification.pushClass ?? null, notification.link ?? null, scope, project, ref === undefined ? null : taskRef, ref === undefined ? null : String(ref["external_id"]), run?.id ?? null, notification.recipient ?? null, ref === undefined ? null : Number(ref["id"]));
     // Whose act made this fact: pings follow it (see pingAllowed).
     const actor = currentActor();
     if (Number(changes) > 0 && actor !== null) {
@@ -10704,7 +10704,7 @@ export class Store {
   /** The accepted head and the validated conclusion, once known. The conclusion is the agent's own words, shown on many
    * pages and quoted in a pull request. */
   recordOutcomeFacts(id: number, facts: { headRevision?: string; handoff?: string }): void {
-    this.runSql(`UPDATE run SET head_revision = COALESCE(?, head_revision), handoff = COALESCE(?, handoff) WHERE id = ?`, facts.headRevision ?? null, facts.handoff === undefined ? null : documentWithoutKeys(facts.handoff), id);
+    this.runSql(`UPDATE run SET head_revision = COALESCE(?, head_revision), handoff = COALESCE(?, handoff) WHERE id = ?`, facts.headRevision ?? null, facts.handoff === undefined ? null : withoutKeys(facts.handoff), id);
   }
 
   /** Save the small, machine-owned projection of a run's approved project

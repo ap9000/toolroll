@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
+import { contractChangesOf } from "./contract-changes.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { parsePlan, parsePlanRevisionProposal, parseProgressSnapshot } from "./plan.js";
 import { parseProof, proofSubmissionProblems } from "./proof.js";
 import { parseReview } from "./reviewer.js";
 import { parseReport } from "./scout-report.js";
-import { documentWithoutKeys, withoutKeys } from "./secret-shapes.js";
+import { withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, parseAgentJson } from "./structured-json.js";
 
 const option = (id: string) => ({ id, label: `Option ${id}`, consequence: `What ${id} does.`, reversible: true });
@@ -40,6 +41,7 @@ describe("keys in what an agent wrote", () => {
   const aws = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
   const long = ["sk-", "a1B2".repeat(10)].join("");
   const secret = "wJalrXUt7nFEMI".repeat(3).slice(0, 40);
+  const commit = "3f9a1c0be47d25a86e90b7f1c4d8a2e6b5039f7c";
   const documented = ["AKIAIOSFODNN7", "EXAMPLE"].join(""), documentedSecret = ["wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"].join("");
   const header = ["-----BEGIN", "PRIVATE KEY-----"].join(" "), body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC".repeat(4);
 
@@ -47,6 +49,8 @@ describe("keys in what an agent wrote", () => {
     ["a documented example", `Follow AWS and use ${documented} here.`],
     ["a password for this computer", "Pointed postgres://user:password@localhost:5432/app at the pool and fixed the leak."],
     ["ordinary words", "Renamed the key helper."],
+    ["a variable's name where a password goes", "Clones https://x-access-token:$GITHUB_TOKEN@github.com/o/r and https://x:${TOKEN}@github.com/o/r."],
+    ["code that clears a token", "Logs out with this._authToken = null; and this._authToken = readTokenFromStore()."],
   ])("%s stays, with the words around it", (_name, text) => expect(withoutKeys(text)).toBe(text));
 
   test("only the key goes when it's certain that is all of it", () => {
@@ -54,17 +58,23 @@ describe("keys in what an agent wrote", () => {
   });
 
   test.each([
-    ["no fixed length", `Used ${long} here.`, "openai-key"],
-    ["its other half beside it", `Used ${aws} ${secret} here.`, "aws-access-key"],
-    ["something joined to it", `Used ${aws}/${"abc"} here.`, "aws-access-key"],
-    ["an example beside it", `Not ${documented} but ${long}.`, "openai-key"],
-    ["a private key's lines", `${header}\n${secret}\n${header.replace("BEGIN", "END")}`, "private-key"],
-    ["the word example beside it", `An example, a placeholder: ${long} EXAMPLE`, "openai-key"],
-    ["the word example inside it", `${["sk-", "EXAMPLE", "a1B2".repeat(9)].join("")}`, "openai-key"],
-    ["a documented example's start", `aws_secret_access_key=${documentedSecret}x9`, "aws-secret-key"],
-    ["a character nobody sees inside it", `Used ${aws.slice(0, 9)}\u200b${aws.slice(9)} here.`, "aws-access-key"],
-    ["a backslash n before it", `{"log":"done\\n${aws}"}`, "aws-access-key"],
-  ])("the whole text goes with a key that has %s", (_name, text, name) => expect(withoutKeys(text)).toBe(`[redacted: ${name} detected on this line]`));
+    ["no fixed length", `Used ${long} here.`, "Used [redacted: openai-key] here."],
+    ["its other half beside it", `Used ${aws} ${secret} here.`, "Used [redacted: aws-access-key] [redacted: long-value] here."],
+    ["something joined to it", `Used ${aws}/${"abc"} here.`, "Used [redacted: aws-access-key] here."],
+    ["an example beside it", `Not ${documented} but ${long}.`, `Not ${documented} but [redacted: openai-key].`],
+    ["the word example beside it", `An example, a placeholder: ${long} EXAMPLE`, "An example, a placeholder: [redacted: openai-key] EXAMPLE"],
+    ["the word example inside it", `${["sk-", "EXAMPLE", "a1B2".repeat(9)].join("")}`, "[redacted: openai-key]"],
+    ["a documented example's start", `aws_secret_access_key=${documentedSecret}x9`, "[redacted: aws-secret-key]"],
+    ["an address around it", "Uses `postgres://app:hunter22@db.internal/app` now, not SQLite.", "Uses `[redacted: password-in-url]` now, not SQLite."],
+    ["a quote inside its password", `Uses postgres://app:hun"ter22@db.internal/app now.`, "Uses [redacted: password-in-url] now."],
+    ["braces for its password", "Uses postgres://app:{hunter}@db.internal/app now.", "Uses [redacted: password-in-url] now."],
+    ["a line's end inside it", `Set ${long}\n  ${"x9-Y_".repeat(4)}\r\n${"z8-W_".repeat(4)} there.\nThen test it.`, "Set [redacted: openai-key] there.\nThen test it."],
+    ["its other half with dashes beside it", `Used ${aws} and ${"wJ-l_XU7".repeat(5)}.`, "Used [redacted: aws-access-key] and [redacted: long-value]."],
+    ["a private key's lines", `Read:\n${header}\n${secret}\n${header.replace("BEGIN", "END")}`, "[redacted: private-key detected on this line]"],
+    ["a character nobody sees inside it", `Fixed it.\n- Used ${aws.slice(0, 9)}\u200b${aws.slice(9)} here.`, "Fixed it.\n- [redacted: aws-access-key detected on this line]"],
+    ["a backslash n before it", `Fixed it.\n{"log":"done\\n${aws}"}`, "Fixed it.\n[redacted: aws-access-key detected on this line]"],
+    ...["\\x1b[32m", "\\033[32m", "\\e[1;32m", "\\u001b[32m", "\\u{1b}[32m", "\u001b[32m", "[32m"].map(colour => [`the colour ${JSON.stringify(colour)} before it`, `Fixed it.\n${colour}${aws}`, "Fixed it.\n[redacted: aws-access-key detected on this line]"]),
+  ])("a key goes, and the words around it stay, when it has %s", (_name, text, left) => expect(withoutKeys(text!)).toBe(left));
 
   test.each([
     ["one repeated letter", ["sk-", "a".repeat(40)].join("")],
@@ -73,7 +83,7 @@ describe("keys in what an agent wrote", () => {
     ["a word for a password at a real host", "postgres://app:password@db.internal/app"],
     ["a second, real host", "mongodb://app:password@localhost:27017,db.internal/app"],
     ["a host that only ends like an example", "postgres://app:password@db.internal@x.localhost/app"],
-  ])("%s is no documented example", (_name, text) => expect(withoutKeys(`An example placeholder: ${text}`)).toMatch(/^\[redacted: /));
+  ])("%s is no documented example", (_name, text) => expect(withoutKeys(`An example placeholder: ${text}`)).toMatch(/^An example placeholder: \[redacted: [a-z-]+\]$/));
 
   const u = (text: string) => Array.from(text, one => `\\u${one.charCodeAt(0).toString(16).padStart(4, "0")}`).join("");
   test.each([
@@ -87,31 +97,40 @@ describe("keys in what an agent wrote", () => {
     ["in a property written twice", `{"a":"${u(aws)}","a":"x"}`],
   ])("a file with a key %s is kept without it, whole or cut short", (_name, file) => {
     const says = (text: string): string => { try { return JSON.stringify(JSON.parse(text)).replaceAll("\\", ""); } catch { return text; } };
-    const kept = agentFileWithoutKeys(file);
+    const kept = agentFileWithoutKeys(file).text;
     expect(kept).not.toBe(file);
     expect(kept + says(kept)).not.toContain(aws);
     expect(JSON.stringify(parseAgentJson(file))).not.toContain(aws);
     // One that can't be read, and what the error says about it.
     const cut = file.slice(0, -1) + "!";
-    expect(agentFileWithoutKeys(cut)).toBe("[redacted: aws-access-key detected on this line]");
+    expect(agentFileWithoutKeys(cut)).toEqual({ text: "[redacted: aws-access-key detected on this line]", hidden: true });
     expect(() => parseAgentJson(cut)).toThrow("it can't be read, and it holds a key");
   });
 
   const escaped = (text: string, layers: number): string => layers === 0 ? text : escaped(JSON.stringify(text).slice(1, -1), layers - 1);
   const hiding = `${aws.slice(0, 9)}\u200b${aws.slice(9)}`, hidingSaid = `${aws.slice(0, 9)}\\u200b${aws.slice(9)}`;
-  test.each([
+  test.each<[string, object, string]>([
     // A value nothing gives away but its name.
     ["a value under its name", { SecretAccessKey: secret }, secret],
     ["a value under its name, after a line end", { SecretAccessKey: `\n${secret}` }, secret],
     ["a list under its name", { SecretAccessKey: [secret] }, secret],
     ["an object under its name", { SecretAccessKey: { value: secret } }, secret],
     ["a name and a value side by side", { env: [{ name: "SecretAccessKey", value: secret }] }, secret],
+    ["a token's name and its value side by side", { env: [{ value: `v1-${commit}`, name: "DEPLOY_TOKEN" }] }, commit],
+    ["a name in small letters, and a value in words", { name: " deploy_token ", value: `It is v1-${commit}, for now.` }, commit],
+    ["a name beside a list", { name: "DEPLOY_TOKEN", secret: [`v1-${commit}`] }, commit],
+    ["a name beside an object", { name: "SecretAccessKey", val: { now: secret } }, secret],
+    ...["ParameterValue", "content", "data", "default"].map((field): [string, object, string] => [`a name beside ${field}`, { name: "DEPLOY_TOKEN", [field]: `v1-${commit}` }, commit]),
+    ["a description before the name", { description: "Rotate the SecretAccessKey too.", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
+    ["two names of different kinds", { key: "SecretAccessKey", name: "DEPLOY_TOKEN", data: `v1-${commit}` }, commit],
+    ...["variable", "env", "target"].map((field): [string, object, string] => [`a name in ${field}`, { [field]: "DEPLOY_TOKEN", value: `v1-${commit}` }, commit]),
+    ["a name of its own, of another kind than the one beside it", { name: "DEPLOY_TOKEN", secretAccessKeyNow: `v1-${commit.slice(0, 20)}` }, commit.slice(0, 20)],
+    ["a name of its own under another", { deploy_token: { name: "SecretAccessKey", now: `v1-${commit.slice(0, 20)}` } }, commit.slice(0, 20)],
+    ["a name in small letters", { deploy_token: `v1-${commit}` }, commit],
     ["an npm token under its name", { _authToken: long.slice(3) }, long.slice(3)],
-    // Pieces.
-    ["a private key's lines in a list", { log: [header, body.slice(0, 64), body.slice(64, 90)] }, body.slice(64, 90)],
-    ["a private key whose first line is cut in two", { log: [header.slice(0, 9), header.slice(9), body.slice(0, 64)] }, body.slice(0, 64)],
+    // One key in several texts, as files are quoted.
+    ["a private key's lines in a list", { log: [header, body.slice(0, 64)] }, body.slice(0, 64)],
     ["a private key's lines in other fields", { a: `It has ${header}.`, b: { c: body } }, body],
-    ["a key cut in two", { log: [aws.slice(0, 7), aws.slice(7)] }, aws.slice(7)],
     ["a key and its other half in other fields", { a: `Used ${aws}.`, b: { c: secret } }, secret],
     // Characters nobody sees, at every depth.
     ["an unseen character", { a: hiding }, aws.slice(9)],
@@ -126,15 +145,14 @@ describe("keys in what an agent wrote", () => {
   ])("nothing of a key is read or kept: %s", (_name, file, part) => {
     const raw = JSON.stringify(file);
     expect(raw).toContain(part);
-    expect(agentFileWithoutKeys(raw)).not.toContain(part);
+    expect(agentFileWithoutKeys(raw).text).not.toContain(part);
     let read: unknown = null;
     try { read = parseAgentJson(raw); } catch { /* refused whole */ }
     expect(JSON.stringify(read)).not.toContain(part);
     // The same text where it can't be read as JSON.
-    expect(agentFileWithoutKeys(`${raw}!`)).not.toContain(part);
+    expect(agentFileWithoutKeys(`${raw}!`).text).not.toContain(part);
   });
 
-  const commit = "3f9a1c0be47d25a86e90b7f1c4d8a2e6b5039f7c";
   test.each([
     ["a commit id", `Fixed in ${commit}, after ${commit.slice(0, 12)}.`],
     ["long base64", `The icon is data:image/png;base64,${"iVBORw0KGgoAAAANSUhEUgAA9x+/".repeat(60)}==`],
@@ -143,40 +161,90 @@ describe("keys in what an agent wrote", () => {
     ["right-to-left text", "\u200fتم إصلاح تسجيل الدخول\u200e (login) ‏\u202bשלום\u202c."],
     ["addresses and percent signs", "100% of http://localhost:4180/a%20b?x=%E2%9C%93 and postgres://user:password@localhost/app\nare fine."],
     ["a hash", `sha256 ${commit}${commit.slice(0, 24)} &#10003; &amp;`],
-  ])("an ordinary answer is kept byte for byte: %s", (_name, text) => {
-    const file = JSON.stringify({ version: 2, status: "completed", conclusion: text, changes: [text, "http://localhost:4180", "@types/node is newer", { path: "src/a.ts", summary: text }], risks: [text, text], head: { sha: commit } }, null, 1);
-    expect(agentFileWithoutKeys(file)).toBe(file);
+  ])("an ordinary answer keeps every word: %s", (_name, text) => {
+    const file = JSON.stringify({ version: 2, status: "completed", conclusion: text, changes: [text, "http://localhost:4180", "@types/node is newer", { path: "src/a.ts", summary: text }], risks: [text, text], head: { sha: commit } }, null, 2);
+    expect(agentFileWithoutKeys(file)).toEqual({ text: file, hidden: false });
     expect(parseAgentJson(file)).toEqual(JSON.parse(file));
     expect(withoutKeys(text)).toBe(text);
-    expect(documentWithoutKeys(`## Plan\n- ${text}`)).toBe(`## Plan\n- ${text}`);
+    expect(withoutKeys(`## Plan\n- ${text}`)).toBe(`## Plan\n- ${text}`);
   });
 
-  test("the time it takes grows with the text's length, not faster", () => {
-    const parts = ["\\", "\\u005c", "u005c", "\u200b", "sk-", "a://b:ccc@", `${header} `, "%25", "&#92;", "-----BEGIN ", "MA", "\\\\n"];
-    const took = (size: number) => Math.min(...[1, 2, 3].map(() => {
-      const from = performance.now();
-      for (const part of parts) agentFileWithoutKeys(JSON.stringify({ a: part.repeat(size / part.length), b: Array(size / 40).fill(part) }));
-      return performance.now() - from;
-    }));
-    took(20_000);
-    // Eight times the text: a square would take sixty-four times as long.
-    expect(took(320_000) / took(40_000)).toBeLessThan(24);
+  test("the work grows with the file's size, not faster", () => {
+    const parts = ["\\", "\\u005c", "u005c", "\u200b", "sk-", "a://b:ccc@", `${header} `, "%25", "&#92;", "-----BEGIN ", "MA", "\\\\n", `${aws} `, `${long}\n`];
+    const files: ((size: number) => unknown)[] = [
+      ...parts.map(part => (size: number) => ({ a: part.repeat(size / part.length), b: Array(size / 40).fill(part) })),
+      // One long name over many texts, in a file with a key and in one without.
+      size => ({ ["n".repeat(size / 2)]: Array(size / 8).fill("a") }),
+      size => ({ a: aws, ["n".repeat(size / 2)]: Array(size / 8).fill("a") }),
+      // Many names in one object.
+      size => Object.fromEntries(Array.from({ length: size / 40 }, (_, at) => [`${at}name`, "DEPLOY_TOKEN"])),
+    ];
+    // Counted, not timed: how many characters every search over a text was given.
+    let given = 0;
+    const count = <T extends object>(on: T, name: keyof T & string, size: (self: unknown, args: unknown[]) => number) => {
+      const real = on[name] as (...args: unknown[]) => unknown;
+      return vi.spyOn(on as Record<string, (...args: unknown[]) => unknown>, name).mockImplementation(function (this: unknown, ...args: unknown[]) { given += size(this, args); return Reflect.apply(real, this, args); });
+    };
+    const spies = [...(["replace", "match", "matchAll"] as const).map(name => count(String.prototype, name, self => String(self).length)), count(RegExp.prototype, "test", (_self, args) => String(args[0]).length)];
+    try {
+      for (const [at, file] of files.entries()) {
+        const work = (size: number): number => { const raw = JSON.stringify(file(size)); given = 0; agentFileWithoutKeys(raw); return given; };
+        // Eight times the size: a square would be sixty-four times the work.
+        expect([at, work(40_000) > 0, work(80_000) / work(10_000) < 10]).toEqual([at, true, true]);
+      }
+    } finally { for (const spy of spies) spy.mockRestore(); }
   });
 
-  test("a revised plan loses the line with the key, and everything when the rest may hold its other half", () => {
-    const plan = (more: string) => (parseAgentJson(JSON.stringify({ plan: `## Approach\nUse ${long} here.\n${more}` }), "plan") as { plan: string }).plan;
-    expect(plan("Then test.")).toBe("## Approach\n[redacted: openai-key detected on this line]\nThen test.");
-    expect(plan(secret)).toBe("[redacted: openai-key detected on this line]");
-    expect(plan(`${header}\nabc\n`)).toMatch(/^\[redacted: [a-z-]+ detected on this line\]$/);
+  test("two texts are never read as one", () => {
+    for (const said of [
+      { status: "completed", conclusion: "Done.", changes: ["Reads https://example.com"], verification: ["vitest@3 passes"] },
+      { changes: ["Links to https://x.dev:8080", "logo@2x.png is new"] },
+      { changes: ["Reads DEPLOY_TOKEN from the settings", `Follows ${commit}`], risks: [{ summary: "SecretAccessKey is read twice", detail: `Since ${commit}.` }] },
+    ]) {
+      const raw = JSON.stringify(said);
+      expect(parseAgentJson(raw)).toEqual(said);
+      expect(agentFileWithoutKeys(raw)).toEqual({ text: raw, hidden: false });
+    }
+  });
+
+  test.each(["{'name': 'DEPLOY_TOKEN', 'value': '#'}", "{DEPLOY_TOKEN: #}", "DEPLOY_TOKEN=#", "export deploy_token = '#'", "- name: DEPLOY_TOKEN, value: #"])("a file that can't be read is hidden when a secret is named in it: %s", text => {
+    expect(agentFileWithoutKeys(text.replace("#", "v1-3f9a1c0be47d2"))).toEqual({ text: "[redacted: named-key detected on this line]", hidden: true });
+  });
+
+  test("beside a secret's name only what is shaped like its value goes", () => {
+    const problem = { kind: "credential", summary: "GITHUB_TOKEN is not set", target: "GITHUB_TOKEN", detail: "Sign in with gh, then run the build again." };
+    expect(parseAgentJson(JSON.stringify({ harnessProblems: [problem] }))).toEqual({ harnessProblems: [problem] });
+    expect(parseAgentJson(JSON.stringify({ harnessProblems: [{ ...problem, detail: `It was v1-${commit} yesterday.` }] }))).toEqual({ harnessProblems: [{ ...problem, detail: "It was [redacted: named-token] yesterday." }] });
+  });
+
+  test("a file is kept as it was read, so a property written twice keeps only what counts", () => {
+    const twice = (json: string) => json.replace("{", '{"note":"Reads postgres://app:hunter22@db.internal/app",');
+    for (const spaces of [0, 2]) {
+      const file = JSON.stringify({ note: "Fixed it." }, null, spaces);
+      expect(agentFileWithoutKeys(twice(file))).toEqual({ text: file, hidden: false });
+    }
+  });
+
+  test("what is hidden for one text costs the others nothing", () => {
+    const said = { conclusion: "Moved the pool.", changes: ["Reads postgres://app:hunter22@db.internal/app", "Adds a test"], head: commit };
+    expect(parseAgentJson(JSON.stringify(said))).toEqual({ ...said, changes: ["Reads [redacted: password-in-url]", "Adds a test"] });
+  });
+
+  test("a key in one field hides its other half in every other, a plan's and a report's document too", () => {
+    for (const field of ["plan", "report", "notes"]) {
+      const read = parseAgentJson(JSON.stringify({ goal: `Rotate ${aws}.`, [field]: `## Approach\nPut ${secret} in place.\nThen test ${commit}.` }));
+      expect(read).toEqual({ goal: "Rotate [redacted: aws-access-key].", [field]: `## Approach\nPut [redacted: long-value] in place.\nThen test ${commit}.` });
+    }
   });
 
   test("a proof's command is read without its key, and what cites it still finds it", () => {
     const command = `KEY=${aws} npm test`, clean = "KEY=[redacted: aws-access-key] npm test";
     const answer = { id: "c1", statement: `Works with ${aws}.`, verdict: "met", how: "Ran it.", evidence: [{ kind: "check", ref: command }] };
-    const read = parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }));
+    const signed = [{ id: "c1", statement: answer.statement, evidence: ["check" as const] }];
+    const read = parseProof(JSON.stringify({ version: 1, criteria: [answer], checks: [{ command, exitCode: 0, summary: "ok" }], changed: [], caveats: [], screenshots: [] }), signed);
     if (!read.ok) throw Error(JSON.stringify(read.problems));
     expect(read.proof).toMatchObject({ checks: [{ command: clean }], criteria: [{ evidence: [{ ref: clean }] }] });
-    expect(proofSubmissionProblems(read.proof, [{ id: "c1", statement: answer.statement, evidence: ["check"] }])).toEqual([]);
+    expect(proofSubmissionProblems(read.proof, signed)).toEqual([]);
   });
 
   test("what sits too deep to read is hidden, and the rest is kept", () => {
@@ -202,14 +270,33 @@ describe("keys in what an agent wrote", () => {
     expect(JSON.stringify(read)).not.toContain(aws);
   });
 
-  test("a plan that repeats the contract a person filed keeps their words, and nobody else's", () => {
-    const theirs = "Works with postgres://app:hunter22@localhost/app.", plan = ["Approach", "Milestones", "Dependencies", "Risks", "Proof"].map(name => `## ${name}\n${name === "Approach" ? "It." : "- c1: It."}`).join("\n");
-    const raw = JSON.stringify({ goal: theirs, outOfScope: "Nothing.", touches: ["src/a.ts"], acceptance: [{ id: "c1", statement: theirs, evidence: ["check"] }], plan: plan.replace("It.", theirs) });
-    const filed = { goal: theirs, outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: theirs, evidence: ["check" as const], how: null }] };
-    const kept = parsePlan(raw, filed), cleaned = parsePlan(raw);
-    expect(kept).toMatchObject({ ok: true, plan: { goal: theirs, acceptance: [{ statement: theirs }], plan: expect.not.stringContaining("hunter22") } });
-    expect(cleaned).toMatchObject({ ok: true, plan: { goal: expect.stringContaining("[redacted") } });
-    expect(JSON.stringify(cleaned)).not.toContain("hunter22");
+  test("a plan keeps the words a person filed, each in its own field, and nobody else's", () => {
+    const at = (words: string) => `${words} postgres://app:hunter22@localhost/app`;
+    const criterion = (id: string, statement: string, how: string | null) => ({ id, statement, evidence: ["check" as const], how });
+    const filed = { goal: at("Move data off"), outOfScope: at("Nothing else on"), touches: [at("src/a.ts")], acceptance: [criterion("c1", at("Moves data off"), at("Read")), criterion("c2", at("Leaves alone"), null)] };
+    const document = ["Approach", "Milestones", "Dependencies", "Risks", "Proof"].map(name => `## ${name}\n${name === "Approach" ? at("It reads") : "- c1 and c2: It."}`).join("\n");
+    const read = (over: object, theirs: typeof filed | null = filed) => { const plan = parsePlan(JSON.stringify({ ...filed, plan: document, ...over }), theirs); if (!plan.ok) throw Error(JSON.stringify(plan.problems)); return plan.plan; };
+    expect(contractChangesOf(filed, read({}))).toEqual([]);
+    expect(read({}).plan).not.toContain("hunter22");
+    // An amendment elsewhere changes nothing here, and other words with the same address stay changed.
+    const swapped = [criterion("c1", at("Leaves alone"), null), criterion("c2", at("Leaves alone"), at("Read"))];
+    expect(contractChangesOf(filed, read({ acceptance: swapped, amendment: "Reworded." }))).toEqual([
+      expect.objectContaining({ id: "c1", moved: ["statement", "how"], after: expect.objectContaining({ statement: "Leaves alone [redacted: password-in-url]" }) }),
+      expect.objectContaining({ id: "c2", moved: ["how"], after: expect.objectContaining({ statement: at("Leaves alone"), how: "Read [redacted: password-in-url]" }) }),
+    ]);
+    expect(JSON.stringify(read({}, null))).not.toContain("hunter22");
+  });
+
+  test("a proof repeats what was signed word for word, whatever either holds", () => {
+    const at = (words: string) => `${words} postgres://app:hunter22@localhost/app`, signed = [{ id: "c1", statement: at("Moves data off"), evidence: ["manual-review" as const] }];
+    const answer = (statement: string) => {
+      const read = parseProof(JSON.stringify({ version: 1, criteria: [{ id: "c1", statement, verdict: "met", how: "Ran it.", evidence: [{ kind: "manual-review", ref: "It moved." }] }], checks: [], changed: [], caveats: [], screenshots: [] }), signed);
+      if (!read.ok) throw Error(JSON.stringify(read.problems));
+      return read.proof;
+    };
+    expect(proofSubmissionProblems(answer(signed[0]!.statement), signed)).toEqual([]);
+    expect(proofSubmissionProblems(answer(at("Moves data off").replace("hunter22", "other333")), signed)).toEqual([expect.stringContaining("the proof restates it as")]);
+    expect(proofSubmissionProblems(answer(at("Leaves data on")), signed)).toEqual([expect.stringContaining("the proof restates it as")]);
   });
 
   test("every part is read without them", () => {
@@ -220,7 +307,7 @@ describe("keys in what an agent wrote", () => {
     expect(parseHandoff(JSON.stringify({ version: 2, status: "completed", conclusion: said }))).toMatchObject({ ok: true, handoff: { conclusion: clean } });
     const plan = ["Approach", "Milestones", "Dependencies", "Risks", "Proof"].map(name => `## ${name}\n${name === "Approach" ? said : `- Use ${long} here.`}`).join("\n\n");
     const revised = parsePlanRevisionProposal(JSON.stringify({ reason: said, evidenceLink: said, plan }));
-    expect(revised).toMatchObject({ ok: true, proposal: { reason: clean, evidenceLink: clean, document: { approach: clean, risks: ["[redacted: openai-key detected on this line]"] } } });
+    expect(revised).toMatchObject({ ok: true, proposal: { reason: clean, evidenceLink: clean, document: { approach: clean, risks: ["Use [redacted: openai-key] here."] } } });
     expect(JSON.stringify(revised)).not.toMatch(new RegExp(`${aws}|${long}`));
     expect(parseProgressSnapshot(JSON.stringify({ revisionHash: "r1", milestones: [{ id: "m1", state: "current", note: said }] }), "r1", ["m1"])).toMatchObject({ ok: true, snapshot: { milestones: [{ note: clean }] } });
     const proof = parseProof(JSON.stringify({ version: 1, criteria: [], checks: [{ command: `KEY=${aws} npm test`, exitCode: 0, summary: said }], changed: [], caveats: [said], screenshots: [{ path: "a.png", caption: said }] }));

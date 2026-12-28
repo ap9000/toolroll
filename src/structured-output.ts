@@ -56,7 +56,7 @@ export function storeStructuredAttempt(
   const rawText = rawBytes.toString("utf8");
   const hits = scanForSecrets(rawText);
   const lines = hits.length === 0 ? rawText : redactSecretLines(rawText, hits), kept = agentFileWithoutKeys(lines);
-  const content = kept === rawText ? rawBytes : Buffer.from(kept, "utf8");
+  const content = kept.text === rawText ? rawBytes : Buffer.from(kept.text, "utf8");
   // `accepted: false` can mean strict validation, provider status, session
   // identity, or another provenance gate rejected the bytes. Keep the
   // evidence wording honest without pretending every refusal was a parser
@@ -79,7 +79,7 @@ export function storeStructuredAttempt(
     `${args.phase} response ${args.attempt} from run ${args.authoredRunId} (${state})`,
     args.now,
     {
-      redacted: kept !== rawText,
+      redacted: hits.length > 0 || kept.hidden,
       captureStatus: args.accepted ? "ok" : "failed",
       sourceBytesOriginal: args.sourceBytesOriginal ?? rawBytes.length,
     },

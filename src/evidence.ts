@@ -31,7 +31,7 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { documentWithoutKeys, isPlaceholderSecret, SECRET_PATTERNS } from "./secret-shapes.js";
+import { isPlaceholderSecret, SECRET_PATTERNS, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
@@ -477,7 +477,7 @@ export function storeEvidence(
 ): number {
   const beforeMasking = content.length;
   // What an agent handed in is checked last here, on exactly the bytes about to be saved.
-  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? documentWithoutKeys : agentFileWithoutKeys);
+  if (kind === "park-payload" || kind === "proof" || kind === "handoff" || kind === "plan") content = withoutKeysIn(content, kind === "plan" ? withoutKeys : text => agentFileWithoutKeys(text).text);
   if (kind === "terminal-diff" || kind === "diff") {
     const raw = content.toString("utf8");
     const safe = savedPatch(raw);
@@ -770,7 +770,7 @@ export function quarantineMailbox(path: string, root: string | null, runId: numb
     const read = readMailbox(path);
     if (read.ok) {
       try {
-        writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${basename(path)}`, withoutKeysIn(read.raw, agentFileWithoutKeys));
+        writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${basename(path)}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(text).text));
       } catch {
         // Quarantine is best-effort; removal below is not.
       }

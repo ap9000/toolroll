@@ -7,8 +7,8 @@
  */
 
 import { agentValueWithoutKeys, parseAgentJson, whyNotJson } from "./structured-json.js";
-import { withoutKeys } from "./secret-shapes.js";
 import type { ContractTerms } from "./contract-changes.js";
+import { isRecord } from "./is-record.js";
 import { createHash } from "node:crypto";
 import { hasForbiddenControls } from "./decision.js";
 import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
@@ -302,6 +302,31 @@ function planRuleProblems(body: Record<string, unknown>, contract: readonly Plan
 }
 
 /**
+ * The plan with a person's own words back wherever the planner repeated them exactly (contract-changes.ts ignores space at
+ * the ends): each field against the same field as filed, each criterion against the one with its id, both as first written.
+ */
+function withFiledWords(clean: unknown, said: unknown, filed: ContractTerms | null): unknown {
+  if (filed === null || clean === said || !isRecord(clean) || !isRecord(said)) return clean;
+  const own = (now: unknown, wrote: unknown, theirs: readonly (string | null | undefined)[]): unknown =>
+    typeof wrote === "string" && theirs.some(one => one?.trim() === wrote.trim()) ? wrote : now;
+  const list = (field: string, one: (now: unknown, wrote: unknown) => unknown): unknown => {
+    const now = clean[field], wrote = said[field];
+    return Array.isArray(now) && Array.isArray(wrote) ? now.map((item, at) => one(item, wrote[at])) : now;
+  };
+  const words: Record<string, unknown> = {
+    goal: own(clean["goal"], said["goal"], [filed.goal]),
+    outOfScope: own(clean["outOfScope"], said["outOfScope"], [filed.outOfScope]),
+    touches: list("touches", (now, wrote) => own(now, wrote, filed.touches)),
+    acceptance: list("acceptance", (now, wrote) => {
+      const theirs = isRecord(wrote) ? filed.acceptance.find(one => one.id === wrote["id"]) : undefined;
+      if (theirs === undefined || !isRecord(wrote) || !isRecord(now)) return now;
+      return { ...now, statement: own(now["statement"], wrote["statement"], [theirs.statement]), ...("how" in now ? { how: own(now["how"], wrote["how"], [theirs.how]) } : {}) };
+    }),
+  };
+  return { ...clean, ...Object.fromEntries(Object.entries(words).filter(([field]) => field in clean)) };
+}
+
+/**
  * The planner's handoff, read against the plan contract (src/contracts/plan.ts): fail closed, every problem at once,
  * each one naming its path (`acceptance[0].evidence[0]: must be one of ...`). A plan saved before plans carried
  * `version` reads as it always did.
@@ -315,7 +340,8 @@ export function parsePlan(raw: string, filed: ContractTerms | null = null): Plan
   }
   let parsed: unknown;
   try {
-    parsed = agentValueWithoutKeys<unknown>(JSON.parse(raw), "plan");
+    const said: unknown = JSON.parse(raw);
+    parsed = withFiledWords(agentValueWithoutKeys(said), said, filed);
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${whyNotJson(raw, error)}`);
   }
@@ -330,15 +356,13 @@ export function parsePlan(raw: string, filed: ContractTerms | null = null): Plan
   if (!read.ok || problems.length > 0) return { ok: false, problems };
 
   const payload = read.value;
-  const theirs = new Map(filed === null ? [] : [filed.goal, filed.outOfScope ?? "", ...filed.touches, ...filed.acceptance.map(one => one.statement)].map(text => [withoutKeys(text), text] as const));
-  const asFiled = (text: string): string => theirs.get(text) ?? text;
   return {
     ok: true,
     plan: {
-      goal: asFiled(payload.goal),
-      outOfScope: payload.outOfScope === undefined || payload.outOfScope === null || payload.outOfScope === "" ? null : asFiled(payload.outOfScope),
-      touches: (payload.touches ?? []).map(asFiled),
-      acceptance: rules.criteria.map(one => ({ ...one, statement: asFiled(one.statement) })),
+      goal: payload.goal,
+      outOfScope: payload.outOfScope === undefined || payload.outOfScope === null || payload.outOfScope === "" ? null : payload.outOfScope,
+      touches: payload.touches ?? [],
+      acceptance: rules.criteria,
       plan: payload.plan,
       amendment: payload.amendment === undefined || payload.amendment === null || payload.amendment === "" ? null : payload.amendment,
       waitsOn: [...new Set(payload.waitsOn ?? [])],
@@ -519,7 +543,7 @@ export function parsePlanRevisionProposal(raw: string): PlanRevisionProposalPars
   }
   let parsed: unknown;
   try {
-    parsed = parseAgentJson(raw, "plan");
+    parsed = parseAgentJson(raw);
   } catch (error) {
     return { ok: false, problems: [{ reason: "revision-not-json", message: `revision proposal is not JSON: ${error instanceof Error ? error.message : String(error)}` }] };
   }

@@ -756,7 +756,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
     const imageUrlScrubbed = validated.images.some(image => scrubUrl(image.url).scrubbed);
     const { report: scrubbed, redacted: redactedText } = redactReport(keepImages(validated, names));
     // The one report that travels on: what is stored, shown and told a person.
-    const report = valueWithoutKeys(scrubbed, "report") as ParsedReport;
+    const report = valueWithoutKeys(scrubbed) as ParsedReport;
     const redacted = redactedText || report !== scrubbed || imageUrlScrubbed || [...names].some(([file, name]) => file !== name);
 
     // The whole VALIDATED payload is the artifact: re-serialized from the
