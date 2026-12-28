@@ -1049,7 +1049,7 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
     if (archivedNow().length !== 2) throw new Error("The selection was not archived");
     if (await screen.evaluate(() => document.documentElement.scrollWidth > innerWidth)) throw new Error("Work overflowed");
     for (const id of ["tidy-old-copy", "tidy-old-banner"]) {
-      await screen.goto(`${base}/?view=archived`);
+      await watchHydration(screen); await screen.goto(`${base}/?view=archived`); await untilHydrated(screen);
       await Promise.all([screen.waitForNavigation(), screen.locator(`[data-row="${id}"] [data-tidy-act="restore"] button`).click()]);
     }
   }
@@ -3541,7 +3541,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 }
 
 await journey("console", SCRIPTED, "Models: Check now reads the live model lists", [], async () => {
-  await page.goto(`${base}/settings/models`);
+  await watchHydration(page); await page.goto(`${base}/settings/models`); await untilHydrated(page);
   await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/models/check"] button')]);
   // The page that loads draws its answer a moment after the load: wait for the line, don't read it once.
   const line = () => page.locator('p[role="status"]').first().innerText().catch(() => "");
@@ -4275,9 +4275,10 @@ await journey("maya", SCRIPTED, "Subagents: Maya (a support rep) answers a quest
     { role: "subagent", when: [decides, /Title: Broken TV/], answer: { action: "hand_off", note: "A $400 refund is over my $50 limit. I'd approve it: the screen arrived cracked.", reason: "Over my limit." } },
   );
   // A subagent from the Support rep template, on the Subagents page; its soul file saves as a new version.
-  await page.goto(`${base}/settings/lead/subagents`);
+  await watchHydration(page); await page.goto(`${base}/settings/lead/subagents`); await untilHydrated(page);
   await page.selectOption('form[data-new-subagent] select[name="template"]', "support");
   await Promise.all([page.waitForNavigation(), page.click('form[data-new-subagent] button')]);
+  await untilHydrated(page);
   const subagentId = Number(/\/settings\/lead\/subagents\/(\d+)/.exec(page.url())?.[1]);
   if (!subagentId) throw new Error(`no subagent page: ${page.url()}`);
   await enableSubagentBackup(subagentId, true);
@@ -4344,16 +4345,16 @@ await journey("maya", SCRIPTED, "Subagents: Maya (a support rep) answers a quest
   if (told.length === 0) throw new Error("you weren't told by Maya, under her name");
   if (approvedByYou() <= yoursBefore && rows(`SELECT 1 FROM subagent_question WHERE answered_by = 'alex'`).length === 0) throw new Error("no person decided the $400 refund");
   // Paused, the zones she handles wait; resumed, she picks the card up.
-  await page.goto(`${base}/settings/lead/subagents/${subagentId}`);
+  await watchHydration(page); await page.goto(`${base}/settings/lead/subagents/${subagentId}`); await untilHydrated(page);
   await Promise.all([page.waitForNavigation(), page.click('button:has-text("Pause Maya")')]);
   await page.goto(`${base}/flows/${id}`); await page.waitForSelector("[data-zone]");
   await addCard("Where is order #1204?", "Just checking on my order. — Ana");
   await until("the card to wait while Maya is paused", async () => /paused/.test((await cardOf("Where is order #1204"))?.waiting ?? ""), { timeoutMs: 60_000, everyMs: 2000 });
-  await page.goto(`${base}/settings/lead/subagents/${subagentId}`);
+  await watchHydration(page); await page.goto(`${base}/settings/lead/subagents/${subagentId}`); await untilHydrated(page);
   await Promise.all([page.waitForNavigation(), page.click('button:has-text("Resume Maya")')]);
   await until("Maya to pick it up again", async () => (await cardOf("Where is order #1204"))?.stage !== "read", { timeoutMs: 300_000, everyMs: 3000 });
   // Her page: what she did and why, and today's summary sent to her manager.
-  await page.goto(`${base}/settings/lead/subagents/${subagentId}`);
+  await watchHydration(page); await page.goto(`${base}/settings/lead/subagents/${subagentId}`); await untilHydrated(page);
   await Promise.all([page.waitForNavigation(), page.click('button:has-text("Send today\'s summary")')]);
   if (rows(`SELECT 1 FROM notification WHERE kind = 'teammate-summary' AND recipient = 'alex'`).length === 0) throw new Error("no summary was sent");
   await shot("subagent-page");
@@ -4959,7 +4960,7 @@ await journey("flows", SCRIPTED, "One-click connections: Connect Stripe on the k
   // Toolroll's own secrets folder beside its database (as files: the kit keeps every run out of the login keychain).
   const secrets = join(dirname(w.db), "tool-secrets", createHash("sha256").update(repo).digest("hex").slice(0, 16), "stripe.json");
   try {
-    await page.goto(`${base}/kits/support-desk?repo=${encodeURIComponent(repo)}`);
+    await watchHydration(page); await page.goto(`${base}/kits/support-desk?repo=${encodeURIComponent(repo)}`); await untilHydrated(page);
     await Promise.all([page.waitForNavigation(), page.locator('[data-step="tool-stripe"] a:has-text("Connect")').click()]);
     if (!/\/settings\/tools\?.*kit=support-desk&connect=stripe#connect$/.test(page.url())) throw new Error(`Connect went to ${page.url()}`);
     if ((await page.locator('#connect-stripe[data-state="open"]').count()) !== 1 || (await page.locator("#connect .k-srec").count()) < 15) throw new Error("the one-click services aren't offered");
@@ -5005,7 +5006,7 @@ await journey("flows", SCRIPTED, "One-click connections: Connect Stripe on the k
     await until("the renewed sign-in to be kept", async () => JSON.parse(readFileSync(secrets, "utf8")).OAUTH_ACCESS_TOKEN !== first.OAUTH_ACCESS_TOKEN ? true : null, { timeoutMs: 30_000, everyMs: 500 })
       .catch(() => { throw new Error("the renewed sign-in wasn't kept"); });
     stand.live.delete(first.OAUTH_ACCESS_TOKEN);
-    await page.goto(`${base}/settings/tools?repo=${encodeURIComponent(repo)}`);
+    await watchHydration(page); await page.goto(`${base}/settings/tools?repo=${encodeURIComponent(repo)}`); await untilHydrated(page);
     await Promise.all([page.waitForNavigation(), page.locator('#tool-stripe button:has-text("Test")').click()]);
     const tested = await page.locator('.k-notice.info, [role="status"]').first().innerText();
     if (!/stripe works: 2 tools/.test(tested)) throw new Error(`the test after renewal: ${tested}`);
@@ -6151,7 +6152,8 @@ await journey("easy-start", SCRIPTED, "After a restart an open tab says how to r
     on.click('form[action="/tasks/add"] button.k-send'),
   ]);
   if (answer?.status() !== 409) throw new Error(`a change after the restart answered ${answer?.status()}: ${await saysNow(on)}`);
-  await until("the in-place refusal", async () => /Toolroll restarted/.test(await saysNow(on)), { timeoutMs: 10_000, everyMs: 150 });
+  // The notice above the page says "Toolroll restarted." too, so wait for the refusal's own words.
+  await until("the in-place refusal", async () => /Toolroll restarted — run/.test(await saysNow(on)), { timeoutMs: 10_000, everyMs: 150 });
   if (!(await on.inputValue('form[action="/tasks/add"] textarea[name="title"]')).includes("negative discount")) throw new Error("the refused draft was not kept");
   if (!(await saysNow(on)).includes("Toolroll restarted — run `toolroll --web` to reconnect.") && !(await saysNow(on)).includes("Toolroll restarted — run toolroll --web to reconnect.")) throw new Error(`the refusal says: ${await saysNow(on)}`);
   if (laptopRows("SELECT COUNT(*) AS n FROM task")[0].n !== before) throw new Error("a task was filed after the restart without reconnecting");

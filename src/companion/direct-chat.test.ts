@@ -251,7 +251,8 @@ test("ordinary session and pid instructions start and retry without revealing id
   expect(card.stamp).toBeTruthy();
   await unlock();
   const { threadId } = await call("start", card);
-  const ids = ["pid 9876", "session_id=abcd", "session id sess-abc", "session thr_99", "/private/notes", key(27)];
+  // None of these can turn up by chance in a version or a chat's id, which are random hex.
+  const ids = ["pid 4194303", "session_id=wxyz", "session id sess-abc", "session thr_99", "/private/notes", key(27)];
   store.handle.prepare("UPDATE direct_chat_turn SET status='failed', assistant_text=?").run([prompt, ...ids].join(" · "));
   const read = await call("read", { threadId });
   expect(read).toMatchObject({ turns: [{ prompt, retryable: true, reply: expect.stringContaining(prompt) }] });

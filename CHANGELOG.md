@@ -5,6 +5,13 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### Fixed
+
+- **Thread state on iPhone.** A thread's row says how it stands again, such as "1 of 2 done" or "Message on hold",
+  before what the agent is doing.
+
 ## 0.9.256 — 2026-12-27
 
 Start a task as a workflow that asks you first, and let agents work with fewer limits.

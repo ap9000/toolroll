@@ -72,7 +72,8 @@ private struct ThreadCardLabel: View, Equatable {
         if offline { return "\(card.agent) · Mac unreachable" }
         if stale { return card.agent }
         if let activity = card.activity, !activity.isEmpty {
-            return activity
+            // How the thread stands comes first: what is cut off at the end is the activity.
+            return "\(card.summary) · \(activity)"
         }
         return card.summary
     }
