@@ -1,0 +1,29 @@
+# Trial of the maintainer's own Mac runner. Lives on this branch only; not for main.
+# Each job runs in a fresh VM that is deleted afterwards and can't reach the maintainer's network.
+name: Mac mini trial
+
+on:
+  push:
+    branches: [mac-mini-trial]
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    name: iOS core tests and Debug build
+    runs-on: [self-hosted, macOS, ARM64, toolroll-mac]
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: swift test
+        working-directory: ios/Packages/ToolrollCompanionCore
+        run: swift test
+      - name: Debug Simulator app and UI tests
+        run: bash ios/scripts/build-ci.sh debug "$RUNNER_TEMP/dd"
