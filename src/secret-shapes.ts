@@ -127,10 +127,13 @@ function harmless(name: string, text: string, match: RegExpExecArray): boolean {
     return host !== undefined && NOT_A_PASSWORD.test(password) && reservedHost(host.replace(/\.$/, ""));
   }
   // Code gives it a value too: null, or what a call returns.
-  if (name === "npm-auth-token") return withoutValue("npm-auth-token", match[0].slice("_authToken".length)) === match[0].slice("_authToken".length);
+  if (name === "npm-auth-token") return !longRunIn(match[0].slice("_authToken".length));
   const value = name === "aws-secret-key" ? match[0].slice(-40) : match[0];
   return DOCUMENTED.has(value) && !/[A-Za-z0-9/+=]/.test(text.charAt(end));
 }
+
+/** A long run with a digit, as a secret's value has. */
+const longRunIn = (text: string): boolean => (text.match(/[\w+/.-]{16,}/g) ?? []).some(one => /\d/.test(one));
 
 /** Every shape, a private key's first: it takes the whole text with it. */
 const EVERY = [...SECRET_PATTERNS].sort((a, b) => Number(isPrivate(b.name)) - Number(isPrivate(a.name))).map(({ name, pattern }) => ({ name, all: new RegExp(pattern.source, `${pattern.flags}g`) }));
@@ -180,7 +183,7 @@ export function heldKey(text: string): string | null {
 /** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
 export function heldInBrokenFile(raw: string): string | null {
   const named = /secret_?access_?key|_authToken|_token(?![A-Za-z0-9_])|PRIVATE ?KEY|PuTTY-User-Key/i.test(oneLayerRead(raw));
-  return heldKey(raw) ?? (named && withoutValue("named-token", raw) !== raw ? "named-key" : null);
+  return heldKey(raw) ?? (named && longRunIn(raw) ? "named-key" : null);
 }
 
 export const allRedacted = (name: string): string => `[redacted: ${name} detected on this line]`;
@@ -222,62 +225,57 @@ export function withoutKeys(text: string): string {
   return isPrivate(left) || heldKey(lines) !== null ? allRedacted(left) : lines;
 }
 
-type Named = "aws-secret-key" | "npm-auth-token" | "named-token";
-/** The secret a name is for, if any. Only the ends of a long name are read. */
-const secretNamed = (name: string): Named | null => {
+/** Whether a name is a secret's. Only the ends of a long one are read. */
+const namesSecret = (name: string): boolean => {
   const whole = name.trim(), short = whole.length > 128 ? `${whole.slice(0, 64)} ${whole.slice(-64)}` : whole;
-  return /secret_?access_?key/i.test(short) ? "aws-secret-key" : /_authToken/i.test(short) ? "npm-auth-token" : /_token$/i.test(short) ? "named-token" : null;
+  return /secret_?access_?key|_authToken|_token$/i.test(short);
 };
-/** A text under that name, without the values shaped like it. */
-const withoutValue = (name: Named, text: string): string => name === "aws-secret-key"
-  ? text.replace(/[A-Za-z0-9/+]{40,}/g, one => DOCUMENTED.has(one) ? one : `[redacted: ${name}]`)
-  : text.replace(/[\w+/.-]{16,}/g, one => /\d/.test(one) ? `[redacted: ${name}]` : one);
-/** The secret a text only names: one word, never prose. */
-const nameAlone = (text: unknown): Named | null => typeof text === "string" && /^\S+$/.test(text.trim()) ? secretNamed(text) : null;
-const withoutValues = (names: ReadonlySet<Named>, text: string): string =>
-  names.size === 0 || nameAlone(text) !== null ? text : [...names].reduce((rest, name) => withoutValue(name, rest), text);
+/** One word that may be a secret's value: long, and more than an identifier. */
+const mayBeValue = (text: string): boolean => /^\S{16,}$/.test(text.trim()) && !/^[A-Za-z_]+$/.test(text.trim());
+/** Properties that name the value beside them, as environment variables are written. */
+const NAMING = /^(?:name|key|variable|env)$/i;
+/** Properties that point at something. What is beside them says nothing about them. */
+const POINTING = /^(?:id|ref|path|file|commit|target|recommendation)$/i;
 
-/** The secrets each property of one object may hold: by its own name, by a name that stands beside it, as environment
- * variables are written, and by the names everything here is under. */
-function secretsIn(one: object, under: ReadonlySet<Named>): (key: string) => ReadonlySet<Named> {
-  const all = new Set(under);
-  for (const text of Object.values(one)) { const named = nameAlone(text); if (named !== null) all.add(named); }
-  return key => { const own = secretNamed(key); return own === null ? all : new Set(all).add(own); };
+/** Whether one property of an object is a secret's value: by its own name, or by a name beside it. */
+function secretsIn(one: object): (key: string, inside: unknown) => boolean {
+  const naming = Object.entries(one).filter(([key, text]) => NAMING.test(key) && typeof text === "string" && /^\S+$/.test(text.trim()) && namesSecret(text)).map(([key]) => key);
+  return (key, inside) => typeof inside === "string" && (namesSecret(key) || (!POINTING.test(key) && naming.some(name => name !== key))) && mayBeValue(inside);
 }
 
 /** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
 const LEVELS_READ = 100;
 
 /**
- * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and a text also
- * under the name it has, or that stands beside it. Once anything in the file holds a key, long runs in its other texts go too: an access key's other
- * half has no shape of its own. The value itself when nothing does.
+ * Everything in a file an agent wrote, without the keys in it. Each text and each name is read by itself, and one word
+ * also by the secret it is named for. Once anything in the file holds a key, long runs in its other texts go too: an
+ * access key's other half has no shape of its own. The value itself when nothing does.
  */
 export function valueWithoutKeys(value: unknown): unknown {
   let held = false;
-  const look = (one: unknown, named: ReadonlySet<Named>, level: number): void => {
+  const look = (one: unknown, level: number): void => {
     if (held) return;
-    if (typeof one === "string") held = heldKey(one) !== null || withoutValues(named, one) !== one;
+    if (typeof one === "string") held = heldKey(one) !== null;
     if (one === null || typeof one !== "object") return;
     if (level > LEVELS_READ) { held = true; return; }
-    if (Array.isArray(one)) { for (const inside of one) look(inside, named, level + 1); return; }
-    const secrets = secretsIn(one, named);
+    if (Array.isArray(one)) { for (const inside of one) look(inside, level + 1); return; }
+    const secret = secretsIn(one);
     for (const [key, inside] of Object.entries(one)) {
-      held ||= heldKey(key) !== null;
-      look(inside, secrets(key), level + 1);
+      held ||= heldKey(key) !== null || secret(key, inside);
+      look(inside, level + 1);
     }
   };
-  look(value, new Set(), 0);
+  look(value, 0);
   if (!held) return value;
-  const clean = (one: unknown, named: ReadonlySet<Named>, level: number): unknown => {
-    if (typeof one === "string") return withoutLongRuns(withoutValues(named, withoutKeys(one)));
+  const clean = (one: unknown, level: number): unknown => {
+    if (typeof one === "string") return withoutLongRuns(withoutKeys(one));
     if (one === null || typeof one !== "object") return one;
     if (level > LEVELS_READ) return allRedacted("unreadable-text");
-    if (Array.isArray(one)) return one.map(inside => clean(inside, named, level + 1));
-    const secrets = secretsIn(one, named);
-    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, secrets(key), level + 1)]));
+    if (Array.isArray(one)) return one.map(inside => clean(inside, level + 1));
+    const secret = secretsIn(one);
+    return Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), secret(key, inside) ? "[redacted: named-secret]" : clean(inside, level + 1)]));
   };
-  return clean(value, new Set(), 0);
+  return clean(value, 0);
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */
