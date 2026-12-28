@@ -977,6 +977,10 @@ describe("setup — the approved worktree setup is authenticated authority (M5.7
     // No credential: refused as usage — an approved command runs unattended forever.
     expect(await run(["setup", "set", "--repo", "/code/thing", "--command", "npm ci", "--json"])).toBe(EXIT.usage);
 
+    // An agent asking for one that holds a key is told what to do instead. The key is built here, never written.
+    expect(await run(["setup", "set", "--repo", "/code/thing", "--command", `fetch-tools ${["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("")}`, "--request", "Its tools.", "--json"])).toBe(EXIT.usage);
+    expect(payload()).toMatchObject({ ok: false, reason: "credential-shaped", message: expect.stringContaining("environment variable") });
+
     // Credentialed but unconfirmed: the terms come back, nothing is stored.
     const unconfirmed = await run(["setup", "set", "--repo", "/code/thing", "--command", "npm ci", "--as", "alex", "--token", token, "--json"]);
     expect(unconfirmed).toBe(EXIT.refused);

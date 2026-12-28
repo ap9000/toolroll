@@ -227,6 +227,9 @@ function keyAcross(texts: readonly string[]): string | null {
   return named === "npm-auth-token" && !/_authToken=[\w+/=.-]{16,}/.test(paired) ? null : named;
 }
 
+/** How many levels deep a value is read. What sits deeper is hidden: no answer needs it, and it can be made too deep to read at all. */
+const LEVELS_READ = 100;
+
 /**
  * Everything in a file an agent wrote, without the keys in it: its texts and its names, a name and its value together, and
  * texts side by side. Once anything in it holds a key, a long run elsewhere may be the rest, so that goes too. The value
@@ -237,9 +240,10 @@ export function valueWithoutKeys(value: unknown, document: string | null = null)
   const underName = (name: string | null, text: string): string | null => name === null ? null : heldKey(`${name}=${text.trim()}`);
   /** The lists and objects whose texts only show a key together. */
   const together = new Map<object, string>();
-  const look = (one: unknown, name: string | null): void => {
+  const look = (one: unknown, name: string | null, level: number): void => {
     if (typeof one === "string") held ||= heldKey(one) !== null || underName(name, one) !== null;
     if (one === null || typeof one !== "object") return;
+    if (level > LEVELS_READ) { held = true; return; }
     const texts = Object.values(one).filter(text => typeof text === "string"), left = texts.map(withoutKeys);
     const across = keyAcross(left) ?? underName(name, portless(left.map(text => text.trim()).join("")))
       // A private key, one line to a text: its last lines are short.
@@ -247,12 +251,12 @@ export function valueWithoutKeys(value: unknown, document: string | null = null)
     if (across !== null) together.set(one, across);
     for (const [key, inside] of Object.entries(one)) {
       held ||= across !== null || (!Array.isArray(one) && heldKey(key) !== null);
-      look(inside, Array.isArray(one) ? name : key);
+      look(inside, Array.isArray(one) ? name : key, level + 1);
     }
   };
-  look(value, null);
+  look(value, null, 0);
   if (!held) return value;
-  const clean = (one: unknown, name: string | null, across: string | undefined): unknown => {
+  const clean = (one: unknown, name: string | null, across: string | undefined, level: number): unknown => {
     if (typeof one === "string") {
       const all = across ?? underName(name, one);
       if (name !== null && name === document) return documentWithoutKeys(one);
@@ -260,11 +264,12 @@ export function valueWithoutKeys(value: unknown, document: string | null = null)
       return all !== null && own === one ? allRedacted(all) : longRun(own) ? allRedacted("long-value") : own;
     }
     if (one === null || typeof one !== "object") return one;
+    if (level > LEVELS_READ) return allRedacted("unreadable-text");
     const all = together.get(one);
-    return Array.isArray(one) ? one.map(inside => clean(inside, name, all))
-      : Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, key, all)]));
+    return Array.isArray(one) ? one.map(inside => clean(inside, name, all, level + 1))
+      : Object.fromEntries(Object.entries(one).map(([key, inside]) => [withoutKeys(key), clean(inside, key, all, level + 1)]));
   };
-  return clean(value, null, undefined);
+  return clean(value, null, undefined, 0);
 }
 
 /** The first key in text a person is about to send. Stricter than a scan for alerts: a false alarm here stops someone mid-sentence. */

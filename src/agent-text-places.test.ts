@@ -1,10 +1,10 @@
 /** Every place a build's own words are kept or leave this computer. Each gets a text whose key only the last check
  * (secret-shapes.ts heldKey) can see, so a place that skips that check fails here. Add a new place to the list. */
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { fileAgentRequest } from "./agent-requests.js";
+import { agentRequestsPath, fileAgentRequest, requestHoldsKey } from "./agent-requests.js";
 import { agentSaidTail } from "./agent-said.js";
 import { quarantineMailboxes, storeEvidence } from "./evidence.js";
 import { saveFailingFirstReport, askFailingFirst } from "./failing-first.js";
@@ -13,6 +13,7 @@ import { liveSecretHit } from "./live-records.js";
 import { publicationBody, publishPass } from "./publish.js";
 import { BUILT_IN, openStore, recordAgentSaid, type Store } from "./store.js";
 import { storeStructuredAttempt } from "./structured-output.js";
+import { keptText } from "../test/kept-text.js";
 
 const T0 = new Date("2026-12-28T12:00:00.000Z"), REPO = "/repo";
 // Built here, so no key-shaped text sits in the source.
@@ -30,8 +31,6 @@ beforeEach(() => {
 });
 afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
-const rows = (): string => (store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map(one => JSON.stringify(store.handle.prepare(`SELECT * FROM "${one.name}"`).all())).join("");
-const files = (): string => readdirSync(root, { recursive: true, withFileTypes: true }).filter(one => one.isFile()).map(one => readFileSync(join(one.parentPath, one.name), "utf8")).join("");
 const evidence = (kind: Parameters<typeof storeEvidence>[3], text: string) => storeEvidence(store, root, run, kind, `${kind}.json`, Buffer.from(text), "test", T0);
 const publication = () => {
   store.createPublicationIntent({ run, taskRef, githubRepo: "alex/thing", remote: "origin", base: "main", head: "toolroll/t-1", headSha: "abc123def", bodyHash: "x", draft: true }, T0);
@@ -51,13 +50,21 @@ const places: [string, () => unknown][] = [
   ["a message to a person", () => store.enqueueNotification({ dedupeKey: "k", kind: "decision", subject: said, body: `First.\n${said}`, source: { run } }, T0)],
   ["a finding", () => sendFinding(store, { taskId: "t-1", source: "build-review", by: "automatic review", summary: said, file: "src/a.ts", line: 3, revision: "abc123def" }, T0)],
   ["a finding whose key a control character cuts", () => sendFinding(store, { taskId: "t-1", source: "build-review", by: "automatic review", summary: said.replace("\\\\u200b", "\u0001"), file: "src/a.ts", line: 3, revision: "abc123def" }, T0)],
-  ["why an agent asks for access", () => fileAgentRequest(join(root, "orders.db"), { kind: "network", repo: REPO, requester: said, summary: "Network", why: said, params: {} }, T0)],
   ["a failing test's report", () => { askFailingFirst(store, "t-1", "alex", T0); expect(saveFailingFirstReport(store, taskRef, run, { test: said, output: said }, T0)).toBe(true); }],
 ];
 test.each(places)("nothing of a key is kept in %s", (_name, put) => {
   put();
-  expect(rows() + files()).toContain("[redacted: aws-access-key");
-  expect(rows() + files()).not.toContain(tail);
+  expect(keptText(store, root)).toContain("[redacted: aws-access-key");
+  expect(keptText(store, root)).not.toContain(tail);
+});
+
+test.each([["requester", { requester: said }], ["reason", { why: said }], ["command", { summary: `Set worktree setup: ${said}`, params: { command: said } }], ["hosts", { params: { hosts: [said] } }]])("a request for access is refused, not cleaned, when its %s holds a key", (_name, held) => {
+  const db = join(root, "orders.db"), asked = { kind: "worktree-setup" as const, repo: REPO, summary: "Setup", why: "It needs its tools.", params: { command: `npm ci && ${"\\\\".repeat(600)}n $NPM_TOKEN` } };
+  expect(requestHoldsKey({ ...asked, ...held })).toBe(true);
+  expect(() => fileAgentRequest(db, { ...asked, ...held }, T0)).toThrow("environment variable");
+  expect(existsSync(agentRequestsPath(db))).toBe(false);
+  // A command with many escapes is nobody's key.
+  expect(fileAgentRequest(db, asked, T0).params).toEqual(asked.params);
 });
 
 test("a pull request's title and text, and a line shown live, carry nothing of a key either, even one saved earlier", async () => {

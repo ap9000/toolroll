@@ -125,6 +125,14 @@ describe("sign-in pauses", () => {
     expect(words).not.toMatch(/AGENT-SAID|\/Users\/me|token=abc/);
   });
 
+  test("why a plan failed is cleaned before it is cut, so half a key is never kept", () => {
+    // Built here, so no key-shaped text sits in the source; it sits across the length the reason is cut to.
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), one = attempt("t-plan", "claude", "planner");
+    finalize(store, one.lease, { kind: "plan-failure", runId: one.runId, taskId: "t-plan", failure: "failure", message: `${"It stopped. ".repeat(9)}${key} was refused`, now: at(1_500) });
+    expect(store.getRun(one.runId)!.reason).toContain("[redacted");
+    expect(store.getRun(one.runId)!.reason).not.toContain(key.slice(0, 8));
+  });
+
   test("c2: an auth-expired run takes no strike and no retry, requeues its task, and pauses only its provider", () => {
     const { ref, runId, sealed } = failAuth("t-1");
     expect(sealed).toEqual({ ok: true, disposition: "auth-expired", provider: "claude" });

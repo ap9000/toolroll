@@ -33,6 +33,7 @@ import { createHash } from "node:crypto";
 import type { Runner } from "./builder.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
+import { keptText } from "../test/kept-text.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const T0 = new Date("2026-09-02T22:00:00.000Z");
@@ -436,6 +437,24 @@ describe("scout tasks, against real git", () => {
     const ready = store.listNotifications("all").find(one => one.kind === "report-ready");
     expect(ready?.body).not.toContain("AKIAIOSFODNN7EXAMPLE");
     store.close();
+  });
+
+  test("a key only the last check sees is kept nowhere either, and the report says it was cleaned", async () => {
+    const tail = "MQ7ZP2MQ7ZP", said = `It carries ${["AKIAQ7ZP2", "\\\\u200b", tail].join("")} here.`;
+    const { runnerToken } = await setup();
+    await tick(runnerToken, async (_file, args, options) => {
+      const name = REPORT_FILE.exec(String(args[args.indexOf("-p") + 1] ?? ""))![0];
+      await writeFile(join(options!.cwd!, name), JSON.stringify({ title: said, summary: said, report: `## Finding\nline one\n${said}`, followUps: [{ title: said, goal: said }] }));
+      return { ...OK, stdout: SAID };
+    });
+    const store = openStore(db);
+    try {
+      expect(store.latestReportArtifact(store.refFor("built-in", "flaky").id)?.redacted).toBe(true);
+      expect(store.listNotifications("all").find(one => one.kind === "report-ready")?.body).toContain("[redacted");
+      const kept = keptText(store, join(base, "evidence"));
+      expect(kept).toContain("line one");
+      expect(kept).not.toContain(tail);
+    } finally { store.close(); }
   });
 
   test("a malformed park mailbox is a malformed-decision incident, not a malformed report (v4 review, finding 12)", async () => {

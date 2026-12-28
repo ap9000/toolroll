@@ -19,6 +19,7 @@ import { resolveRouteCandidates } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import type { AuthMode } from "./keys.js";
+import { agentValueWithoutKeys } from "./structured-json.js";
 import { parsePlan, type ParsedPlan } from "./plan.js";
 import { exactModelId, phaseBar, type RouteCandidate } from "./phase-routing.js";
 import { plannerSourceOf, type PlannerSource } from "./planner-source.js";
@@ -292,7 +293,7 @@ function unwrapJson(raw: string): string {
 
 function extractDisagreements(raw: string): CommitteeDisagreement[] {
   try {
-    const parsed = JSON.parse(unwrapJson(raw)) as { disagreements?: unknown };
+    const parsed = agentValueWithoutKeys(JSON.parse(unwrapJson(raw)) as { disagreements?: unknown });
     if (!Array.isArray(parsed?.disagreements)) return [];
     const out: CommitteeDisagreement[] = [];
     for (const item of parsed.disagreements.slice(0, MAX_RAW_DISAGREEMENTS)) {
@@ -641,7 +642,7 @@ export async function runCommitteePlan(
   // Independent Draft A
   const rawA = await input.invoker({ role: "drafter-a", member: drafterA, prompt: drafterPrompt("drafter-a", sourceRes.source) + ownerAnswers });
   if (!rawA.ok) return { ok: false, reason: "drafter-a-failed", message: `Drafter A failed: ${rawA.problem}` };
-  const parsedA = parsePlan(unwrapJson(rawA.raw));
+  const parsedA = parsePlan(unwrapJson(rawA.raw), sourceRes.source.contract.scope);
   if (!parsedA.ok) return { ok: false, reason: "drafter-a-malformed", message: `Drafter A returned an invalid plan: ${parsedA.problems.join("; ")}` };
 
   // Live billing, paid approval, and budget gate immediately before Drafter B.
@@ -652,7 +653,7 @@ export async function runCommitteePlan(
   // Independent Draft B (never sees Draft A)
   const rawB = await input.invoker({ role: "drafter-b", member: drafterB, prompt: drafterPrompt("drafter-b", sourceRes.source) + ownerAnswers });
   if (!rawB.ok) return { ok: false, reason: "drafter-b-failed", message: `Drafter B failed: ${rawB.problem}` };
-  const parsedB = parsePlan(unwrapJson(rawB.raw));
+  const parsedB = parsePlan(unwrapJson(rawB.raw), sourceRes.source.contract.scope);
   if (!parsedB.ok) return { ok: false, reason: "drafter-b-malformed", message: `Drafter B returned an invalid plan: ${parsedB.problems.join("; ")}` };
 
   // Live billing, paid approval, and budget gate immediately before Synthesizer.
@@ -668,7 +669,7 @@ export async function runCommitteePlan(
   });
   if (!rawSynth.ok) return { ok: false, reason: "synthesizer-failed", message: `Synthesizer failed: ${rawSynth.problem}` };
 
-  const parsedSynth = parsePlan(stripDisagreementsForPlanParse(rawSynth.raw));
+  const parsedSynth = parsePlan(stripDisagreementsForPlanParse(rawSynth.raw), sourceRes.source.contract.scope);
   if (!parsedSynth.ok) {
     return { ok: false, reason: "synthesizer-malformed", message: `Synthesizer returned an invalid plan: ${parsedSynth.problems.join("; ")}` };
   }
