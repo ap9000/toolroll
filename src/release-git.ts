@@ -7,6 +7,7 @@
 import { accessSync, constants as fsConstants, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { HARDENED_GIT_ARGS } from "./agent-fence.js";
+import { ownProgram } from "./program-folders.js";
 import { resolveGitExecutable, TEARDOWN_FLAGS } from "./teardown-git.js";
 
 /**
@@ -34,9 +35,13 @@ const executable = (path: string): boolean => { try { accessSync(path, fsConstan
 /** Fixed system folders: the only PATH the coordinator's Git and gh run with. */
 export const RELEASE_PATH = "/usr/bin:/bin:/usr/sbin:/sbin";
 
+/** gh from Toolroll's own folders, whatever PATH says: what every CI, version and merge-base read runs. */
+export const ownGh = (): string => ownProgram("gh") ?? "/usr/bin/gh";
+
 /** Git, gh and ssh by absolute path: the system's Git (or the first in the fixed system folders), the installed gh as
  * this process's PATH finds it now, and the system ssh. Resolved once; never looked up again. */
-export function releaseTools(path: string = process.env["PATH"] ?? ""): ReleaseTools {
+export function releaseTools(): ReleaseTools {
+  const path = process.env["PATH"] ?? "";
   const find = (name: string, dirs: readonly string[]): string | null => {
     for (const dir of dirs) { if (!isAbsolute(dir)) continue; const candidate = join(dir, name); if (executable(candidate)) return candidate; }
     return null;
