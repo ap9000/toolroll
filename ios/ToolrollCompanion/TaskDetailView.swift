@@ -133,7 +133,7 @@ struct TaskDetailView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {
                     if waitingForAnswer {
                         Text(verbatim: title).font(.callout).foregroundStyle(Color.primary.opacity(0.74))

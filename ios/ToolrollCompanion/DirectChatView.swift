@@ -720,6 +720,7 @@ struct DirectChatView: View {
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
+                shelfOpen: { app.shelfSelection.expanded && !app.shelfKeyboardUp },
                 coordinateSpaceName: "directChatScroll",
                 onResize: { proxy.scrollTo("end", anchor: .bottom) },
                 onCatchUp: {

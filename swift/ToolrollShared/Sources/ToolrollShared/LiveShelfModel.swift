@@ -37,7 +37,7 @@ public struct LiveShelfModel: Equatable, Sendable {
 
         public init?(thread: Thread, run: Int? = nil, title: String, project: String?, state: String = "needs-you",
                      seen: Bool? = nil, quiet: Bool = false, now: String? = nil, steps: [Step] = [],
-                     startedAt: String? = nil, signalAt: String? = nil, endedAt: String? = nil) {
+                     startedAt: String? = nil, planAt: String? = nil, signalAt: String? = nil, endedAt: String? = nil) {
             guard endedAt == nil, ["working", "paused", "needs-you"].contains(state) else { return nil }
             self.thread = thread
             id = run.map { "run-\($0)" } ?? thread.key
@@ -47,9 +47,9 @@ public struct LiveShelfModel: Equatable, Sendable {
             activeIndex = self.steps.firstIndex { $0.status == "active" }
             waiting = state == "needs-you" && !quiet
             unseen = waiting && seen != true
-            let start = Self.date(startedAt)
-            runningSince = state == "working" && !quiet && activeIndex != nil ? start : nil
-            updated = Self.date(signalAt) ?? start ?? .distantPast
+            let moved = Self.date(planAt)
+            runningSince = state == "working" && !quiet && activeIndex != nil ? moved : nil
+            updated = [Self.date(signalAt), moved, Self.date(startedAt)].compactMap { $0 }.max() ?? .distantPast
             activity = Self.clean(now) ?? (waiting ? "Waiting for you" : state == "paused" ? "Paused" : quiet ? "Quiet" : "Working")
         }
 
@@ -83,6 +83,7 @@ public struct LiveShelfModel: Equatable, Sendable {
         public var name: String { id.isEmpty ? "Unknown project" : id }
         public let lanes: [Lane]
         public let unseen: Bool
+        let live: Bool
         public let detail: String
         public let count: String
         let updated: Date
@@ -101,6 +102,7 @@ public struct LiveShelfModel: Equatable, Sendable {
             let first = ordered[0]
             unseen = first.unseen
             let waiting = ordered.count(where: \.waiting)
+            live = waiting < ordered.count
             count = waiting > 0 ? "\(waiting) waiting" : "\(ordered.count) live"
             detail = first.waiting ? (unseen ? "Needs you" : "Caught up")
                 : first.activeIndex.map { first.steps[$0].text } ?? first.activity
@@ -114,19 +116,20 @@ public struct LiveShelfModel: Equatable, Sendable {
     public let projects: [Project]
     public let hasLive: Bool
     public let summary: String
-    public var needsYou: Bool { projects.first?.unseen == true }
+    public let needsYou: Bool
     public var spokenSummary: String { needsYou ? "\(summary), needs you" : summary }
 
-    public init(_ tiles: [Lane], waiting: [Lane] = []) {
-        let represented = Set(tiles.map(\.thread))
-        let lanes = tiles + waiting.filter { !represented.contains($0.thread) }
+    public init(_ tiles: [Lane], fallback: [Lane] = []) {
+        var represented = Set(tiles.map(\.thread))
+        let lanes = tiles + fallback.filter { represented.insert($0.thread).inserted }
         let groups = Dictionary(grouping: lanes, by: \.project)
         projects = groups.map { Project(id: $0.key, members: $0.value) }.sorted {
-            if $0.unseen != $1.unseen { return $0.unseen }
+            if $0.live != $1.live { return $0.live }
             if $0.updated != $1.updated { return $0.updated > $1.updated }
             if $0.name != $1.name { return $0.name < $1.name }
             return $0.id < $1.id
         }
+        needsYou = projects.contains(where: \.unseen)
         let live = lanes.filter { !$0.waiting }
         let count = Set(live.map(\.project)).count
         hasLive = !live.isEmpty
@@ -135,7 +138,8 @@ public struct LiveShelfModel: Equatable, Sendable {
     }
 
     public struct Selection: Equatable, Sendable {
-        public var expanded = false
+        public var expanded = false { didSet { if !expanded { order = [] } } }
+        private var order: [String] = []
         public var project: String?
         public var lane: String?
 
@@ -147,8 +151,18 @@ public struct LiveShelfModel: Equatable, Sendable {
             lane = nil
         }
 
+        public func projects(in model: LiveShelfModel) -> [Project] {
+            guard expanded, order.count == model.projects.count else { return model.projects }
+            let groups = Dictionary(uniqueKeysWithValues: model.projects.map { ($0.id, $0) })
+            let pinned = order.compactMap { groups[$0] }
+            return pinned.count == order.count ? pinned : model.projects
+        }
+
         public mutating func reconcile(_ model: LiveShelfModel) {
             if model.projects.isEmpty { self = .init(); return }
+            if expanded && Set(order) != Set(model.projects.map(\.id)) {
+                order = model.projects.map(\.id)
+            }
             guard let project else { return }
             guard let group = model.projects.first(where: { $0.id == project }) else { back(); return }
             lane = group.lane(lane).id

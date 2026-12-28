@@ -344,11 +344,15 @@ struct LeadTranscript: View {
 
     private final class ScrollState {
         var follow = LeadScrollFollow()
-        var content = CGRect.zero
+    }
+
+    private struct ScrollFrame: Equatable {
+        let top: CGFloat
+        let height: CGFloat
+        let viewport: CGFloat
     }
 
     private static let end = "lead-end"
-    private static let space = "lead-thread"
     private var top: CGFloat { wide ? 20 : 12 }
     private var bottom: CGFloat { wide ? 18 : 12 }
     private var spacing: CGFloat { wide ? 16 : 14 }
@@ -402,15 +406,17 @@ struct LeadTranscript: View {
                     .padding(.top, top)
                     .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
-                        scroll.content = frame
-                        follow(proxy)
+                    .onGeometryChange(for: ScrollFrame?.self) { geometry in
+                        guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
+                        return ScrollFrame(top: bounds.minY, height: geometry.size.height, viewport: bounds.height)
+                    } action: { frame in
+                        guard let frame, frame.viewport > 0 else { return }
+                        viewport = frame.viewport
+                        if scroll.follow.observe(top: frame.top, height: frame.height, viewport: frame.viewport) {
+                            withTransaction(Transaction(animation: nil)) { proxy.scrollTo(Self.end, anchor: .bottom) }
+                        }
+                        syncJumpState()
                     }
-                }
-                .coordinateSpace(.named(Self.space))
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                    viewport = height
-                    follow(proxy)
                 }
 
                 if showsJump {
@@ -492,15 +498,6 @@ struct LeadTranscript: View {
             pages.setReplyAccess(window.canEdit)
             if pages.open, !window.cards.contains(where: { "reply-\($0.id)" == pages.opener && $0.slug != nil }) { pages.close() }
         }
-    }
-
-    private func follow(_ proxy: ScrollViewProxy) {
-        guard viewport > 0 else { return }
-        let content = scroll.content
-        if scroll.follow.observe(top: -content.minY, height: content.height, viewport: viewport) {
-            proxy.scrollTo(Self.end, anchor: .bottom)
-        }
-        syncJumpState()
     }
 
     private func syncJumpState() {

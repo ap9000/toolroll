@@ -234,7 +234,7 @@ public struct TaskCockpitView: View {
                     HairlineDivider()
                 }
 
-                ScrollView {
+                ShelfThreadScroll(proxy) {
                     VStack(alignment: .leading, spacing: 18) {
                         if let moved = movedInfo(for: row) {
                             movedToRoadmapBanner(moved)

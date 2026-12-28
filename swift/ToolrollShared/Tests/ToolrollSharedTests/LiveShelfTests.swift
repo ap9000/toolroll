@@ -1,3 +1,4 @@
+import Observation
 import XCTest
 @testable import ToolrollShared
 
@@ -10,14 +11,14 @@ final class LiveShelfTests: XCTestCase {
             let duplicate = try XCTUnwrap(Lane(thread: .task("plan"), title: "Ship", project: "Shop"))
             let live = try XCTUnwrap(Lane(thread: .task("a"), title: "Build", project: "App", state: "working",
                                           signalAt: "2026-11-01T11:02:00.123Z"))
-            let model = LiveShelfModel([live, waiting], waiting: [duplicate])
+            let model = LiveShelfModel([live, waiting], fallback: [duplicate])
             XCTAssertEqual(model.summary, "1 live · 1 project")
             let only = LiveShelfModel([waiting])
             XCTAssertEqual(only.summary, "1 waiting")
             XCTAssertFalse(only.hasLive)
             XCTAssertEqual(model.needsYou, seen != true)
             XCTAssertEqual(model.spokenSummary.contains("needs you"), seen != true)
-            XCTAssertEqual(model.projects.first?.id, seen == true ? "App" : "Shop")
+            XCTAssertEqual(model.projects.first?.id, "App")
             let shop = try XCTUnwrap(model.projects.first { $0.id == "Shop" })
             XCTAssertEqual(shop.detail, seen == true ? "Caught up" : "Needs you")
             XCTAssertEqual(shop.count, "1 waiting")
@@ -29,7 +30,7 @@ final class LiveShelfTests: XCTestCase {
         let name = String(repeating: "Customer support and orders ", count: 8)
         let recent = try XCTUnwrap(Lane(thread: .task("b"), run: 2, title: "Tests", project: name, state: "working",
                                         now: "Checking", steps: [.init("Read", "done"), .init("Test", "active"), .init("Send", "todo")],
-                                        startedAt: "2026-11-01T11:01:00Z", signalAt: "2026-11-01T11:02:00.001Z"))
+                                        startedAt: "2026-11-01T10:00:00Z", planAt: "2026-11-01T11:01:00Z", signalAt: "2026-11-01T11:02:00.001Z"))
         let other = try XCTUnwrap(Lane(thread: .task("a"), run: 1, title: "Build", project: name, state: "working", now: "Reading logs"))
         let unknown = try XCTUnwrap(Lane(thread: .task("c"), title: "Read", project: nil, state: "paused"))
         let alpha = try XCTUnwrap(Lane(thread: .task("d"), title: "Check", project: "Alpha", state: "working"))
@@ -67,13 +68,39 @@ final class LiveShelfTests: XCTestCase {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let model = LiveShelfModel.demo(start: now)
         XCTAssertEqual(model.summary, "3 live · 2 projects")
-        XCTAssertEqual(model.projects.map(\.id), ["agent-clubhouse", "toolroll", "cadence"])
-        let first = model.projects[1].lane(nil)
+        XCTAssertEqual(model.projects.map(\.id), ["toolroll", "cadence", "agent-clubhouse"])
+        let first = model.projects[0].lane(nil)
         XCTAssertEqual(first.progress, "4/6 steps")
         XCTAssertEqual(first.elapsed(at: now), "4:02")
     }
 
+    func testOpenOrderOnlyChangesWithMembershipOrReopening() throws {
+        let first = try XCTUnwrap(Lane(thread: .direct("a"), title: "A", project: "A", state: "working"))
+        let next = try XCTUnwrap(Lane(thread: .direct("b"), title: "B", project: "B", state: "working"))
+        let moved = try XCTUnwrap(Lane(thread: .direct("b"), title: "B", project: "B", state: "working",
+                                       now: "Building", signalAt: "2026-11-01T11:02:00Z"))
+        let ask = try XCTUnwrap(Lane(thread: .direct("c"), title: "C", project: "C"))
+        var selection = LiveShelfModel.Selection()
+        selection.expanded = true
+        selection.reconcile(LiveShelfModel([first, next]))
+        let refresh = LiveShelfModel([first, moved], fallback: [next])
+        selection.reconcile(refresh)
+        XCTAssertEqual(selection.projects(in: refresh).map(\.id), ["A", "B"])
+        XCTAssertEqual(selection.projects(in: refresh).last?.detail, "Building")
+        let joined = LiveShelfModel([first, moved], fallback: [ask])
+        selection.reconcile(joined)
+        XCTAssertEqual(selection.projects(in: joined).map(\.id), ["B", "A", "C"])
+        XCTAssertTrue(joined.needsYou)
+        selection.back()
+        selection.expanded = true
+        selection.reconcile(refresh)
+        XCTAssertEqual(selection.projects(in: refresh).map(\.id), ["B", "A"])
+    }
+
     func testEndedAndIdleLanesNeverStartAClock() throws {
+        let missing = try XCTUnwrap(Lane(thread: .task("a"), title: "Check", project: nil, state: "working",
+                                         steps: [.init("Read", "active")], startedAt: "2026-11-01T11:01:00Z"))
+        XCTAssertNil(missing.runningSince)
         let finished = ["done", "parked", "stopped", "failed", "unknown"].compactMap {
             Lane(thread: .task("a"), title: "Build", project: nil, state: $0)
         }
@@ -86,5 +113,55 @@ final class LiveShelfTests: XCTestCase {
             XCTAssertNil(lane.runningSince)
             XCTAssertEqual(lane.progress, "0/1 step")
         }
+    }
+}
+
+@MainActor
+private final class ShelfInputs: Observable {
+    private let registrar = ObservationRegistrar()
+    var draft = ""
+    var lanes: [LiveShelfModel.Lane] {
+        get { registrar.access(self, keyPath: \.lanes); return stored }
+        set { registrar.withMutation(of: self, keyPath: \.lanes) { stored = newValue } }
+    }
+    private var stored: [LiveShelfModel.Lane] = []
+}
+
+extension LiveShelfTests {
+    @MainActor
+    func testTypingReusesTheSnapshotAndBurstsShareOneRead() async throws {
+        let source = ShelfInputs()
+        let feed = LiveShelfFeed()
+        var builds = 0
+        func model() -> LiveShelfModel {
+            feed.model {
+                builds += 1
+                return LiveShelfModel(source.lanes)
+            }
+        }
+        XCTAssertTrue(model().projects.isEmpty)
+        for character in "Check the release" {
+            source.draft.append(character)
+            XCTAssertFalse(model().hasLive)
+        }
+        XCTAssertEqual(builds, 1)
+        var reads = 0
+        let read: @MainActor () async -> Void = {
+            reads += 1
+            source.lanes = LiveShelfModel.sample.projects[0].lanes
+        }
+        let first = feed.request(read)
+        for _ in 0..<12 { feed.request(pushed: true, read) }
+        await first.value
+        XCTAssertEqual(reads, 1)
+        XCTAssertEqual(model().summary, "2 live · 1 project")
+        XCTAssertEqual(builds, 2)
+        await feed.request {
+            reads += 1
+            if reads == 2 {
+                for _ in 0..<12 { feed.request(pushed: true, read) }
+            }
+        }.value
+        XCTAssertEqual(reads, 3)
     }
 }

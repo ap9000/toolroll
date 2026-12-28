@@ -24,6 +24,7 @@ func liveFleetDefensiveDecode() throws {
       "tiles": [
         {
           "runId": 42,
+          "planAt": "2026-12-01T10:02:00Z",
           "taskId": "t-live",
           "title": "Stream live worktree diff",
           "project": "toolroll",
@@ -63,6 +64,7 @@ func liveFleetDefensiveDecode() throws {
     #expect(first.plan?.items.last?.text == "Fix refresh")
     #expect(first.plan?.items.last?.status == "active")
     #expect(decoded.tiles[1].plan == nil)
+    #expect(first.planAt == "2026-12-01T10:02:00Z")
     #expect(first.runId == 42)
     #expect(first.taskId == "t-live")
     #expect(first.provider == "claude")
@@ -245,4 +247,38 @@ func demoLiveFleetWorks() async throws {
     #expect(paused.paused == true)
     let resumed = try await demo.resumeLiveTask(TaskPauseRequest(task: "t-1", run: 1, idempotencyKey: "k-2"))
     #expect(resumed.resumed == true)
+}
+
+@MainActor
+@Test("The chat shelf follows workspace and agent pushes without opening Running")
+func chatShelfPushes() async throws {
+    let feed = LiveShelfFeed()
+    var runs: [Int] = []
+    var shown = LiveShelfModel([])
+    for (room, state, step, expected) in [("workspace", "working", "Read", "Read"), ("agent:12", "working", "Test", "Test"),
+                                         ("agent:12", "needs-you", "Test", "Needs you"), ("agent:12", "done", "Test", "")] {
+        #expect(LiveEventsPolicy.rooms(task: nil, runs: runs, chat: false).contains(room))
+        let target = try #require(LiveEventsPolicy.refresh(for: .change(room: room)))
+        try #require(target.refreshesFleet(inChat: true))
+        let wire = """
+        {"tiles":[{"runId":12,"taskId":"a","project":"Shop","state":"\(state)",
+                   "plan":{"items":[{"text":"\(step)","status":"active"}]}}]}
+        """
+        let fleet = try JSONDecoder().decode(LiveFleetResponse.self, from: Data(wire.utf8))
+        await feed.request(pushed: true) {
+            runs = fleet.tiles.filter(\.isActive).map(\.runId)
+            shown = LiveShelfModel(fleet.tiles.compactMap(\.shelfLane))
+        }.value
+        #expect((shown.projects.first?.detail ?? "") == expected)
+        #expect(shown.needsYou == (state == "needs-you"))
+    }
+    #expect(runs.isEmpty)
+    let live = ThreadLive(state: "running", activity: "Check the build", steps: [
+        .init(title: nil, state: "completed"), .init(title: nil, state: "in_progress")])
+    let chat = DirectChatSummary(id: "b", agent: "Codex", title: "Ship", project: "Shop", live: live)
+    let direct = try #require(chat.shelfLane())
+    #expect(direct.progress == "1/2 steps")
+    #expect(direct.runningSince == nil)
+    #expect(LiveShelfModel([], fallback: [direct]).projects.first?.detail == "Check the build")
+    #expect(chat.shelfLane(turboPending: true)?.waiting == true)
 }

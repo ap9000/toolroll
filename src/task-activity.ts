@@ -82,7 +82,7 @@ function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnTyp
     const reason = { code, text: shorten(text, 120), since, ...(code === "agent-blocked" && board?.blockedOn ? { on: board.blockedOn } : {}) };
     const line = nowLineOf({ state, reason, lastSignalAt, now: clock.getTime(), step,
       ...(plan ? { plan } : {}), ...(intent && board?.intentAt ? { intent: { text: intent, at: board.intentAt } } : {}) });
-    return { ...line, state, reason, lastSignalAt, helpers: { active: null }, ...(board?.diffFiles != null ? { changedFiles: board.diffFiles } : {}), ...(step ? { step } : {}) };
+    return { ...line, state, reason, lastSignalAt, ...(plan && board?.planAt ? { planAt: board.planAt } : {}), helpers: { active: null }, ...(board?.diffFiles != null ? { changedFiles: board.diffFiles } : {}), ...(step ? { step } : {}) };
   };
   if (run.finishedAt) {
     lastSignalAt = run.finishedAt;

@@ -3,6 +3,7 @@ import LocalAuthentication
 import Network
 import Observation
 import struct ToolrollShared.LiveShelfModel
+import class ToolrollShared.LiveShelfFeed
 import os
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
@@ -115,6 +116,7 @@ private final class LocalNetworkFlag: @unchecked Sendable {
 @Observable
 final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
+    let shelfFeed = LiveShelfFeed()
     var shelfSelection = LiveShelfModel.Selection()
     var shelfKeyboardUp = false
     /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
@@ -170,7 +172,6 @@ final class CompanionAppState {
     /// The running runs (Running), whose rooms the stream joins: a run's log grows with no workspace write.
     @ObservationIgnored private var liveRuns: [Int] = []
     /// A pushed run change reads the fleet once at a time: changes heard meanwhile are one more read after it.
-    @ObservationIgnored private var liveFleetReading = false
     @ObservationIgnored private var liveFleetAgain: Set<Int> = []
     @ObservationIgnored private var liveEventsTask: Task<Void, Never>?
     var pairingError: String?
@@ -349,7 +350,13 @@ final class CompanionAppState {
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Bool, Never>?
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
-    @ObservationIgnored private var epoch = 0 { didSet { lastPages = nil } }
+    @ObservationIgnored private var epoch = 0 {
+        didSet {
+            lastPages = nil
+            liveFleetAgain = []
+            shelfFeed.reset()
+        }
+    }
     /// Bumped on background: a connect that finishes after the app left the foreground is dropped.
     @ObservationIgnored private var connectEpoch = 0
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
@@ -2065,12 +2072,17 @@ final class CompanionAppState {
     /// A pushed event: read again only what it names.
     private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
         guard !Task.isCancelled, gen == epoch, isActive else { return }
+        let inChat = liveFocusTask != nil || leadChat.tab == .lead || (leadChat.tab == .threads && !leadChat.threadPath.isEmpty)
+        if target.refreshesFleet(inChat: inChat) {
+            if case .run(let id) = target { liveFleetAgain.insert(id) }
+            shelfFeed.request(pushed: true) { [weak self] in await self?.readFleet() }
+        }
         switch target {
         case .work: liveWorkTick += 1
         case .threads(let pushed):
             pushesThreads = pushed
             liveThreadsTick += 1
-        case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
+        case .run: break
         case .task(let id): liveTaskTicks[id, default: 0] += 1
         case .roadmap: liveRoadmapTick += 1
         case .update(let status):
@@ -2274,26 +2286,13 @@ final class CompanionAppState {
         if liveEventsTask != nil { restartLiveEvents() }
     }
 
-    /// A run's room changed: read the fleet (and that run's live diff, if one is on show), not the Work lists.
-    private func readLiveRun(_ run: Int) async {
-        guard !liveFleetReading else { liveFleetAgain.insert(run); return }
-        liveFleetReading = true
-        defer { liveFleetReading = false }
-        var runs: Set<Int> = [run]
-        while !runs.isEmpty {
-            let gen = epoch
-            await loadLiveFleet(quiet: true)
-            guard gen == epoch else { liveFleetAgain = []; return }
-            for one in runs where cache.liveRunDiffs[one]?.value != nil {
-                if let task = cache.liveFleet.first(where: { $0.runId == one })?.taskId { await loadLiveRunDiff(runId: one, taskId: task, quiet: true) }
-            }
-            runs = liveFleetAgain
-            liveFleetAgain = []
-        }
+    func loadLiveFleet(quiet: Bool = true) async {
+        await shelfFeed.request { [weak self] in await self?.readFleet() }.value
     }
 
-    /// Loads `agents.live` fleet tiles for Running cards and Long-Press Peek (gracefully ignored on older Macs).
-    func loadLiveFleet(quiet: Bool = true) async {
+    private func readFleet() async {
+        let runs = liveFleetAgain
+        liveFleetAgain = []
         guard !isOffline else { return }
         let started = epoch, demo = isDemoMode
         do {
@@ -2309,8 +2308,11 @@ final class CompanionAppState {
             cache.liveFleetByTask = byTask
             noteLiveRuns(response.tiles)
             noteSuccess()
-        } catch {
-            if !quiet { /* Fall back gracefully to work.rows */ }
+        } catch { return }
+        for run in runs where started == epoch && cache.liveRunDiffs[run]?.value != nil {
+            if let task = cache.liveFleet.first(where: { $0.runId == run })?.taskId {
+                await loadLiveRunDiff(runId: run, taskId: task, quiet: true)
+            }
         }
     }
 

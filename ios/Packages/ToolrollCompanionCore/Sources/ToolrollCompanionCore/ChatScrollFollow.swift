@@ -48,6 +48,7 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     public enum GeometryAction: Equatable, Sendable {
         case none
         case catchUp
+        case resize
     }
 
     public private(set) var followingBottom = true
@@ -60,6 +61,7 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     private var endInReach = true
     /// How much of the view the keyboard took while the conversation stayed as it was.
     private var covered = 0.0
+    private var beforeResize: Double?
     private var lastMetrics: ChatScrollMetrics?
     /// Highest non-rubber-banded `contentOffsetY` observed while pinned near the bottom. Used to detect slow
     /// multi-frame upward drags (including on iOS 17 where scroll-phase callbacks do not exist) before crossing 80 pt.
@@ -80,9 +82,12 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     /// Any upward drag away from the bottom disengages bottom-following immediately — even before crossing 80 pt — so a
     /// streaming update never interrupts an active upward drag. A row the person just opened (`rowOpened`) grows in
     /// place: what it pushes out of view isn't followed.
-    public mutating func observe(_ metrics: ChatScrollMetrics, userScrolling: Bool, rowOpened: Bool = false) -> GeometryAction {
+    public mutating func observe(_ metrics: ChatScrollMetrics, userScrolling: Bool, rowOpened: Bool = false,
+                                 anchoringShelf: Bool = false) -> GeometryAction {
         let previous = lastMetrics
         lastMetrics = metrics
+        let oldOffset = beforeResize
+        beforeResize = nil
 
         guard metrics.viewportHeight > 0 else { return .none }
         let gap = metrics.distanceFromBottom
@@ -112,11 +117,17 @@ public struct ChatScrollFollowState: Equatable, Sendable {
             return .none
         }
 
-        // During keyboard presentation the viewport and offset can arrive in different
-        // layouts. Even a one-point shrink with a transient offset correction isn't a drag.
-        if followingBottom, !userScrolling, let previous, metrics.viewportHeight < previous.viewportHeight {
-            pinnedOffsetY = clampedOffset
-            return .none
+        // SwiftUI sometimes reports the pre-resize offset again immediately after moving the end anchor.
+        // Only recognize that replay with scroll phases, so an iOS 17 drag still disengages.
+        if followingBottom, !userScrolling, let previous {
+            let shrinking = metrics.viewportHeight < previous.viewportHeight
+            let replay = anchoringShelf && oldOffset == metrics.contentOffsetY
+                && previous.viewportHeight == metrics.viewportHeight && previous.contentHeight == metrics.contentHeight
+            if shrinking || replay {
+                if shrinking && anchoringShelf { beforeResize = previous.contentOffsetY }
+                pinnedOffsetY = clampedOffset
+                return anchoringShelf && gap > 0 ? .resize : .none
+            }
         }
 
         // The keyboard closing makes the view taller and lowers the offset by as much: nobody scrolled up.
@@ -191,12 +202,8 @@ public struct ChatScrollFollowState: Equatable, Sendable {
                 // Content changed (large streaming update, async Markdown, a corrected estimate) without user scrolling up.
                 return .catchUp
             }
-            if movedDownFromPrev {
-                // Programmatic scroll is actively catching up toward the end.
-                return .none
-            }
-            if viewportUnchanged, previous != nil {
-                // Offset moved away from the bottom without content growth or viewport shrink (e.g. iOS 17 drag).
+            // The native anchor can pause or advance by a single point while catching up to a smaller viewport.
+            if viewportUnchanged, let previous, metrics.contentOffsetY < previous.contentOffsetY - viewportGrowth {
                 followingBottom = false
                 pinnedOffsetY = nil
             }
@@ -239,6 +246,7 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         endInReach = true
         covered = 0
         lastMetrics = nil
+        beforeResize = nil
         pinnedOffsetY = nil
         jumpingToBottom = false
     }

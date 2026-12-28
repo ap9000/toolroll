@@ -69,6 +69,13 @@ struct ThreadUpdates: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .task(id: shelfScope) {
+                if shelfScope != nil { await appState.loadLiveFleet() }
+            }
+            .task(id: shelfTicket) {
+                guard shelfTicket != nil else { return }
+                await appState.loadInbox(.needsYou, quiet: true)
+            }
             .task(id: leadTaskTicket) {
                 guard leadTaskTicket != nil else { return }
                 await chat.refresh()
@@ -76,7 +83,7 @@ struct ThreadUpdates: ViewModifier {
             .task(id: listTicket) {
                 guard listTicket != nil else { return }
                 await chat.readDirectList()
-                while !Task.isCancelled, !appState.pushesThreads, appState.macFeatures?.contains(DirectChat.liveFeature) == true {
+                while followsList, !Task.isCancelled, !appState.pushesThreads, appState.macFeatures?.contains(DirectChat.liveFeature) == true {
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     guard !Task.isCancelled, !appState.pushesThreads else { return }
                     await chat.readDirectList()
@@ -106,16 +113,30 @@ struct ThreadUpdates: ViewModifier {
         return "\(chat.thread.key)-\(appState.liveWorkTick)-\(appState.refreshTick)"
     }
 
-    private var listTicket: String? {
-        guard available, let scope = appState.chatScope else { return nil }
+    private var shelfScope: String? {
+        guard available, !sidebar, !appState.isDemoMode, let scope = appState.chatScope,
+              chat.tab == .lead || (chat.tab == .threads && !chat.threadPath.isEmpty) else { return nil }
+        return scope
+    }
+
+    private var shelfTicket: String? {
+        shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)" }
+    }
+
+    private var followsList: Bool {
         switch chat.tab {
-        case .roadmap: return nil
-        case .work: if sidebar { return nil }
-        case .threads: if !chat.threadPath.isEmpty { return nil }
+        case .roadmap: return false
+        case .work: return !sidebar
+        case .threads: return chat.threadPath.isEmpty
         case .lead:
-            guard chat.direct.id == nil,
-                  chat.chat?.messages.contains(where: { $0.cards.contains { $0.direct?.threadId != nil } }) == true else { return nil }
+            return chat.direct.id == nil && chat.chat?.messages.contains(where: {
+                $0.cards.contains { $0.direct?.threadId != nil }
+            }) == true
         }
+    }
+
+    private var listTicket: String? {
+        guard available, let scope = appState.chatScope, followsList || chat.tab == .threads || chat.tab == .lead else { return nil }
         return "\(scope)-\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)-\(appState.pushesThreads)"
     }
 }
@@ -1060,6 +1081,7 @@ struct LeadChatView: View {
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
                 rowOpened: rowOpened,
+                shelfOpen: { appState.shelfSelection.expanded && !appState.shelfKeyboardUp },
                 coordinateSpaceName: "leadChatScroll",
                 onResize: { proxy.scrollTo(Self.bottomID, anchor: .bottom) },
                 onCatchUp: {
@@ -1723,6 +1745,7 @@ struct BottomTracker: ViewModifier {
     let userScrolling: Bool
     /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
+    let shelfOpen: () -> Bool
     let coordinateSpaceName: String
     let onResize: () -> Void
     let onCatchUp: () -> Void
@@ -1746,7 +1769,7 @@ struct BottomTracker: ViewModifier {
                     viewportHeight: Double(geometry.containerSize.height)
                 ).quantized
             } action: { _, metrics in
-                apply(metrics)
+                apply(metrics, anchoringShelf: shelfOpen())
             }
         } else {
             content
@@ -1781,10 +1804,12 @@ struct BottomTracker: ViewModifier {
         }
     }
 
-    private func apply(_ metrics: ChatScrollMetrics) {
-        let action = follow.observe(metrics, userScrolling: userScrolling, rowOpened: rowOpened())
-        if action == .catchUp {
-            onCatchUp()
+    private func apply(_ metrics: ChatScrollMetrics, anchoringShelf: Bool = false) {
+        let opened = rowOpened()
+        switch follow.observe(metrics, userScrolling: userScrolling, rowOpened: opened, anchoringShelf: anchoringShelf && !opened) {
+        case .none: break
+        case .catchUp: onCatchUp()
+        case .resize: withTransaction(Transaction(animation: nil)) { onResize() }
         }
     }
 }

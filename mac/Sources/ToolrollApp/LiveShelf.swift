@@ -8,7 +8,9 @@ struct MacLiveShelf: View {
     var decision = false
     @Environment(\.liveShelfHeight) private var height
 
-    private var model: LiveShelfModel {
+    var model: LiveShelfModel { store.shelfFeed.model { snapshot } }
+
+    private var snapshot: LiveShelfModel {
         if store.activeProfile.isDemo { return .sample }
         guard store.client != nil else { return LiveShelfModel([]) }
         let tiles = (store.liveFleetUnavailable ? [] : store.liveFleetTiles).compactMap { tile in
@@ -17,7 +19,7 @@ struct MacLiveShelf: View {
                                        title: tile.title, project: tile.project, state: paused && tile.isWorking ? "paused" : tile.state,
                                        seen: tile.seen, quiet: tile.why == "quiet", now: tile.current?.text ?? tile.now,
                                        steps: tile.plan?.items.map { .init($0.text, $0.status) } ?? [],
-                                       startedAt: tile.startedAt, signalAt: tile.current?.lastSignalAt, endedAt: tile.endedAt)
+                                       startedAt: tile.startedAt, planAt: tile.planAt, signalAt: tile.current?.lastSignalAt, endedAt: tile.endedAt)
         }
         let tasks = store.waitingEverywhere.compactMap { row in
             LiveShelfModel.Lane(thread: .task(row.id), title: row.title, project: row.project,
@@ -25,12 +27,21 @@ struct MacLiveShelf: View {
         }
         let asks = Set(store.turboNeeds.compactMap(\.turboThreadId))
         let direct = store.chatThreads.compactMap { thread -> LiveShelfModel.Lane? in
-            guard asks.contains(thread.id) || thread.pendingStep != nil || store.sessionView(for: thread.id)?.needsAnswer == true
-            else { return nil }
-            return .init(thread: .direct(thread.id), title: thread.title,
-                         project: thread.projectName, now: thread.pendingStep?.title, signalAt: thread.updatedAt.ISO8601Format())
+            let session = store.directChatSessionViews[thread.id] ?? thread.sessionView
+            let asking = asks.contains(thread.id) || thread.pendingStep != nil || session?.needsAnswer == true
+            guard asking || thread.running || store.runningChatThreadIds.contains(thread.id) else { return nil }
+            let message = thread.messages.last
+            let tools = message?.isStreaming == true ? message?.tools ?? [] : []
+            let current = tools.last { $0.status == "running" }
+            let writing = message?.isStreaming == true && message?.text.isEmpty == false && current == nil
+            let activity = writing ? "Writing reply…" : AgentChatToolEvent.liveStepHeadline(tool: current ?? tools.last)
+            return .init(thread: .direct(thread.id), title: thread.title, project: thread.projectName,
+                         state: asking ? "needs-you" : "working", now: asking ? thread.pendingStep?.title : activity,
+                         steps: asking ? [] : tools.map {
+                             .init(AgentChatToolEvent.liveStepHeadline(tool: $0), $0.status == "running" ? "active" : $0.status)
+                         }, signalAt: tools.last?.updatedAt ?? thread.updatedAt.ISO8601Format())
         }
-        return LiveShelfModel(tiles, waiting: tasks + direct)
+        return LiveShelfModel(tiles, fallback: tasks + direct)
     }
 
     var body: some View {

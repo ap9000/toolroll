@@ -111,6 +111,14 @@ public enum LiveRefreshTarget: Hashable, Sendable {
     case update(UpdateStatus?)
     /// Everything on screen (the stream fell behind).
     case everything
+
+    public func refreshesFleet(inChat: Bool) -> Bool {
+        switch self {
+        case .work, .everything: inChat
+        case .run: true
+        default: false
+        }
+    }
 }
 
 public enum LiveEventsPolicy {

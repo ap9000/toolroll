@@ -34,6 +34,59 @@ public extension View {
     func liveShelfBounds() -> some View { modifier(ShelfBounds()) }
 }
 
+private struct ShelfViewport: Equatable {
+    let height: CGFloat
+    let gap: CGFloat
+
+    init(height: CGFloat, gap: CGFloat) {
+        self.height = height
+        self.gap = min(2, max(0, gap.rounded()))
+    }
+}
+
+// Task pages and the Mac's direct chat open at the top. Only resize them from the end if it was visible.
+public struct ShelfThreadScroll<Content: View>: View {
+    private let proxy: ScrollViewProxy
+    private let content: Content
+    @Namespace private var end
+    @State private var previous: ShelfViewport?
+
+    public init(_ proxy: ScrollViewProxy, @ViewBuilder content: () -> Content) {
+        self.proxy = proxy
+        self.content = content()
+    }
+
+    public var body: some View {
+        if #available(iOS 18, macOS 15, *) {
+            ScrollView { content.id(end) }
+                .onScrollGeometryChange(for: ShelfViewport.self) { geometry in
+                    let height = geometry.containerSize.height
+                    let offset = geometry.contentOffset.y + geometry.contentInsets.top
+                    return ShelfViewport(height: height, gap: geometry.contentSize.height - offset - height)
+                } action: { old, new in resize(from: old, to: new) }
+        } else {
+            ScrollView {
+                content.id(end)
+                    .onGeometryChange(for: ShelfViewport?.self) { geometry in
+                        guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
+                        return ShelfViewport(height: bounds.height, gap: geometry.size.height - bounds.maxY)
+                    } action: { next in
+                        if let previous, let next { resize(from: previous, to: next) }
+                        previous = next
+                    }
+            }
+        }
+    }
+
+    private func resize(from old: ShelfViewport, to new: ShelfViewport) {
+        guard old.gap <= 1, new.height > 0, new.height < old.height, new.gap > 0 else { return }
+        // A second scroll animation would trail the moving edge of the drawer.
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { proxy.scrollTo(end, anchor: .bottom) }
+    }
+}
+
 private struct ShelfSurface: ViewModifier {
     let expanded: Bool
     @Environment(\.toolrollInterface) private var style
@@ -58,12 +111,11 @@ public struct LiveShelfView: View {
     private let compact: Bool
     private let open: (LiveShelfModel.Thread) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.liveShelfHeight) private var limit
     @Environment(\.liveShelfClock) private var clock
     @Environment(\.self) private var environment
-    @State private var measured: CGFloat = 0
-    @State private var headerHeight: CGFloat = 0
 
     public init(_ model: LiveShelfModel, selection: Binding<LiveShelfModel.Selection>,
                 compact: Bool = false, open: @escaping (LiveShelfModel.Thread) -> Void) {
@@ -85,16 +137,21 @@ public struct LiveShelfView: View {
     private var tertiary: Color { Color(DesignTokens.textTertiary.resolve(in: environment)) }
     private var muted: Color {
         var ink = DesignTokens.textSecondary.resolve(in: environment)
-        ink.opacity = max(ink.opacity, 0.72)
+        ink.opacity = environment.colorScheme == .dark ? 0.56 : 0.58
         return Color(ink)
     }
     private var large: Bool { typeSize.isAccessibilitySize }
     private var expanded: Bool { selection.expanded && !compact }
-    private var scrollingHeader: Bool { large && expanded && headerHeight > limit - 2 * target }
-    private var sizedHeader: some View {
-        header.fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+    private var scrollingHeader: Bool { large && expanded }
+
+    private func change(_ update: (inout LiveShelfModel.Selection) -> Void) {
+        var next = selection
+        update(&next)
+        next.reconcile(model)
+        // The conversation needs the same transaction as the inset to keep its native end anchor.
+        withAnimation(reduced ? nil : .smooth(duration: DesignTokens.motionPage)) { selection = next }
     }
+
     private var project: LiveShelfModel.Project? {
         expanded ? model.projects.first { $0.id == selection.project } : nil
     }
@@ -107,11 +164,14 @@ public struct LiveShelfView: View {
         Group {
             if !model.projects.isEmpty {
                 VStack(spacing: 0) {
-                    if !scrollingHeader { sizedHeader }
+                    if !scrollingHeader { header.fixedSize(horizontal: false, vertical: true) }
                     if expanded {
                         contents.transition(fade)
                     }
                 }
+                // Ask for the full list's ideal height in this layout, then let it scroll at the cap.
+                .frame(maxHeight: expanded ? limit : nil)
+                .fixedSize(horizontal: false, vertical: true)
                 .font(.subheadline)
                 .foregroundStyle(muted)
                 .buttonStyle(.plain)
@@ -120,8 +180,6 @@ public struct LiveShelfView: View {
                 .truncationMode(.tail)
                 .modifier(ShelfSurface(expanded: expanded))
                 .shadow(color: DesignTokens.separator.opacity(0.25), radius: 10, y: 4)
-                .animation(reduced ? nil : .smooth(duration: DesignTokens.motionPage), value: measured)
-                .animation(reduced ? nil : .smooth(duration: DesignTokens.motionPage), value: selection)
                 .padding(.bottom, 2)
                 #if os(iOS)
                 .sensoryFeedback(.selection, trigger: selection.expanded)
@@ -135,33 +193,31 @@ public struct LiveShelfView: View {
         let pinnedTabs = !large && (project?.lanes.count ?? 0) > 1 && limit > target * 3
         return VStack(spacing: 0) {
             if !scrollingHeader { Divider() }
-            if pinnedTabs, let project, let lane { tabs(project, lane) }
+            if pinnedTabs, let project, let lane { tabs(project, lane).fixedSize(horizontal: false, vertical: true) }
             rows(pinnedTabs: pinnedTabs)
         }
     }
 
     private func rows(pinnedTabs: Bool) -> some View {
-        let reserved = (scrollingHeader ? 0 : headerHeight) + (pinnedTabs ? target : 0)
-        return ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
-                    if scrollingHeader { sizedHeader; Divider() }
+                    if scrollingHeader { header; Divider() }
                     if let project, let lane {
                         if !pinnedTabs && project.lanes.count > 1 { tabs(project, lane) }
                         steps(lane)
                     } else {
-                        ForEach(model.projects) { group in
+                        let groups = selection.projects(in: model)
+                        ForEach(groups) { group in
                             projectRow(group)
-                            if group.id != model.projects.last?.id { Divider().padding(.horizontal, 8) }
+                            if group.id != groups.last?.id { Divider().padding(.horizontal, 8) }
                         }
                     }
                 }
                 .padding(.bottom, 6)
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(height: min(max(target, limit - reserved), measured > 0 ? measured : target))
-            .onChange(of: measured, initial: true) { _, _ in
+            .onAppear {
                 if let index = lane?.activeIndex { proxy.scrollTo(index, anchor: .center) }
             }
         }
@@ -173,7 +229,7 @@ public struct LiveShelfView: View {
         Group {
             if let project {
                 HStack(spacing: 0) {
-                    Button { selection.back() } label: {
+                    Button { change { $0.back() } } label: {
                         HStack(spacing: 10) {
                             Image(systemName: "chevron.left").font(DesignTokens.typeFootnote)
                             let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -195,7 +251,7 @@ public struct LiveShelfView: View {
                     #if os(macOS)
                     .keyboardShortcut(.cancelAction)
                     #endif
-                    Button { selection = .init() } label: {
+                    Button { change { $0 = .init() } } label: {
                         chevron.frame(width: target, height: target).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Fold shelf")
@@ -210,7 +266,7 @@ public struct LiveShelfView: View {
         .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { drag in
             let dy = drag.translation.height
             guard !compact, abs(dy) > abs(drag.translation.width) else { return }
-            if dy > 0 { selection = .init() } else { selection.expanded = true }
+            change { if dy > 0 { $0 = .init() } else { $0.expanded = true } }
         })
     }
 
@@ -221,15 +277,16 @@ public struct LiveShelfView: View {
 
     private var summary: some View {
         Button {
-            if !compact { selection.expanded.toggle() }
+            if !compact { change { $0.expanded.toggle() } }
         } label: {
             HStack(spacing: 10) {
-                let still = reduced || !model.hasLive
-                TimelineView(.animation(minimumInterval: 1 / 30, paused: still)) { tick in
-                    let phase = tick.date.timeIntervalSinceReferenceDate * .pi / DesignTokens.motionWorking
-                    mark("circle.inset.filled").opacity(still ? 1 : 0.84 + 0.16 * cos(phase))
+                if model.hasLive && !reduced && phase == .active {
+                    mark("circle.inset.filled")
+                        .phaseAnimator([false, true]) { ring, dim in ring.opacity(dim ? 0.68 : 1) }
+                            animation: { _ in .easeInOut(duration: DesignTokens.motionWorking) }
+                } else {
+                    mark("circle.inset.filled")
                 }
-                .frame(width: 16, height: 16)
                 Text(verbatim: model.summary).monospacedDigit()
                 if model.needsYou { Circle().fill(tertiary).frame(width: 5, height: 5) }
                 Spacer(minLength: 0)
@@ -247,8 +304,10 @@ public struct LiveShelfView: View {
 
     private func projectRow(_ group: LiveShelfModel.Project) -> some View {
         Button {
-            selection.project = group.id
-            selection.lane = group.lanes.first?.id
+            change {
+                $0.project = group.id
+                $0.lane = group.lanes.first?.id
+            }
         } label: {
             HStack(spacing: 10) {
                 let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
@@ -276,7 +335,7 @@ public struct LiveShelfView: View {
                 ForEach(group.lanes) { item in
                     let selected = item.id == lane.id
                     Button {
-                        if selected { open(item.thread) } else { selection.lane = item.id }
+                        if selected { open(item.thread) } else { change { $0.lane = item.id } }
                     } label: {
                         Text(verbatim: item.title).font(DesignTokens.typeFootnote.weight(selected ? .medium : .regular))
                             .foregroundStyle(selected ? primary : muted)
@@ -297,6 +356,8 @@ public struct LiveShelfView: View {
         return Image(systemName: active ? "circle" : symbol).resizable().scaledToFit()
             .frame(width: 16, height: 16)
             .overlay { if active { Image(systemName: "circle.fill").resizable().frame(width: 7, height: 7) } }
+            .fontWeight(.light)
+            .foregroundStyle(muted)
             .accessibilityHidden(true)
     }
 
@@ -318,7 +379,7 @@ public struct LiveShelfView: View {
                         TimelineView(.periodic(from: clock(), by: 1)) { _ in
                             if let elapsed = lane.elapsed(at: clock()) {
                                 Text(verbatim: elapsed).font(DesignTokens.typeFootnote).monospacedDigit()
-                                    .accessibilityLabel("Run time \(elapsed)")
+                                    .accessibilityLabel("Step time \(elapsed)")
                             }
                         }.layoutPriority(1)
                     }

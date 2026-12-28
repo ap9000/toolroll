@@ -350,6 +350,34 @@ func closingKeyboardIsNotScrollingUp() {
     #expect(!follow.followingBottom)
 }
 
+@Test("The drawer can resize before the offset catches up, without leaving the end or moving a reader")
+func drawerKeepsChatPosition() {
+    func metrics(_ offset: Double, _ viewport: Double) -> ChatScrollMetrics {
+        ChatScrollMetrics(contentOffsetY: offset, contentHeight: 2000, viewportHeight: viewport)
+    }
+    var follow = ChatScrollFollowState()
+    for frame in [metrics(1400, 600), metrics(1400, 410), metrics(1450, 410), metrics(1451, 410),
+                  metrics(1590, 410), metrics(1640, 360), metrics(1590, 410), metrics(1400, 600)] {
+        _ = follow.observe(frame, userScrolling: false)
+        #expect(follow.followingBottom && !follow.showsJumpButton)
+    }
+
+    _ = follow.observe(metrics(1405, 595), userScrolling: false, anchoringShelf: true)
+    var dragging = follow
+    let replay = follow.observe(metrics(1400, 595), userScrolling: false, anchoringShelf: true)
+    #expect(replay == .resize && follow.followingBottom && !follow.showsJumpButton)
+    _ = dragging.observe(metrics(1400, 595), userScrolling: true, anchoringShelf: true)
+    #expect(!dragging.followingBottom)
+
+    _ = follow.observe(metrics(1390, 410), userScrolling: true, anchoringShelf: true)
+    #expect(!follow.followingBottom)
+    _ = follow.observe(metrics(900, 410), userScrolling: true)
+    for height in [360.0, 410, 600] {
+        let action = follow.observe(metrics(900, height), userScrolling: false)
+        #expect(action == .none && !follow.followingBottom && follow.showsJumpButton)
+    }
+}
+
 @Test("Sending never scrolls away when reading earlier messages, and only follows when already at the end")
 func noteUserSendRespectsReadingPosition() {
     var follow = ChatScrollFollowState()

@@ -2,16 +2,20 @@ import AppKit
 import SwiftUI
 import Testing
 import ToolrollCore
+import ToolrollSharedUI
 @testable import ToolrollApp
 
 @MainActor
 @Test("Live work unfolds above the Lead draft and returns to the conversation")
 func liveShelfJourney() async throws {
     let store = WorkbenchStore(demoMode: true)
-    LeadWorkFixtures.open(store, [LeadWorkFixtures.question])
+    let history = (1...9).map { index in
+        LeadMessage(id: index, role: "assistant", text: LeadWorkFixtures.answer.text, at: "2026-12-19T11:0\(index):00.000Z")
+    }
+    LeadWorkFixtures.open(store, history + [LeadWorkFixtures.question])
     let draft = "Which tests are still running?"
     store.workDraftText = draft
-    let screen = Screen(WorkHomeView(store: store).frame(width: 880, height: 720))
+    let screen = Screen(WorkHomeView(store: store).frame(width: 880, height: 720).liveShelfBounds())
     defer { screen.close() }
 
     func until(_ condition: () -> Bool) async throws {
@@ -26,6 +30,16 @@ func liveShelfJourney() async throws {
         try await until { screen.press(label) }
     }
 
+    func transcript(_ view: NSView?) -> NSScrollView? {
+        if let scroll = view as? NSScrollView, scroll.documentVisibleRect.height > 200 { return scroll }
+        return view?.subviews.lazy.compactMap(transcript).first
+    }
+    try await until {
+        guard let scroll = transcript(screen.window.contentView), let document = scroll.documentView else { return false }
+        return scroll.documentVisibleRect.minY > 300 && abs(document.frame.height - scroll.documentVisibleRect.maxY) < 2
+    }
+    let scroll = try #require(transcript(screen.window.contentView))
+    let fullHeight = scroll.documentVisibleRect.height
     let summary = "3 live · 2 projects"
     #expect(!store.shelfSelection.expanded)
     try await press(summary)
@@ -36,7 +50,8 @@ func liveShelfJourney() async throws {
         guard let message = shelfFrame("You: " + LeadWorkFixtures.question.text, in: root),
               let header = shelfFrame("Back to projects", in: root),
               let send = shelfFrame("Ask " + store.leadChat.leadName, in: root) else { return false }
-        return !message.isEmpty && !send.isEmpty && message.minY >= header.maxY && header.minY > send.maxY
+        return scroll.documentVisibleRect.height < fullHeight - 200 && !message.isEmpty && !send.isEmpty
+            && message.minY >= header.maxY && header.minY > send.maxY
     }
     let first = store.shelfSelection.lane
     try await press("#784 Release CI")
@@ -46,6 +61,23 @@ func liveShelfJourney() async throws {
     try await press(summary)
     #expect(!store.shelfSelection.expanded)
     #expect(store.workDraftText == draft)
+    try await until { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.documentVisibleRect.minY - 250))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    try await until { shelfFrame("Jump to latest", in: screen.window.contentView) != nil }
+    let reading = scroll.documentVisibleRect.minY
+    let readingHeight = scroll.documentVisibleRect.height
+    try await press(summary)
+    try await until { scroll.documentVisibleRect.height < readingHeight - 180 }
+    #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
+    try await press("toolroll, Start workflow on preset task creation")
+    try await until { scroll.documentVisibleRect.height < readingHeight - 210 }
+    #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
+    try await press("Fold shelf")
+    try await until { abs(scroll.documentVisibleRect.height - readingHeight) < 1 }
+    #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
+    try await press("Jump to latest")
+    try await until { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
     try await press(summary)
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Ask " + store.leadChat.leadName)
@@ -73,4 +105,34 @@ private func shelfFrame(_ label: String, in root: Any?) -> CGRect? {
         if let rect = shelfFrame(label, in: child) { return rect }
     }
     return nil
+}
+
+extension AccountSwitchTests {
+    @Test("The workbench follows a run while the Lead draft stays open")
+    func liveShelfPushes() async throws {
+        let store = opened()
+        store.workspaceMode = .workbench
+        store.workDraftText = "Keep this draft"
+        let shelf = MacLiveShelf(store: store)
+        #expect(shelf.model.projects.isEmpty)
+        let room = try #require(LiveStreamPolicy.workbenchRooms.first { $0 == "agents-live" })
+        for (state, step, expected) in [("working", "Read", "Read"), ("working", "Test", "Test"),
+                                        ("needs-you", "Test", "Needs you"), ("done", "Test", "")] {
+            let tile: [String: Any] = ["runId": 12, "taskId": "a", "project": "Shop", "state": state,
+                                       "current": ["text": step, "plan": ["items": [["text": step, "status": "active"]]]]]
+            AccountEngine.with { $0.replies["/agents/live"] = ["tiles": [tile]] }
+            await store.receiveLiveStreamSignal(.change(room: room), reconnecting: false)
+            try await until("Shelf follows \(state)") { (shelf.model.projects.first?.detail ?? "") == expected }
+            #expect(shelf.model.needsYou == (state == "needs-you"))
+            #expect(store.workDraftText == "Keep this draft")
+        }
+        let tool = AgentChatToolEvent(name: "Read", detail: "Orders.swift", status: "running")
+        let message = AgentChatMessage(role: .assistant, text: "", tools: [tool], isStreaming: true)
+        store.chatThreads = [AgentChatThread(id: chat, title: "Orders", projectName: "Shop", provider: .codex,
+                                            running: true, messages: [message])]
+        #expect(shelf.model.projects.first?.detail == "Reading Orders.swift")
+        #expect(shelf.model.projects.first?.lanes.first?.progress == "0/1 step")
+        store.chatThreads = []
+        #expect(shelf.model.projects.isEmpty)
+    }
 }

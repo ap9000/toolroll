@@ -2302,6 +2302,7 @@ public enum LiveRoomRoute: Sendable, Equatable, Hashable {
 }
 
 public enum LiveStreamPolicy {
+    public static let workbenchRooms = ["workspace", "chat", "agents-live"]
     public static let tickTimeout: TimeInterval = 45
     public static let leadBusyFallback: Duration = .seconds(10)
     public static let agentRequestFallback: Duration = .seconds(10)
@@ -2339,6 +2340,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     public let model: String?
     public let modelChange: String?
     public let seen: Bool?
+    public let planAt: String?
     public let state: String
     public let now: String?
     public let current: TaskNow?
@@ -2407,7 +2409,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case seen, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
+        case seen, planAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
         case now, current, plan, subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -2422,6 +2424,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         provider: String = "",
         model: String? = nil,
         seen: Bool? = nil,
+        planAt: String? = nil,
         state: String = "working",
         now: String? = nil,
         current: TaskNow? = nil,
@@ -2447,6 +2450,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         self.model = model
         self.modelChange = nil
         self.seen = seen
+        self.planAt = planAt
         self.state = state
         self.now = now
         self.current = current
@@ -2481,6 +2485,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
         seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
+        planAt = try c.decodeIfPresent(String.self, forKey: .planAt)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         current = try? c.decode(TaskNow.self, forKey: .current)
         plan = current?.plan ?? (try? c.decode(OverviewChecklist.self, forKey: .plan))
@@ -2514,6 +2519,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
         try c.encodeIfPresent(seen, forKey: .seen)
+        try c.encodeIfPresent(planAt, forKey: .planAt)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(current, forKey: .current)
         if current?.plan == nil { try c.encodeIfPresent(plan, forKey: .plan) }

@@ -44,6 +44,7 @@ export type AgentLiveTile = {
   /** Latest concise activity / status / open tool 1-liner for Quick Peek. */
   now?: string | null;
   current?: NowCard;
+  planAt?: string;
   /** Only on an explicit foreground read, for a running local group. */
   cpuPercent?: number;
   rssBytes?: number;
@@ -134,6 +135,7 @@ export function agentsLiveOf(
       local,
       parentRun: run.role === "repair" ? run.parentRun : null,
       taskHref: run.builtIn ? `/t/${encodeURIComponent(run.taskId)}` : null,
+      ...(current?.planAt ? { planAt: current.planAt } : {}),
       now: legacyNote ?? current?.text ?? null, ...(current ? { current } : {}),
       ...(subagentCount !== undefined && subagentCount > 0 ? { subagentCount } : {}),
       ...(changedFiles !== undefined ? { changedFiles } : {}),

@@ -86,11 +86,37 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             shot("shelf-\(mode)-steps")
             button("#784 Release CI").tap()
             waitFor("Check the release package")
+            checkDock(back)
             back.tap()
             XCTAssertTrue(project.waitForExistence(timeout: 10))
+            checkDock(bar)
             bar.tap()
             XCTAssertTrue(project.waitForNonExistence(timeout: 10))
             checkDock(bar)
+
+            let earlier = element(containing: "I drafted the policy and added a discount example")
+            let jump = app.buttons["chat.jumpToLatest"].firstMatch
+            XCTAssertTrue(earlier.waitForExistence(timeout: 10))
+            scrollIntoView(earlier, targetY: app.windows.firstMatch.frame.height * 0.25)
+            XCTAssertTrue(jump.waitForExistence(timeout: 10))
+            let readingY = earlier.frame.minY
+            func checkReadingPosition() {
+                XCTAssertTrue(earlier.isHittable && jump.exists)
+                XCTAssertEqual(earlier.frame.minY, readingY, accuracy: 1)
+            }
+            bar.tap()
+            XCTAssertTrue(project.waitForExistence(timeout: 10))
+            checkReadingPosition()
+            project.tap()
+            XCTAssertTrue(back.waitForExistence(timeout: 10))
+            checkReadingPosition()
+            app.buttons["shelf.fold"].firstMatch.tap()
+            XCTAssertTrue(back.waitForNonExistence(timeout: 10))
+            checkReadingPosition()
+            jump.tap()
+            XCTAssertTrue(jump.waitForNonExistence(timeout: 10))
+            checkDock(bar)
+
             bar.tap()
             XCTAssertTrue(project.waitForExistence(timeout: 10))
             field.tap()
@@ -115,7 +141,17 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                 XCTAssertTrue(threads.waitForExistence(timeout: 20))
                 threads.tap()
                 waitFor("Check the discount helper").tap()
-                XCTAssertTrue(app.buttons["Open in Canvas"].firstMatch.waitForExistence(timeout: 10))
+                let page = app.buttons["Open in Canvas"].firstMatch
+                XCTAssertTrue(page.waitForExistence(timeout: 10))
+                let bar = app.buttons["shelf.summary"].firstMatch
+                bar.tap()
+                let project = app.buttons["shelf.project.toolroll"].firstMatch
+                XCTAssertTrue(project.waitForExistence(timeout: 10))
+                XCTAssertTrue(page.isHittable)
+                XCTAssertLessThanOrEqual(page.frame.maxY, bar.frame.minY + 1)
+                XCTAssertFalse(app.buttons["chat.jumpToLatest"].firstMatch.exists)
+                bar.tap()
+                XCTAssertTrue(project.waitForNonExistence(timeout: 10))
             } else {
                 waitFor("Tidy the footer links")
             }

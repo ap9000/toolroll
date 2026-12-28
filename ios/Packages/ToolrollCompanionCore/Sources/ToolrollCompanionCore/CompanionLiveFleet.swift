@@ -78,6 +78,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let model: String?
     public let modelChange: String?
     public let seen: Bool?
+    public let planAt: String?
     public let state: String
     public let now: String?
     public private(set) var fileOverlap: String?
@@ -108,6 +109,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         provider: String = "",
         model: String? = nil,
         seen: Bool? = nil,
+        planAt: String? = nil,
         state: String = "working",
         now: String? = nil,
         plan: LivePlan? = nil,
@@ -136,6 +138,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.model = model
         self.modelChange = nil
         self.seen = seen
+        self.planAt = planAt
         self.state = state
         self.now = now
         self.plan = plan
@@ -158,7 +161,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
 
     private enum CodingKeys: String, CodingKey {
         case signalAt, activity, stepStates, fileOverlap
-        case seen, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
+        case seen, planAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -186,6 +189,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
         seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
+        planAt = try c.decodeIfPresent(String.self, forKey: .planAt)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         plan = try? c.decode(LivePlan.self, forKey: .plan)
@@ -221,6 +225,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
         try c.encodeIfPresent(seen, forKey: .seen)
+        try c.encodeIfPresent(planAt, forKey: .planAt)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
         try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)
@@ -240,6 +245,13 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(local, forKey: .local)
         try c.encodeIfPresent(parentRun, forKey: .parentRun)
         try c.encodeIfPresent(taskHref, forKey: .taskHref)
+    }
+
+    public var shelfLane: LiveShelfModel.Lane? {
+        .init(thread: .task(taskId), run: runId > 0 ? runId : nil, title: title, project: project,
+              state: state, seen: seen, quiet: isQuietOrOffline, now: now,
+              steps: plan?.items.map { .init($0.text, $0.status) } ?? [],
+              startedAt: startedAt, planAt: planAt, signalAt: signalAt, endedAt: endedAt)
     }
 
     public var isQuietOrOffline: Bool {
@@ -440,5 +452,22 @@ public struct TaskPauseResumeResult: Codable, Equatable, Sendable {
         try c.encodeIfPresent(id, forKey: .id)
         try c.encodeIfPresent(paused, forKey: .paused)
         try c.encodeIfPresent(resumed, forKey: .resumed)
+    }
+}
+
+public extension DirectChatSummary {
+    func shelfLane(turboPending: Bool = false, detail: DirectChatSummary? = nil) -> LiveShelfModel.Lane? {
+        guard turboPending || sessionView?.needsAnswer == true || live?.status == .asking || live?.status == .working else { return nil }
+        let card = ThreadCard(self, turboPending: turboPending)
+        guard card.status == .asking || card.status == .working else { return nil }
+        let matching = detail?.id == id && detail?.live?.signalAt == live?.signalAt && detail?.live?.startedAt == live?.startedAt
+        let titles = matching && detail?.live?.steps?.map(\.state) == card.steps.map(\.state) ? detail?.live?.steps : nil
+        let steps = card.steps.enumerated().map { index, step in
+            let active = step.state == "in_progress"
+            let title = titles?[index].title ?? step.title ?? (active ? card.activity : nil) ?? "Step \(index + 1)"
+            return LiveShelfModel.Step(title, active ? "active" : step.state == "completed" ? "done" : step.state)
+        }
+        return .init(thread: .direct(id), title: title, project: project, state: card.status == .asking ? "needs-you" : "working",
+                     now: card.activity ?? live?.activity, steps: steps, startedAt: live?.startedAt, signalAt: live?.signalAt)
     }
 }

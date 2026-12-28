@@ -12,6 +12,7 @@ import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.ForYouFolds
 import struct ToolrollShared.LeadPage
 import struct ToolrollShared.LiveShelfModel
+import class ToolrollShared.LiveShelfFeed
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.PastedSecret
@@ -503,6 +504,7 @@ public final class WorkbenchStore {
     public private(set) var liveRunSubRecordsById: [Int: [LiveAgentRecord]] = [:]
     private var liveRunMainCursorById: [Int: String] = [:]
     private var liveRunSubCursorById: [Int: String] = [:]
+    let shelfFeed = LiveShelfFeed()
     var shelfSelection = LiveShelfModel.Selection()
     public private(set) var liveFleetTiles: [LiveFleetTile] = []
     public private(set) var isLoadingLiveFleet: Bool = false
@@ -876,6 +878,7 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                shelfFeed.reset()
                 liveFleetTiles = []
                 shelfSelection = .init()
                 if oldValue != nil { savedLogin.clear() }
@@ -5098,7 +5101,7 @@ public final class WorkbenchStore {
             async let agentsReq = client.fetchAgents(project: pickerProject)
             async let modelsReq = client.fetchModels()
             async let archivedReq = client.fetchWorkRows(view: "archived")
-            async let fleetReq = client.fetchAgentsLive()
+            async let fleetReq: Void = refreshLiveFleet()
 
             let rows = try await rowsReq
             guard !activeProfile.isDemo, self.client === client, terminalStore.isCurrent(generation: terminalGen, client: client) else { return }
@@ -5111,9 +5114,7 @@ public final class WorkbenchStore {
             if let chat = try? await leadReq, self.client === client { leadChat = chat }
             if let ag = try? await agentsReq, self.client === client { agentsRead = ag }
             if let mod = try? await modelsReq, self.client === client { modelsRead = mod }
-            if let fleet = try? await fleetReq, self.client === client {
-                applyLiveFleetResponse(fleet)
-            }
+            await fleetReq
             let updates = try? await client.fetchAutomations()
             guard self.client === client else { return }
             automations = updates
@@ -5136,7 +5137,7 @@ public final class WorkbenchStore {
         }
     }
 
-    func refreshWorkList() async {
+    func refreshWorkList(includeFleet: Bool = true) async {
         refreshAgentRequests(notifyNew: true)
         guard !activeProfile.isDemo, let client else { await refreshAll(); return }
         let order = needsOrder
@@ -5145,7 +5146,7 @@ public final class WorkbenchStore {
         async let archivedReq = client.fetchWorkRows(view: "archived")
         async let leadReq = client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject))
         async let termsReq = client.fetchTerminals()
-        async let fleetReq = client.fetchAgentsLive()
+        async let fleetReq: Void = includeFleet ? refreshLiveFleet() : ()
         guard self.client === client, terminalStore.isCurrent(generation: terminalGen, client: client) else { return }
         if let rows = try? await rowsReq, order == needsOrder, self.client === client, terminalStore.isCurrent(generation: terminalGen, client: client) {
             workRowsResponse = rows
@@ -5157,7 +5158,7 @@ public final class WorkbenchStore {
             if !chat.busy { leadBusyPollTask?.cancel() }
         }
         if let terms = try? await termsReq, self.client === client, terminalStore.isCurrent(generation: terminalGen, client: client) { terminalsResponse = terms }
-        if let fleet = try? await fleetReq, self.client === client { applyLiveFleetResponse(fleet) }
+        await fleetReq
         automations = try? await client.fetchAutomations()
         restartSSE()
     }
@@ -5308,6 +5309,10 @@ public final class WorkbenchStore {
     var demoWatch: DemoFixtures.WatchState = .working
 
     public func refreshLiveFleet() async {
+        await shelfFeed.request { [weak self] in await self?.readFleet() }.value
+    }
+
+    private func readFleet() async {
         if activeProfile.isDemo {
             let tile = DemoFixtures.watch(demoWatch).tile
             liveFleetUnavailable = false
@@ -8778,15 +8783,12 @@ public final class WorkbenchStore {
     }
 
     private func restartSSE() {
-        var rooms = ["workspace", "chat"]
+        var rooms = LiveStreamPolicy.workbenchRooms
         if let taskId = selectedTaskId {
             rooms.append("task:\(taskId)")
         }
         if let liveRunId = stepCards?.liveRun, selectedTaskId != nil {
             rooms.append("agent:\(liveRunId)")
-        }
-        if workspaceMode == .fleet || !runningRows.isEmpty {
-            rooms.append("agents-live")
         }
         if workspaceMode == .roadmap || workspaceMode == .decide {
             rooms.append(roadmapController.currentRoom)
@@ -8844,7 +8846,7 @@ public final class WorkbenchStore {
         }
     }
 
-    private func receiveLiveStreamSignal(_ signal: LiveSignal, reconnecting: Bool) async {
+    func receiveLiveStreamSignal(_ signal: LiveSignal, reconnecting: Bool) async {
         guard !Task.isCancelled else { return }
         lastLiveFrameAt = Date()
         if !sseConnected {
@@ -8892,10 +8894,10 @@ public final class WorkbenchStore {
             if leadChat.messages.contains(where: { $0.cards.contains { $0.taskHeadline != nil } }) {
                 await refreshLeadChat()
             }
-            await refreshWorkList()
+            await refreshWorkList(includeFleet: false)
             await loadOptionsReceipts()
         case .fleet:
-            await refreshLiveFleet()
+            shelfFeed.request(pushed: true) { [weak self] in await self?.readFleet() }
         case .run(let runId):
             await pollLiveRunIncremental(runId: runId, includeDiff: true)
         case .leadChat:

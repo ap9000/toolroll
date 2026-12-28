@@ -62,6 +62,7 @@ final class LeadChatModel {
     var threadPath: [ThreadPage] = []
     var returnTab: RootTab = .threads
     var lastThread: ThreadPage?
+    private(set) var liveDetail: DirectChatSummary?
     var directList: [DirectChatSummary]?
     private(set) var directListStale = false
     private(set) var directListSavedAt: Date?
@@ -132,6 +133,7 @@ final class LeadChatModel {
 
     private func syncDirectAccessState() {
         directList = directAccess.directList
+        if let liveDetail, directList?.contains(where: { $0.id == liveDetail.id }) != true { self.liveDetail = nil }
         directListStale = directAccess.directListStale
         directListSavedAt = directAccess.directListSavedAt
         if directListRevision != directAccess.directListRevision {
@@ -256,6 +258,7 @@ final class LeadChatModel {
             at: now,
             persisted: &threadSnapshot
         ) else { return }
+        liveDetail = snapshot.chat
         if threadSnapshot != nil {
             claimThreadSnapshotRevision()
             scheduleThreadSnapshotSave()

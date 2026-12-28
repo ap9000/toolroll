@@ -322,8 +322,8 @@ struct ThreadsView: View {
             }
             .runningUsage(app, visible: chat.tab == .threads && chat.threadPath.isEmpty && !isStale)
             .refreshable { await reload() }
-            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
-                guard phase == .active, chat.tab == .threads, !app.isTerminal else { return }
+            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(chat.threadPath.isEmpty)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
+                guard phase == .active, chat.tab == .threads, chat.threadPath.isEmpty, !app.isTerminal else { return }
                 guard app.isDemoMode || app.connection == .connected else {
                     if !app.isOffline { app.startBackgroundReconnect() }
                     return
@@ -497,31 +497,24 @@ struct PhoneLiveShelf: View {
     private var model: LiveShelfModel {
         if app.isDemoMode { return .sample }
         guard !app.isOffline else { return LiveShelfModel([]) }
-        let tiles = app.liveFleetTiles.compactMap { tile in
-            LiveShelfModel.Lane(thread: .task(tile.taskId), run: tile.runId > 0 ? tile.runId : nil,
-                                title: tile.title, project: tile.project,
-                                state: tile.state, seen: tile.seen, quiet: tile.isQuietOrOffline, now: tile.now,
-                                steps: tile.plan?.items.map { .init($0.text, $0.status) } ?? [],
-                                startedAt: tile.startedAt, signalAt: tile.signalAt, endedAt: tile.endedAt)
-        }
-        let page = app.inbox(.needsYou).value ?? app.inbox(.all).value
+        let tiles = app.liveFleetTiles.compactMap(\.shelfLane)
+        let newest = (app.inboxUpdatedAt(.all) ?? .distantPast) > (app.inboxUpdatedAt(.needsYou) ?? .distantPast)
+        let page = newest ? app.inbox(.all).value : app.inbox(.needsYou).value ?? app.inbox(.all).value
         let asks = Set(page?.otherNeeds.compactMap(\.turboThread) ?? [])
+        let detail = app.leadChat.liveDetail
         let direct = (app.leadChat.directList ?? []).compactMap { chat -> LiveShelfModel.Lane? in
-            let card = ThreadCard(chat, turboPending: asks.contains(chat.id))
-            guard card.status == .asking else { return nil }
-            return .init(thread: .direct(chat.id), title: chat.title, project: chat.project,
-                         now: card.activity, signalAt: chat.live?.signalAt)
+            chat.shelfLane(turboPending: asks.contains(chat.id), detail: detail)
         }
         let tasks = (page?.rows ?? []).compactMap { row -> LiveShelfModel.Lane? in
             guard row.kind.isNeedsYou else { return nil }
             return .init(thread: .task(row.id), title: row.title, project: row.project,
                          now: row.need?.line, signalAt: row.need?.at)
         }
-        return LiveShelfModel(tiles, waiting: tasks + direct)
+        return LiveShelfModel(tiles, fallback: tasks + direct)
     }
 
     var body: some View {
-        LiveShelfView(model, selection: $app.shelfSelection, compact: app.shelfKeyboardUp) { thread in
+        LiveShelfView(app.shelfFeed.model { model }, selection: $app.shelfSelection, compact: app.shelfKeyboardUp) { thread in
             let chat = app.leadChat
             switch thread {
             case .task(let id): chat.openThread(.route(.task(id)), from: chat.tab)

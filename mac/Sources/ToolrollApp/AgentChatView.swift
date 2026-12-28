@@ -308,7 +308,7 @@ public struct AgentChatView: View {
     private var structuredChatPane: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
-                ScrollView {
+                ShelfThreadScroll(proxy) {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if !thread.attachments.isEmpty {
                             threadAttachmentsStrip
@@ -1369,7 +1369,7 @@ public struct AgentChatView: View {
                         } else if msg.isStreaming {
                             ToolrollKineticLoader(provider: thread.provider.rawValue, height: 11)
                                 .frame(width: 12, height: 12)
-                            Text(isWritingText ? "Writing reply…" : liveStepHeadline(tool: runningTool ?? msg.tools.last))
+                            Text(isWritingText ? "Writing reply…" : AgentChatToolEvent.liveStepHeadline(tool: runningTool ?? msg.tools.last))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.ink.opacity(0.85))
                                 .lineLimit(1)
@@ -1443,24 +1443,6 @@ public struct AgentChatView: View {
                 KineticThinkingRow(provider: thread.provider.rawValue, label: msg.text.isEmpty ? "Thinking…" : "Writing reply…")
             }
         }
-    }
-
-    private func liveStepHeadline(tool: AgentChatToolEvent?) -> String {
-        guard let tool else { return "Thinking…" }
-        if tool.name.lowercased() == "workspace" {
-            return tool.detail.isEmpty ? "Preparing a project copy…" : tool.detail
-        }
-        let verb: String
-        switch tool.name.lowercased() {
-        case "read": verb = "Reading"
-        case "edit": verb = "Editing"
-        case "write": verb = "Writing"
-        case "bash", "shell", "run": verb = "Running"
-        case "grep", "search": verb = "Searching"
-        case "glob", "browse": verb = "Browsing"
-        default: verb = tool.name
-        }
-        return tool.detail.isEmpty ? "\(verb)…" : "\(verb) \(tool.detail)"
     }
 
     @ViewBuilder
@@ -2071,5 +2053,25 @@ private struct DirectChatArtifactLightbox: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+    }
+}
+
+extension AgentChatToolEvent {
+    static func liveStepHeadline(tool: AgentChatToolEvent?) -> String {
+        guard let tool else { return "Thinking…" }
+        if tool.name.lowercased() == "workspace" {
+            return tool.detail.isEmpty ? "Preparing a project copy…" : tool.detail
+        }
+        let verb: String
+        switch tool.name.lowercased() {
+        case "read": verb = "Reading"
+        case "edit": verb = "Editing"
+        case "write": verb = "Writing"
+        case "bash", "shell", "run": verb = "Running"
+        case "grep", "search": verb = "Searching"
+        case "glob", "browse": verb = "Browsing"
+        default: verb = tool.name
+        }
+        return tool.detail.isEmpty ? "\(verb)…" : "\(verb) \(tool.detail)"
     }
 }
