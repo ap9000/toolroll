@@ -225,7 +225,8 @@ async function runOver(files: ReadonlyMap<string, string | Buffer>, program: str
   const cwd = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-eval-capture-")));
   try {
     for (const [path, body] of [...files, ["probe.mjs", program] as const]) writeNew(join(cwd, path), body);
-    const ran = await (context.runner ?? fencedGradeRunner)({ databaseFile: context.databaseFile, cwd, stdin: `${JSON.stringify(input)}\n`, timeoutMs: RUN_MS, deny: [hidden] });
+    const ran = await (context.runner ?? fencedGradeRunner)({ databaseFile: context.databaseFile, cwd, stdin: `${JSON.stringify(input)}\n`, timeoutMs: RUN_MS, deny: [hidden] })
+      .catch((error: unknown) => refuse(`The project's code couldn't be started: ${error instanceof Error ? error.message : String(error)}`));
     if (ran.timedOut) return `it didn't finish in ${RUN_MS / 1000} seconds`;
     if (ran.code === OVERFLOW_CODE) return "its calls hold too much data for one case";
     try { return JSON.parse(ran.stdout.trimEnd().split("\n").at(-1) ?? "") as Record<string, unknown>; } catch { return ran.code === 0 ? "it stopped before it answered" : "it crashed"; }
@@ -495,15 +496,17 @@ Draft: no canonical campaign counts it. Once the goal is right, a person moves t
   ]);
   checkPrivate(out);
 
-  // The oracle's own verdict on the case as written, from a copy outside the checkout.
-  const trial = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-cmd-eval-capture-")));
+  // The oracle's own verdict on the case as written, from a copy outside the checkout. Its folder isn't named as a
+  // launch's own (RUN_FOLDER_PREFIXES): on Linux the guard starts nothing that is told to hide a path inside one of those.
+  const trial = realpathSync(mkdtempSync(join(checkLaunchRoot(), "so-eval-trial-")));
   try {
     const versions = { pass: fixed, fail: broken } as const;
     for (const [path, body] of out) writeNew(join(trial, "evals", id, path), body);
     for (const [outcome, version] of Object.entries(versions)) for (const [path, body] of version) writeNew(join(trial, outcome, path), body);
     const graded = await Promise.all((["pass", "fail"] as const).flatMap(outcome => Array.from({ length: GRADINGS }, async () => ({ outcome,
-      said: await gradeCase({ databaseFile: context.databaseFile, caseDir: join(trial, "evals", id), evalsRoot: join(trial, "evals"), inputDir: join(trial, outcome), timeoutMs: RUN_MS, deny: [checkout.evals], ...(context.runner === undefined ? {} : { runner: context.runner }) }) }))));
+      said: await gradeCase({ databaseFile: context.databaseFile, caseDir: join(trial, "evals", id), evalsRoot: join(trial, "evals"), inputDir: join(trial, outcome), timeoutMs: RUN_MS, deny: [checkout.evals, ...Object.keys(versions).map(name => join(trial, name))], ...(context.runner === undefined ? {} : { runner: context.runner }) }) }))));
     for (const { outcome, said } of graded) {
+      if (said.outcome === "error") refuse(`The case couldn't be graded here: ${said.why ?? "the oracle gave no reason"}. Nothing was captured.`);
       if (said.outcome !== outcome) refuse(`The case doesn't hold: the ${outcome === "pass" ? "fixed version didn't pass" : "version before the fix didn't fail"} its hidden check${said.why === null ? "" : ` (${said.why})`}. Nothing was captured.`);
     }
   } finally { rmSync(trial, { recursive: true, force: true }); }
