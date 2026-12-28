@@ -31,8 +31,8 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { join, sep } from "node:path";
-import { isPlaceholderSecret, SECRET_PATTERNS, withoutKeys } from "./secret-shapes.js";
-import { agentFileWithoutKeys } from "./structured-json.js";
+import { allRedacted, isPlaceholderSecret, SECRET_PATTERNS, withoutKeys } from "./secret-shapes.js";
+import { agentFileWithoutKeys, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
 import { LIMITS } from "./decision.js";
@@ -1031,6 +1031,25 @@ export function redactSecretLines(text: string, hits: readonly SecretHit[], pref
       return name === undefined ? line : `${prefix}[redacted: ${name} detected on this line]`;
     })
     .join("\n");
+}
+
+/**
+ * What two readings of one text leave: `kept`, which is that text without the keys in it, and the scan by line. Both judge
+ * the text as it was written, since a key one of them took out is how the other knows what belongs to it. Taking keys out
+ * only ever joins lines, so the same number of them are the same lines. Otherwise nothing says which is which, and all goes.
+ */
+export function hiddenByEither(raw: string, kept: string): string {
+  const hits = scanForSecrets(raw);
+  if (hits.length === 0) return kept;
+  return kept.split("\n").length === raw.split("\n").length ? redactSecretLines(kept, hits) : allRedacted(hits[0]!.name);
+}
+
+/** An agent's own file or reply as it is saved, and whether anything in it was hidden. */
+export function savedAgentAnswer(raw: string): { text: string; hidden: boolean } {
+  const kept = agentFileWithoutKeys(raw), hits = scanForSecrets(raw);
+  if (hits.length === 0) return kept;
+  const aligned = kept.text === raw || keepsItsLines(raw);
+  return { text: aligned ? hiddenByEither(kept.text === raw ? raw : raw.trimEnd(), kept.text) : allRedacted(hits[0]!.name), hidden: true };
 }
 
 /**
