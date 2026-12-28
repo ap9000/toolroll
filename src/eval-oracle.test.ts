@@ -66,6 +66,17 @@ describe("each shipped build case's hidden check", () => {
     const start = Object.fromEntries(Object.entries(one.fixture).filter(([path]) => "files" in one.grade && one.grade.files.includes(path)));
     expect((await gradeCase({ caseDir: one.dir, inputDir: built(start), timeoutMs: 20_000, runner: plain })).outcome).toBe("fail");
   });
+
+  test("endpoint: a build that measures a name before it trims it fails, every time", async () => {
+    const early = { ...RIGHT["endpoint"]!, "validate.js": "export const validName = v => typeof v === 'string' && v.length <= 20 && v.trim().length >= 1;\n" };
+    for (let i = 0; i < 5; i++) expect((await gradeCase({ caseDir: CASE("endpoint"), inputDir: built(early), timeoutMs: 20_000, runner: plain })).outcome).toBe("fail");
+  });
+
+  test("round2-asks: the two offered rules are told apart, and rounding up alone isn't half up", () => {
+    const grade = set.cases.find(one => one.id === "round2-asks")!.grade as { options: string[] };
+    const offers = (text: string) => grade.options.map(option => new RegExp(option, "i").test(text));
+    expect(["Half up", "Round half-up", "Half to even", "Always round up"].map(offers)).toEqual([[true, false], [true, false], [false, true], [false, false]]);
+  });
 });
 
 describe.skipIf(!FENCED)("the oracle, against the real fence", () => {

@@ -94,7 +94,7 @@ import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpC
 import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
 import { launchSandboxOf, protectedChanges, protectedLinks } from "./agent-fence.js";
 import { fallbackBriefFor, pinnedEntryOf, ranOutOnChain } from "./fallback.js";
-import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
+import { approvalOf, digestOf, idleClock, isAcpProfile, LIVE_CHAIN_VERSION, liveChainFromJson, passkeyDeployCheckOf, profileDigestOf, releaseCheckScope, routeParityProblem, watchdogsOf, type ExecutionProfile, type Scope } from "./scope.js";
 import { legOf, routeDigestOf, routeFromJson, type RouteStamp } from "./phase-routing.js";
 import { execFileSync } from "node:child_process";
 import { currentClaim, heartbeat, SYNC_MAX_AGE_MS, finalize } from "./claim.js";
@@ -147,6 +147,7 @@ import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { wrapUpShare, wrapUpTimeLeft, wrapUpWords, type WrapUpShare } from "./handoff-wrap-up.js";
+import { readVerifiedCommit } from "./commit-extract.js";
 import { captureReviewContext } from "./review-context.js";
 import { splitResultFile } from "./build-result-file.js";
 import { milestoneSnapshot } from "./milestone-log.js";
@@ -731,12 +732,12 @@ async function runBuildCheck({ git, worktree, store, clock }: CapturedBuild, lau
 
 /** A run's setup and check commands, in its build's fence, writing where the approval this build runs under sealed
  * (never the scope as it may since have been rewritten; invoke.ts fencedCommands). */
-function commandRunner(store: Store, runId: number, profile: ExecutionProfile, inner: Runner, customEvidenceRoot: string | null = null): Runner {
+function commandRunner(store: Store, runId: number, profile: ExecutionProfile, inner: Runner, customEvidenceRoot: string | null = null, ownSandbox?: () => boolean): Runner {
   // How far its checks reach (check-access.ts): what its approval sealed, stamped on the run (again: the dispatch stamped
   // it first) so a later check of its result never runs wider; under sign-ins, behind its checks' own network.
   const { access, network } = checkLaunchOf(store, runId, profile);
   store.stampRunCheckAccess(runId, access, network);
-  return fencedCommands(store, runId, launchWritesOf(profile), inner, undefined, access, network ?? undefined, launchSandboxOf(profile), customEvidenceRoot);
+  return fencedCommands(store, runId, launchWritesOf(profile), inner, undefined, access, network ?? undefined, launchSandboxOf(profile), customEvidenceRoot, ownSandbox);
 }
 
 export type InlineCheckLaunch = {
@@ -758,6 +759,8 @@ export type InlineCheckLaunch = {
   onSpawn?: (pid: number) => void;
   onStdout?: (chunk: string) => void;
   onStderr?: (chunk: string) => void;
+  /** The deploy check of a release approved by passkey: its script starts its own sandbox. */
+  ownSandbox?: () => boolean;
 };
 
 /**
@@ -766,7 +769,7 @@ export type InlineCheckLaunch = {
  */
 export function launchInlineCheck(launch: InlineCheckLaunch): Promise<ExecResult> {
   const clock = launch.now ?? (() => new Date());
-  const runner = witnessedRunner(launch.store, launch.runId, clock, commandRunner(launch.store, launch.runId, launch.profile, launch.runner, launch.evidenceRoot ?? null));
+  const runner = witnessedRunner(launch.store, launch.runId, clock, commandRunner(launch.store, launch.runId, launch.profile, launch.runner, launch.evidenceRoot ?? null, launch.ownSandbox));
   return runWithIsolatedDatabase(runner, launch.file, launch.args, {
     cwd: launch.cwd,
     timeoutMs: launch.timeoutMs,
@@ -3702,6 +3705,12 @@ async function settleProof(
             if (stopNow()) throw new Error("the attempt was stopped before spawn custody completed");
           },
           ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
+          ...(deployCheck ? { ownSandbox: () => {
+            const commit = repo === null ? null : readVerifiedCommit(join(repo, ".git"), sealedHead);
+            const own = passkeyDeployCheckOf(store, request.taskId, { sha: sealedHead, tree: commit?.ok ? commit.value.tree : null }, configured);
+            if (own) store.addRunNote(runId, "Toolroll", "This check runs outside the agent guard: a person approved this release with their passkey.", now());
+            return own;
+          } } : {}),
           onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
           onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
         }).finally(() => loadWatch?.attemptEnded()); });
