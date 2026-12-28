@@ -16,6 +16,9 @@ import { chmodSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { mintCoordinator } from "./coordinator.js";
+import { MODERN } from "./mcp.js";
 import { openStore } from "./store.js";
 import { runOperate, EXIT } from "./operate.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
@@ -121,6 +124,27 @@ describe("the MCP server's credential door", () => {
     const code = await run(["--db", db, "--token-file", path, "--json"]);
     expect(code).toBe(EXIT.refused);
     expect(String(envelope()["message"])).toContain("pick one");
+  });
+
+  test.each(["some", "All", "none", "all,status", ""])("--tools=%s refuses before the credential is read", async value => {
+    expect(await run(["--db", db, `--tools=${value}`, "--json"])).toBe(EXIT.refused);
+    expect(envelope()).toMatchObject({ ok: false, command: "mcp", reason: "refused", message: "--tools takes only `all`, which lists every tool. Leave it out for the short list." });
+  });
+
+  test.each([[["--tools", "all"], 38, false], [[], 12, true]] as const)("served with %j, the command lists %i tools", async (extra, count, lookup) => {
+    const store = openStore(db);
+    const made = mintCoordinator(store, { name: "planner-bot", repos: ["/repo/shop"], by: "alex", now: new Date() });
+    store.close();
+    if (!made.ok) throw new Error("mint failed");
+    const _meta = { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {} };
+    const said: string[] = [];
+    vi.spyOn(process, "stdin", "get").mockReturnValue(Readable.from([`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta } })}\n`]) as unknown as typeof process.stdin);
+    vi.spyOn(process.stdout, "write").mockImplementation((chunk => { said.push(String(chunk)); return true; }) as typeof process.stdout.write);
+    const code = await run(["--db", db, "--token-file", tokenFile("token-good", `${made.token}\n`, 0o600), ...extra]);
+    vi.restoreAllMocks();
+    expect(code).toBe(0);
+    const names = (JSON.parse(said.join("")) as { result: { tools: { name: string }[] } }).result.tools.map(one => one.name);
+    expect([names.length, names.includes("find_tools"), names.includes("propose_cancel")]).toEqual([count, lookup, !lookup]);
   });
 
   test("neither source refuses — no credential, no server", async () => {

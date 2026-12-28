@@ -12,6 +12,16 @@ the older format.
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
 
+### Changed
+
+- **Shorter MCP tool list.** `toolroll mcp` lists 12 tools instead of 38, so an agent reads less on every turn.
+  `find_tools` describes the rest; `call_read_tool` and `call_write_tool` run them.
+
+### Action needed
+
+- **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
+  With the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
+
 ## 0.9.259 — 2026-12-27
 
 Releases can be checked again.

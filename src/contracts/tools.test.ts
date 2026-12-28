@@ -137,7 +137,7 @@ function sampleOf(schema: Json): unknown {
 const NAMES: Record<Surface, string[]> = { lead: Object.keys(LEAD_TOOL_INPUTS), gateway: Object.keys(GATEWAY_TOOL_INPUTS) };
 const TABLE = (["lead", "gateway"] as const).flatMap(surface => NAMES[surface].map(tool => ({ surface, tool })));
 
-/** What the gateway's tools/list says, read through the server itself. */
+/** Every gateway tool a client is shown, read through the server itself: tools/list, then find_tools for the rest. */
 function gatewayToolsList(): { name: string; inputSchema: Json }[] {
   const store = openStore(":memory:");
   try {
@@ -147,7 +147,14 @@ function gatewayToolsList(): { name: string; inputSchema: Json }[] {
     const out: string[] = [];
     serveMcp(store, made.token, { onLine: handler => { onLine = handler; }, onEof: () => undefined, write: line => out.push(line), log: () => undefined, exit: () => undefined });
     onLine(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {} } } }));
-    return (JSON.parse(out[0]!) as { result: { tools: { name: string; inputSchema: Json }[] } }).result.tools;
+    const listed = (JSON.parse(out[0]!) as { result: { tools: { name: string; inputSchema: Json }[] } }).result.tools;
+    return NAMES.gateway.map((name, index) => {
+      const shown = listed.find(one => one.name === name);
+      if (shown !== undefined) return shown;
+      onLine(JSON.stringify({ jsonrpc: "2.0", id: index + 2, method: "tools/call", params: { name: "find_tools", arguments: { query: name }, _meta: { "io.modelcontextprotocol/protocolVersion": MODERN, "io.modelcontextprotocol/clientCapabilities": {} } } }));
+      const answer = JSON.parse(out.at(-1)!) as { result: { content: { text: string }[] } };
+      return (JSON.parse(answer.result.content[0]!.text) as { tools: { name: string; inputSchema: Json }[] }).tools[0]!;
+    });
   } finally {
     store.close();
   }

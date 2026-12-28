@@ -1942,6 +1942,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       origin = "https://console.example";
       task("z");
       answers.push(
+        { text: "", calls: [{ id: "c0", name: "find_tools", args: { query: "propose_cancel" } }] },
         { text: "Pointing you at it.", calls: [{ id: "c1", name: "show_control", args: { control: "publish", task: "z" } }, { id: "c2", name: "propose_cancel", args: { task: "z", reason: "no longer needed" } }] },
         { text: "Two cards: the publication control and the cancel step." },
       );
@@ -1968,7 +1969,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(reportOf(forgedPass).chatConfirmed).toBeUndefined();
       expect(store.getTask("z")?.state).toBe("queued");
       expect(urlButtons(lastEdit())).toEqual([["Cancel task", "https://console.example/t/z"]]);
-      expect(requests).toHaveLength(2);
+      expect(requests).toHaveLength(3);
     });
 
     test("a card planned under one setting is sent under the CURRENT one: a lost send retried after the address was removed carries no link and says so, with no model call", async () => {
@@ -2098,6 +2099,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       const detail = 'criterion "c1" requires manual-review evidence — an operator must accept it before this can verify';
       store.saveProofVerdict(run, "short", [detail], now, [{ id: "c1", statement: "Inspect the phone layout", requiredEvidence: ["manual-review"], state: "manual-review", detail: [detail], answered: [{ kind: "manual-review", ref: "Inspect the saved captures" }], review: { judgement: "upholds", note: "Both viewports match", author: "reviewer:claude" } }]);
       answers.push(
+        { text: "", calls: [{ id: "a0", name: "find_tools", args: { query: "get_acceptance_evidence" } }] },
         { text: "Reading the acceptance evidence.", calls: [{ id: "a1", name: "get_acceptance_evidence", args: { task: "payout", run } }] },
         { text: "Attaching the captures.", calls: [{ id: "a2", name: "get_result_images", args: { task: "payout", run } }, { id: "a3", name: "show_control", args: { control: "acceptance", task: "payout", run } }] },
         { text: "The layout needs your review. The reviewer upheld it. Two saved screenshots follow. Open Review for acceptance to inspect the full terms and record your decision." },
