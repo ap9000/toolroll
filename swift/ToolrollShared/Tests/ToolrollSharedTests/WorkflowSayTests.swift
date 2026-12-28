@@ -294,6 +294,28 @@ import SwiftUI
     #expect(editor.saved?.edit?.step("step-2")?["instructions"] == .string("Tell the team what came in"))
 }
 
+@MainActor @Test func onTheMacAnAnswerWhosePlaceIsGoneCanBeSaidAgain() async throws {
+    let editor = try Editor()
+    defer { editor.close() }
+    let said = editor.said
+    try await editor.press("workflow.step.tell")
+    said.say.words = "Tell the team"
+    try await editor.press("workflow.say.send")
+    try await editor.wait("workflow.say.thinking")
+    try await said.answer("message")
+    try await editor.wait("workflow.say.example")
+    try await editor.press("workflow.delete")
+    try await editor.wait("workflow.step.tell", gone: true)
+    try await editor.wait("workflow.say.heading")
+    #expect(said.say.phase == .cant("Its place in the workflow is gone. Say it again.", []))
+    try await editor.wait("workflow.say.dismiss")
+    #expect(said.say.words == "Tell the team")
+    try await editor.press("workflow.say.send")
+    try await editor.wait("workflow.say.thinking")
+    await said.until { said.asked.count == 2 }
+    #expect(said.asked.count == 2 && said.asked.last?.after == "get")
+}
+
 @MainActor @Test func onTheMacWhatCantBeDoneOffersABlockWithTheSameWords() async throws {
     let editor = try Editor()
     defer { editor.close() }
