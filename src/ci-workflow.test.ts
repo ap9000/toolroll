@@ -99,7 +99,7 @@ const IOS_BUILD = "${{ !cancelled() && (needs.scope.outputs.app == 'skip' || !(g
 const IOS_BUILD_STEP = "${{ needs.scope.outputs.app != 'skip' && !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'release-') && github.event.pull_request.head.repo.full_name == github.repository) }}";
 /** What ios.yml's scope decides for an event: only a pull request is ever spared. */
 const swiftNeeds = (event: Event) => event.kind === "pull_request" ? swiftScope(event.paths) : swiftScope(null);
-/** ios.yml's Mac jobs go to the maintainer's Mac mini when the IOS_RUNNER variable says so, for the maintainer's own runs. */
+/** ios.yml's Mac jobs go to the self-hosted Mac mini when the IOS_RUNNER variable says so, for the maintainer's own runs. */
 const MAC_MINI = "vars.IOS_RUNNER == 'mac-mini' && github.actor == 'ap9000' && github.triggering_actor == 'ap9000' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && 'toolroll-mac'";
 /** ios.yml's Mac jobs run on Linux, and pass there, for a change that needs no Mac. These tests take IOS_RUNNER as unset. */
 const RUNNERS: Record<string, (event: Event) => string> = Object.fromEntries((["tests", "app"] as const).map(need =>

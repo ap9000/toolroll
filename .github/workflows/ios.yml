@@ -65,7 +65,7 @@ jobs:
     with:
       mac: ${{ needs.scope.outputs.tests }}
 
-  # The maintainer's own runs can use the maintainer's Mac mini (runner label `toolroll-mac`, a fresh VM for each job).
+  # The maintainer's own runs can use a self-hosted Mac mini (runner label `toolroll-mac`, a fresh VM for each job).
   # The switch is the repository variable IOS_RUNNER: `mac-mini` turns it on; unset or anything else means GitHub's Macs.
   # If the Mac mini is down, its jobs wait in the queue: run `gh variable delete IOS_RUNNER`, cancel the run and re-run it.
   # A fork's pull request and anyone else's run always use GitHub's Macs. The runner itself refuses them as well, since a
