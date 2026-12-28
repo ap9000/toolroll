@@ -5392,7 +5392,7 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     const { runId, result } = buildWith(async (_file, args) => {
       writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
       writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it." }));
-      writeSync2(join2(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), JSON.stringify({ version: 1, criteria: [twice, twice], checks: [], changed: ["names.ts"], caveats: [], screenshots: [] }));
+      writeSync2(join2(wt, attemptFile(promptOf(args), "PROOF")!), JSON.stringify({ version: 1, criteria: [twice, twice], checks: [], changed: ["names.ts"], caveats: [], screenshots: [] }));
       return { ...OK, stdout: AGENT_SAID };
     });
     expect(await result).toMatchObject({ ok: true, committed: true });
