@@ -17,7 +17,7 @@ struct LiveFleetTests {
           "tiles": [
             {
               "runId": 42,
-              "planAt": "2026-12-01T10:02:00Z",
+              "rootId": "original", "activeStepAt": "2026-12-01T10:02:00Z",
               "taskId": "t-live-1",
               "title": "Add live worktree diff",
               "project": "toolroll",
@@ -44,7 +44,8 @@ struct LiveFleetTests {
         #expect(decoded.version == 1)
         #expect(decoded.tiles.count == 1)
         let tile = try #require(decoded.tiles.first)
-        #expect(tile.planAt == "2026-12-01T10:02:00Z")
+        #expect(tile.rootId == "original")
+        #expect(tile.activeStepAt == "2026-12-01T10:02:00Z")
         #expect(tile.runId == 42)
         #expect(tile.seen == false)
         #expect(tile.current?.lastSignalAt == "2026-11-14T12:00:00.000Z")

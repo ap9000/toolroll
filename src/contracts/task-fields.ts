@@ -17,7 +17,7 @@ export const taskNowSchema = z.object({
   text: str.max(140), tone: z.enum(["needs", "failed", "done", "working", "neutral"]),
   state: z.enum(["queued", "starting", "running", "blocked", "waiting-you", "paused", "stopping", "done", "failed", "stopped"]),
   reason: z.object({ code: str, text: str.max(120), since: str, on: str.optional() }),
-  planAt: str.optional(),
+  activeStepAt: str.optional(),
   plan: z.object({ done: int, total: int, summary: str.optional(), active: str.optional(), index: int.optional(),
     items: z.array(z.object({ text: str.max(120), status: z.enum(["todo", "active", "done"]) })).max(12) }).nullable(),
   helpers: z.object({ active: int.nullable() }), lastSignalAt: str, step: str.optional(), changedFiles: int.optional(), fileOverlap: str.optional(),

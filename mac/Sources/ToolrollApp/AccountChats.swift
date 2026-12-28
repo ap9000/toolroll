@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import ToolrollCore
 import class ToolrollShared.ChatSecrets
+import struct ToolrollShared.LiveShelfModel
 
 struct WorkspaceIdentity: Equatable {
     let account: String, install: String, origin: String
@@ -26,9 +27,41 @@ struct UnsentChat {
 @MainActor @Observable
 final class AccountChats {
     let owner: WorkspaceIdentity?
-    var threads: [AgentChatThread] = []
+    @ObservationIgnored private var positions: [String: Int] = [:]
+    @ObservationIgnored private var updatingDetail = false
+    private(set) var shelfChats: [String: LiveShelfModel.Lane] = [:]
+    var threads: [AgentChatThread] = [] {
+        didSet {
+            guard !updatingDetail else { return }
+            positions = Dictionary(threads.indices.map { (threads[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            let lanes = positions.compactMapValues { threads[$0].shelfLane(busy: running.contains(threads[$0].id)) }
+            if shelfChats != lanes { shelfChats = lanes }
+        }
+    }
     var selected: String?
-    var running: Set<String> = []
+    var running: Set<String> = [] {
+        didSet {
+            for id in running.symmetricDifference(oldValue) { updateLane(id) }
+        }
+    }
+
+    func indexedThread(_ id: String) -> AgentChatThread? {
+        let current = threads
+        return positions[id].map { current[$0] }
+    }
+
+    func replaceDetail(_ thread: AgentChatThread) {
+        guard let index = positions[thread.id] else { threads.insert(thread, at: 0); return }
+        updatingDetail = true
+        threads[index] = thread
+        updatingDetail = false
+        updateLane(thread.id)
+    }
+
+    private func updateLane(_ id: String) {
+        let lane = indexedThread(id)?.shelfLane(busy: running.contains(id))
+        if shelfChats[id] != lane { shelfChats[id] = lane }
+    }
     var home = ComposerDraft() { didSet { unshare(home, with: \.leadTab, was: \.home) } }
     var newWork = ComposerDraft()
     var leadTab = ComposerDraft() { didSet { unshare(leadTab, with: \.home, was: \.leadTab) } }

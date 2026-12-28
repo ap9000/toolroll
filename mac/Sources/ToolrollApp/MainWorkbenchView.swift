@@ -154,7 +154,6 @@ public struct MainWorkbenchView: View {
             }
         }
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
-        .liveShelfBounds()
         .environment(\.toolrollInterface, WorkspaceThemeEngine.shared.appearance.value.style(reduced: reduceTransparency))
         .tint(WorkspaceThemeEngine.shared.appearance.value.palette.accent(WorkspaceThemeEngine.shared.appearance.value.accentChoice))
         .sheet(isPresented: Binding(get: { WorkspaceThemeEngine.shared.appearance.customizing }, set: { _ in })) {

@@ -141,7 +141,7 @@ export type AgentNow = {
   taskRef: number; run: number; attemptKey: string; state: AgentTurn; stateAt: string;
   transcriptBytes: number; transcriptAt: string; stuckAt: string | null;
   said: AgentSaid | null; saidNote: string | null; saidAt: string | null;
-  plan: LiveChecklistItem[]; planAt: string | null;
+  plan: LiveChecklistItem[]; planAt: string | null; activeStepAt?: string;
   stepText: string | null; stepAt: string | null;
   intentText: string | null; intentAt: string | null; intentItem: number | null; blockedOn: string | null;
   statusOffset: number; diffFiles: number | null; diffAt: string | null;
@@ -156,6 +156,7 @@ export type ToolKind = "command" | "tool";
 
 export function readNow(row: Row): AgentNow {
   let plan: LiveChecklistItem[] = [];
+  let activeStepAt: string | undefined;
   const json = text(row["plan_json"]);
   if (json && json.length <= 2048) {
     try {
@@ -163,7 +164,14 @@ export function readNow(row: Row): AgentNow {
       if (Array.isArray(items) && items.length <= 12 && items.every(item => typeof item?.text === "string" && ["todo", "active", "done"].includes(item.status))) plan = items;
     } catch { /* corrupt display state */ }
   }
+  if (plan.some(item => item.status === "active")) {
+    try {
+      const at = JSON.parse(text(row["live_cursor"]) ?? "{}")?.activeStepAt;
+      if (typeof at === "string" && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(at) && Number.isFinite(Date.parse(at))) activeStepAt = at;
+    } catch { /* An older or incomplete cursor cannot establish a start time. */ }
+  }
   return {
+    ...(activeStepAt ? { activeStepAt } : {}),
     taskRef: Number(row["task_ref"]), run: Number(row["run"]), attemptKey: String(row["attempt_key"]), state: String(row["state"]) as AgentTurn,
     stateAt: String(row["state_at"]), transcriptBytes: Number(row["transcript_bytes"] ?? 0), transcriptAt: String(row["transcript_at"]),
     stuckAt: text(row["stuck_at"]), said: text(row["said"]) as AgentSaid | null, saidNote: text(row["said_note"]), saidAt: text(row["said_at"]),

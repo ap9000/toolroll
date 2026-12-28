@@ -11,9 +11,10 @@ extension View {
     @MainActor func runningUsage(_ app: CompanionAppState, visible: Bool) -> some View {
         let scope = visible && !app.isOffline && !app.isDemoMode && app.liveFleetTiles.contains(where: { $0.isActive && $0.local == true }) ? app.chatScope : nil
         return watchSessionUsage(scope: scope) {
-            let fleet = try await app.chatFetch(scope: scope) { try await $0.agentsLiveWithUsage() }
+            await app.loadLiveFleet(usage: true)
+            guard scope == app.chatScope else { return [:] }
             var readings: [Int: SessionUsage] = [:]
-            for tile in fleet.tiles where tile.isActive { readings[tile.runId] = tile.usage }
+            for tile in app.usageTiles where tile.isActive { readings[tile.runId] = tile.usage }
             return readings
         }
     }
@@ -362,8 +363,8 @@ struct ThreadsView: View {
         }
         chat.reloadThreads += 1
         await app.loadInbox(.all, quiet: page.value != nil)
-        await app.loadLiveFleet()
-        await chat.readDirectList()
+        await app.loadLiveFleet(afterAction: true)
+        await chat.readDirectList(pushed: true)
     }
 }
 
@@ -489,32 +490,25 @@ struct ReportedSteps: View {
     }
 }
 
-struct PhoneLiveShelf: View {
-    @Bindable var app: CompanionAppState
+struct PhoneLiveShelf: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.decision == rhs.decision
+    }
+
+    let app: CompanionAppState
     var decision = false
     @Environment(\.liveShelfHeight) private var height
 
     private var model: LiveShelfModel {
-        if app.isDemoMode { return .sample }
+        if app.isDemoMode { return app.demoShelfSeen ? .sampleSeen : .sample }
         guard !app.isOffline else { return LiveShelfModel([]) }
-        let tiles = app.liveFleetTiles.compactMap(\.shelfLane)
-        let newest = (app.inboxUpdatedAt(.all) ?? .distantPast) > (app.inboxUpdatedAt(.needsYou) ?? .distantPast)
-        let page = newest ? app.inbox(.all).value : app.inbox(.needsYou).value ?? app.inbox(.all).value
-        let asks = Set(page?.otherNeeds.compactMap(\.turboThread) ?? [])
-        let detail = app.leadChat.liveDetail
-        let direct = (app.leadChat.directList ?? []).compactMap { chat -> LiveShelfModel.Lane? in
-            chat.shelfLane(turboPending: asks.contains(chat.id), detail: detail)
-        }
-        let tasks = (page?.rows ?? []).compactMap { row -> LiveShelfModel.Lane? in
-            guard row.kind.isNeedsYou else { return nil }
-            return .init(thread: .task(row.id), title: row.title, project: row.project,
-                         now: row.need?.line, signalAt: row.need?.at)
-        }
-        return LiveShelfModel(tiles, fallback: tasks + direct)
+        let direct = app.leadChat.shelfLanes(asking: app.shelfAsks)
+        return LiveShelfModel(app.shelfTiles, fallback: app.shelfTasks + direct)
     }
 
     var body: some View {
-        LiveShelfView(app.shelfFeed.model { model }, selection: $app.shelfSelection, compact: app.shelfKeyboardUp) { thread in
+        LiveShelfView(app.shelfFeed.model { model }, selection: Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
+                      dismissInput: { dismissKeyboard() }, resizing: { app.shelfResizing = $0 }) { thread in
             let chat = app.leadChat
             switch thread {
             case .task(let id): chat.openThread(.route(.task(id)), from: chat.tab)
@@ -522,6 +516,7 @@ struct PhoneLiveShelf: View {
             }
         }
         .environment(\.liveShelfHeight, decision ? height / 2 : height)
-        .simultaneousGesture(TapGesture().onEnded { if app.shelfKeyboardUp { dismissKeyboard() } })
+        .onAppear { app.shelfHosts += 1 }
+        .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
     }
 }

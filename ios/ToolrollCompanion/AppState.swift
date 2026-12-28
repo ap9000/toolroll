@@ -117,8 +117,17 @@ private final class LocalNetworkFlag: @unchecked Sendable {
 final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
     let shelfFeed = LiveShelfFeed()
+    let directReads = LiveShelfFeed()
+    private let shelfNeeds = LiveShelfFeed()
+    var demoShelfSeen = false
+    var shelfHosts = 0
+    private(set) var shelfTiles: [LiveShelfModel.Lane] = []
+    private(set) var shelfTasks: [LiveShelfModel.Lane] = []
+    private(set) var shelfAsks: Set<String> = []
+    @ObservationIgnored private(set) var usageTiles: [LiveFleetTile] = []
     var shelfSelection = LiveShelfModel.Selection()
     var shelfKeyboardUp = false
+    @ObservationIgnored var shelfResizing = false
     /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
     @ObservationIgnored let leadChat = LeadChatModel()
     // Keep only the operation binding across Mac switches, never a grant or a passkey assertion.
@@ -168,7 +177,10 @@ final class CompanionAppState {
     /// Bumped per task when its room changed: that task's screen re-reads it quietly.
     private(set) var liveTaskTicks: [String: Int] = [:]
     /// The task on screen, whose room the stream joins.
-    @ObservationIgnored private var liveFocusTask: String?
+    private var liveFocusTask: String?
+    var hasShelfHost: Bool {
+        shelfHosts > 0 || liveFocusTask != nil || leadChat.tab == .lead || (leadChat.tab == .threads && !leadChat.threadPath.isEmpty)
+    }
     /// The running runs (Running), whose rooms the stream joins: a run's log grows with no workspace write.
     @ObservationIgnored private var liveRuns: [Int] = []
     /// A pushed run change reads the fleet once at a time: changes heard meanwhile are one more read after it.
@@ -355,6 +367,12 @@ final class CompanionAppState {
             lastPages = nil
             liveFleetAgain = []
             shelfFeed.reset()
+            directReads.reset()
+            shelfNeeds.reset()
+            shelfTiles = []
+            shelfTasks = []
+            shelfAsks = []
+            usageTiles = []
         }
     }
     /// Bumped on background: a connect that finishes after the app left the foreground is dropped.
@@ -1799,7 +1817,31 @@ final class CompanionAppState {
         return .failed(loadFailureMessage(error))
     }
 
-    /// What a Work read is asked under now (InboxTicket): its reply changes the screen only while this still holds.
+    func refreshShelfNeeds(pushed: Bool = false) async {
+        await shelfNeeds.request(pushed: pushed) { [weak self] in
+            guard let self, !self.isOffline else { return }
+            if self.workProject == nil {
+                await self.readInbox(.needsYou, quiet: true)
+            } else {
+                let asked = self.inboxTicket(.needsYou)
+                guard let page = try? await self.fetch({ try await $0.workRows(view: .needsYou, cursor: nil, order: asked.order, project: nil) }),
+                      asked == self.inboxTicket(.needsYou) else { return }
+                self.noteShelfNeeds(InboxPage(firstPage: page), project: page.projectName)
+            }
+        }.value
+    }
+
+    private func noteShelfNeeds(_ page: InboxPage, project: String) {
+        let asks = Set(page.otherNeeds.compactMap(\.turboThread))
+        let tasks = page.waitingRows.compactMap { row in
+            LiveShelfModel.Lane(thread: .task(row.id), title: row.title,
+                                project: row.project ?? (project == "All projects" ? nil : project),
+                                now: row.need?.line, signalAt: row.need?.at)
+        }
+        if shelfAsks != asks { shelfAsks = asks }
+        if shelfTasks != tasks { shelfTasks = tasks }
+    }
+
     private func inboxTicket(_ view: WorkView) -> InboxTicket {
         InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id)
     }
@@ -1807,6 +1849,15 @@ final class CompanionAppState {
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
     /// with more than page 1 loaded keeps the loaded tail (C2).
     func loadInbox(_ view: WorkView, quiet: Bool = false) async {
+        if view == .needsYou, quiet, hasShelfHost, !isDemoMode, !isOffline {
+            if workProject != nil { await readInbox(view, quiet: true) }
+            await refreshShelfNeeds(pushed: true)
+        } else {
+            await readInbox(view, quiet: quiet)
+        }
+    }
+
+    private func readInbox(_ view: WorkView, quiet: Bool) async {
         let asked = inboxTicket(view)
         if !quiet { cache.inbox[view, default: Loadable()].phase = .loading }
         do {
@@ -1815,6 +1866,9 @@ final class CompanionAppState {
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
             if !isDemoMode && !isDebugFrozen { c.inboxUpdatedAt[view] = Date() }
+            if view == .needsYou, asked.project == nil, let merged = c.inbox[view]?.value {
+                noteShelfNeeds(merged, project: page.projectName)
+            }
             c.needsCount = page.askingCount
             for row in page.rows { c.rows[row.id] = row }
             cache = c
@@ -2072,10 +2126,9 @@ final class CompanionAppState {
     /// A pushed event: read again only what it names.
     private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
         guard !Task.isCancelled, gen == epoch, isActive else { return }
-        let inChat = liveFocusTask != nil || leadChat.tab == .lead || (leadChat.tab == .threads && !leadChat.threadPath.isEmpty)
-        if target.refreshesFleet(inChat: inChat) {
+        if target.refreshesFleet(inChat: hasShelfHost) {
             if case .run(let id) = target { liveFleetAgain.insert(id) }
-            shelfFeed.request(pushed: true) { [weak self] in await self?.readFleet() }
+            shelfFeed.fleet(pushed: true) { [weak self] usage in await self?.readFleet(usage: usage) }
         }
         switch target {
         case .work: liveWorkTick += 1
@@ -2286,29 +2339,41 @@ final class CompanionAppState {
         if liveEventsTask != nil { restartLiveEvents() }
     }
 
-    func loadLiveFleet(quiet: Bool = true) async {
-        await shelfFeed.request { [weak self] in await self?.readFleet() }.value
+    func loadLiveFleet(quiet: Bool = true, afterAction: Bool = false, usage: Bool = false) async {
+        await shelfFeed.fleet(pushed: afterAction, usage: usage) { [weak self] include in
+            await self?.readFleet(usage: include)
+        }.value
     }
 
-    private func readFleet() async {
+    private func readFleet(usage: Bool) async {
         let runs = liveFleetAgain
         liveFleetAgain = []
         guard !isOffline else { return }
         let started = epoch, demo = isDemoMode
         do {
-            let response = try await fetch { try await $0.agentsLive() }
+            let response = try await fetch { source in
+                if usage { return try await source.agentsLiveWithUsage() }
+                return try await source.agentsLive()
+            }
             guard started == epoch, demo == isDemoMode else { return }
-            cache.liveFleet = response.tiles
+            if usage { usageTiles = response.tiles }
+            let tiles = response.tiles.map(\.withoutUsage)
+            let lanes = tiles.compactMap(\.shelfLane)
+            if shelfTiles != lanes { shelfTiles = lanes }
+            cache.liveFleet = tiles
             var byTask: [String: LiveFleetTile] = [:]
-            for tile in response.tiles where !tile.taskId.isEmpty {
+            for tile in tiles where !tile.taskId.isEmpty {
                 // Prefer active tiles over recently ended ones for the same task.
                 if let existing = byTask[tile.taskId], existing.isActive && !tile.isActive { continue }
                 byTask[tile.taskId] = tile
             }
             cache.liveFleetByTask = byTask
-            noteLiveRuns(response.tiles)
+            noteLiveRuns(tiles)
             noteSuccess()
-        } catch { return }
+        } catch {
+            if usage && started == epoch { usageTiles = [] }
+            return
+        }
         for run in runs where started == epoch && cache.liveRunDiffs[run]?.value != nil {
             if let task = cache.liveFleet.first(where: { $0.runId == run })?.taskId {
                 await loadLiveRunDiff(runId: run, taskId: task, quiet: true)
@@ -2342,7 +2407,7 @@ final class CompanionAppState {
             try await source.pauseTask(TaskPauseRequest(task: taskId, run: run, idempotencyKey: key))
         }
         if owns(owner.ticket, owner.session) {
-            await loadLiveFleet(quiet: true)
+            await loadLiveFleet(afterAction: true)
             await loadTask(taskId, quiet: true)
         }
         return res
@@ -2356,7 +2421,7 @@ final class CompanionAppState {
             try await source.resumeLiveTask(TaskPauseRequest(task: taskId, run: run, idempotencyKey: key))
         }
         if owns(owner.ticket, owner.session) {
-            await loadLiveFleet(quiet: true)
+            await loadLiveFleet(afterAction: true)
             await loadTask(taskId, quiet: true)
         }
         return res
@@ -3920,8 +3985,8 @@ final class CompanionAppState {
         guard connection == .connected else { return }
         let started = epoch
         async let inboxAll: Void = loadInbox(.all, quiet: true)
-        async let fleet: Void = loadLiveFleet(quiet: true)
-        async let direct: Void = leadChat.readDirectList()
+        async let fleet: Void = loadLiveFleet(afterAction: true)
+        async let direct: Void = leadChat.readDirectList(pushed: true)
         _ = await (inboxAll, fleet, direct)
         guard started == epoch, !Task.isCancelled else { return }
     }

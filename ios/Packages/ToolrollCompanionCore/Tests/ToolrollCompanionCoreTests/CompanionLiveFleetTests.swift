@@ -24,7 +24,7 @@ func liveFleetDefensiveDecode() throws {
       "tiles": [
         {
           "runId": 42,
-          "planAt": "2026-12-01T10:02:00Z",
+          "rootId": "original", "activeStepAt": "2026-12-01T10:02:00Z",
           "taskId": "t-live",
           "title": "Stream live worktree diff",
           "project": "toolroll",
@@ -64,7 +64,8 @@ func liveFleetDefensiveDecode() throws {
     #expect(first.plan?.items.last?.text == "Fix refresh")
     #expect(first.plan?.items.last?.status == "active")
     #expect(decoded.tiles[1].plan == nil)
-    #expect(first.planAt == "2026-12-01T10:02:00Z")
+    #expect(first.rootId == "original")
+    #expect(first.activeStepAt == "2026-12-01T10:02:00Z")
     #expect(first.runId == 42)
     #expect(first.taskId == "t-live")
     #expect(first.provider == "claude")
@@ -261,7 +262,7 @@ func chatShelfPushes() async throws {
         let target = try #require(LiveEventsPolicy.refresh(for: .change(room: room)))
         try #require(target.refreshesFleet(inChat: true))
         let wire = """
-        {"tiles":[{"runId":12,"taskId":"a","project":"Shop","state":"\(state)",
+        {"tiles":[{"runId":12,"taskId":"revision","rootId":"a","project":"Shop","state":"\(state)",
                    "plan":{"items":[{"text":"\(step)","status":"active"}]}}]}
         """
         let fleet = try JSONDecoder().decode(LiveFleetResponse.self, from: Data(wire.utf8))
@@ -271,6 +272,7 @@ func chatShelfPushes() async throws {
         }.value
         #expect((shown.projects.first?.detail ?? "") == expected)
         #expect(shown.needsYou == (state == "needs-you"))
+        if state != "done" { #expect(shown.projects.first?.lanes.first?.thread == .task("a")) }
     }
     #expect(runs.isEmpty)
     let live = ThreadLive(state: "running", activity: "Check the build", steps: [

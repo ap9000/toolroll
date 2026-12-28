@@ -111,7 +111,7 @@ struct ProjectTurboSection: View {
         do {
             let message = try await client.setProjectTurbo(snapshot, enabled: enabled, selection: selection, password: proof)
             guard store.client === client else { return }
-            await store.refreshDirectChats()
+            await store.refreshDirectChats(pushed: true)
             if store.projectSettingsSnapshot == snapshot { await finished(false, message) }
         } catch {
             guard store.client === client, store.projectSettingsSnapshot == snapshot else { return }

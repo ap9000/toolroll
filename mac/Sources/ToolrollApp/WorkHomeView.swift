@@ -148,6 +148,7 @@ struct WorkHomeView: View {
             }
         }
         .background(ToolrollPalette.ground.opacity(0.45))
+        .shelfPane(store, store.primaryShelf, focused: quickPromptFocused)
         .onAppear {
             if let pending = store.pendingComposerDraft, !pending.isEmpty {
                 store.workDraftText = store.workDraftText.isEmpty ? pending : "\(store.workDraftText)\n\(pending)"
@@ -217,7 +218,7 @@ struct WorkHomeView: View {
                     }
                 }
             }
-            if currentGear == .lead || store.showLeadConversation { MacLiveShelf(store: store) }
+            if currentGear == .lead || store.showLeadConversation { MacLiveShelf(store: store).equatable() }
             unifiedComposer
         }
         .padding(.horizontal, 24)
@@ -510,9 +511,9 @@ struct WorkHomeView: View {
                             .background(ToolrollPalette.raised, in: Circle())
                     }
                     .buttonStyle(.plain)
-                    .keyboardShortcut(store.shelfSelection.expanded ? nil : .cancelAction)
+                    .keyboardShortcut(store.ownsEscape(store.primaryShelf) && !store.primaryShelf.capturesEscape ? .cancelAction : nil)
                     .accessibilityLabel("Stop")
-                    .help(store.shelfSelection.expanded ? "Stop" : "Stop (⎋)")
+                    .help(store.primaryShelf.capturesEscape ? "Stop" : "Stop (⎋)")
                     .disabled(!store.leadCanStop)
                 }
 

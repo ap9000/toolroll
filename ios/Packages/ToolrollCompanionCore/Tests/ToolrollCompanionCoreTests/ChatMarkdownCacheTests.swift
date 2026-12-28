@@ -362,6 +362,14 @@ func drawerKeepsChatPosition() {
         #expect(follow.followingBottom && !follow.showsJumpButton)
     }
 
+    var interrupted = follow
+    for _ in 0..<2 {
+        _ = interrupted.observe(metrics(1200, 410), userScrolling: false, anchoringShelf: true)
+    }
+    #expect(!interrupted.followingBottom && interrupted.showsJumpButton)
+    let followedReply = interrupted.noteReplyUpdate(userScrolling: false)
+    #expect(!followedReply)
+
     _ = follow.observe(metrics(1405, 595), userScrolling: false, anchoringShelf: true)
     var dragging = follow
     let replay = follow.observe(metrics(1400, 595), userScrolling: false, anchoringShelf: true)

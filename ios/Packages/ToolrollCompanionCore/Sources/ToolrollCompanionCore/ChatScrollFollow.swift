@@ -123,6 +123,12 @@ public struct ChatScrollFollowState: Equatable, Sendable {
             let shrinking = metrics.viewportHeight < previous.viewportHeight
             let replay = anchoringShelf && oldOffset == metrics.contentOffsetY
                 && previous.viewportHeight == metrics.viewportHeight && previous.contentHeight == metrics.contentHeight
+            if shrinking && !heightShrank && !atBottom && metrics.contentOffsetY < previous.contentOffsetY - Self.scrollUpTolerance {
+                followingBottom = false
+                jumpingToBottom = false
+                pinnedOffsetY = nil
+                return .none
+            }
             if shrinking || replay {
                 if shrinking && anchoringShelf { beforeResize = previous.contentOffsetY }
                 pinnedOffsetY = clampedOffset

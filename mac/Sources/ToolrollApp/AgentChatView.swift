@@ -88,6 +88,8 @@ public struct AgentChatView: View {
     @State private var atEnd = false
 
     var paneFocused: Bool? = nil
+    @State private var splitShelf = MacShelfPane()
+    private var shelfPane: MacShelfPane { paneFocused == nil || store.selectedChatThreadId == thread.id ? store.primaryShelf : splitShelf }
 
     public init(store: WorkbenchStore, thread: AgentChatThread, paneFocused: Bool? = nil) {
         self.paneFocused = paneFocused
@@ -401,10 +403,13 @@ public struct AgentChatView: View {
             .layoutPriority(1)
             .animation(reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion ? nil : .easeOut(duration: 0.15),
                        value: thread.pendingStep?.id)
-            MacLiveShelf(store: store, decision: thread.pendingStep != nil)
-                .padding(.horizontal, 20).frame(maxWidth: 868)
+            if store.chatMode(for: thread.id) != .terminal {
+                MacLiveShelf(store: store, pane: shelfPane, decision: thread.pendingStep != nil).equatable()
+                    .padding(.horizontal, 20).frame(maxWidth: 868)
+            }
             composerFooter
         }
+        .shelfPane(store, shelfPane, focused: replyFocused || paneFocused == true)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
     }
 
@@ -1593,7 +1598,7 @@ public struct AgentChatView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
                     .help("Stop")
-                    .keyboardShortcut(store.shelfSelection.expanded ? nil : .cancelAction)
+                    .keyboardShortcut(store.ownsEscape(shelfPane) && !shelfPane.capturesEscape && paneFocused != false && store.chatMode(for: thread.id) != .terminal ? .cancelAction : nil)
                 }
 
                 if !draft.isQueued {

@@ -41,10 +41,14 @@ func liveShelfJourney() async throws {
     let scroll = try #require(transcript(screen.window.contentView))
     let fullHeight = scroll.documentVisibleRect.height
     let summary = "3 live · 2 projects"
-    #expect(!store.shelfSelection.expanded)
+    #expect(!store.primaryShelf.selection.expanded)
     try await press(summary)
+    try await until { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
+    store.demoShelfSeen = true
+    try await until { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
+    #expect(!MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
-    #expect(store.shelfSelection.project == "toolroll")
+    #expect(store.primaryShelf.selection.project == "toolroll")
     try await until {
         let root = screen.window.contentView
         guard let message = shelfFrame("You: " + LeadWorkFixtures.question.text, in: root),
@@ -53,13 +57,13 @@ func liveShelfJourney() async throws {
         return scroll.documentVisibleRect.height < fullHeight - 200 && !message.isEmpty && !send.isEmpty
             && message.minY >= header.maxY && header.minY > send.maxY
     }
-    let first = store.shelfSelection.lane
+    let first = store.primaryShelf.selection.lane
     try await press("#784 Release CI")
-    #expect(first != nil && first != store.shelfSelection.lane)
+    #expect(first != nil && first != store.primaryShelf.selection.lane)
     try await press("Back to projects")
-    #expect(store.shelfSelection.expanded && store.shelfSelection.project == nil)
+    #expect(store.primaryShelf.selection.expanded && store.primaryShelf.selection.project == nil)
     try await press(summary)
-    #expect(!store.shelfSelection.expanded)
+    #expect(!store.primaryShelf.selection.expanded)
     #expect(store.workDraftText == draft)
     try await until { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
     scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.documentVisibleRect.minY - 250))
@@ -82,14 +86,41 @@ func liveShelfJourney() async throws {
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Ask " + store.leadChat.leadName)
     try await until { store.leadChat.messages.contains { $0.text == draft } }
-    #expect(store.shelfSelection.project == "toolroll")
+    #expect(store.primaryShelf.selection.project == "toolroll")
     try await press("Fold shelf")
-    #expect(!store.shelfSelection.expanded)
+    #expect(!store.primaryShelf.selection.expanded)
     try await press(summary)
+    try await until { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
+    store.demoShelfSeen = true
+    try await until { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
+    #expect(!MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Modular Workflow Step")
     #expect(store.selectedChatThread?.title == "Modular Workflow Step")
-    #expect(store.shelfSelection.project == "toolroll")
+    #expect(store.primaryShelf.selection.project == "toolroll")
+
+    let other = MacShelfPane()
+    let split = Screen(MacLiveShelf(store: store, pane: other).frame(width: 420, height: 320).shelfPane(store, other, focused: true))
+    try await until { other.mounted && store.ownsEscape(other) }
+    #expect(!other.selection.expanded && !store.ownsEscape(store.primaryShelf))
+    try await until { split.press(summary) }
+    try await until { split.press("cadence, Running tests") }
+    #expect(other.capturesEscape && other.selection.project == "cadence")
+    #expect(store.primaryShelf.selection.project == "toolroll")
+    let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+        windowNumber: split.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+        isARepeat: false, keyCode: 53))
+    try await until { shelfFrame("Back to projects, cadence", in: split.window.contentView) != nil }
+    if !split.window.performKeyEquivalent(with: escape) { split.window.sendEvent(escape) }
+    try await until { other.selection.project == nil }
+    #expect(other.capturesEscape && store.primaryShelf.selection.project == "toolroll")
+    try await until { shelfFrame(summary, in: split.window.contentView) != nil }
+    if !split.window.performKeyEquivalent(with: escape) { split.window.sendEvent(escape) }
+    try await until { !other.capturesEscape }
+    try await until { split.press(summary) }
+    split.window.contentView = nil
+    split.close()
+    try await until { !other.capturesEscape && store.ownsEscape(store.primaryShelf) }
 }
 
 @MainActor
@@ -132,6 +163,16 @@ extension AccountSwitchTests {
                                             running: true, messages: [message])]
         #expect(shelf.model.projects.first?.detail == "Reading Orders.swift")
         #expect(shelf.model.projects.first?.lanes.first?.progress == "0/1 step")
+        var streaming = try #require(store.chatThreads.first)
+        let builds = store.shelfFeed.builds
+        for token in "Reading orders" {
+            streaming.messages[0].text.append(token)
+            store.chats.replaceDetail(streaming)
+            store.workDraftText.append(token)
+            store.primaryShelf.selection.expanded.toggle()
+            _ = shelf.model
+        }
+        #expect(store.shelfFeed.builds == builds)
         store.chatThreads = []
         #expect(shelf.model.projects.isEmpty)
     }

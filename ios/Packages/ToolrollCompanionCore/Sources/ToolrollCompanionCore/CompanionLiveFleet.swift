@@ -78,13 +78,19 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let model: String?
     public let modelChange: String?
     public let seen: Bool?
-    public let planAt: String?
+    public let rootId: String?
+    public let activeStepAt: String?
     public let state: String
     public let now: String?
     public private(set) var fileOverlap: String?
     public let plan: LivePlan?
     public let subagentCount: Int
     public private(set) var usage: SessionUsage?
+    public var withoutUsage: Self {
+        var copy = self
+        copy.usage = nil
+        return copy
+    }
     public let changedFiles: Int
     public let insertions: Int?
     public let deletions: Int?
@@ -109,7 +115,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         provider: String = "",
         model: String? = nil,
         seen: Bool? = nil,
-        planAt: String? = nil,
+        rootId: String? = nil,
+        activeStepAt: String? = nil,
         state: String = "working",
         now: String? = nil,
         plan: LivePlan? = nil,
@@ -138,7 +145,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.model = model
         self.modelChange = nil
         self.seen = seen
-        self.planAt = planAt
+        self.rootId = rootId
+        self.activeStepAt = activeStepAt
         self.state = state
         self.now = now
         self.plan = plan
@@ -161,7 +169,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
 
     private enum CodingKeys: String, CodingKey {
         case signalAt, activity, stepStates, fileOverlap
-        case seen, planAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
+        case seen, rootId, activeStepAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -189,7 +197,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         model = try c.decodeIfPresent(String.self, forKey: .model)
         modelChange = try c.decodeIfPresent(String.self, forKey: .modelChange)
         seen = try c.decodeIfPresent(Bool.self, forKey: .seen)
-        planAt = try c.decodeIfPresent(String.self, forKey: .planAt)
+        rootId = try c.decodeIfPresent(String.self, forKey: .rootId)
+        activeStepAt = try c.decodeIfPresent(String.self, forKey: .activeStepAt)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
         fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         plan = try? c.decode(LivePlan.self, forKey: .plan)
@@ -225,7 +234,8 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(modelChange, forKey: .modelChange)
         try c.encodeIfPresent(seen, forKey: .seen)
-        try c.encodeIfPresent(planAt, forKey: .planAt)
+        try c.encodeIfPresent(rootId, forKey: .rootId)
+        try c.encodeIfPresent(activeStepAt, forKey: .activeStepAt)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
         try c.encodeIfPresent(fileOverlap, forKey: .fileOverlap)
@@ -248,10 +258,10 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     public var shelfLane: LiveShelfModel.Lane? {
-        .init(thread: .task(taskId), run: runId > 0 ? runId : nil, title: title, project: project,
+        .init(thread: .task(rootId ?? taskId), run: runId > 0 ? runId : nil, title: title, project: project,
               state: state, seen: seen, quiet: isQuietOrOffline, now: now,
               steps: plan?.items.map { .init($0.text, $0.status) } ?? [],
-              startedAt: startedAt, planAt: planAt, signalAt: signalAt, endedAt: endedAt)
+              startedAt: startedAt, activeStepAt: activeStepAt, signalAt: signalAt, endedAt: endedAt)
     }
 
     public var isQuietOrOffline: Bool {

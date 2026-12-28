@@ -264,7 +264,7 @@ struct DirectChatView: View {
                 onReturnToChat: {
                     showingTerminal = false
                     readLifecycle.requestRefresh()
-                    Task { await chat.readDirectList() }
+                    Task { await chat.readDirectList(pushed: true) }
                 },
                 onEndDirectTerminal: {
                     try await endDirectTerminal(termID)
@@ -275,7 +275,7 @@ struct DirectChatView: View {
                         feed(bytes)
                     }) {
                         readLifecycle.requestRefresh()
-                        Task { await chat.readDirectList() }
+                        Task { await chat.readDirectList(pushed: true) }
                     }
                 } : nil,
                 isActiveInContainer: showingTerminal
@@ -521,7 +521,7 @@ struct DirectChatView: View {
             mountedTerminalID = nil
             showingTerminal = false
             readLifecycle.requestRefresh()
-            await chat.readDirectList()
+            await chat.readDirectList(pushed: true)
             return
         }
         _ = try await app.chatFetch(scope: scope) { [id] in try await $0.directTerminalClose(id) }
@@ -529,7 +529,7 @@ struct DirectChatView: View {
         showingTerminal = false
         readLifecycle.requestRefresh()
         await app.phoneTerminals.refresh()
-        await chat.readDirectList()
+        await chat.readDirectList(pushed: true)
     }
 
     private func retryRead() {
@@ -720,7 +720,7 @@ struct DirectChatView: View {
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
-                shelfOpen: { app.shelfSelection.expanded && !app.shelfKeyboardUp },
+                shelfResizing: { app.shelfResizing },
                 coordinateSpaceName: "directChatScroll",
                 onResize: { proxy.scrollTo("end", anchor: .bottom) },
                 onCatchUp: {
@@ -1078,7 +1078,7 @@ struct DirectChatView: View {
 
 /// Isolated composer dock so typing in a direct chat's draft never invalidates the virtualized message list.
 private struct DirectComposerDock: View {
-    @State private var shelfHeight: CGFloat = 0
+    @Environment(\.liveShelfHeight) private var shelfLimit
     let app: CompanionAppState
     let chat: LeadChatModel
     let id: String
@@ -1172,15 +1172,14 @@ private struct DirectComposerDock: View {
             }
             if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
             if let request = pending.first {
-                TurboStepCard(request: request, count: pending.count, availableHeight: max(0, availableHeight - shelfHeight),
+                TurboStepCard(request: request, count: pending.count, availableHeight: max(0, availableHeight - (snapshot.chat.readOnly ? 0 : shelfLimit / 2)),
                               enabled: canAct, saving: turboBusy, error: turboError, answer: onAnswer)
                     .id(request.digest + "-" + String(request.id))
                     .transition(.opacity)
             }
             if !snapshot.chat.readOnly {
                 let question = secrets.question(for: draft)
-                PhoneLiveShelf(app: app, decision: !pending.isEmpty)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shelfHeight = $0 }
+                PhoneLiveShelf(app: app, decision: !pending.isEmpty).equatable()
                 ChatComposer(text: Binding(get: { draft }, set: {
                                  chat.setDirectDraft($0, thread: id)
                                  secrets.edited($0)

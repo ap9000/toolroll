@@ -7,7 +7,7 @@ final class LiveShelfTests: XCTestCase {
 
     func testAttentionAndCountsFollowTheSnapshot() throws {
         for seen: Bool? in [nil, false, true] {
-            let waiting = try XCTUnwrap(Lane(thread: .task("plan"), run: 4, title: "Ship", project: "Shop", seen: seen))
+            let waiting = try XCTUnwrap(Lane(thread: .task("plan"), run: 4, title: "Ship", project: "/workspace/Shop", seen: seen, quiet: true, now: "Review the plan"))
             let duplicate = try XCTUnwrap(Lane(thread: .task("plan"), title: "Ship", project: "Shop"))
             let live = try XCTUnwrap(Lane(thread: .task("a"), title: "Build", project: "App", state: "working",
                                           signalAt: "2026-11-01T11:02:00.123Z"))
@@ -20,8 +20,13 @@ final class LiveShelfTests: XCTestCase {
             XCTAssertEqual(model.spokenSummary.contains("needs you"), seen != true)
             XCTAssertEqual(model.projects.first?.id, "App")
             let shop = try XCTUnwrap(model.projects.first { $0.id == "Shop" })
-            XCTAssertEqual(shop.detail, seen == true ? "Caught up" : "Needs you")
+            XCTAssertEqual(shop.detail, seen == true ? "Review the plan" : "Needs you")
             XCTAssertEqual(shop.count, "1 waiting")
+            let mixed = LiveShelfModel([waiting, duplicate] + LiveShelfModel.sample.projects[0].lanes + [
+                try XCTUnwrap(Lane(thread: .task("q"), title: "Review", project: "toolroll"))
+            ])
+            XCTAssertEqual(mixed.projects.first?.count, "2 live · 1 waiting")
+            XCTAssertEqual(mixed.projects.last?.lanes.count, 1)
             XCTAssertEqual(shop.lanes.map(\.thread), [.task("plan")])
         }
     }
@@ -30,9 +35,9 @@ final class LiveShelfTests: XCTestCase {
         let name = String(repeating: "Customer support and orders ", count: 8)
         let recent = try XCTUnwrap(Lane(thread: .task("b"), run: 2, title: "Tests", project: name, state: "working",
                                         now: "Checking", steps: [.init("Read", "done"), .init("Test", "active"), .init("Send", "todo")],
-                                        startedAt: "2026-11-01T10:00:00Z", planAt: "2026-11-01T11:01:00Z", signalAt: "2026-11-01T11:02:00.001Z"))
+                                        startedAt: "2026-11-01T10:00:00Z", activeStepAt: "2026-11-01T11:01:00Z", signalAt: "2026-11-01T11:02:00.001Z"))
         let other = try XCTUnwrap(Lane(thread: .task("a"), run: 1, title: "Build", project: name, state: "working", now: "Reading logs"))
-        let unknown = try XCTUnwrap(Lane(thread: .task("c"), title: "Read", project: nil, state: "paused"))
+        let unknown = try XCTUnwrap(Lane(thread: .task("c"), title: "Read", project: nil, state: "working"))
         let alpha = try XCTUnwrap(Lane(thread: .task("d"), title: "Check", project: "Alpha", state: "working"))
         let model = LiveShelfModel([unknown, recent, alpha, other])
         XCTAssertEqual(model, LiveShelfModel([other, alpha, recent, unknown]))
@@ -101,12 +106,12 @@ final class LiveShelfTests: XCTestCase {
         let missing = try XCTUnwrap(Lane(thread: .task("a"), title: "Check", project: nil, state: "working",
                                          steps: [.init("Read", "active")], startedAt: "2026-11-01T11:01:00Z"))
         XCTAssertNil(missing.runningSince)
-        let finished = ["done", "parked", "stopped", "failed", "unknown"].compactMap {
+        let finished = ["paused", "done", "parked", "stopped", "failed", "unknown"].compactMap {
             Lane(thread: .task("a"), title: "Build", project: nil, state: $0)
         }
         XCTAssertTrue(LiveShelfModel(finished).projects.isEmpty)
         XCTAssertNil(Lane(thread: .task("a"), title: "Build", project: nil, state: "working", endedAt: "2026-11-01T10:00:00Z"))
-        for state in ["paused", "needs-you", "working"] {
+        for state in ["needs-you", "working"] {
             let lane = try XCTUnwrap(Lane(thread: .task("a"), title: "Build", project: nil, state: state,
                                           steps: [.init("Read", state == "working" ? "todo" : "active")],
                                           startedAt: "2026-11-01T11:01:00.000Z"))
@@ -163,5 +168,15 @@ extension LiveShelfTests {
             }
         }.value
         XCTAssertEqual(reads, 3)
+        XCTAssertEqual(feed.builds, 2)
+        var usage: [Bool] = []
+        await feed.fleet { include in
+            usage.append(include)
+            if !include {
+                feed.fleet(usage: true) { _ in XCTFail("Foreground reads should join") }
+                feed.fleet(pushed: true) { _ in XCTFail("The action should share the trailing read") }
+            }
+        }.value
+        XCTAssertEqual(usage, [false, true])
     }
 }

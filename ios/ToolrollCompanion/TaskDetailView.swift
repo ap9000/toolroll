@@ -194,8 +194,9 @@ struct TaskDetailView: View {
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
             .composerBar {
-                VStack(spacing: 0) {
-                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan))
+                VStack(spacing: 6) {
+                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan)).equatable()
+                        .frame(maxWidth: 680)
                         .padding(.horizontal, 12)
                     if let target = sendBackTarget {
                         SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),

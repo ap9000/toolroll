@@ -37,20 +37,20 @@ public struct LiveShelfModel: Equatable, Sendable {
 
         public init?(thread: Thread, run: Int? = nil, title: String, project: String?, state: String = "needs-you",
                      seen: Bool? = nil, quiet: Bool = false, now: String? = nil, steps: [Step] = [],
-                     startedAt: String? = nil, planAt: String? = nil, signalAt: String? = nil, endedAt: String? = nil) {
-            guard endedAt == nil, ["working", "paused", "needs-you"].contains(state) else { return nil }
+                     startedAt: String? = nil, activeStepAt: String? = nil, signalAt: String? = nil, endedAt: String? = nil) {
+            guard endedAt == nil, ["working", "needs-you"].contains(state) else { return nil }
             self.thread = thread
             id = run.map { "run-\($0)" } ?? thread.key
             self.title = Self.clean(title) ?? "Untitled thread"
-            self.project = Self.clean(project) ?? ""
+            self.project = Self.clean(project)?.split(separator: "/").last.map(String.init) ?? ""
             self.steps = steps.filter { Self.clean($0.text) != nil }
             activeIndex = self.steps.firstIndex { $0.status == "active" }
-            waiting = state == "needs-you" && !quiet
+            waiting = state == "needs-you"
             unseen = waiting && seen != true
-            let moved = Self.date(planAt)
+            let moved = Self.date(activeStepAt)
             runningSince = state == "working" && !quiet && activeIndex != nil ? moved : nil
             updated = [Self.date(signalAt), moved, Self.date(startedAt)].compactMap { $0 }.max() ?? .distantPast
-            activity = Self.clean(now) ?? (waiting ? "Waiting for you" : state == "paused" ? "Paused" : quiet ? "Quiet" : "Working")
+            activity = Self.clean(now) ?? (waiting ? self.title : quiet ? "Quiet" : "Working")
         }
 
         private static func clean(_ value: String?) -> String? {
@@ -103,8 +103,9 @@ public struct LiveShelfModel: Equatable, Sendable {
             unseen = first.unseen
             let waiting = ordered.count(where: \.waiting)
             live = waiting < ordered.count
-            count = waiting > 0 ? "\(waiting) waiting" : "\(ordered.count) live"
-            detail = first.waiting ? (unseen ? "Needs you" : "Caught up")
+            count = [live ? "\(ordered.count - waiting) live" : nil, waiting > 0 ? "\(waiting) waiting" : nil]
+                .compactMap { $0 }.joined(separator: " · ")
+            detail = first.waiting ? (unseen ? "Needs you" : first.activity)
                 : first.activeIndex.map { first.steps[$0].text } ?? first.activity
         }
 
@@ -120,8 +121,8 @@ public struct LiveShelfModel: Equatable, Sendable {
     public var spokenSummary: String { needsYou ? "\(summary), needs you" : summary }
 
     public init(_ tiles: [Lane], fallback: [Lane] = []) {
-        var represented = Set(tiles.map(\.thread))
-        let lanes = tiles + fallback.filter { represented.insert($0.thread).inserted }
+        var represented = Set<Thread>()
+        let lanes = (tiles + fallback).filter { represented.insert($0.thread).inserted }
         let groups = Dictionary(grouping: lanes, by: \.project)
         projects = groups.map { Project(id: $0.key, members: $0.value) }.sorted {
             if $0.live != $1.live { return $0.live }

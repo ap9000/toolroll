@@ -74,7 +74,7 @@ struct ThreadUpdates: ViewModifier {
             }
             .task(id: shelfTicket) {
                 guard shelfTicket != nil else { return }
-                await appState.loadInbox(.needsYou, quiet: true)
+                await appState.refreshShelfNeeds(pushed: true)
             }
             .task(id: leadTaskTicket) {
                 guard leadTaskTicket != nil else { return }
@@ -82,10 +82,15 @@ struct ThreadUpdates: ViewModifier {
             }
             .task(id: listTicket) {
                 guard listTicket != nil else { return }
-                await chat.readDirectList()
-                while followsList, !Task.isCancelled, !appState.pushesThreads, appState.macFeatures?.contains(DirectChat.liveFeature) == true {
+                await chat.readDirectList(pushed: true)
+                while !Task.isCancelled, !appState.pushesThreads, !appState.isDemoMode,
+                      shelfScope != nil || (followsList && appState.macFeatures?.contains(DirectChat.liveFeature) == true) {
                     do { try await Task.sleep(for: .seconds(5)) } catch { return }
                     guard !Task.isCancelled, !appState.pushesThreads else { return }
+                    if shelfScope != nil && appState.needsTimedRefresh {
+                        await appState.loadLiveFleet()
+                        await appState.refreshShelfNeeds()
+                    }
                     await chat.readDirectList()
                     if !Task.isCancelled { await refreshReceipts() }
                 }
@@ -114,13 +119,12 @@ struct ThreadUpdates: ViewModifier {
     }
 
     private var shelfScope: String? {
-        guard available, !sidebar, !appState.isDemoMode, let scope = appState.chatScope,
-              chat.tab == .lead || (chat.tab == .threads && !chat.threadPath.isEmpty) else { return nil }
+        guard available, appState.hasShelfHost, !appState.isDemoMode, let scope = appState.chatScope else { return nil }
         return scope
     }
 
     private var shelfTicket: String? {
-        shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)" }
+        shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)-\(appState.workProject?.id ?? "")" }
     }
 
     private var followsList: Bool {
@@ -136,8 +140,8 @@ struct ThreadUpdates: ViewModifier {
     }
 
     private var listTicket: String? {
-        guard available, let scope = appState.chatScope, followsList || chat.tab == .threads || chat.tab == .lead else { return nil }
-        return "\(scope)-\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)-\(appState.pushesThreads)"
+        guard available, let scope = appState.chatScope, shelfScope != nil || followsList || chat.tab == .threads || chat.tab == .lead else { return nil }
+        return "\(scope)-\(shelfScope != nil)-\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)-\(appState.pushesThreads)"
     }
 }
 
@@ -1081,7 +1085,7 @@ struct LeadChatView: View {
                 follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
                 rowOpened: rowOpened,
-                shelfOpen: { appState.shelfSelection.expanded && !appState.shelfKeyboardUp },
+                shelfResizing: { appState.shelfResizing },
                 coordinateSpaceName: "leadChatScroll",
                 onResize: { proxy.scrollTo(Self.bottomID, anchor: .bottom) },
                 onCatchUp: {
@@ -1345,7 +1349,7 @@ private struct LeadComposerDock: View {
                 if chat.appliedPageThread == chat.thread {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
-                PhoneLiveShelf(app: appState)
+                PhoneLiveShelf(app: appState).equatable()
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,
@@ -1595,11 +1599,13 @@ struct UserScrollTracker: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollPhaseChange { _, phase in
-                let active = phase == .interacting || phase == .decelerating
+                let active = phase == .tracking || phase == .interacting || phase == .decelerating
                 if active != isScrolling { isScrolling = active }
             }
         } else {
-            content
+            content.simultaneousGesture(DragGesture(minimumDistance: 2)
+                .onChanged { _ in isScrolling = true }
+                .onEnded { _ in isScrolling = false })
         }
     }
 }
@@ -1745,7 +1751,7 @@ struct BottomTracker: ViewModifier {
     let userScrolling: Bool
     /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
-    let shelfOpen: () -> Bool
+    let shelfResizing: () -> Bool
     let coordinateSpaceName: String
     let onResize: () -> Void
     let onCatchUp: () -> Void
@@ -1769,7 +1775,7 @@ struct BottomTracker: ViewModifier {
                     viewportHeight: Double(geometry.containerSize.height)
                 ).quantized
             } action: { _, metrics in
-                apply(metrics, anchoringShelf: shelfOpen())
+                apply(metrics, anchoringShelf: shelfResizing())
             }
         } else {
             content

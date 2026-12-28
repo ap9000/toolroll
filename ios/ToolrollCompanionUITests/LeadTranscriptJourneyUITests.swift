@@ -126,9 +126,30 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             if app.keyboards.firstMatch.exists {
                 XCTAssertTrue(project.waitForNonExistence(timeout: 10))
                 XCTAssertLessThanOrEqual(send.frame.maxY, app.keyboards.firstMatch.frame.minY + 1)
+                bar.tap()
+                XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 10))
+                XCTAssertFalse(project.exists)
+                field.tap()
             }
             send.tap()
             waitFor("Which tests are still running?")
+            app.terminate()
+
+            launch(["--demo", "--lead-tab", "--scheme", mode, "--shelf-seen"])
+            XCTAssertTrue(bar.waitForExistence(timeout: 20))
+            XCTAssertEqual(bar.label, "3 live · 2 projects")
+            bar.tap()
+            let seen = app.buttons["shelf.project.agent-clubhouse"].firstMatch
+            XCTAssertTrue(seen.waitForExistence(timeout: 10))
+            XCTAssertEqual(seen.label, "agent-clubhouse, Review the plan, 1 waiting")
+            shot("shelf-\(mode)-seen")
+            app.buttons["shelf.project.cadence"].tap()
+            let open = app.buttons["shelf.open.direct-" + String(repeating: "3", count: 32)].firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 10))
+            XCTAssertGreaterThanOrEqual(open.frame.height, 44)
+            open.tap()
+            waitFor("Check the build")
+            XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
             app.terminate()
         }
     }

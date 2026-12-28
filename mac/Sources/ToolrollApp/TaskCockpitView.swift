@@ -330,11 +330,12 @@ public struct TaskCockpitView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
                 if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
-                    MacLiveShelf(store: store).padding(.horizontal, 16)
+                    MacLiveShelf(store: store).equatable().padding(.horizontal, 16)
                     composerBar(taskId: row.id)
                 }
             }
         }
+        .shelfPane(store, store.primaryShelf, focused: steerFocused)
     }
 
     private func approve(_ subject: CockpitApproval, password: String, on pressed: Pressed) async -> String? {
@@ -2892,6 +2893,7 @@ public struct TaskCockpitView: View {
                 Label("Stop", systemImage: "stop.fill")
             }
             .buttonStyle(.bordered)
+            .keyboardShortcut(store.ownsEscape(store.primaryShelf) && !store.primaryShelf.capturesEscape ? .cancelAction : nil)
             .help("Stop active run")
         }
     }

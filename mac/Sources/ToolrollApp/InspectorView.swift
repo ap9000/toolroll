@@ -1078,6 +1078,7 @@ private struct DiffLineRowView: View {
 private struct LeadThreadView: View {
     @Bindable var store: WorkbenchStore
     @State private var isDropTargeted: Bool = false
+    @State private var shelf = MacShelfPane()
     @FocusState private var draftFocused: Bool
 
     private var draft: ComposerDraft {
@@ -1093,7 +1094,7 @@ private struct LeadThreadView: View {
         VStack(spacing: 0) {
             LeadTranscript(store: store, wide: false)
             HairlineDivider()
-            MacLiveShelf(store: store).padding(.horizontal, 10)
+            MacLiveShelf(store: store, pane: shelf).equatable().padding(.horizontal, 10)
 
             VStack(alignment: .leading, spacing: 8) {
                 LeadSendRecovery(store: store)
@@ -1129,6 +1130,7 @@ private struct LeadThreadView: View {
                     if store.leadIsWorking {
                         Button("Stop") { Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) } }
                             .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                            .keyboardShortcut(store.ownsEscape(shelf) && !shelf.capturesEscape ? .cancelAction : nil)
                             .disabled(!store.leadCanStop)
                     }
                     Button(draft.isSending ? "Sending…" : draft.problem == nil ? "Send" : "Retry") { send() }
@@ -1157,6 +1159,7 @@ private struct LeadThreadView: View {
             }
             .padding(10)
         }
+        .shelfPane(store, shelf, focused: draftFocused)
     }
 
     private func send() {

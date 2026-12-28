@@ -79,7 +79,7 @@ export type NowFacts = {
 export type NowCard = Pick<NowFacts, "state" | "reason" | "lastSignalAt"> & ReturnType<typeof nowLineOf> & {
   helpers: { active: number | null };
   changedFiles?: number;
-  planAt?: string;
+  activeStepAt?: string;
   fileOverlap?: string;
   step?: string;
 };

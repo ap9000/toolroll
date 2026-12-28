@@ -173,7 +173,7 @@ afterEach(async () => {
 describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.watch.subscribe (file: sub)", () => {
   test("agents.live returns scoped fleet tiles with now, subagentCount, changedFiles, provider, model", async () => {
     const items = [{ text: "Check the build", status: "active" }];
-    store.handle.prepare("UPDATE agent_now SET plan_json=?, plan_at=? WHERE run=?").run(JSON.stringify(items), T0.toISOString(), visibleRun);
+    store.handle.prepare("UPDATE agent_now SET plan_json=?, plan_at=?, live_cursor=? WHERE run=?").run(JSON.stringify(items), T0.toISOString(), JSON.stringify({ activeStepAt: T0.toISOString() }), visibleRun);
     const res = await reads.agentsLive!(beaPrincipal, {}) as {
       version: number;
       tiles: { runId: number; taskId: string | null; now: string | null; subagentCount: number; changedFiles: number; provider: string; model: string | null }[];
@@ -184,7 +184,7 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
       runId: visibleRun,
       taskId: "t-vis",
       now: "Writing parity tests",
-      plan: { items }, planAt: T0.toISOString(),
+      plan: { items }, activeStepAt: T0.toISOString(),
       subagentCount: 1,
       changedFiles: 1,
       provider: "claude",

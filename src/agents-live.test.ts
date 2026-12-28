@@ -38,10 +38,12 @@ test("no cutoff before the viewer's filter: one visible agent behind 200 others 
     markStuck(store, mine, attemptKey, now);
     expect(agentsLiveOf(store, now, { canSee: () => true, localRunner: "mac" })[0]).toMatchObject({ state: "working", why: "quiet", current: { text: expect.stringMatching(/^Quiet .*5 min ago$/), tone: "neutral" } });
     const items = [{ text: "Test", status: "active" }];
-    store.handle.prepare("UPDATE agent_now SET plan_json=?, plan_at=? WHERE run=?").run(JSON.stringify(items), now.toISOString(), mine);
+    store.handle.prepare("UPDATE agent_now SET plan_json=?, plan_at=?, live_cursor=? WHERE run=?").run(JSON.stringify(items), now.toISOString(), JSON.stringify({ activeStepAt: now.toISOString() }), mine);
     for (let n = 0; n < 200; n += 1) start(`other-${n}`, "/a", true);
     const tiles = agentsLiveOf(store, new Date(), { canSee: run => run.repo === "/b", localRunner: "mac" });
     expect(tiles.map(tile => tile.runId)).toEqual([mine]);
-    expect(tiles[0]).toMatchObject({ planAt: now.toISOString(), current: { plan: { items } } });
+    expect(tiles[0]).toMatchObject({ project: "b", activeStepAt: now.toISOString(), current: { plan: { items } } });
+    store.handle.prepare("UPDATE agent_now SET live_cursor=NULL WHERE run=?").run(mine);
+    expect(agentsLiveOf(store, now, { canSee: run => run.repo === "/b", localRunner: "mac" })[0]?.activeStepAt).toBeUndefined();
   } finally { store.close(); }
 });
