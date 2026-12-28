@@ -340,21 +340,14 @@ export function heldIn(value: unknown, nameOf = (key: string): string => key): H
 /** The first 16 letters say which word a text may repeat; what it shares is compared up to 64, so a long text is read once. */
 const [NAMED_START, NAMED_COMPARED] = [16, 64];
 
-/** What two words share when it is a piece of a key: letters and digits mixed, not only words or numbers. */
-const keyPiece = (shared: string): boolean => shared.split(/[^a-z0-9]+/i).some(part => part.length > 3 && /\d/.test(part) && /[a-z]/i.test(part));
-
-/** Every place a text repeats one of those words, also cut short. A text that starts with the same plain words and then
- * goes on as another name is that other name, and stays. */
+/** Every place a text repeats one of those words, also cut short. Another name stays only when what it shares is short
+ * plain words up to a mark between words, and at most half of the shortest word that starts so. Anything else is hidden. */
 export function namedPlaces(named: readonly string[]): (text: string) => Hidden[] {
-  // Each start of a word, and whether it already holds a whole one.
-  const compared = named.map(one => one.slice(0, NAMED_COMPARED)), whole = new Set(compared), starts = new Map<string, boolean>();
-  for (const one of whole) {
-    let held = false;
-    for (let to = Math.min(NAMED_START, one.length); to <= one.length; to += 1) {
-      const start = one.slice(0, to);
-      held ||= whole.has(start);
-      starts.set(start, held);
-    }
+  const starts = new Set<string>(), shortest = new Map<string, number>();
+  for (const one of named) {
+    const first = one.slice(0, NAMED_START);
+    shortest.set(first, Math.min(one.length, shortest.get(first) ?? Infinity));
+    for (let to = NAMED_START; to <= Math.min(NAMED_COMPARED, one.length); to += 1) starts.add(one.slice(0, to));
   }
   /** The longest start of a word that stands here. Every shorter one stands here too, so half of them are left out each time. */
   const sharedAt = (text: string, at: number): string => {
@@ -365,12 +358,15 @@ export function namedPlaces(named: readonly string[]): (text: string) => Hidden[
     }
     return text.slice(at, at + from);
   };
+  const anotherName = (text: string, at: number): boolean => {
+    const shared = sharedAt(text, at);
+    return shared.length < NAMED_COMPARED && shared.length * 2 <= shortest.get(shared.slice(0, NAMED_START))!
+      && /^(?:[a-z]{1,12}[-_./])+$/.test(shared) && /[a-z\d]/i.test(text.charAt(at + shared.length));
+  };
   return text => {
     const places: Hidden[] = [], space = /\s|$/g;
     for (let at = 0; starts.size > 0 && at + NAMED_START <= text.length; at += 1) {
-      if (!starts.has(text.slice(at, at + NAMED_START))) continue;
-      const shared = sharedAt(text, at), next = text.slice(at + shared.length, at + shared.length + 2);
-      if (starts.get(shared) !== true && /^[\p{L}\p{N}]/u.test(next) && !keyPiece(shared)) continue;
+      if (!starts.has(text.slice(at, at + NAMED_START)) || anotherName(text, at)) continue;
       space.lastIndex = at;
       const end = space.exec(text)!.index;
       places.push({ start: at, end, shown: "[redacted: named-secret]" });

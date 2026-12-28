@@ -335,14 +335,27 @@ describe("keys in what an agent wrote", () => {
     expect(proofKeeper(judged, new Set())([`${token} exited 1`])).toEqual(["[redacted: named-secret] exited 1"]);
   });
 
-  test("a name that only starts like a named secret stays as it is, and one cut short doesn't", () => {
+  test("a name stays only when it shares a few plain words with a named secret, and anything else is hidden", () => {
     const shots = ["settings-preview-desktop.png", "settings-preview-phone.png"].map(path => ({ path, caption: `Shows ${path}.` }));
-    const file = { version: 1, DEPLOY_TOKEN: "settings-preview-123", criteria: [], checks: [], changed: [], caveats: [], screenshots: shots };
-    const judged = parseProofAsWritten(JSON.stringify(file));
-    if (!judged.ok) throw Error("refused");
-    expect(proofKeeper(judged, new Set())(judged.proof).screenshots).toEqual(shots);
-    const token = "Zk3v".repeat(9), keep = proofKeeper({ held: { beside: true, named: [token, "settings-preview-123"] } }, new Set());
-    for (const said of [token, token.slice(0, 20), `${token.slice(0, 20)}...`, `${token}and`, `${token.slice(0, 20)}and`, "settings-preview-123.png", "settings-preview-12"]) expect(keep(said)).toBe("[redacted: named-secret]");
+    const proof = (secret: string) => {
+      const judged = parseProofAsWritten(JSON.stringify({ version: 1, DEPLOY_TOKEN: secret, criteria: [], checks: [], changed: [], caveats: [], screenshots: shots }));
+      if (!judged.ok) throw Error("refused");
+      const kept = proofKeeper(judged, new Set())(judged.proof);
+      expect(parseProof(serializeProof(kept))).toEqual({ ok: true, proof: kept });
+      return kept.screenshots.map(one => one.path);
+    };
+    expect(proof(`settings-preview-${"x7Qa".repeat(5)}`)).toEqual(shots.map(one => one.path));
+    // Most of this one is in the name, so the name goes, and the proof can still be read.
+    expect(proof("settings-preview-123")).toEqual(["[redacted: named-secret]", "[redacted: named-secret]"]);
+  });
+
+  test.each([
+    ["letters and digits", "Zk3v".repeat(9), 20], ["letters only, in both cases", "QwErTyUiOp".repeat(4), 20], ["digits only", "8675309".repeat(5), 17],
+    ["plain words", "correct-horse-battery-staple", 22], ["a longer line of plain words, cut inside one", "correct-horse-battery-staple-lantern-copper-window", 19],
+    ["one long plain word", `${"abcdefghijklm".repeat(3)}-end`, 18], ["words whose shorter secret is nearly all there", "correct-horse-battery-staple-lantern-copper-window", 22, "correct-horse-battery-1"],
+  ])("a named secret is hidden whole, cut short, and with more behind it: %s", (_which, secret, cut, other = secret) => {
+    const keep = proofKeeper({ held: { beside: true, named: [secret, other] } }, new Set());
+    for (const said of [secret, `${secret}and`, secret.slice(0, cut), `${secret.slice(0, cut)}...`, `${secret.slice(0, cut)}and`, `${secret.slice(0, cut)}Queue.png`]) expect(keep(said)).toBe("[redacted: named-secret]");
   });
 
   test("a saved proof whose names were cleaned to the same words can still be read, and a written one can't repeat a name", () => {
@@ -393,9 +406,9 @@ describe("keys in what an agent wrote", () => {
     expect(fastest(2_400) / fastest(1_200)).toBeLessThan(3);
   });
 
-  test("one long run that keeps starting like many named secrets takes time only as it grows", () => {
+  test("a long name that keeps starting like many named secrets takes time only as it grows", () => {
     const fastest = (n: number) => {
-      const named = Array.from({ length: n / 100 }, (_, at) => `${"a".repeat(60)}-${at}`), said = "a".repeat(n);
+      const named = Array.from({ length: n / 100 }, (_, at) => `${"a-".repeat(20)}${"b".repeat(60)}-${at}`), said = "a-".repeat(n / 2);
       return Math.min(...[0, 1, 2].map(() => { const from = performance.now(); proofKeeper({ held: { beside: true, named } }, new Set())(said); return performance.now() - from; }));
     };
     expect(fastest(80_000) / fastest(40_000)).toBeLessThan(3);
