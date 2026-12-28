@@ -145,7 +145,7 @@ export const LEAD_TOOL_INPUTS = {
   }),
   recap: z.strictObject({ since: text("recapSince").optional() }),
   list_repos: z.strictObject({}),
-  find_tools: z.strictObject({ query: z.string().min(1).max(200).describe("What you want to do, in a few words (\"make a flow\", \"add a subagent\", \"hold a task\").") }),
+  find_tools: z.strictObject({ query: z.string().min(1).max(200).describe("Tool names (\"get_flows, propose_flow\"), or what you want to do in a few words (\"add a subagent\").") }),
   get_project_tools: z.strictObject({ repo: repoId }),
   get_flows: z.strictObject({ repo: repoId.optional(), flow: id.optional(), card: id.optional() }),
   // The flow contract's own schema (src/contracts/flow-propose.ts), never a second one here.
