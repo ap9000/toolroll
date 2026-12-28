@@ -9,6 +9,7 @@ import { assignmentOf } from "./assignment.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { passOn, TEXT_LIMITS } from "./text-limits.js";
 import { scaledMs } from "./flow-clock.js";
+import { withRunOptions } from "./flow-options.js";
 import { deciderOf, durationWords, fillFlowText, flowGoal, flowValueLabel, flowWorkTemplate, validateFlowDefinition, withinHours, type FlowDefinition, type FlowStage } from "./flows.js";
 import { readSnapshot, referenceWords, snapshotOf } from "./task-source.js";
 import { reportFillIns, reportSummaryFor } from "./report-summary.js";
@@ -260,7 +261,14 @@ function workStage(store: Store, flow: FlowRow, definition: FlowDefinition, stag
     const wait = (why: string) => { const waiting = `Couldn't file the work: ${why} It tries again on the next pass.`; if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now); };
     // The goal fits a task: the zone's words whole and the card's details whole; a value too long for the goal (a
     // script's output) is attached instead, and the agent is given it in full (flowGoalCuts). Nothing is cut.
-    const goal = flowGoal(stage.instructions ?? card.title, card, id => titleIn(definition, id));
+    const said = stage.instructions ?? card.title, asked = withRunOptions(said, definition, stage.id, card.outputs);
+    // Nothing it runs for was switched on when this request began: no work, no agent, straight to the end.
+    const end = stage.onlyWithOptions === true && asked === said ? definition.stages.find(one => one.kind === "done") : undefined;
+    if (end !== undefined) {
+      if (store.moveFlowCard(card.id, { to: end.id, outcome: "ok", actor: "flow", historyNote: `Nothing to do in ${stage.title}: none of its options is on`, expectEntry: card.entry }, now)) outcome.moved++;
+      return;
+    }
+    const goal = flowGoal(asked, card, id => titleIn(definition, id));
     if (goal === null) { wait(`${stage.title}'s instructions are too long for a task. Open the flow and shorten them.`); return; }
     if (repo !== flow.repo && !store.accountCanAccess(flow.owner, repo)) { wait(`${flow.owner}, who owns this flow, can't file work in ${repo}. Choose another project for ${stage.title}, or give them access.`); return; }
     // Filed exactly once however many passes advance this project: the card is claimed (still this entry, in this zone,

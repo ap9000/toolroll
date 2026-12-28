@@ -7,7 +7,7 @@
  * it now stands, and every open page hears the moment it changes (v88),
  * with the faces of whoever else has it open. */
 import { startsThere } from "../../flow-reach.js";
-import { copyStep, lastStep, startSpots, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
+import { copyStep, lastStep, optionsGone, startSpots, unreachedWords, withKind, withoutStep, type Draft } from "./workflow-steps.js";
 import type { Words } from "./workflow-block-edits.js";
 import type { MergeNote } from "./workflow-merge.js";
 import type { Spot } from "../../workflow-chain.js";
@@ -2223,9 +2223,9 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
       const starts = view.triggers.find(t => t.state !== "removed" && !t.followsStart && t.zoneId === one.id);
       if (starts) { setOutcome({ ok: false, said: startsThere(starts, gone.length === 1 ? "here" : "in " + (one.title || "one of them")) }); return; }
     }
-    const after = gone.reduce(withoutStep, draft);
+    const after = gone.reduce(withoutStep, draft), options = optionsGone(view.options, after.stages);
     setDraft(after); setZone(null); setOutcome(null);
-    setDeleted({ before: draft, after, ids, said: [gone.length === 1 ? `Deleted ${gone[0]!.title ? `“${gone[0]!.title}”` : "the step"}.` : `Deleted ${gone.length} steps.`, ...editor?.deleted(gone.map(one => one.id), after) ?? []].join(" ") });
+    setDeleted({ before: draft, after, ids, said: [gone.length === 1 ? `Deleted ${gone[0]!.title ? `“${gone[0]!.title}”` : "the step"}.` : `Deleted ${gone.length} steps.`, ...editor?.deleted(gone.map(one => one.id), after) ?? [], ...options].join(" ") });
   };
   const undo = () => {
     if (deleted === null) return;
@@ -2315,6 +2315,8 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
       <BrowserLine view={view} csrf={csrf} apply={apply} />
       <AlsoHere others={others} cards={view.cards} />
     </p>
+    {(view.options ?? []).length > 0 && <KDisclose summary={`Options · ${view.options!.length}`}><div className="fl-terms" data-flow-options>
+      <ul>{view.options!.map(one => <li key={one.label}>{one.line}</li>)}</ul></div></KDisclose>}
     {overlay === null && <Outcome outcome={outcome} />}
   </div>;
 
@@ -2365,7 +2367,8 @@ export function FlowView({ view: initial, csrf }: { view: BrowserFlowView; csrf:
   </ZonePanel>;
   const change = (kind: BrowserFlowView["kinds"][number]) => {
     if (!selected || kind.kind === selected.kind) return;
-    setOutcome(null); updateStage(selected.id, { ...withKind(selected, kind, stages), ...editor && !editor.isNamed(selected) && { title: kind.label } });
+    const next = withKind(selected, kind, stages), [lost] = optionsGone(view.options, stages.map(one => one.id === selected.id ? next : one));
+    setOutcome(lost === undefined ? null : { ok: true, said: lost }); updateStage(selected.id, { ...next, ...editor && !editor.isNamed(selected) && { title: kind.label } });
   };
   /** What the library offers: the blocks that fit. The drawing takes any. */
   const offered = (spot?: Spot, changing = false): BrowserFlowView => drawing || !editor ? view
