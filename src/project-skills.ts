@@ -8,6 +8,7 @@ import type { z } from "zod";
 import { acceptedIdentities, learningIdentity, learningSha } from "./project-learning.js";
 import { scanForSecrets } from "./evidence.js";
 import { fileTaskProposal } from "./proposal.js";
+import { PreparedReads } from "./prepared-reads.js";
 import type { Store } from "./store.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { contractError } from "./contracts/contract.js";
@@ -502,6 +503,7 @@ export function conversationSkills(
 export function readSkillsSnapshot(
   store: Store,
   runId: number,
+  reads?: PreparedReads,
 ): SkillsSnapshot | null {
   const row = store.handle
     .prepare("SELECT * FROM skill_snapshot WHERE run=?")
@@ -514,7 +516,7 @@ export function readSkillsSnapshot(
   const { packageShas, ...facts } = saved;
   if (
     packageShas.length &&
-    !acceptedIdentities(store, String(row["repo"])).has(facts.identity)
+    !acceptedIdentities(store, String(row["repo"]), reads).has(facts.identity)
   )
     throw Error("The project identity saved for this run changed.");
   return {
@@ -522,11 +524,13 @@ export function readSkillsSnapshot(
     packages: packageShas.map((sha) => packageOf(store, sha)),
   };
 }
-/** The first run pins a task's skill versions. Review and subsequent attempts inherit them. */
+/** The first run pins a task's skill versions. Review and subsequent attempts inherit them. Git is read before the
+ * transaction opens; everything else is read, decided and written inside it (prepared-reads.ts). */
 export function freezeSkills(store: Store, runId: number): SkillsSnapshot {
   if (!store.schemaCurrent())
     throw Error("Skills need the current database version.");
-  return store.transact(() => {
+  const reads = new PreparedReads();
+  return reads.write(store, writing => {
     const run = store.getRun(runId),
       ref = run && store.refForId(run.taskRef);
     if (!run || !ref?.repo || run.outcome !== null)
@@ -538,7 +542,7 @@ export function freezeSkills(store: Store, runId: number): SkillsSnapshot {
       !runner.repos.includes(ref.repo)
     )
       throw Error("This runner cannot access project skills.");
-    const existing = readSkillsSnapshot(store, runId);
+    const existing = readSkillsSnapshot(store, runId, reads);
     if (existing) return existing;
     const revisionSource =
       ref.revisionBriefArtifact === null
@@ -560,7 +564,7 @@ export function freezeSkills(store: Store, runId: number): SkillsSnapshot {
         store.refForId(parent.taskRef)?.repo !== ref.repo)
     )
       throw Error("Skill context belongs to another task.");
-    const inherited = parent ? readSkillsSnapshot(store, parent.id) : null;
+    const inherited = parent ? readSkillsSnapshot(store, parent.id, reads) : null;
     let snapshot: SkillsSnapshot = {
       version: 1,
       revision: 0,
@@ -577,7 +581,7 @@ export function freezeSkills(store: Store, runId: number): SkillsSnapshot {
       const saved = store.handle
         .prepare("SELECT identity FROM project_skill_change WHERE repo=? ORDER BY revision DESC LIMIT 1")
         .get(ref.repo);
-      const accepted = test || saved ? acceptedIdentities(store, ref.repo) : new Set<string>();
+      const accepted = test || saved ? acceptedIdentities(store, ref.repo, reads) : new Set<string>();
       if (test && !accepted.has(String(test["identity"])))
         throw Error("The project for this test changed. Create a new test.");
       if (test)
@@ -596,12 +600,12 @@ export function freezeSkills(store: Store, runId: number): SkillsSnapshot {
         if (saved && accepted.has(String(saved["identity"]))) {
           const value = current(store, ref.repo, accepted);
           revision = value.revision;
-          identity = learningIdentity(ref.repo);
+          identity = learningIdentity(ref.repo, reads);
           projectSelection = value.selection;
         }
         const { libraryRevision, packages: merged } = mergeProjectAndLibrarySkills(store, ref.repo, projectSelection);
         if (merged.length > 0 && identity === "unconfigured") {
-          try { identity = learningIdentity(ref.repo); } catch { identity = "global-library"; }
+          try { identity = learningIdentity(ref.repo, reads); } catch { identity = "global-library"; }
         }
         snapshot = {
           ...snapshot,
@@ -611,6 +615,7 @@ export function freezeSkills(store: Store, runId: number): SkillsSnapshot {
         };
       }
     }
+    if (!writing) return snapshot;
     const { packages, ...facts } = snapshot;
     const payload = JSON.stringify(written(savedSkillsSnapshotSchema, {
       ...facts,

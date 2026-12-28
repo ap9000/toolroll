@@ -27,9 +27,9 @@ function clean(value: string, bytes: number): string {
   if (scanForSecrets(value).length) throw Error('Remove credentials or secrets before saving.');
   return value.trim();
 }
-function admission(store: Store, repo: string, actor: string, write = false): { identity: string; accepted: Set<string> } {
+function admission(store: Store, repo: string, actor: string, write = false, reads?: PreparedReads): { identity: string; accepted: Set<string> } {
   if (!store.schemaCurrent() || !store.accountCanAccess(actor,repo) || (write && store.accountOf(actor)?.role !== 'approver')) throw Error('Project knowledge is outside your access.');
-  return { identity: learningIdentity(repo), accepted: acceptedIdentities(store,repo) };
+  return { identity: learningIdentity(repo,reads), accepted: acceptedIdentities(store,repo,reads) };
 }
 const STALE_KNOWLEDGE = "This project's saved knowledge is from before a change; review and apply it";
 const STALE_OMITTED = { title:'Saved project knowledge', reason:'Saved knowledge is from before a change; it was not applied' };
@@ -101,9 +101,10 @@ export function conversationKnowledge(store:Store,repo:string,actor:string,refer
   return {revision:view.revision,history:view.history.map(({revision})=>({revision})),instructions:view.knowledge.instructions,references:view.knowledge.references.map(r=>({id:r.id,title:r.title})),decisions:listDecisions(store,repo,actor,{limit:40}).map(d=>({id:d.id,claim:d.claim,decidedBy:d.decidedBy,decidedAt:d.decidedAt,lastIncluded:lastIncludedWords(use.get(`decision:${d.id}`))})),waiting:{...memoryWaiting(store,repo),where:'Lesson notes and clean-ups wait on the Knowledge page for a person; you have no tool for them.'},notice:'Project preferences do not override task scope or approval. Read relevant references separately. Use shared action proposals to change project knowledge.'};
 }
 export function changeKnowledge(store: Store, args: { repo:string; actor:string; identity:string; revision:number; action:'instructions'|'save'|'remove'|'restore'|'readd'; draft:KnowledgeDraft; restore?:number }, now = new Date()): void {
-  const { identity, accepted } = admission(store,args.repo,args.actor,true);
-  if (identity !== args.identity || !Number.isSafeInteger(args.revision)) throw Error('The project changed. Reload Knowledge.');
-  store.transact(()=>{
+  const reads = new PreparedReads();
+  reads.write(store,writing=>{
+    const { identity, accepted } = admission(store,args.repo,args.actor,true,reads);
+    if (identity !== args.identity || !Number.isSafeInteger(args.revision)) throw Error('The project changed. Reload Knowledge.');
     const existing = currentKnowledge(store,args.repo,accepted);
     if (existing.stale) throw Error(`${STALE_KNOWLEDGE} first.`);
     if (existing.revision !== args.revision) throw Error('Knowledge changed in another window. Review your draft below before saving again.');
@@ -131,8 +132,8 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
       const id = args.draft.id || learningSha(`${identity}:${existing.revision+1}:${title}`).slice(0,20);
       if (args.draft.id && !knowledge.references.some(r=>r.id===id)) throw Error('That reference is no longer available.');
       const path = clean(args.draft.path ?? '',TEXT_LIMITS.knowledgePathBytes) || null;
-      const sourceRevision = path ? git(args.repo,['rev-parse','HEAD']) : null;
-      const source = path ? document(args.repo,sourceRevision!,path) : null;
+      const sourceRevision = path ? reads.read(['head',args.repo],()=>git(args.repo,['rev-parse','HEAD'])) : null;
+      const source = path ? reads.read(['document text',args.repo,sourceRevision,path],()=>document(args.repo,sourceRevision!,path)) : null;
       const content = source?.content ?? clean(args.draft.content ?? '',TEXT_LIMITS.knowledgeReferenceBytes);
       if (!content) throw Error('Add reference text or select a committed project document.');
       const ref = {id,title,content,path,sourceSha:source?.sha ?? null,sourceRevision};
@@ -140,6 +141,7 @@ export function changeKnowledge(store: Store, args: { repo:string; actor:string;
       if (knowledge.references.length > KNOWLEDGE_COUNTS.references) throw Error('Keep up to 12 focused references. Remove one before adding another.');
     } else throw Error('Choose a supported knowledge action.');
     const payload = encode(knowledgeSchema,{version:KNOWLEDGE_VERSION,...knowledge},'Project knowledge'), sha = learningSha(payload), revision = existing.revision+1;
+    if (!writing) return;
     store.handle.prepare('INSERT INTO knowledge_change(repo,identity,revision,actor,at,payload,sha) VALUES (?,?,?,?,?,?,?)').run(args.repo,identity,revision,args.actor,now.toISOString(),payload,sha);
     store.handle.prepare('INSERT INTO project_knowledge VALUES (?,?,?,?,?) ON CONFLICT(repo) DO UPDATE SET identity=excluded.identity,revision=excluded.revision,payload=excluded.payload,sha=excluded.sha').run(args.repo,identity,revision,payload,sha);
   });

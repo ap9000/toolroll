@@ -357,10 +357,11 @@ export function learningView(store: Store, root: string, repo: string, actor: st
 }
 export type LearningView = ReturnType<typeof learningView>;
 export function changeLearning(store: Store, root: string, args: { repo: string; actor: string; identity: string; revision: number; action: 'adopt' | 'disable' | 'readopt' | 'reset' | 'enable' | 'pause'; lesson?: number; version?: number; sha?: string }, now = new Date()): void {
-  store.transact(() => {
+  const seen = new PreparedReads();
+  seen.write(store, writing => {
     admission(store, args.repo, args.actor, true);
-    if (learningIdentity(args.repo) !== args.identity) throw new Error('Project identity changed. Reload Learning.');
-    const accepted = acceptedIdentities(store, args.repo);
+    if (learningIdentity(args.repo, seen) !== args.identity) throw new Error('Project identity changed. Reload Learning.');
+    const accepted = acceptedIdentities(store, args.repo, seen);
     const p = store.handle.prepare('SELECT * FROM learning_policy WHERE repo=?').get(args.repo);
     if (Number(p?.['revision'] ?? 0) !== args.revision || (p && !accepted.has(String(p['identity'])) && args.action !== 'reset')) throw new Error('Learning changed. Reload before trying again.');
     let before = p?.['enabled'] === 1 ? 'enabled' : 'paused', after = before, ev: LearningEvidence[] = [], source: number | null = null;
@@ -370,10 +371,12 @@ export function changeLearning(store: Store, root: string, args: { repo: string;
       const l = lessonOf(row);
       if (l.version !== args.version || l.sha !== args.sha || !accepted.has(l.identity)) throw new Error('Learning changed. Reload before trying again.');
       if (l.payload.kind !== 'project' || l.status !== (args.action === 'adopt' ? 'proposed' : args.action === 'readopt' ? 'disabled' : 'adopted')) throw new Error('This suggestion cannot take that action.');
-      if (args.action !== 'disable') supported(store, root, l);
+      if (args.action !== 'disable') supported(store, root, l, seen);
+      if (!writing) return;
       before = l.status; after = args.action === 'disable' ? 'disabled' : 'adopted'; ev = l.payload.evidence; source = l.source;
       store.handle.prepare('UPDATE project_lesson SET status=?,version=version+1,adopted_by=? WHERE id=?').run(after, args.actor, l.id);
-    } else if (args.action === 'reset') {
+    } else if (!writing) return;
+    else if (args.action === 'reset') {
       const active = store.handle.prepare("SELECT id,source FROM project_lesson WHERE repo=? AND status='adopted'").all(args.repo);
       before = `${active.length} adopted; ${before}`;
       for (const lesson of active) event(store, args.repo, args.actor, 'disable', 'adopted', 'disabled', 'Disabled by project reset; prior usage snapshots retained.', Number(lesson['id']), Number(lesson['source']), [], now);
