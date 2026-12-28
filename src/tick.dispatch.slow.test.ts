@@ -14,10 +14,11 @@ import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { setAuthMode } from "./keys.js";
 import { mkdtemp, rm, mkdir, writeFile } from "node:fs/promises";
 import { realpathSync, readFileSync, writeFileSync, chmodSync, mkdirSync } from "node:fs";
-import { delimiter } from "node:path";
+import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { resetAttestationCache } from "./attest.js";
+import { readVerifiedArtifact } from "./evidence.js";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { agentSaidOf, openStore } from "./store.js";
@@ -33,6 +34,7 @@ import { letApprovalsCarry } from "../test/release-fixture.js";
 import { propose } from "./scope.js";
 import { describeScope } from "./approval-summary.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
+import { setTaskCheckLevel } from "./check-levels.js";
 import { acquireIfReady, release } from "./claim.js";
 
 describe("tick, against real git", () => {
@@ -742,6 +744,46 @@ describe("tick, against real git", () => {
       expect(store.runsFor(ref).map(run => run.role), lines.join("\n")).toEqual(["builder"]);
       expect(claim(other)).toMatchObject({ ok: false, reason: kind === "main" ? "provider-unavailable" : "quota" });
       expect(agentRan).toEqual([]);
+    } finally { store.close(); }
+  });
+
+  test.skipIf(!macosFenceAvailable() && !linuxFenceAvailable()).each([
+    ["the approved commit", false],
+    ["a build's own commit of the approved files", true],
+  ] as const)("the deploy check of a release approved by passkey starts outside the agent guard on %s", async (_name, behind) => {
+    const { runnerToken, approverToken } = await credentials();
+    await queueApproved("ordinary", approverToken);
+    const store = allowWhereUnfenced(openStore(db));
+    try {
+      const owner = store.getScope("ordinary")!.approvedBy!;
+      store.handle.prepare("DELETE FROM task_scope WHERE task_id = 'ordinary'").run();
+      const older = (await git(["rev-parse", "HEAD"])).stdout.trim();
+      await writeFile(join(repo, "released.txt"), "released\n");
+      await git(["add", "released.txt"]);
+      await git(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "released"]);
+      const candidate = (await git(["rev-parse", "HEAD"])).stdout.trim();
+      store.setProjectCheckAccess(repo, "unsandboxed", owner, T0, { may: "widen" });
+      store.setVerifyCommand({ repo, command: `cat '${db}' > /dev/null 2>&1 && echo database-read || echo database-refused`, timeoutMs: 60_000, approvedBy: owner }, T0);
+      const seal = releaseCheckPurposeFor(store, { repo, candidate, version: "1.0.0", branch: "release-1.0.0", pr: 5, main: { check: "deploy" } });
+      if (!seal.ok) throw new Error(seal.why);
+      store.createTask({ id: "release-check", title: "Verify release" }, T0);
+      const ref = store.refFor("built-in", "release-check").id;
+      store.placeTask(ref, repo, {}, T0);
+      expect(setTaskCheckLevel(store, "release-check", "full", owner, T0)).toEqual({ ok: true });
+      const scope = propose(store, { taskId: "release-check", goal: "Verify release", candidate, releaseCheck: seal.purpose, now: T0,
+        acceptance: [{ id: "c1", statement: "The release check passes", how: null, evidence: ["check"] }] });
+      expect(approveReleaseWithPasskey(store, "release-check", owner, T0, scope.digest)).toMatchObject({ ok: true });
+      // This computer's main hasn't caught up with the release yet.
+      if (behind) await git(["reset", "-q", "--hard", older]);
+      await tick(runnerToken);
+      const ran = store.runsFor(ref)[0]!;
+      expect(ran.headRevision === candidate, lines.join("\n")).toBe(!behind);
+      const notes = store.notesForRun(ran.id).map(one => one.note).join("\n");
+      const log = store.artifactsFor(ran.id).find(one => one.kind === "check-log");
+      expect(log, lines.join("\n")).toBeDefined();
+      const read = readVerifiedArtifact(join(dirname(db), "evidence"), log!);
+      expect(read.ok ? read.content.toString("utf8") : read.problem).toMatch(/^database-read$/m);
+      expect(notes).toContain("outside the agent guard");
     } finally { store.close(); }
   });
 

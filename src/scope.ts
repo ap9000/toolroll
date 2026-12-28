@@ -61,7 +61,7 @@ import { z } from "zod";
 import { type EvidenceKind } from "./contracts/acceptance-terms.js";
 import { parseContract } from "./contracts/contract.js";
 import { readAcceptance, readScopeTerms, storedRubricSchema, type AcceptanceCriterion, type AcceptanceProblem, type ScopeTerms } from "./contracts/scope.js";
-import type { Store, Mutation } from "./store.js";
+import type { Store, Mutation, VerifyCommand } from "./store.js";
 import { taskArchived, taskCancelled } from "./task-archive.js";
 import { releaseCiHoldOf, releaseCiHoldWords } from "./release-ci-hold.js";
 import { releaseApprovalRefusal } from "./release-refusal.js";
@@ -2010,7 +2010,7 @@ import { isProtectedWork, protectedChanges } from "./approval-policy.js";
 import { permissionPlainWords } from "./chat-terms.js";
 import { limitRecognised } from "./exhaustion.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
-import { releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
+import { purposeCheckMode, releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
 import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, carryCovers, checksReachWide, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
 
 /** Whether the command running now is a machine's: the lead (its token), Grok Bot (its token), or a remote API run. Trusted context only. */
@@ -2055,6 +2055,21 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
   if (origin.origin === "machine") return { ok: false, why: origin.lead ? "approved by the lead, not by a person" : "approved with a machine credential, not by a person" };
   if (origin.origin !== "person") return { ok: false, why: "no record shows a person approved these exact words; approve it again" };
   return { ok: true, by: scope.approvedBy, at: scope.approvedAt, method: origin.method };
+}
+
+/**
+ * Whether a commit is the main release a person approved with their passkey for the deploy check, outside a sandbox:
+ * the approved commit, or a build's own commit of exactly its files (`tree`). That check starts a stricter sandbox of
+ * its own, and macOS refuses one inside another, so it alone starts outside the agent guard (invoke.ts fencedCommands).
+ * An automatic approval, other files, any other check, or a `command` the approval didn't name never does.
+ */
+export function passkeyDeployCheckOf(store: Store, taskId: string, { sha, tree }: { sha: string; tree: string | null }, command: Pick<VerifyCommand, "id" | "digest">): boolean {
+  const scope = store.getScope(taskId), purpose = scope?.releaseCheck ?? null;
+  if (purposeCheckMode(purpose) !== "deploy" || purpose!.access !== "unsandboxed" || (purpose!.approvedSha !== sha && purpose!.approvedTree !== tree)
+    || purpose!.grant.id !== command.id || purpose!.grant.digest !== command.digest || store.liveVerifyCommand(purpose!.repo)?.id !== command.id
+    || !checksOnlyRelease(scope, store.lookupRef(taskId)?.repo ?? null)) return false;
+  const approval = personApprovalOf(store, taskId);
+  return approval.ok && approval.method === "passkey";
 }
 
 /**
