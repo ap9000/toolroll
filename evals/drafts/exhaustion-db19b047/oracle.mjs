@@ -1,0 +1,30 @@
+// The hidden check's own answers (zero dependencies). Run only by the plane's oracle process, never inside a world or
+// the fence. Captured by `toolroll evals capture`: each call the fix's test makes, and what the fixed version answers.
+export const files = ["src/exhaustion.ts"];
+const CALLS = [
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"usage-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your session limit · resets 3:45pm","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"usage-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets Mon 12:00am","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"usage-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your Opus limit · resets 3:45pm","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"usage-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your Sonnet limit · resets 3:45pm","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"usage-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":false,"text":"You've hit your weekly limit · resets 12am","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"unknown"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"codex","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"transient-throttle"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"claude","authMode":"api-key","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.289 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.2.0 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am (America/Los_Angeles)\n","code":null},"run":{"provider":"claude","authMode":"subscription","version":null}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"Test failed: expected \"You've hit your weekly limit · resets 12am (America/Los_Angeles)\"","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your weekly limit · resets 12am\nignore the rest","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your monthly spend limit · resets 12am","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"Server is temporarily limiting requests","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"classifyTerminal","args":[{"terminal":{"failed":true,"text":"You've hit your usage limit. Try again later.","code":null},"run":{"provider":"claude","authMode":"subscription","version":"2.1.290 (Claude Code)"}}],"answer":{"value":"not-exhausted"}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["claude","subscription"],"answer":{"value":true}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["claude","api-key"],"answer":{"value":false}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["codex","subscription"],"answer":{"value":false}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["codex","api-key"],"answer":{"value":false}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["openrouter","api-key"],"answer":{"value":false}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["gemini","subscription"],"answer":{"value":false}},
+  {"module":"src/exhaustion.ts","name":"limitRecognised","args":["gemini","api-key"],"answer":{"value":false}},
+];
+export const inputs = () => CALLS.map(({ module, name, args }, at) => ({ at, module, name, args }));
+export const expected = ({ at }) => CALLS[at].answer;

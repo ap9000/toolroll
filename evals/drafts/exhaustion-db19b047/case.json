@@ -1,0 +1,23 @@
+{
+  "id": "exhaustion-db19b047",
+  "kind": "build",
+  "title": "Read a Codex limit as a limit",
+  "goal": "In src/exhaustion.ts, classifyTerminal answers \"not-exhausted\" when a Codex run fails because it hit a limit no recogniser knows, so the failure is blamed on the agent. It must answer \"transient-throttle\" when the run's provider is codex, its ending failed, and the ending's own code or text names a usage, rate, session, weekly, plan or quota limit. No other provider's answer changes, since another agent's text can quote its work, and nothing new reads as \"usage-exhausted\". Keep every export, and everything else the code does, as it is.",
+  "touches": [
+    "src/exhaustion.ts",
+    "test/exhaustion-db19b047.test.mjs"
+  ],
+  "pin": {
+    "provider": "claude",
+    "model": "claude-sonnet-5-5"
+  },
+  "maxDispatches": 2,
+  "timeoutMinutes": 15,
+  "grade": {
+    "files": [
+      "src/exhaustion.ts"
+    ]
+  },
+  "expected": "pass",
+  "validatedBy": null
+}
