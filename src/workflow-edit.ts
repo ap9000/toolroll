@@ -7,6 +7,7 @@ import { hasDisguisedText } from "./decision.js";
 import { crossProjectProblem, flowDefinitionOf } from "./flow-engine.js";
 import { selfLinks, startName, startsThere, unreached } from "./flow-reach.js";
 import { addFlowTriggerTo, describeTrigger, triggerConfigOf, triggerHeadline, validateTriggerConfig, type TriggerConfig } from "./flow-triggers.js";
+import { keptOptions, optionTerms } from "./flow-options.js";
 import { FLOW_TEMPLATES, flowReviewLabel, readFlowDefinition, stepWords, type FlowDefinition } from "./flows.js";
 import { isRecord } from "./is-record.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
@@ -15,12 +16,15 @@ import type { FlowRow, Store } from "./store.js";
 import { TEXT_LIMITS as limits } from "./text-limits.js";
 import { STEP_GROUPS, stepKinds, type StepKind, type StepSetup } from "./workflow-kinds.js";
 import { BLOCK_GROUPS, startBlock, withBlock, type StartBlock, type StepBlock } from "./workflow-blocks.js";
+import { workflowIntent, type WorkflowIntent } from "./workflow-intent.js";
 import { unsafeOnPhone } from "./workflow-secrets.js";
 import { changed, manualStart, onMac, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 
 export const editSelection = z.strictObject({
   project: z.string(), id: z.string(), revision: z.int().positive(),
-  edit: z.strictObject({ name: z.string(), owner: z.string(), start: z.string(), stages: z.array(z.unknown()) }),
+  edit: z.strictObject({ name: z.string(), owner: z.string(), start: z.string(), stages: z.array(z.unknown()),
+    // Left out by an app from before options, and by an edit that doesn't change them: the workflow keeps its own.
+    options: z.array(z.unknown()).optional() }),
 });
 type Selection = z.infer<typeof editSelection>;
 type StepSummary = Pick<FlowDefinition["stages"][number], "id" | "title" | "kind">;
@@ -32,9 +36,12 @@ export type WorkflowEdit = {
   begins?: StartBlock[]; blockGroups?: typeof BLOCK_GROUPS;
   /** Other workflows that start when a request gets to a step here. Left out for a phone. */
   waiting?: { step: string; name: string }[];
+  /** A saved workflow in plain words, with what an iPhone can change by a tap (workflow-intent.ts). Only for a phone; an
+   * app from before it reads the rest. */
+  intent?: WorkflowIntent;
 };
 
-const staleWorkflow = "Someone else changed this workflow. Reload to see their changes, then make yours again.";
+export const staleWorkflow = "Someone else changed this workflow. Reload to see their changes, then make yours again.";
 export class EditProblem extends Error {
   constructor(readonly path: string, said: string, readonly step = "") { super(said); }
   get feedback() { return { step: this.step, path: this.path, said: this.message }; }
@@ -42,7 +49,7 @@ export class EditProblem extends Error {
 
 export const workflowProject = (repo: string) => sha256(canonicalJson(repo)).toString("hex");
 
-function sourceOf(store: Store, who: VerifiedApprover, project: string, id: string) {
+export function sourceOf(store: Store, who: VerifiedApprover, project: string, id: string) {
   if (!reproveApprover(store, who).ok) throw Error("Sign in again.");
   const repo = who.repos.find(path => workflowProject(path) === project && store.accountCanAccess(who.name, path));
   if (!repo) throw Error("Choose an available project.");
@@ -90,6 +97,15 @@ function checkPhoneSource(drawing: ReturnType<typeof workflowDrawing>) {
     || unsafeOnPhone(drawing.exact)) throw Error(onMac);
 }
 
+/** The saved workflow as a review shows it, refused where a phone can't show it all. */
+export function phoneDrawing(store: Store, who: VerifiedApprover, source: Source, phone: boolean, rows?: WorkflowReviewRow[]) {
+  const { repo, flow, definition } = source;
+  if (phone) checkPhoneSteps(definition.stages, repo);
+  const drawing = workflowDrawing(store, who, repo, definition, phone, { flow, trigger: templateTrigger(store, who, source, definition) }, rows);
+  if (phone) checkPhoneSource(drawing);
+  return drawing;
+}
+
 function eligibleOwners(store: Store, repo: string) {
   return store.listApprovers().filter(one => store.accountCanAccess(one.name, repo)).map(({ name }) => ({ value: name, label: name }));
 }
@@ -103,16 +119,14 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   const edit: WorkflowEdit = { id, project, projectName: projectName(repo), revision, template: !flow, name, owner, owners,
     starts: manualStart, startSteps: [], button: flow ? "Save" : "Create workflow", readOnly: store.isDemo() ? "This demo doesn’t save workflows." : null,
     start: definition.start, stages: flow ? definition.stages : structuredClone(definition.stages), groups: STEP_GROUPS, kinds: stepKinds(store, repo, { projects, owners, phone, setup }) };
+  if (phone && flow) edit.intent = workflowIntent(store, flow, definition, false);
   const restricted = () => {
     if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
-    return { ...edit, readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
+    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {
-    if (phone) checkPhoneSteps(definition.stages, repo);
-    const trigger = templateTrigger(store, who, source, definition);
-    const drawing = workflowDrawing(store, who, repo, definition, phone, { flow, trigger });
-    if (phone) checkPhoneSource(drawing);
+    const drawing = phoneDrawing(store, who, source, phone);
     const starts = drawing.exact.starts.map(s => (s.state === "paused" ? "Paused · " : "") + describeTrigger(s.config, store));
     edit.starts = starts.join("\n") || manualStart;
     edit.begins = drawing.exact.starts.map(s => startBlock(s.config, s.state === "paused"));
@@ -155,11 +169,17 @@ function invalid(store: Store, repo: string, input: unknown, issue: { path: stri
   const [, parent = path, row, child = ""] = /^(.+?)\[(\d+)\]\.?(.*)$/.exec(path) ?? [];
   const field = isRecord(stage) ? stepKinds(store, repo, { setup: { dir: null, sortReady: false } }).find(k => k.kind === stage["kind"])?.fields.find(f => f.path === parent) : undefined;
   const item = field?.item?.find(f => f.path === child);
-  const label = field ? field.label + (row ? " " + (Number(row) + 1) : "") + (item ? " · " + item.label : "")
+  const label = /^options\b/.test(path) && !match ? "Options" : field ? field.label + (row ? " " + (Number(row) + 1) : "") + (item ? " · " + item.label : "")
     : path === "title" ? "Name" : path === "stages" ? "Steps" : path === "kind" ? "What happens here" : path;
   const title = isRecord(stage) && typeof stage["title"] === "string" ? flowReviewLabel(stage["title"].slice(0, 60)) : "";
   const said = stepWords(issue.line.slice(issue.path.length)).replace(/^: required$/, " is required");
   throw new EditProblem(path, (title ? title + " · " : "") + label + said, id);
+}
+
+/** An editor that sends no options keeps those the workflow has, for the steps that still take them. */
+function withOptionsOf(before: FlowDefinition | null, drawn: unknown): unknown {
+  if (!before?.options || !isRecord(drawn) || drawn["options"] !== undefined || !Array.isArray(drawn["stages"])) return drawn;
+  return { ...drawn, ...keptOptions(before, drawn["stages"].filter(isRecord) as unknown as FlowDefinition["stages"]) };
 }
 
 /** Both editors and passkey confirmation validate and save the very same drawing. The caller holds the transaction.
@@ -169,7 +189,7 @@ function prepareSave(store: Store, who: VerifiedApprover, source: {
 }, revision: number, name: string, owner: string, drawn: unknown, now: Date) {
   const { flow, repo } = source;
   if (source.revision !== revision) throw new EditProblem("revision", staleWorkflow);
-  const read = readFlowDefinition(drawn);
+  const read = readFlowDefinition(withOptionsOf(source.definition, drawn));
   if (!read.ok) invalid(store, repo, drawn, read.issues[0]!);
   const definition = read.value;
   const [problem] = stageReferenceProblems(definition, flow ? source.definition : null);
@@ -229,17 +249,15 @@ export function prepareWorkflowEdit(store: Store, who: VerifiedApprover, target:
   if (source.revision !== revision) throw new EditProblem("revision", staleWorkflow);
   if (store.isDemo()) throw Error("This demo doesn’t save workflows.");
   if (phone) {
-    checkPhoneSteps(before.stages, repo);
     checkPhoneSteps(edit.stages, repo);
-    const original = workflowDrawing(store, who, repo, before, true, { flow, trigger: templateTrigger(store, who, source, before) });
-    checkPhoneSource(original);
+    phoneDrawing(store, who, source, true);
     // Read what was sent before the drawing reader can strip controls.
     if (unsafeOnPhone([edit, source.name, source.owner])) throw Error(onMac);
   }
   const title = edit.name.trim(), owner = edit.owner.trim();
   if (!title || title.length > limits.flowName || /[\r\n\t]/.test(edit.name)) throw new EditProblem("name", "Give the workflow a name of up to 80 characters.");
   if (hasDisguisedText(edit.name)) throw new EditProblem("name", "Remove hidden characters from the name.");
-  const { definition, trigger, run } = prepareSave(store, who, source, revision, title, owner, { version: 1, start: edit.start, stages: edit.stages }, now);
+  const { definition, trigger, run } = prepareSave(store, who, source, revision, title, owner, { version: 1, start: edit.start, stages: edit.stages, ...(edit.options === undefined ? {} : { options: edit.options }) }, now);
   if (definition.start !== edit.start) throw new EditProblem("start", "Choose the first step.");
   const lines: string[] = [];
   const change = (label: string, text: string) => {
@@ -254,6 +272,11 @@ export function prepareWorkflowEdit(store: Store, who: VerifiedApprover, target:
     if (!old || canonicalJson(old) !== canonicalJson(step)) change(old ? "Changed" : "Added", flowReviewLabel(step.title));
   }
   for (const old of before.stages) if (!definition.stages.some(s => s.id === old.id)) change("Removed", flowReviewLabel(old.title));
+  for (const option of definition.options ?? []) {
+    const old = before.options?.find(one => one.id === option.id);
+    if (!old || canonicalJson(optionTerms(old)) !== canonicalJson(optionTerms(option))) change(old ? "Option changed" : "Option added", flowReviewLabel(option.label));
+  }
+  for (const old of before.options ?? []) if (!definition.options?.some(one => one.id === old.id)) change("Option removed", flowReviewLabel(old.label));
   const steps = workflowDrawing(store, who, repo, definition, phone, { flow, trigger }, rows);
   const starts = [definition.start, ...steps.exact.starts.map(s => s.config.zone)];
   for (const step of unreached(definition.stages, starts)) change("Nothing leads to", flowReviewLabel(step.title));

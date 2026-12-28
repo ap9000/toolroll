@@ -159,10 +159,20 @@ function zoneSchemas(instructions: z.ZodString) {
   ] as const;
 }
 
+/** The steps an option can speak to: those where an AI follows written instructions. */
+export const FLOW_OPTION_KINDS = ["task", "report", "draft"] as const;
+const FLOW_OPTIONS_MAX = 8;
+/** One option of a workflow (src/flow-options.ts): what a person reviews, and the value set now. */
+const flowOptionSchema = z.strictObject({
+  id: zoneId, label: visible("label", "flowOption").min(1), kind: z.enum(["toggle", "choice"]), steps: z.array(stageRef).min(1).max(FLOW_ZONES_MAX),
+  values: z.array(z.strictObject({ id: zoneId, label: visible("label", "flowOption").min(1), says: visible("says", "flowOptionSays") })).min(2).max(4), value: zoneId,
+});
+
 export const FLOW_DEFINITION_VERSION = 1;
 const definitionOf = (instructions: z.ZodString) => versioned(FLOW_DEFINITION_VERSION, {
   start: stageRef,
   stages: z.array(z.discriminatedUnion("kind", zoneSchemas(instructions))).min(1).max(FLOW_ZONES_MAX),
+  options: z.array(flowOptionSchema).max(FLOW_OPTIONS_MAX).optional(),
 });
 /** A flow's drawing as it is written now: what the canvas saves and steps become. */
 export const flowDefinitionSchema = definitionOf(limited("instructions", "flowInstructions"));
@@ -187,7 +197,8 @@ export type FlowChoice = z.infer<typeof flowChoiceSchema>;
 export type FlowLimit = z.infer<typeof limitMove>;
 /** One zone of any kind (the union, widened: see Widened). */
 export type FlowStage = Flat<Widened<z.infer<typeof flowStageSchema>>>;
-export type FlowDefinition = { version: typeof FLOW_DEFINITION_VERSION; start: string; stages: FlowStage[] };
+export type FlowOption = z.infer<typeof flowOptionSchema>;
+export type FlowDefinition = { version: typeof FLOW_DEFINITION_VERSION; start: string; stages: FlowStage[]; options?: FlowOption[] };
 
 // ------------------------------------------------------------------ steps (and the flow file's zones)
 

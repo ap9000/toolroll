@@ -59,13 +59,14 @@ import { KIND_COLORS,
   HEADERS_MAX, legacySubagentStep, LONGEST_WAIT_MINUTES, savedFlowDefinitionSchema, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf, SURE_AT_MAX, SURE_AT_MIN, ZONE_ID,
   type FlowChoice, type FlowColor, type FlowDefinition, type FlowLimit, type FlowSort, type FlowStage, type FlowStageKind, type FlowStepFields, type FlowWait, type FlowZone, type ScriptLanguage, type TriggerInput,
 } from "./contracts/flow.js";
+import { keptOptions, optionProblems, optionTerms } from "./flow-options.js";
 import { isRecord } from "./is-record.js";
 import { builtinSkillOf } from "./builtin-skills-catalog.js";
 import { WORKFLOW_PRESETS } from "./workflow-presets.js";
 
 export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
 export type {
-  FlowChoice, FlowColor, FlowDefinition, FlowLimit, FlowSort, FlowStage, FlowStageKind,
+  FlowChoice, FlowColor, FlowDefinition, FlowLimit, FlowOption, FlowSort, FlowStage, FlowStageKind,
   FlowStepInput, FlowWait, FlowZone, ScriptLanguage,
 } from "./contracts/flow.js";
 
@@ -280,7 +281,9 @@ function canonicalDefinition(input: Record<string, unknown>): Record<string, unk
   const stages = Array.isArray(input["stages"]) ? input["stages"].map(canonicalStage) : input["stages"];
   const ids = Array.isArray(stages) ? stages.map(one => (isRecord(one) ? one["id"] : undefined)) : [];
   const start = typeof input["start"] === "string" && ids.includes(input["start"]) ? input["start"] : ids[0];
-  return { version: Object.prototype.hasOwnProperty.call(input, "version") ? input["version"] : FLOW_DEFINITION_VERSION, start, stages };
+  const options = input["options"];
+  return { version: Object.prototype.hasOwnProperty.call(input, "version") ? input["version"] : FLOW_DEFINITION_VERSION, start, stages,
+    ...(options == null || (Array.isArray(options) && options.length === 0) ? {} : { options }) };
 }
 
 const issue = (path: string, what: string, kind: ContractIssue["kind"] = "invalid"): ContractIssue => ({ path, kind, line: `${path}: ${what}` });
@@ -288,8 +291,8 @@ const issue = (path: string, what: string, kind: ContractIssue["kind"] = "invali
 /** What JSON Schema can't say about a drawing, each named by its path: paths lead to zones that exist and never back into
  * their own zone, answers and options have names of their own, a web address's host is written out, tool arguments are a
  * JSON object, an hours wait's times differ in a real time zone, and a merge comes after a person's decision. */
-function drawingProblems(definition: FlowDefinition): ContractIssue[] {
-  const problems: ContractIssue[] = [];
+function drawingProblems(definition: FlowDefinition, stored: boolean): ContractIssue[] {
+  const problems = optionProblems(definition, stored);
   const ids = new Set<string>();
   definition.stages.forEach((stage, index) => {
     if (ids.has(stage.id)) problems.push(issue(`stages[${index}].id`, `two zones are called ${stage.id}`));
@@ -359,7 +362,7 @@ export function readFlowDefinition(input: unknown, options: { stored?: boolean }
   const read = readVersioned(options.stored === true ? savedFlowDefinitionSchema : flowDefinitionSchema, body, {}, FLOW_ALIASES) as ContractResult<FlowDefinition>;
   // The start is the first zone unless a zone it names exists: a problem with it is a problem with the zones, said there.
   if (!read.ok) return { ok: false, issues: read.issues.some(one => one.path.startsWith("stages")) ? read.issues.filter(one => one.path !== "start") : read.issues };
-  const problems = drawingProblems(read.value);
+  const problems = drawingProblems(read.value, options.stored === true);
   return problems.length === 0 ? read : { ok: false, issues: problems };
 }
 
@@ -440,10 +443,11 @@ export function replyTarget(stage: Pick<FlowStage, "options" | "onFail">): strin
   return stage.onFail ?? choiceTargets(stage)[0] ?? null;
 }
 
-/** What a card's work is held to: the zones' steps and paths, never where they sit on the canvas. */
+/** What a card's work is held to: the zones' steps and paths, never where they sit on the canvas, and each option with
+ * everything it can say, never which value is set (flow-options.ts). */
 export function flowDigest(definition: FlowDefinition): string {
   const terms = definition.stages.map(({ zone: _zone, ...rest }) => rest);
-  return createHash("sha256").update(JSON.stringify({ start: definition.start, terms })).digest("hex").slice(0, 32);
+  return createHash("sha256").update(JSON.stringify({ start: definition.start, terms, ...(definition.options === undefined ? {} : { options: definition.options.map(optionTerms) }) })).digest("hex").slice(0, 32);
 }
 
 /** {{stage.<id>}} is an earlier zone's output; a report or skill zone also fills typed subfields like .items, .report, .brief, .chosenOption. */
@@ -826,7 +830,7 @@ export function flowFromSteps(input: unknown, previous: FlowDefinition | null = 
     placed.push(at);
   });
   // The drawing is checked as the canvas's is; its zones are the steps, in order, so a zone's problem names its step.
-  const drawn = readFlowDefinition({ version: FLOW_DEFINITION_VERSION, start: stages[0]!.id, stages });
+  const drawn = readFlowDefinition({ version: FLOW_DEFINITION_VERSION, start: stages[0]!.id, stages, ...keptOptions(previous, stages) });
   const refuse = (issues: readonly ContractIssue[]) => new FlowContractError(issues.map(one => inStepWords(one.line, "steps", stages.map(stage => stage.kind))));
   if (!drawn.ok) throw refuse(drawn.issues);
   // A {{stage.…}} these steps add must be one its zone hands on (src/contracts/stage-output.ts); ones the flow had stay.
@@ -1133,6 +1137,16 @@ export function flowTerms(definition: FlowDefinition, previous: FlowDefinition |
     const removed = previous.stages.filter(one => !definition.stages.some(stage => stage.id === one.id));
     if (removed.length > 0) terms.push(`Removes ${removed.map(one => flowReviewLabel(one.title)).join(", ")}. Any cards there go back to ${titleOf(definition.start)}.`);
   }
+  // Everything a switch can do is agreed to here, once: flipping it later asks nobody again.
+  for (const option of definition.options ?? []) {
+    const old = previous?.options?.find(one => one.id === option.id);
+    if (previous !== null && old && JSON.stringify(optionTerms(old)) === JSON.stringify(optionTerms(option))) continue;
+    terms.push([`Option${previous === null ? "" : old ? " (changed)" : " (new)"} · ${flowReviewLabel(option.label)}, for ${option.steps.map(titleOf).join(" and ")}`,
+      ...option.values.map(one => `${flowReviewLabel(one.label)}${one.id === option.value ? " (set now)" : ""} → ${one.says === "" ? "adds nothing." : `adds “${reviewLiteral(one.says)}”`}`),
+      "Anyone who can approve here may switch it for later runs without another review."].join("\n"));
+  }
+  const gone = previous?.options?.filter(one => !definition.options?.some(option => option.id === one.id)) ?? [];
+  if (gone.length > 0) terms.push(`Removes the ${gone.length === 1 ? "option" : "options"} ${gone.map(one => flowReviewLabel(one.label)).join(", ")}.`);
   // New cards that start in a holding zone aren't sorted until someone moves them to the sort: say so before it's confirmed.
   const first = definition.stages.find(one => one.id === definition.start);
   const sorter = definition.stages.find(one => one.kind === "sort");

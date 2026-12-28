@@ -1,0 +1,103 @@
+/**
+ * What a workflow is for, as an iPhone shows it first: a sentence or two in plain words, when it runs, what happens to its
+ * pull request, its options, and its steps by kind. Written by fixed rules, with no AI.
+ *
+ * It also goes to a phone for a workflow whose settings stay on the Mac, so it says only what is safe anywhere: names a
+ * phone may show, the clock a schedule keeps, and words Toolroll itself wrote. Never an instruction, an address, a script,
+ * a label or another project, nor which step holds something back.
+ */
+import { canonicalJson, sha256 } from "./companion/webauthn.js";
+import { parseSchedule } from "./flow-schedule.js";
+import { triggerConfigOf, type TriggerConfig } from "./flow-triggers.js";
+import { readFlowDefinition, type FlowDefinition, type FlowStageKind } from "./flows.js";
+import type { FlowRow, Store } from "./store.js";
+import { scheduleWords, stepBlockOf } from "./workflow-blocks.js";
+import { unsafeOnPhone } from "./workflow-secrets.js";
+import { manualStart } from "./workflow-terms.js";
+
+type IntentStep = { id: string; title: string; name: string; does: string; symbol: string; color: string };
+type IntentOption = { id: string; label: string; kind: "toggle" | "choice"; value: string; values: { id: string; label: string; says: string }[] };
+export type WorkflowIntent = {
+  brief: string;
+  /** What the person saw when they change when it runs or whether it merges. A flip doesn't move it. */
+  stamp: string;
+  /** `schedule` as src/flow-schedule.ts writes it. `said`: why it can't be changed here. */
+  when: { label: string; schedule?: string; paused?: true; pausable: boolean; editable: boolean; said?: string };
+  /** Left out when no step opens a pull request. */
+  approval?: { merges: boolean; editable: boolean; said?: string };
+  options: IntentOption[];
+  steps: IntentStep[];
+};
+
+const setOnMac = "Change this on your Mac.";
+export const needsDecision = "Add a step where a person decides before the pull request first.";
+
+/** What each kind of step does, as the middle of a sentence. A step that only holds, waits or ends isn't said. */
+const DOES: Partial<Record<FlowStageKind, string>> = {
+  report: "looks into it", task: "builds the change", draft: "writes a draft", check: "runs a script", sort: "picks where it goes", skill: "asks what must be decided",
+  subagent: "hands it to a subagent", approval: "asks a person to decide", choose: "asks a person to choose", "pull-request": "opens a pull request",
+  notify: "posts a message", update: "replies where it came from", send: "sends you the result", email: "sends an email", request: "uses a web address", tool: "uses a connected app",
+};
+/** What starts it, without a label, an address or a name from outside. */
+const STARTS: Record<Exclude<TriggerConfig["kind"], "schedule" | "plane-review">, string> = {
+  button: "When someone presses its button", github: "When something happens on GitHub", linear: "When a Linear issue arrives", flow: "When another workflow hands something on",
+  webhook: "When another app sends something", chat: "When someone writes in its channel", email: "When an email arrives",
+};
+const list = (words: string[]) => new Intl.ListFormat("en-GB", { type: "conjunction" }).format(words);
+export const scheduled = (text: string) => { const read = parseSchedule(text); return scheduleWords(text) + (read && read.kind !== "every" && !read.timezone ? " UTC" : ""); };
+
+type Start = { id: number; state: string; config: TriggerConfig | null };
+export const startsOf = (store: Store, flow: FlowRow): Start[] => store.flowTriggers(flow.id).map(row => ({ id: row.id, state: row.state, config: triggerConfigOf(row) }));
+export const isSchedule = (start: Start): start is Start & { config: Extract<TriggerConfig, { kind: "schedule" | "plane-review" }> } =>
+  start.config?.kind === "schedule" || start.config?.kind === "plane-review";
+/** One a person can set again from its clock alone: it runs no script and files no standing order. */
+export const plainSchedule = (start: Start): boolean => start.config?.kind === "schedule" && start.config.script === undefined && start.config.order === undefined;
+
+/** What a phone saw, so a change made from it can't land on a workflow that has moved on. */
+export const intentStamp = (flow: FlowRow, starts: Start[]) =>
+  sha256(canonicalJson({ flow: flow.id, revision: flow.revision, starts: starts.map(({ id, state, config }) => ({ id, state, config })) })).toString("hex").slice(0, 32);
+
+/** The same drawing with every pull request merged once its checks pass, or left to a person. */
+export const withMerge = (definition: FlowDefinition, on: boolean): FlowDefinition => ({ ...definition, stages: definition.stages.map(stage => {
+  if (stage.kind !== "pull-request") return stage;
+  const { merge, ...rest } = stage;
+  return on ? { ...rest, merge: merge ?? "squash" } : rest;
+}) });
+
+/** `restricted`: its settings are only on the Mac, so from here power can be taken away but not added. */
+export function workflowIntent(store: Store, flow: FlowRow, definition: FlowDefinition, restricted: boolean): WorkflowIntent {
+  const starts = startsOf(store, flow), schedules = starts.filter(isSchedule), live = starts.filter(one => one.state === "active");
+  const one = schedules.length === 1 ? schedules[0]! : null, running = schedules.some(start => start.state === "active");
+  const words = live.map(start => isSchedule(start) ? scheduled(start.config.schedule) : start.config ? STARTS[start.config.kind as keyof typeof STARTS] : "On a start only your Mac can read");
+  const label = words.length === 0 ? manualStart : words.length === 1 ? words[0]! : `${words[0]!}, and ${words.length === 2 ? "one other start" : `${words.length - 1} other starts`}`;
+  const editable = !restricted && schedules.length <= 1 && (one === null || plainSchedule(one));
+  const when: WorkflowIntent["when"] = { label, ...(one ? { schedule: one.config.schedule } : {}), ...(schedules.length > 0 && !running ? { paused: true as const } : {}),
+    pausable: running, editable, ...(editable ? {} : { said: setOnMac }) };
+
+  const opens = definition.stages.filter(stage => stage.kind === "pull-request"), merges = opens.some(stage => stage.merge !== undefined);
+  const decided = readFlowDefinition(withMerge(definition, true), { stored: true }).ok;
+  const approval = opens.length === 0 ? undefined : { merges, editable: !restricted && decided, ...(restricted ? { said: setOnMac } : decided ? {} : { said: needsDecision }) };
+
+  // One a phone can't show is one a person here can't have read: it stays as it is until someone changes it on the Mac.
+  const options = (definition.options ?? []).filter(option => !unsafeOnPhone(option)).map(({ id, label, kind, value, values }) => ({ id, label, kind, value, values }));
+  const steps = definition.stages.map(({ id, title, kind }) => {
+    const { name, does, symbol, color } = stepBlockOf(kind);
+    return { id, title: unsafeOnPhone(title) ? name : title, name, does, symbol, color };
+  });
+  return { brief: briefOf(definition, label, merges, options), stamp: intentStamp(flow, starts), when, ...(approval ? { approval } : {}), options, steps };
+}
+
+/** The options that are on, or set to something, by name. */
+const activeOptions = (options: readonly IntentOption[]) => options.flatMap(option =>
+  option.kind === "choice" ? [`${option.label} set to ${option.values.find(one => one.id === option.value)?.label ?? option.value}`] : option.value === "on" ? [`${option.label} on`] : []);
+
+function briefOf(definition: FlowDefinition, start: string, merges: boolean, options: readonly IntentOption[]): string {
+  const does = [...new Set(definition.stages.flatMap(stage => DOES[stage.kind] ?? []))];
+  // A long one is cut short, never by its pull request: the next sentence says what happens to that.
+  const opens = DOES["pull-request"]!, pulls = does.includes(opens);
+  const said = does.length <= 4 ? does : [...does.slice(0, 3).includes(opens) || !pulls ? does.slice(0, 3) : [...does.slice(0, 2), opens], "more"];
+  const steps = does.length === 0 ? "keeps each request for a person" : list(said);
+  const active = activeOptions(options), set = active.length === 0 ? "" : list(active.length > 3 ? [...active.slice(0, 2), `${active.length - 2} more`] : active);
+  const second = pulls ? `${merges ? "Merges once it’s approved and its checks pass" : "Waits for you to merge"}${set === "" ? "" : `, with ${set}`}.` : set === "" ? "" : `Runs with ${set}.`;
+  return `${start}, this ${steps}.${second === "" ? "" : ` ${second}`}`;
+}

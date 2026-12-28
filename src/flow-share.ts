@@ -209,6 +209,7 @@ export function exportFlow(store: Store, flow: FlowRow, dir: string | null): Flo
     const made = triggerOf(config, ask);
     if (typeof made === "string") left.push(made); else triggers.push(made);
   }
+  if (definition.options !== undefined) left.push("its options");
   const wanted = [...new Set([...definition.stages.flatMap(one => one.kind === "check" && one.script !== null ? [one.script] : []), ...triggers.flatMap(one => typeof one["script"] === "string" ? [one["script"]] : [])])].sort();
   const scripts: FlowFileScript[] = [];
   for (const name of wanted) {

@@ -92,6 +92,8 @@ describe("flow gallery", () => {
     const upkeep = buildFromGallery(store, GALLERY.find(one => one.id === "weekly-upkeep")!, repo, SAMPLE);
     expect(upkeep.scripts[0]!.body).toContain("pip list --outdated");
     const reviewed = previewGallery(store, upkeep.template, repo, SAMPLE, "alex");
+    // What each switch can add is on the page that creates it, all off.
+    for (const option of ["Skip major bumps", "Security audit", "CLI versions", "Swift packages"]) expect(reviewed.steps.join("\n")).toMatch(new RegExp(`Option · ${option}, for Update them\\nOn → adds “.+”\\nOff \\(set now\\) → adds nothing`));
     const script = upkeep.scripts[0]!;
     expect(saveScript(store, repo, { ...script, timeoutMinutes: 5 }, "alex", T0).ok).toBe(true);
     expect(useGalleryTemplate(store, upkeep.template, repo, SAMPLE, { ...input, previewed: reviewed.digest }).ok).toBe(false);

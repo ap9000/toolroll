@@ -21,7 +21,7 @@ import { scanForSecrets } from "./evidence.js";
 import { saveScript, validateScript } from "./flow-scripts.js";
 import { isToolrollRepo, noGithub, planeReviewSteps } from "./flow-starters.js";
 import { addFlowTriggerTo, describeTrigger, githubRepoOf, rawAdmitsAnyone, scheduleFromWords, validateTriggerConfig } from "./flow-triggers.js";
-import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowStage, type FlowStepInput } from "./flows.js";
+import { choiceTargets, clockTime, fillJson, flowFromSteps, flowTerms, FLOW_TEMPLATES, ISSUE_LABEL, type FlowDefinition, type FlowOption, type FlowStage, type FlowStepInput } from "./flows.js";
 import { connectionsOf, localConnectOf, oneClickOf } from "./mcp-connect.js";
 import type { TriggerInput } from "./contracts/flow.js";
 import { publishingOf } from "./pull-request-flow.js";
@@ -65,6 +65,8 @@ export type GalleryTemplate = {
   /** The steps in Toolroll's own repository, when they differ. */
   ownSteps?: FlowStepInput[];
   definition?: FlowDefinition;
+  /** What a person can switch on later without another review (flow-options.ts); all off, it works as it always has. */
+  options?: FlowOption[];
   triggers: TriggerInput[];
   scripts?: { name: string; about: string; body: string; timeoutMinutes?: number }[];
   /** What it will do, in order; `{{github}}` is the project's GitHub repository. */
@@ -80,6 +82,9 @@ const work = (text: string) => `${text}\n\nChanges asked for (if any): {{note}}`
 const research = (text: string) => `${text}\n\nFeedback to address (if any): {{note}}`;
 const owner = (id: string, title: string): Extract<FlowStepInput, { kind: "approval" }> => ({ id, title, kind: "approval", decider: "owner" });
 const pr: FlowStepInput = { id: "pull-request", title: "Pull request", kind: "pull-request" };
+/** A switch for a template's build step, off until someone wants it. */
+const extra = (id: string, label: string, says: string): FlowOption =>
+  ({ id, label, kind: "toggle", steps: ["update"], values: [{ id: "on", label: "On", says }, { id: "off", label: "Off", says: "" }], value: "off" });
 const drawn = (id: string) => structuredClone(FLOW_TEMPLATES.find(one => one.id === id)!.definition);
 const about = (id: string) => FLOW_TEMPLATES.find(one => one.id === id)!.about;
 const SORTS = "OpenRouter (Jev sorts)";
@@ -298,6 +303,12 @@ export const GALLERY: readonly GalleryTemplate[] = [
       { id: "update", title: "Update them", kind: "task", instructions: work("Update the outdated dependencies below. Keep major upgrades in their own commits and note any breaking changes. Run the tests.\n\nWhat's outdated:\n{{stage.outdated}}") },
       owner("review", "Review the updates"),
       pr,
+    ],
+    options: [
+      extra("skip-major", "Skip major bumps", "Leave major version upgrades out, and list them in your summary instead."),
+      extra("security", "Security audit", "Also run the package manager's own security audit and fix what it reports."),
+      extra("cli-versions", "CLI versions", "Also update the versions this project pins for its command-line tools."),
+      extra("swift-packages", "Swift packages", "Also update this project's Swift packages."),
     ],
     triggers: [{ kind: "schedule", schedule: "{{ask.schedule}}", title: "Weekly upkeep" }],
     does: ["Checks for outdated {{ask.outdated}} packages {{ask.schedule-words}}, with no AI.", "When some are out of date, updates them as a task, under your usual approvals.", "What you approve opens a pull request."],
@@ -640,9 +651,9 @@ export function buildFromGallery(store: Store, template: GalleryTemplate, repo: 
   // One that already sends doesn't take the answer, so it reads as it was asked.
   if (drawn.stages.some(one => one.kind === "send")) delete answers[SEND_RESULT.key];
   const sends = answers[SEND_RESULT.key] === "yes";
-  const definition = sends ? withSendResult(drawn) : drawn;
+  const definition = { ...(sends ? withSendResult(drawn) : drawn), ...(template.options === undefined ? {} : { options: structuredClone(template.options) }) };
   return { template, repo, answers, definition, triggers: fill(template.triggers, answers, names, github), scripts,
-    does: [...fill(template.does, answers, names, github), ...(sends && definition !== drawn ? [SEND_RESULT.does] : [])], never: template.never };
+    does: [...fill(template.does, answers, names, github), ...(sends && definition.stages !== drawn.stages ? [SEND_RESULT.does] : [])], never: template.never };
 }
 
 /** A template's zones as its defaults draw them, for the gallery's small drawing; no project needed. */
