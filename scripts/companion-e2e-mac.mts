@@ -235,6 +235,22 @@ store.updateFlowCard(refundCard, { outputs: { ...store.getFlowCard(refundCard)!.
 store.moveFlowCard(refundCard, { to: "check", outcome: "ok", actor: "flow" }, ago(29));
 store.updateFlowCard(refundCard, { waiting: `Waiting for ${name} to approve or send it back` }, ago(28));
 
+// 12. Weekly upkeep as the gallery makes it, with its options and no schedule yet, and one whose settings stay on the Mac.
+const { buildFromGallery, GALLERY } = await import("../src/flow-gallery.js");
+const { flowFromSteps } = await import("../src/flows.js");
+const { addFlowTriggerTo } = await import("../src/flow-triggers.js");
+const upkeep = buildFromGallery(store, GALLERY.find(one => one.id === "weekly-upkeep")!, repo, {});
+for (const script of [...upkeep.scripts, { name: "tell-desk", about: "Tells the desk", body: "echo told", timeoutMinutes: 1 }])
+  store.saveFlowScript({ name: script.name, repo, digest: script.name.padEnd(32, "0"), body: script.body, timeoutMinutes: script.timeoutMinutes, about: script.about, by: name }, ago(50));
+store.createFlow({ repo, name: "Weekly upkeep", definitionJson: JSON.stringify(upkeep.definition), by: name }, ago(45));
+const desk = store.createFlow({ repo, name: "Morning desk", by: name, definitionJson: JSON.stringify(flowFromSteps([
+  { id: "read", title: "Read the inbox", kind: "report", instructions: "List what came in overnight." },
+  { id: "answer", title: "Write the answers", kind: "draft", instructions: "Answer each one." },
+  { id: "check", title: "Good to send?", kind: "approval" },
+  { id: "tell", title: "Tell the desk", kind: "check", script: "tell-desk", secrets: ["DESK_TOKEN"] },
+])) }, ago(45));
+if (!addFlowTriggerTo(store, store.getFlow(desk)!, { kind: "schedule", schedule: "weekdays:08:30@America/New_York", title: "Morning desk" }, name, ago(45), null).ok) throw new Error("desk schedule");
+
 // The lead's cards, in the account's central thread, as a finished lead turn leaves them.
 const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo], "personal");
 if (!standing.ok) throw new Error("standing");
