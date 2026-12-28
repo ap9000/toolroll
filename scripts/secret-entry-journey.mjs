@@ -356,6 +356,10 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await start("Review the discount rules");
       await settled();
       const chat = on.url(), safe = key(), text = "Use " + safe + " to list customers";
+      // The page's own notice, never the message, which may hold the key.
+      const back = () => on.waitForURL(chat).catch(async () => {
+        throw Error("The message didn't lead back to the chat. The page said: " + (await on.locator(".k-notice").allInnerTexts()).join(" "));
+      });
       hidden.push(safe);
       await composer.fill(text);
       // Past the page's own handler, as a press before it is ready would go.
@@ -367,7 +371,7 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await untilHydrated(on);
       await words.fill("List customers without a key");
       await on.getByRole("button", { name: "Send", exact: true }).click();
-      await on.waitForURL(chat);
+      await back();
       await waitFor(on.locator(".dc-turn").getByText("List customers without a key"), "the edited message in the chat");
       await settled();
       // Several lines, and a key whose end was not copied. A form sends them with CR LF. The person sends it anyway.
@@ -377,7 +381,7 @@ export async function secretEntryJourney(w, install, { on, start, verified }) {
       await on.evaluate(() => document.querySelector(".dc-composer-form").submit());
       await waitFor(on.getByText("This looks like a key, so it wasn’t sent."), "why the key that was cut short wasn't sent");
       if (await words.inputValue() !== words2) throw Error("The lines didn't come back as they were");
-      await Promise.all([on.waitForURL(chat), button(on, "Send anyway").click()]);
+      await Promise.all([back(), button(on, "Send anyway").click()]);
       await waitFor(on.locator(".dc-turn").last().getByText("Is this whole?"), "the message sent anyway");
       await settled();
       // A new chat can't start until its page is ready.
