@@ -1589,7 +1589,14 @@ export class TerminalHost {
     // Uncertain only because someone else was working in the worktree: it may go once they have left (checked below).
     if (session.cleanup !== "clean" && !session.residentsOnly) throw busyWith(session.unsure);
     // Checked again now: a shell or server may have moved into the worktree since the sweep.
-    const { table, residents } = await this.residentsOf(session);
+    // For up to a second: a program that is ending still shows, and one that just started may not be told apart yet.
+    let { table, residents } = await this.residentsOf(session);
+    for (let again = 0; residents !== null && residents.size > 0 && again < 10; again += 1) {
+      await sleep(100);
+      ({ table, residents } = await this.residentsOf(session));
+    }
+    // Removed meanwhile by another press.
+    if (this.sessions.get(id) !== session) return;
     if (residents === null) throw busyWith("the list of running programs couldn't be read");
     if (residents.size > 0) throw busyWith([...residents]);
     // Each process seen working in it when the sweep ended must have exited (the same pid with the same start time is

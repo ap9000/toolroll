@@ -348,10 +348,11 @@ struct WorkflowEditor: View {
 
     // MARK: Saying a step
 
-    /// Where a said step goes: after the chosen block, or at the end.
+    /// Where a said step goes: where it was asked for while that is there, else after the chosen block, or at the end.
     private var sayingSpot: WorkflowEdit.Spot? {
-        if let spot = say?.spot { return spot }
-        let spots = WorkflowOutline(source, draft).spots, spot = source.spot(after: selected, in: draft)
+        let spots = WorkflowOutline(source, draft).spots
+        if let spot = say?.spot, spots.contains(spot) { return spot }
+        let spot = source.spot(after: selected, in: draft)
         return spots.first { $0 == spot } ?? spots.last
     }
 

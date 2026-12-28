@@ -19,6 +19,8 @@ the older format.
 ### Fixed
 
 - **Quick answers to a subagent.** Answer the moment it asks, and its card carries on. It could stay waiting for good.
+- **Say it again on Mac and iPhone.** If the block you were adding a step after is deleted while Claude works, the app
+  says its place is gone and keeps your words, so you can send them again.
 - **Time to save on Linux.** When a terminal closes or a chat's agent is stopped, the programs in it get a moment to
   save before they are ended, as on a Mac.
 - **Removing a closed terminal.** A terminal you closed can be removed even when the next one was opened right away, or

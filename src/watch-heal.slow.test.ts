@@ -928,44 +928,51 @@ describe("self-healing: the watch survives a busy storm", () => {
 
   test("D: watch startup errors and earlier cleanup failures still run stopHeartbeat and release the lease", async () => {
     const { runnerToken } = await setup();
-    let heartbeatCalls = 0;
-    let armed = false;
-    const startupRun = watch(runnerToken, () => false, {
-      watchHeartbeatMs: 60,
-      openDatabase: file => {
-        const opened = openStore(file);
-        const origStartEp = opened.startWatchEpisode.bind(opened);
-        opened.startWatchEpisode = (episode, now) => {
-          armed = true;
-          return origStartEp(episode, now);
-        };
-        const origBeat = opened.heartbeatWatchLease.bind(opened);
-        opened.heartbeatWatchLease = (...args) => {
-          heartbeatCalls++;
-          return origBeat(...args);
-        };
-        const origGetRunner = opened.getRunner.bind(opened);
-        opened.getRunner = name => {
-          if (armed && name === "builder-1") {
-            armed = false;
-            throw new Error("boom during startup adoption");
-          }
-          return origGetRunner(name);
-        };
-        return opened;
-      },
-    });
-    expect(await startupRun).toBe(EXIT.failed);
-    const observer = openStore(db);
-    try {
-      expect(observer.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
-      const beatsAtExit = heartbeatCalls;
-      await new Promise(resolve => setTimeout(resolve, 180)); // guard: bound verify stopped heartbeat timer does not fire after exit
-      expect(heartbeatCalls).toBe(beatsAtExit);
-      // Because the lease was cleanly released, a replacement watch acquires it immediately.
-      expect(await watch(runnerToken, () => true)).toBe(EXIT.ok);
-    } finally {
-      observer.close();
+    // At 1 ms the heartbeat reads this builder before startup does, as it can at any pace on a busy computer.
+    for (const watchHeartbeatMs of [60, 1]) {
+      let heartbeatCalls = 0;
+      let armed = false;
+      let failedAtStartup = false;
+      const startupRun = watch(runnerToken, () => false, {
+        watchHeartbeatMs,
+        openDatabase: file => {
+          const opened = openStore(file);
+          const origStartEp = opened.startWatchEpisode.bind(opened);
+          opened.startWatchEpisode = (episode, now) => {
+            armed = true;
+            return origStartEp(episode, now);
+          };
+          const origBeat = opened.heartbeatWatchLease.bind(opened);
+          opened.heartbeatWatchLease = (...args) => {
+            heartbeatCalls++;
+            return origBeat(...args);
+          };
+          const origGetRunner = opened.getRunner.bind(opened);
+          opened.getRunner = name => {
+            // The heartbeat reads it inside its own transaction. Failing there is a lost lease, not a failed startup.
+            if (armed && name === "builder-1" && !(opened.handle as unknown as { isTransaction: boolean }).isTransaction) {
+              armed = false;
+              failedAtStartup = true;
+              throw new Error("boom during startup adoption");
+            }
+            return origGetRunner(name);
+          };
+          return opened;
+        },
+      });
+      expect(await startupRun, lines.join("\n")).toBe(EXIT.failed);
+      expect(failedAtStartup).toBe(true);
+      const observer = openStore(db);
+      try {
+        expect(observer.liveWatchLeaseOf("builder-1", new Date())).toBeNull();
+        const beatsAtExit = heartbeatCalls;
+        await new Promise(resolve => setTimeout(resolve, 180)); // guard: bound verify stopped heartbeat timer does not fire after exit
+        expect(heartbeatCalls).toBe(beatsAtExit);
+        // Because the lease was cleanly released, a replacement watch acquires it immediately.
+        expect(await watch(runnerToken, () => true)).toBe(EXIT.ok);
+      } finally {
+        observer.close();
+      }
     }
 
     // Earlier cleanup step failing before stopHeartbeat must not skip stopHeartbeat or lease release.
