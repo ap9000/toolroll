@@ -597,6 +597,9 @@ describe("a repair run", () => {
     store.finishRun(repair, { outcome: "failed", reason: "no-handoff", now: at(2000) });
     store.finishRun(parent, { outcome: "built", committed: true, now: at(3000) });
     expect(agentsBoardOf(store, at(4000), { repos: null }, "alex")).toMatchObject([{ key: "done", rows: [{ runId: parent, label: "Done" }] }]);
+    markAgentSeen(store, "alex", parent, at(1000));
+    expect(markAgentSeen(store, "alex", repair, at(2100))).toBe(true);
+    expect(markAgentSeen(store, "alex", repair, at(2050))).toBe(false);
   });
 
   test("a built repair under a parent that parked leaves the parent's own outcome", () => {

@@ -134,6 +134,7 @@ import { WalCheckpointer, type WalCheckpointOptions } from "./wal-checkpointer.j
 export * from "./wal-checkpointer.js";
 import { RequestWriter, insertAction, MERGE_FIRING_ADMITTED, TOKEN_DUE } from "./request-writer.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { noteThreadAlert } from "./thread-alerts.js";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -2268,6 +2269,8 @@ export class Store {
   static { sealStoreMoneyMethods(Store.prototype); }
   // Local to this worker's connection. Its dispatch thread has its own connection and receives the same stops.
   workerShutdown?: { handoff: boolean; hardAt?: number };
+  /** The time given with `watch --for` ran out: work in hand is finished, and a recovery that can't go on is left. */
+  windowEnded?: true;
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
   requestWriter: RequestWriter | null = null;
@@ -9206,6 +9209,7 @@ export class Store {
    * minted console path a phone may be paged with — stamped here at
    * enqueue or never; subject and body never reach a push service. */
   enqueueNotification(notification: NotificationInput, now: Date,): boolean {
+    if (!this.transacting && (this.db as { isTransaction?: boolean }).isTransaction !== true) return this.transact(() => this.enqueueNotification(notification, now));
     const source = notification.source;
     const run = source !== undefined && "run" in source ? this.getRun(source.run) : null;
     const taskRef = source !== undefined && "taskRef" in source ? source.taskRef : run?.taskRef ?? null;
@@ -9219,6 +9223,10 @@ export class Store {
     // part of the insert itself, so a put away that commits first always wins.
     const { changes, lastInsertRowid } = this.runSql(`INSERT OR IGNORE INTO notification (dedupe_key, kind, subject, body, created_at, push_class, link, provenance_scope, project, task_ref, task_id, source_run, recipient)
          SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ?)`, notification.dedupeKey, notification.kind, notification.subject, notification.body, now.toISOString(), notification.pushClass ?? null, notification.link ?? null, scope, project, ref === undefined ? null : taskRef, ref === undefined ? null : String(ref["external_id"]), run?.id ?? null, notification.recipient ?? null, ref === undefined ? null : Number(ref["id"]));
+    if (Number(changes) > 0) noteThreadAlert(this, Number(lastInsertRowid), {
+      dedupeKey: notification.dedupeKey, link: notification.link ?? null, recipient: notification.recipient ?? null,
+      taskId: ref === undefined ? null : String(ref["external_id"]),
+    }, now);
     // Whose act made this fact: pings follow it (see pingAllowed).
     const actor = currentActor();
     if (Number(changes) > 0 && actor !== null) {
@@ -14480,6 +14488,11 @@ export class Store {
    * This is also safe for reconciling historical rows after a real exit.
    * No PID read from the database is ever signalled except with signal zero. */
   recordRunProcessExits(runId: number, now: Date, only?: { pid: number; group: boolean }): number {
+    return this.saveRunProcessExits(runId, this.goneRunProcesses(runId, now, only), now);
+  }
+
+  /** The open witnesses whose process is proven gone. It writes nothing: `saveRunProcessExits` does. */
+  goneRunProcesses(runId: number, now: Date, only?: { pid: number; group: boolean }): Record<string, unknown>[] {
     const rows = only === undefined
       ? this.getAll("SELECT * FROM run_process WHERE run = ? AND exited_at IS NULL", runId)
       : this.getAll("SELECT * FROM run_process WHERE run = ? AND pid = ? AND process_group = ? AND exited_at IS NULL", runId, only.pid, only.group ? 1 : 0);
@@ -14488,10 +14501,9 @@ export class Store {
     // the run ended. An open run has no finish time, so only ESRCH counts.
     const finishedAt = this.getRun(runId)?.finishedAt ?? null;
     const here = storeMachine(this.db);
-    let recorded = 0;
-    for (const row of rows) {
+    return rows.filter(row => {
       const host = String(row["host"]), bootId = optStr(row["boot_id"]);
-      if (!witnessIsLocal(row, here) || typeof row["observed_at"] !== "string" || !Number.isFinite(Date.parse(row["observed_at"])) || Date.parse(row["observed_at"]) > now.getTime()) continue;
+      if (!witnessIsLocal(row, here) || typeof row["observed_at"] !== "string" || !Number.isFinite(Date.parse(row["observed_at"])) || Date.parse(row["observed_at"]) > now.getTime()) return false;
       let gone = provenDeadByBootChange({ host, bootId }, { host, bootId: currentBootId() });
       if (!gone) {
         const backend = optStr(row["containment"]);
@@ -14502,8 +14514,15 @@ export class Store {
           gone = row["pid"] != null && !processMayBeAlive(Number(row["pid"]), row["process_group"] === 1, finishedAt === null ? undefined : { observedAt: row["observed_at"], finishedAt });
         }
       }
-      const sameMachine = witnessesCarryMachine(this.db);
-      if (gone) recorded += Number(this.runSql(`UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ?${sameMachine ? " AND machine_id IS ?" : ""} AND process_group = ? AND observed_at =
+      return gone;
+    });
+  }
+
+  saveRunProcessExits(runId: number, gone: readonly Record<string, unknown>[], now: Date): number {
+    const sameMachine = witnessesCarryMachine(this.db);
+    let recorded = 0;
+    for (const row of gone) {
+      recorded += Number(this.runSql(`UPDATE run_process SET exited_at = ? WHERE id = ? AND run = ? AND exited_at IS NULL AND pid IS ? AND host = ?${sameMachine ? " AND machine_id IS ?" : ""} AND process_group = ? AND observed_at =
                                                  ? AND boot_id IS ? AND containment IS ? AND container IS ? AND container_identity IS ?`, now.toISOString(), row["id"], runId, row["pid"], row["host"], ...(sameMachine ? [row["machine_id"] as string | null ?? null] : []), row["process_group"], row["observed_at"], row["boot_id"], row["containment"], row["container"], row["container_identity"]).changes);
     }
     return recorded;
@@ -19574,13 +19593,15 @@ export function adoptableRunsOfRunner(
  *   reason, moves the built-in task to `failed`, and stops crash-looping.
  * Claimless reviewer runs close independently without changing task state; `unclaimed` runs never change a
  * task that another live claim or open run currently owns.
- * Appended to keep reviewed function ordinals stable.
+ * Appended to keep reviewed function ordinals stable. `ended`: the caller has just seen that nothing of the run is left,
+ * with the database free (operate.ts endAttempt), so the engine isn't asked again under the lock.
  */
 export function retireCrashedRunHost(
   store: Store,
   runId: number,
   reason: string,
   now: Date,
+  ended = false,
 ): { action: "requeued" | "failed" | "held" | "noop"; crashRecoveries: number; taskId: string | null; message: string } {
   return store.transact(() => {
     const run = store.getRun(runId);
@@ -19599,7 +19620,7 @@ export function retireCrashedRunHost(
     if (hostedLeaseHeld(store, run.leaseId, now)) {
       return { action: "held" as const, crashRecoveries: prior, taskId, message: `Run #${runId} is waiting for its custody evidence.` };
     }
-    const detail = runOccupancyProblem(store, runId, now);
+    const detail = ended ? null : runOccupancyProblem(store, runId, now);
     if (detail !== null) {
       return {
         action: "held" as const,

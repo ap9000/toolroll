@@ -10,6 +10,8 @@
  * console renders (chat-projection.ts leadBrowserMessages, the same code the page's own HTML uses), the lead's cards as
  * GET /engine/chat sends them, and their files. Reading writes nothing; the read mark is the one write, the person's own.
  */
+import { recordThreadOpening } from "../thread-opening.js";
+import { readMarkOf } from "../thread-alerts.js";
 import type { BrowserThreadExtra } from "../browser-workspace.js";
 import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
 import { comparePositions, encodeCursor, parseMessageKey, parseThreadKey, type TimelinePosition } from "../chat-v2/keys.js";
@@ -44,11 +46,7 @@ function threadKeyFromPath(pathname: string): string | null {
   return parseThreadKey(decoded) === null ? null : decoded;
 }
 
-/** Where `account` has read to in `threadKey`, as the store keeps it. */
-export function readMarkOf(store: Store, threadKey: string, account: string): { key: string; at: string } | null {
-  const row = store.handle.prepare("SELECT last_read_key, last_read_at FROM thread_read WHERE thread_key = ? AND account = ?").get(threadKey, account);
-  return row === undefined ? null : { key: text(row["last_read_key"]), at: text(row["last_read_at"]) };
-}
+export { readMarkOf } from "../thread-alerts.js";
 
 /** The project a proposal belongs to: the repo it names, or its task's project; null when it names neither. */
 function proposalProjectOf(store: Store, proposal: LeadProposal): string | null {
@@ -333,24 +331,14 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     if (raw === null || !raw.ok) return refusal(ctx, 400, "request");
     const { key: itemKey, at } = raw.data;
     const keys = Object.keys(raw.data).sort().join(",");
-    if (keys !== "at,key" || typeof itemKey !== "string" || (parseMessageKey(itemKey) === null && !/^anchor:\d{1,15}$/.test(itemKey)) || typeof at !== "string" || !ISO.test(at)) return refusal(ctx, 400, "request");
-    const facts = factsOf(ctx);
-    const admission = admitThread(store, viewer, parseThreadKey(key)!, facts);
-    if (admission === null) return refusal(ctx, 404, "thread");
-    // Scoped aliases include closed threads, oldest first. The open thread owns the live read mark.
-    const storageKey = admission.threads.at(-1)?.key ?? key;
-    const now = ctx.now.toISOString();
-    const marked = store.transact(() => {
-      // Checked and written together: admitted above, re-proved here, and a mark only ever moves forward.
-      const current = admitThread(store, viewer, parseThreadKey(key)!, facts);
-      if (current === null || (current.threads.at(-1)?.key ?? key) !== storageKey) return false;
-      store.handle.prepare(`INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(thread_key, account) DO UPDATE SET last_read_key = excluded.last_read_key, last_read_at = excluded.last_read_at, updated_at = excluded.updated_at
-        WHERE excluded.last_read_at >= thread_read.last_read_at`).run(storageKey, viewer.name, itemKey, at, now);
-      return true;
-    });
-    if (!marked) return refusal(ctx, 404, "thread");
-    respond(ctx.response, 200, "application/json", JSON.stringify({ ok: true, readMark: readMarkOf(store, storageKey, viewer.name) }));
+    const input = keys === "opening" && typeof raw.data["opening"] === "string" ? raw.data["opening"]
+      : keys === "at,key" && typeof itemKey === "string" && (parseMessageKey(itemKey) || /^anchor:\d{1,15}$/.test(itemKey))
+        && typeof at === "string" && ISO.test(at) && Date.parse(at) <= ctx.now.getTime() ? { key: itemKey, at } : null;
+    if (input === null) return refusal(ctx, 400, "request");
+    const result = recordThreadOpening(store, viewer, key, input, ctx.now, factsOf(ctx), runtime.visible,
+      () => ctx.who.via !== "cookie" || rereadBrowser(runtime, ctx.request, ctx.who) !== null);
+    if (!result) return refusal(ctx, 404, "thread");
+    respond(ctx.response, 200, "application/json", JSON.stringify({ ok: true, readMark: result.readMark }));
   }
 
   return { registrations: handlersOf("chat", { "engine.chat.thread": chatThread, "engine.chat.thread-read": chatThreadRead }) };

@@ -4,6 +4,8 @@
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { resolve } from "node:path";
 import { forYouOf, forYouView, taskWaits, unblockLine, type ForYou } from "./for-you.js";
+import { openingFor, recordThreadOpening } from "./thread-opening.js";
+import { unreadNeeds } from "./thread-alerts.js";
 import { register } from "./runner.js";
 import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
@@ -87,6 +89,14 @@ test("while the first task builds, the next plan heads the group; with none left
   expect(lines(read)).toEqual(["Booking: Approved"]);
   // The promoted plan is on no Needs you row of its own, so it adds one.
   expect(countOf(read, 0)).toBe(1);
+  const badge = () => unreadNeeds(store, "operator", countOf(read, 0)!, read, null, () => workStateRows(store, later, everything));
+  expect(badge()).toBe(1);
+  const thread = "task:service-listings";
+  const receipt = openingFor(store, "operator", thread, later, null).opening!;
+  expect(recordThreadOpening(store, { name: "operator", generation: store.accountOf("operator")!.generation },
+    thread, receipt, later, {}, () => true, () => true)?.changed).toBe(true);
+  expect(badge()).toBe(0);
+  expect(countOf(groups({ "listing-page": "running" }), 0)).toBe(1);
   // A question on another branch has nothing to do with this plan, and doesn't hide it.
   task("reports", "approved", ["listing-page"]);
   expect(groups({ "listing-page": "running", reports: "waiting-decision" }).groups.map(one => one.id)).toEqual(["service-listings"]);

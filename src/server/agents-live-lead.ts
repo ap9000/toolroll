@@ -6,6 +6,7 @@
  * across every step and every line of the turn's current snapshot), then controls out, then a cap. Memory only: the
  * tile is the live turn's, and leaves with it (60 s after the turn ends).
  */
+import { openedSince } from "../thread-alerts.js";
 import type { LeadLiveStep, LeadLiveTool } from "../lead-progress.js";
 import { capLive, cleanLiveText, HIDDEN_KEY_BLOCK, HIDDEN_LINE, liveLine, redactLiveLines, type KeyState } from "../live-records.js";
 import { projectChatHref, taskChatHref } from "./http.js";
@@ -18,6 +19,7 @@ export const LEAD_LINES = 200;
 const LEAD_BYTES = 32 * 1024;
 
 export type LeadTile = {
+  seen?: boolean;
   thread: number;
   /** The turn being answered (lead.ts's turn id), once the turn has said it. */
   turn: number | null;
@@ -130,6 +132,7 @@ export function leadTilesFor(deps: LeadDeps, who: Who): LeadTile[] {
     if (admitted === null) continue;
     const { lines, earlier } = leadLines(turn.steps, turn.confirmed);
     tiles.push({
+      ...(turn.endedAt !== undefined ? { seen: openedSince(deps.store, who.name, "lead:" + id, new Date(turn.endedAt).toISOString()) } : {}),
       thread: id, turn: turn.turn ?? null, ...admitted,
       state: !turn.done ? "working" : turn.ok ? "done" : "failed",
       startedAt: new Date(turn.startedAt ?? Date.now()).toISOString(),

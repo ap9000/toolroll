@@ -1,3 +1,5 @@
+import { phoneNeedsCount } from "./counts.js";
+import { openingFor, recordThreadOpening } from "../thread-opening.js";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,8 +75,8 @@ function setupHarness(nowRef: { value: number }) {
   });
   engines.push(engine);
 
-  const pair = async (): Promise<PairedPhone> => {
-    const started = engine.startPairing("owner", BINDING, store.accountOf("owner")!.generation);
+  const pair = async (name = "owner"): Promise<PairedPhone> => {
+    const started = engine.startPairing(name, BINDING, store.accountOf(name)!.generation);
     if (!started.ok) throw new Error(started.error);
     const phone = await PairingPhone.scan(started.qr, EngineWire.open(engine, "pair", started.qr.pairSessionId));
     await phone.ready();
@@ -302,6 +304,101 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(bodies.some(body => body.includes("waiting on CI token"))).toBe(showTitles);
     expect(bodies.join(" ")).not.toMatch(/Work (started|finished|in progress)/);
     expect(bodies.some(body => body.endsWith(" · just now"))).toBe(true);
+  });
+
+  test("opening a shared ask withdraws only this person's copies and preserves later alerts across restart", async () => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { dir, store, engine, pair, ownerToken } = setupHarness(nowRef);
+    const now = new Date(nowRef.value);
+    expect(addApprover(store, "bea", now, { name: "owner", token: ownerToken }).ok).toBe(true);
+    const other = "c".repeat(64);
+    for (const tokenHex of [ALERT_TOKEN, "b".repeat(64), other]) {
+      const phone = await pair(tokenHex === other ? "bea" : "owner");
+      const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+      await session.call("device.hello");
+      expect((await session.call("push.register.v1", { kind: "alert", tokenHex })).ok).toBe(true);
+    }
+    const requests: ApnsRequest[] = [];
+    let away = true, failOne = false, active = 0, peak = 0;
+    const start = (database = store) => new ApnsPushCoordinator({
+      store: database, config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      clock: () => nowRef.value, probe: () => ({ screenLocked: away, idleMs: away ? 600_000 : 0 }),
+      transport: async req => {
+        requests.push(req);
+        if (JSON.parse(req.body).withdrawId) {
+          peak = Math.max(peak, ++active);
+          await Promise.resolve();
+          active--;
+          if (failOne) {
+            failOne = false;
+            return { status: 503, apnsId: null, reason: "ServiceUnavailable" };
+          }
+        }
+        return { status: 200, apnsId: "ok", reason: null };
+      },
+    });
+    const coordinator = start();
+    store.createTask({ id: "t-share", title: "Upload" }, now);
+    const taskRef = store.refFor("built-in", "t-share").id;
+    store.placeTask(taskRef, "/projects/shop");
+    store.setTaskState("t-share", "failed", now);
+    expect(phoneNeedsCount(store, "owner", now)).toBe(1);
+    const ask = (dedupeKey: string) => store.enqueueNotification({ dedupeKey, kind: "task-ask",
+      subject: "Upload?", body: "Confirm upload", pushClass: "attention", source: { taskRef } }, now);
+    const load = () => openingFor(store, "owner", "task:t-share", now, null).opening!;
+    const open = (token: string) => recordThreadOpening(store, { name: "owner", generation: store.accountOf("owner")!.generation },
+      "task:t-share", token, now, {}, () => true, () => true);
+    ask("first");
+    expect(await coordinator.pass()).toMatchObject({ sent: 3 });
+    const token = load();
+    for (let i = 0; i < 2050; i++) load();
+    ask("next");
+    requests.length = 0;
+    expect(open(token)?.changed).toBe(true);
+    expect(phoneNeedsCount(store, "owner", now)).toBe(1);
+    expect(load().split("|")[1]).not.toBe(token.split("|")[1]);
+    expect(phoneNeedsCount(store, "bea", now)).toBe(1);
+    expect(open(token)?.changed).toBe(false);
+    expect(await coordinator.pass()).toMatchObject({ withdrawn: 2, sent: 3 });
+    expect(requests.filter(r => r.path.endsWith(other))).toHaveLength(1);
+    expect(requests.filter(r => JSON.parse(r.body).withdrawId).map(r => JSON.parse(r.body).aps.badge)).toEqual([1, 1]);
+    away = false;
+    ask("held");
+    expect(await coordinator.pass()).toMatchObject({ held: 3 });
+    expect(open(load())?.changed).toBe(true);
+    expect(open(token)?.changed).toBe(false);
+    expect(await coordinator.pass()).toMatchObject({ cancelled: 2, withdrawn: 4 });
+    expect(store.listNotifications("pending").filter(row => row.kind === "task-ask")).toHaveLength(3);
+    away = true;
+    requests.length = 0;
+    const reopened = openStore(join(dir, "toolroll.db"));
+    stores.push(reopened);
+    const restarted = start(reopened);
+    failOne = true;
+    expect(await restarted.pass()).toMatchObject({ sent: 3, withdrawn: 5, failed: 1 });
+    expect(requests[0]?.headers["apns-push-type"]).toBe("alert");
+    expect(peak).toBeGreaterThan(1);
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(await restarted.pass()).toMatchObject({ sent: 0, withdrawn: 1 });
+    for (const req of requests) expect(req.headers["apns-push-type"]).toBe(req.path.endsWith(other) ? "alert" : "background");
+    ask("again");
+    expect(await restarted.pass()).toMatchObject({ sent: 3, withdrawn: 0 });
+    away = false;
+    const replay = start(reopened);
+    expect(await replay.pass()).toMatchObject({ held: 6, withdrawn: 6 });
+    expect(open(load())?.changed).toBe(true);
+    expect(await replay.pass()).toMatchObject({ cancelled: 2, withdrawn: 2 });
+
+    // The device still stands. Only the project has gone out of view.
+    requests.length = 0;
+    reopened.handle.prepare("UPDATE approver SET projects_json = ? WHERE name='bea'").run(JSON.stringify(["/projects/other"]));
+    expect(await restarted.withdrawOpened(now, "bea")).toMatchObject({ withdrawn: 4 });
+    const removals = requests.filter(req => req.path.endsWith(other));
+    expect(removals).toHaveLength(4);
+    for (const request of removals) expect(JSON.parse(request.body)).toEqual({
+      withdrawId: expect.any(String), aps: { "content-available": 1, badge: 0 },
+    });
+    expect(await restarted.withdrawOpened(now, "bea")).toMatchObject({ withdrawn: 0 });
   });
 
   test("two phones on one account get the same decisions and asks but only one gets progress and completions", async () => {

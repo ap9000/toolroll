@@ -102,6 +102,24 @@ final class MacConsole: @unchecked Sendable {
         try await get("/settings/phone")
     }
 
+    func openTask(_ id: String) async throws {
+        struct Detail: Decodable { let opening: String }
+        struct Receipt: Decodable { let ok: Bool }
+        let (status, page) = try await send(URLRequest(url: URL(string: mac.url + "/t/\(id)/steps")!))
+        guard status == 200 else { throw URLError(.badServerResponse) }
+        let detail = try JSONDecoder().decode(Detail.self, from: Data(page.utf8))
+        XCTAssertTrue(detail.opening.hasPrefix("task:\(id)|"))
+        var request = URLRequest(url: URL(string: mac.url + "/engine/chat/thread/task%3A\(id)/read")!)
+        request.httpMethod = "POST"
+        request.setValue(mac.url, forHTTPHeaderField: "Origin")
+        request.setValue(csrf, forHTTPHeaderField: "x-csrf-token")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(["opening": detail.opening])
+        let (code, body) = try await send(request)
+        XCTAssertEqual(code, 200)
+        XCTAssertTrue(try JSONDecoder().decode(Receipt.self, from: Data(body.utf8)).ok)
+    }
+
     /// Turns phone access on (an operator's act, with the password) and starts a pairing. Returns the `--pair-payload`
     /// argument: the pairing code as base64url, exactly what "Can't scan?" takes.
     func startPairing() async throws -> String {

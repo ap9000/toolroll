@@ -6,6 +6,129 @@ import UIKit
 import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import class ToolrollShared.ThreadOpening
+
+extension EnvironmentValues {
+    @Entry var threadCovered = false
+}
+
+// A restored navigation destination can load before the person sees it.
+struct VisibleThread: UIViewControllerRepresentable {
+    let app: CompanionAppState
+    let opening: String?
+    @Environment(\.scenePhase) private var phase
+
+    @Environment(\.threadCovered) private var covered
+
+    private final class Cover: UIView {
+        var closed: (() -> Void)?
+        override func didMoveToWindow() {
+            if window == nil { closed?() }
+        }
+    }
+
+    final class Observer: UIViewController {
+        var show: (() -> Void)?
+        private var appeared = false
+        private let reporter = ThreadOpening()
+        private weak var cover: Cover?
+        private var modeChange: ObjectIdentifier?
+        private var layoutCheckPending = false
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            for name in [UIWindow.didBecomeKeyNotification, UIWindow.didResignKeyNotification, UIApplication.didBecomeActiveNotification] {
+                NotificationCenter.default.addObserver(self, selector: #selector(recheck(_:)), name: name, object: nil)
+            }
+        }
+
+        @objc private func recheck(_ note: Notification) { show?() }
+        override func viewDidLayoutSubviews() {
+            super.viewDidLayoutSubviews()
+            show?()
+        }
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            appeared = true
+            show?()
+        }
+
+        override func viewWillDisappear(_ animated: Bool) {
+            super.viewWillDisappear(animated)
+            appeared = false
+            show?()
+        }
+
+        private func recheckAfterLayout() {
+            guard !layoutCheckPending else { return }
+            layoutCheckPending = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                splitViewController?.viewIfLoaded?.layoutIfNeeded()
+                show?()
+                // Keep the guard through show so a sidebar that stays open cannot schedule itself again.
+                layoutCheckPending = false
+            }
+        }
+
+        private func watchSidebar(_ split: UISplitViewController) {
+            if let coordinator = split.transitionCoordinator {
+                let id = ObjectIdentifier(coordinator)
+                guard modeChange != id else { return }
+                modeChange = id
+                if coordinator.animate(alongsideTransition: nil, completion: { [weak self] _ in
+                    guard let self, modeChange == id else { return }
+                    modeChange = nil
+                    recheckAfterLayout()
+                }) { return }
+            }
+            modeChange = nil
+            recheckAfterLayout()
+        }
+
+        private var visible: Bool {
+            guard appeared, UIApplication.shared.applicationState == .active,
+                  let window = viewIfLoaded?.window, window.isKeyWindow else { return false }
+            if let split = splitViewController, split.viewController(for: .secondary).map({ view.isDescendant(of: $0.view) }) == true {
+                switch split.displayMode {
+                case .oneOverSecondary, .twoOverSecondary, .twoDisplaceSecondary:
+                    // SwiftUI can announce detailOnly before UIKit finishes dismissing the overlay.
+                    watchSidebar(split)
+                    return false
+                default: modeChange = nil
+                }
+            }
+            var top = window.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            guard let front = top?.viewIfLoaded else { return false }
+            if view.isDescendant(of: front) { return true }
+            if cover?.superview !== front {
+                let marker = Cover()
+                marker.isHidden = true
+                marker.closed = { [weak self] in Task { @MainActor in self?.show?() } }
+                front.addSubview(marker)
+                cover = marker
+            }
+            return false
+        }
+
+        func update(_ opening: String?, app: CompanionAppState, refresh: Int) {
+            reporter.update(opening != nil && visible ? opening : nil, refresh: refresh) { [weak self] in
+                guard let opening, self?.visible == true else { throw CancellationError() }
+                try await app.openedThread(opening)
+            }
+        }
+    }
+
+    func makeUIViewController(context: Context) -> Observer { Observer() }
+    func updateUIViewController(_ controller: Observer, context: Context) {
+        let ready = !covered && phase == .active && app.lockState == .open && app.appIsActive && app.connection == .connected && !app.isOffline
+        let refresh = app.refreshTick &+ app.threadRefresh &+ Int(truncatingIfNeeded: app.connectionGeneration)
+        controller.show = { [weak controller] in controller?.update(ready ? opening : nil, app: app, refresh: refresh) }
+        controller.show?()
+    }
+}
 
 private extension UIView {
     var composingText: Bool {
@@ -29,10 +152,14 @@ struct RootTabs: View {
     }
 
     var body: some View {
+        let unread = appState.isOffline ? 0 : appState.unreadNeedsCount
         TabView(selection: Binding(get: { chat.tab }, set: { chat.selectTab($0) })) {
             WorkInboxView(appState: appState)
-                .tabItem { Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full") }
-                .badge(appState.isOffline ? 0 : appState.needsCount ?? 0)
+                .tabItem {
+                    Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full")
+                        .accessibilityValue(unread == 0 ? "" : "\(unread) unread")
+                }
+                .badge(unread)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
                 .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.isStreaming || chat.chat?.busy == true
@@ -359,6 +486,13 @@ struct LeadChatView: View {
         }
     }
 
+    private var visibleOpening: String? {
+        guard chat.tab == .lead, path.isEmpty, chat.direct.id == nil, chat.phase == .loaded,
+              !chat.stale, !chat.isWorking, !showConversations, !configureLead, !showThreads,
+              chat.chat?.key == chat.thread.key else { return nil }
+        return chat.chat?.opening
+    }
+
     private var navigation: some View {
         NavigationStack(path: $path) {
             content
@@ -369,6 +503,7 @@ struct LeadChatView: View {
                 .contentShape(Rectangle())
                 .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .environment(\.showsStaleData, chat.stale)
+            .background(VisibleThread(app: appState, opening: visibleOpening))
             .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LeadNavigationSubtitle(text: subtitle))

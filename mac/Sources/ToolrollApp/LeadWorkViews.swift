@@ -505,6 +505,7 @@ struct LeadTranscript: View {
         .onChange(of: pages.open) { _, open in
             if !open { pageFocus = pages.opener; window.revision += 1 }
         }
+        .modifier(VisibleThread(store: store, opening: pages.open || workflow != nil || store.leadIsWorking ? nil : store.leadChat.opening))
         .task(id: pageTicket) {
             guard !refs.isEmpty else { pages.close(); window = LeadPageWindow(); return }
             let demo = store.activeProfile.isDemo

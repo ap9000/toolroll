@@ -373,6 +373,7 @@ public struct DirectChatTurnDTO: Codable, Equatable, Identifiable, Sendable {
 }
 
 public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
+    public private(set) var seen: Bool?
     public let id: String
     public let title: String
     public let project: String
@@ -475,6 +476,7 @@ public struct DirectChatsListResponse: Codable, Equatable, Sendable {
 }
 
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
+    public private(set) var opening: String?
     public struct QueueStatus: Codable, Equatable, Sendable {
         public let requestId: String?
         public let prompt: String?
@@ -706,6 +708,8 @@ public struct AgentChatGitDiff: Equatable, Sendable {
 }
 
 public struct AgentChatThread: Equatable, Identifiable, Sendable {
+    public private(set) var seen: Bool?
+    public private(set) var opening: String?
     public let id: String
     public var title: String
     public let projectName: String
@@ -775,6 +779,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     }
 
     public init(summary: DirectChatSummaryDTO, preserving existing: AgentChatThread? = nil) {
+        self.seen = summary.seen
+        self.opening = existing?.opening
         self.id = summary.id
         self.title = summary.title
         self.projectName = summary.project
@@ -800,6 +806,8 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
     }
 
     public init(detail: DirectChatDetailResponse) {
+        self.seen = detail.thread.seen
+        self.opening = detail.opening
         self.id = detail.thread.id
         self.title = detail.thread.title
         self.projectName = detail.thread.project

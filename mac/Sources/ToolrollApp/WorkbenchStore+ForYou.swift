@@ -20,7 +20,7 @@ extension WorkbenchStore {
 
     var waitingEverywhere: [WorkRow] {
         let waiting = workRowsResponse.rows.filter(\.isWaiting)
-        guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting.filter { $0.status == .needs }, nil) }
+        guard let forYou = workRowsResponse.forYou else { return ungrouped(waiting, nil) }
         return forYou.groups.map(headRow) + ungrouped(waiting, forYou)
     }
 
@@ -29,13 +29,7 @@ extension WorkbenchStore {
     func headRow(_ group: ForYouGroup) -> WorkRow {
         workRowsResponse.rows.first { $0.id == group.id }
             ?? WorkRow(id: group.id, title: group.title, href: group.href, project: group.project,
-                       status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label)
-    }
-
-    func failedNeeds(_ forYou: ForYou, in rows: [WorkRow]) -> Int {
-        let grouped = Set(forYou.grouped)
-        return forYou.groups.filter { $0.kind == .failed }.count
-            + rows.filter { $0.rank == 0 && $0.displayTone == .failed && !grouped.contains($0.id) }.count
+                       status: group.before != nil ? .queued : group.kind == .failed ? .failed : .needs, word: group.action.label, seen: group.seen)
     }
 
     func heldUpRow(_ id: String) -> WorkRow? {
@@ -60,5 +54,12 @@ extension WorkbenchStore {
 }
 
 extension WorkRow {
-    var isWaiting: Bool { rank == 0 || status == .needs || need != nil }
+    var isWaiting: Bool {
+        archived == nil && movedToRoadmap == nil && status != .finished
+            && (need != nil || status == .needs || (status == .failed && rank == 0))
+    }
+
+    var isUnread: Bool {
+        seen == false && (isWaiting || (status == .finished && rank == 3 && archived == nil && movedToRoadmap == nil))
+    }
 }

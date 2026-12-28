@@ -224,6 +224,8 @@ struct DirectChatView: View {
         .onChange(of: app.chatScope) { _, currentScope in
             readLifecycle.noteAccessChanged(currentScope: currentScope, threadListedByMac: false)
         }
+        .background(VisibleThread(app: app, opening: active && confirmedRead != nil && readError == nil &&
+            !showingTerminal && !showingTurbo && !showStartTerminalSheet && snapshot?.chat.id == id ? snapshot?.opening : nil))
         .task(id: readTaskID) { await followDirectRead() }
     }
 

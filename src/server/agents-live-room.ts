@@ -77,7 +77,7 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
         return run !== null && canSeeRepo(repo) && localRunner !== undefined && run.runner === localRunner;
       };
       const tiles = agentsLiveOf(store, clock(), {
-        canSee: run => canSeeRepo(run.repo),
+        account, canSee: run => canSeeRepo(run.repo),
         localRunner,
       });
       const marks = tiles.filter(tile => tile.local).slice(0, LIVE_WATCHED_RUNS).map(tile => [tile.runId, marksOf(tile.runId, sees(tile.runId))]);
@@ -94,7 +94,7 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
       const seen = tiles.filter(tile => kept.has(tile.runId)).map(tile => {
         // Browsers advance the age locally. A changed checklist still matters when the active item stays put.
         const line = tile.current?.text;
-        return [tile.runId, tile.state, tile.why, tile.endedAt, line?.slice(0, line.lastIndexOf(" · ")), tile.current?.lastSignalAt,
+        return [tile.runId, tile.state, tile.seen, tile.why, tile.endedAt, line?.slice(0, line.lastIndexOf(" · ")), tile.current?.lastSignalAt,
           tile.current?.plan, tile.activeStepAt, tile.current?.fileOverlap, tile.subagentCount ?? 0, tile.changedFiles ?? null, filed.get(tile.runId)?.thread ?? null];
       });
       const shownMarks = marks.filter(([runId]) => kept.has(runId as number) && (!tiles.find(tile => tile.runId === runId)?.local || sees(runId as number)()));

@@ -11,6 +11,37 @@ the older format.
 
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
   see how long the current step has been running or open a thread that needs you.
+
+### Fixed
+
+- **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
+- **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
+- **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
+  drag at the end of a chat.
+- **Paused tasks.** They keep their label on the web and no longer count as live.
+
+## 0.9.261 — 2026-12-28
+
+Read a thread on one device and its alerts clear on all of them, and repaired builds always get their review.
+
+### New
+
+- **Read once across devices.** Open a thread on Mac or iPhone to clear its alerts on your devices.
+  Questions and approvals stay in For you and its count. Only unread items count toward the badge.
+
+### Fixed
+
+- **Repaired builds get their review.** When a check failed for a reason outside the code and you put it right, the next
+  attempt ended as done with no review. It now goes to review like any other build.
+- **Watch stops on time.** `toolroll watch --for` could run on for as long as something from a crashed build was still
+  running. It now ends, and the next watch picks that build up.
+
+## 0.9.260 — 2026-12-28
+
+Workflows you can read, adjust and ask about on iPhone, and work that survives crashes and a busy database.
+
+### New
+
 - **Before and after on iPhone.** A result shows its after screenshot. Hold it to see before, highlight what changed, or
   tap Inspect to compare them full screen.
 - **Workflow options.** Weekly upkeep has four switches, such as Security audit, all off at first. They are part of what
@@ -31,18 +62,13 @@ the older format.
 
 ### Fixed
 
-- **Following Lead replies on Mac.** Resizing the window after sending a message keeps the latest reply in view.
-- **Direct chats on Mac.** A failed refresh no longer closes the chat and clears a key you’re entering.
-- **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
-- **Live work in chat.** Paused tasks keep their label on the web and no longer count as live. Opening a question
-  clears its dot and keeps it waiting until you answer.
-- **Following replies.** On Mac, Escape folds the focused shelf first, even after switching chats. On iOS 17,
-  cancelling a drag at the end of a chat keeps new replies in view.
 - **Weekly upkeep can be created on the web.** Its page refused every package manager with "Choose npm, pip or cargo."
 - **Starts no longer block others.** Starting a plan or build could stop other work with "database is locked" while
   Toolroll read your project. It now reads the project first and saves in a moment.
 - **Tasks no longer stall at start.** When the database is busy as a task starts, the task starts again within seconds.
   It used to wait 15 minutes while its page said an agent was working on it.
+- **Work starts on a busy computer.** The first agent after a restart could be refused with "Protection for Toolroll’s
+  files is unavailable" when the computer was slow for a moment. Toolroll now checks a second time.
 - **Finished builds survive a crash.** A build stopped right after its work was saved could fail or run again. It now
   carries on from the saved work. After three stops in a row, Toolroll keeps the work and tells you.
 - **Messages and steps survive a busy database.** A chat message or workflow step that meets one now waits a moment and
@@ -50,8 +76,8 @@ the older format.
 
 ### Action needed
 
-- **MCP clients that allow or deny tools by name.** Start the server with `toolroll mcp --tools all` to list all 38 again.
-  With the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
+- **MCP clients that allow or deny tools by name.** Start it with `toolroll mcp --tools all` to list all 38 again. With
+  the short list, `call_write_tool` can still run a tool you deny by name, such as `propose_cancel`.
 - **If you go back to an older version.** Saving a workflow there drops its options. Weekly upkeep then runs **Do the
   extras** every week, so pause it or remove that step.
 

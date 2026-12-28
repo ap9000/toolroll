@@ -89,6 +89,7 @@ struct LiveFleetTests {
         let decoded = try JSONDecoder().decode(LiveFleetResponse.self, from: Data(raw.utf8))
         #expect(decoded.version == 1)
         let tile = try #require(decoded.tiles.first)
+        #expect(tile.seen == nil)
         #expect(tile.runId == 9)
         #expect(tile.taskId == "t-legacy")
         #expect(tile.provider == "codex")

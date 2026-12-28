@@ -8,7 +8,7 @@ import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { attemptKeyOf } from "../agent-board.js";
+import { ingestStatus, attemptKeyOf } from "../agent-board.js";
 import { acquire } from "../claim.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { storeEvidence } from "../evidence.js";
@@ -194,6 +194,23 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     // No saved process for these runs. The phone can ask for usage without
     // gaining another project or getting invented zeros.
     expect(await reads.agentsLive!(beaPrincipal, { usage: true })).toEqual(res);
+    const tile = async () => ((await reads.agentsLive!(beaPrincipal, {})) as typeof res).tiles.find(t => t.runId === sealedRun);
+    expect(await tile()).toMatchObject({ seen: false });
+    const { opening } = await reads.taskSteps(beaPrincipal, { task: "t-sealed" }) as { opening: string };
+    expect(await tile()).toMatchObject({ seen: false });
+    await reads.threadOpened!(beaPrincipal, { opening });
+    expect(await tile()).toMatchObject({ seen: true });
+    const asking = async () => ((await reads.agentsLive!(beaPrincipal, {})) as typeof res).tiles.find(t => t.runId === visibleRun);
+    const ask = (key: string, nextOffset: number) => ingestStatus(store, visibleRun, attemptKeyOf(store, visibleRun)!,
+      { nextOffset, lines: [{ status: "needs-decision", key, question: "Keep the old format?" }] }, T0);
+    ask("format", 1);
+    expect(await asking()).toMatchObject({ state: "needs-you", seen: false });
+    await reads.threadOpened!(beaPrincipal, { opening: (await reads.taskSteps(beaPrincipal, { task: "t-vis" }) as { opening: string }).opening });
+    expect(await asking()).toMatchObject({ state: "needs-you", seen: true });
+    ask("second", 2);
+    expect(await asking()).toMatchObject({ state: "needs-you", seen: false });
+    expect(store.setAccountProjects("bea", [repoB], "alex", T0)).toEqual({ ok: true });
+    await expect(reads.threadOpened!(beaPrincipal, { opening })).rejects.toMatchObject({ code: "standing_revoked" });
   });
 
   test("run.diff returns live worktree diff, file hunks, sealed fallback, and denies hidden runs", async () => {
@@ -394,9 +411,18 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
       recoveryGeneration: id.recoveryGeneration,
       requestFromThisComputer: false,
     };
-    type Rows = { project: string | null; rows: { id: string }[] };
+    store.createTask({ id: "t-away", title: "Another project" }, T0);
+    store.placeTask(store.refFor("built-in", "t-away").id, repoB);
+    store.setTaskState("t-away", "failed", T0);
+    type Rows = { project: string | null; alertBadge: number; rows: { id: string }[] };
     const onlyA = await reads.workRows(alexPrincipal, { project: projectA }) as Rows;
     expect(onlyA.project).toBe(repoA);
+    const all = await reads.workRows(alexPrincipal, {}) as Rows;
+    expect(all.alertBadge).toBeGreaterThan(onlyA.alertBadge);
+    const { opening } = await reads.taskSteps(alexPrincipal, { task: "t-away" }) as { opening: string };
+    await reads.threadOpened!(alexPrincipal, { opening });
+    expect(await reads.workRows(alexPrincipal, {})).toMatchObject({ alertBadge: all.alertBadge - 1 });
+    expect(await reads.workRows(alexPrincipal, { project: projectA })).toMatchObject({ alertBadge: onlyA.alertBadge });
     expect(onlyA.rows.map(r => r.id)).toContain("t-vis");
     expect(onlyA.rows.map(r => r.id)).not.toContain("t-hid");
     await expect(reads.workRows(beaPrincipal, { project: projectB })).rejects.toMatchObject({ code: "not_found" });

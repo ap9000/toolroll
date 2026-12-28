@@ -189,7 +189,7 @@ describe("F12 — Cross-Client Parity, Static Security Gates & Native Contracts"
     }, 180_000);
 
     test("macOS SwiftPM (`swift test --package-path mac`)", () => {
-      execFileSync("swift", ["test", "--package-path", "mac"], {
+      execFileSync("bash", ["mac/scripts/test.sh"], {
         cwd: REPO_ROOT,
         env: { ...process.env, PATH: pathEnv },
         stdio: "pipe",

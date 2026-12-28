@@ -1,3 +1,5 @@
+import { openedSince } from "../thread-alerts.js";
+import { directOpening } from "../thread-opening.js";
 import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import type { Refused } from "../agent-thread/secret-entry.js";
 import { plainLines } from "../secret-shapes.js";
@@ -257,6 +259,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   }
 
   const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }, sessionView?: SessionViewState | null) => ({
+    seen: openedSince(store, row.owner, "direct:" + row.id, row.updatedAt),
     id: row.id, title: row.title, project: row.project, branch: row.branch, provider: row.provider, modelId: row.modelId, effort: row.effort,
     providerLabel: directChatProviderLabel(row.provider), pickerProvider: directChatPickerProvider(row.provider),
     posture: directChatPostureOf(row.provider), running: row.running, lastStatus: row.lastStatus, changedFilesCount: row.changedFilesCount,
@@ -301,6 +304,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!gate.ok) return checked(ctx, gate.status, "refusal", { error: gate.error });
     const found = host.getThread(gate.who.name, THREAD_PATH.exec(ctx.url.pathname)?.[1] ?? "");
     if (found === null || !canReachThread(gate.who.name, found.thread)) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
+    const receipt = directOpening(store, gate.who.name, ctx.now, found.thread.id);
     const localItem = await localItemFor(store, found.thread, found.turns.at(-1)?.id, runtime.clock(), stateRoot);
     if (!canReachThread(gate.who.name, found.thread)) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
     if (!admit(ctx, null).ok) return checked(ctx, 403, "refusal", { error: "Your sign-in changed. Sign in again." });
@@ -311,7 +315,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       ? (host.readTurnDiff(gate.who.name, found.thread.id, turnParam) ?? { changedFiles: [], diffText: "", dirty: false }) : found.diff;
     const sessionView = deps.sessionViewOf?.(gate.who.name, found.thread.id) ?? null;
     return respond(ctx.response, 200, "application/json", JSON.stringify({
-      version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
+      ...receipt, version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
       guardrails: guardrails(store, found.thread, directChatProviderLabel(found.thread.provider)),
       thread: toSummary({ ...found.thread, running: found.running, lastStatus: found.turns.at(-1)?.status ?? null, changedFilesCount: found.diff.changedFiles.length }),
       turns: found.turns.map(t => ({ ...secretView(store, found.thread, t.id, runtime.clock(), localItem), id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: reply(t.id, t.assistantText), errorText: t.errorText, failedPatch: t.failedPatch, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView), ...(t.timeline !== undefined ? { timeline: t.timeline } : {}) })),

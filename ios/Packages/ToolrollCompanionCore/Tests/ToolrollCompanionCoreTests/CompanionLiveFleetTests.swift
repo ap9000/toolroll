@@ -15,11 +15,13 @@ func liveFleetDefensiveDecode() throws {
     #expect(paused.watchLine == "Paused by request")
     let legacy = LiveFleetTile(runId: 5, taskId: "t", now: "Working…")
     #expect(legacy.watchLine == nil)
-    let wire = Data(#"{"runId":5,"taskId":"t","now":"Old note","current":{"text":"Worker offline · 13 min ago"}}"#.utf8)
+    let wire = Data(#"{"runId":5,"taskId":"t","seen":true,"now":"Old note","current":{"text":"Worker offline · 13 min ago"}}"#.utf8)
     let updated = try JSONDecoder().decode(LiveFleetTile.self, from: wire)
+    #expect(updated.seen == true)
     #expect(updated.watchLine == "Worker offline · 13 min ago")
     #expect(legacy.peekSummary.now == nil)
     let future = Data(#"{"runId":5,"now":"Quiet · 4 min ago","current":{"future":true}}"#.utf8)
+    #expect(try JSONDecoder().decode(LiveFleetTile.self, from: future).seen == nil)
     #expect(try JSONDecoder().decode(LiveFleetTile.self, from: future).watchLine == "Quiet · 4 min ago")
     let json = """
     {
