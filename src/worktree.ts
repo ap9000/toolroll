@@ -34,6 +34,7 @@ import { run, type ExecResult, type RunOptions } from "./exec.js";
 import { currentBootId, provenDeadByBootChange } from "./boot-identity.js";
 import { execEngineLivenessSync } from "./engine-launch.js";
 import { currentMachineId, isThisMachine, thisMachine } from "./machine-identity.js";
+import { isDatabaseBusy } from "./db-tuning.js";
 import type { Run, Store, WorktreeRow } from "./store.js";
 import { HANDOFF_PREFIX, MAILBOX_SUFFIX, looksLikeProtocolFile, readMailbox } from "./evidence.js";
 import { parseHandoff } from "./decision.js";
@@ -683,6 +684,7 @@ export class WorktreePool {
     try {
       const created = existing === null;
       let finishHandoff: (() => void) | undefined;
+      let branchMade: string | null = null;
       let prelinkedKey: string | null = null;
       let includedFiles: string[] = [];
       if (created) {
@@ -698,7 +700,6 @@ export class WorktreePool {
         markNeverIndex(this.options.root);
         markNeverIndex(dirname(path));
         // A new branch is created first, on its own, so its reflog's first entry says Toolroll made it and when.
-        let made: string | null = null;
         if (fromBase) {
           const base = await this.git(request.repo, ["rev-parse", "--verify", "--quiet", `${request.base as string}^{commit}`], READ_ONLY);
           const oid = base.stdout.trim();
@@ -719,12 +720,13 @@ export class WorktreePool {
           if (claimed.ok) {
             finishHandoff = claimed.finishHandoff;
             prelinkedKey = claimed.prelinkedKey;
+            branchMade = oid;
           } else if (claimed.reason === "checkout-kept") {
             return held();
           } else {
             const branch = await this.git(request.repo, ["update-ref", "--create-reflog", "-m", branchCreatedMessage(request.branch), `refs/heads/${request.branch}`, oid, "0".repeat(oid.length)]);
             if (branch.code !== 0) return { ok: false, reason: "git", message: firstLine(branch.stderr) };
-            made = oid;
+            branchMade = oid;
           }
         }
         if (!finishHandoff) {
@@ -732,7 +734,7 @@ export class WorktreePool {
           if (quarantined(path)) return held();
           const add = await this.git(request.repo, ["worktree", "add", path, request.branch]);
           if (add.code !== 0) {
-            if (made !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, made], () => !quarantined(path));
+            if (branchMade !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, branchMade], () => !quarantined(path));
             return { ok: false, reason: "git", message: firstLine(add.stderr) };
           }
         }
@@ -788,17 +790,24 @@ export class WorktreePool {
       if (setup === null) {
         return { ok: false, reason: "git", message: `Dependency links changed in ${path}. The checkout was kept for inspection.` };
       }
-      if (finishHandoff === undefined) {
-        if (quarantined(path)) return held();
-        this.store.saveWorktree(row);
-      } else {
+      if (finishHandoff === undefined && quarantined(path)) return held();
+      try {
         this.store.transact(() => {
           this.store.saveWorktree(row);
-          if (setup.digest !== null) {
+          if (finishHandoff !== undefined && setup.digest !== null) {
             this.store.stampWorktreeSetup(path, setup.digest);
             row.setupDigest = setup.digest;
           }
         });
+      } catch (error) {
+        // A busy database (SQLITE_BUSY) saved nothing: the checkout made just now has no row, so the next lease would
+        // find its folder in the way and the task would take a strike for it. It goes, with the branch made for it.
+        if (created && isDatabaseBusy(error)) {
+          try { await this.unmake(request, path, branchMade, finishHandoff); } catch { /* reconcile adopts what's left */ }
+        }
+        throw error;
+      }
+      if (finishHandoff !== undefined) {
         // A failed COMMIT must leave the hold intact. Still under the reservation,
         // withdraw only our own new lease if the hold cannot be cleared.
         try { finishHandoff(); }
@@ -830,6 +839,16 @@ export class WorktreePool {
         }
       }
     }
+  }
+
+  /** Take away a checkout this lease made and couldn't record, still under its reservation: nobody has worked in it. */
+  private async unmake(request: LeaseRequest, path: string, branchMade: string | null, finishHandoff: (() => void) | undefined): Promise<void> {
+    if (this.store.getWorktree(path) !== null || this.inUse(path).held) return;
+    // The transfer itself was complete; only its record is missing.
+    finishHandoff?.();
+    if (quarantined(path)) return;
+    const removed = await this.teardown(request.repo, ["worktree", "remove", "--force", path], () => !quarantined(path));
+    if (removed.code === 0 && branchMade !== null) await this.teardown(request.repo, ["update-ref", "-d", `refs/heads/${request.branch}`, branchMade]);
   }
 
   /**
