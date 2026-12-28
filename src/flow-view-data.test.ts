@@ -4,6 +4,7 @@ import { decisionsFlow } from "../test/flow-decisions.js";
 import { createScheduledFlow } from "./flow-schedule.js";
 import { signUnattended } from "./flow-unattended.js";
 import { flowCardWaitsOn, flowView } from "./flow-view-data.js";
+import { flowFromSteps } from "./flows.js";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
@@ -67,6 +68,18 @@ test("runs on its own: the view says until when, and who can't sign reads why", 
   expect(shown.unattended.active).toMatchObject({ until: "2026-10-09T17:00:00.000Z", untilWords: "Oct 9, 17:00 UTC", signedBy: "alex", dailyRunCap: 3, runsToday: 0, covers: ["“Checkout”, daily 09:00"] });
   expect(flowView(store, flow, { name: "alex", approver: false }, null).unattended).toMatchObject({ canSign: false, problem: "Only an approver can change this." });
   expect(flowView(store, flow, { name: "alex", approver: true }, null, { dir: null, repos: [], now: new Date("2026-10-09T17:00:00Z") }).unattended.active).toBeNull();
+});
+
+test("whoever approves scheduled runs or a browser reads every line the workflow's options can add", () => {
+  const drawn = flowFromSteps([{ id: "build", title: "Build", kind: "task", instructions: "Build it." }, { id: "try", title: "Try it", kind: "check", script: "journeys", browser: true }]);
+  store.saveFlowScript({ name: "journeys", repo: "/repo/sched", digest: "d".repeat(32), body: "echo ok", timeoutMinutes: 1, about: "", by: "alex" }, now);
+  const id = store.createFlow({ repo: "/repo/sched", name: "Upkeep", by: "alex", definitionJson: JSON.stringify({ ...drawn, options: [{ id: "audit", label: "Security audit", kind: "toggle", steps: ["build"], value: "on",
+    values: [{ id: "on", label: "On", says: "Also check for known problems." }, { id: "off", label: "Off", says: "" }] }] }) }, now);
+  const shown = flowView(store, store.getFlow(id)!, { name: "alex", approver: true }, null);
+  const line = "Option · Security audit, for Build\nOn (set now) → adds “Also check for known problems.”\nOff → adds nothing.\nAnyone who can approve here may switch it for later runs without another review.";
+  expect(shown.options).toEqual([{ label: "Security audit", steps: ["build"], line }]);
+  expect(shown.unattended.terms.rules).toContain(line);
+  expect(shown.browser!.terms).toContain(line);
 });
 
 test("who may decide a card is the one shared rule (flowCardWaitsOn)", () => {
