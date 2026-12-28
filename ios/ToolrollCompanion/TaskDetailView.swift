@@ -2885,29 +2885,6 @@ extension String {
 
 // MARK: - Result evidence (work.result.v1)
 
-/// Screenshots read in this app session, by pairing, result and screenshot (a few at a time; cleared with the Mac).
-@MainActor
-final class ResultImages {
-    static let shared = ResultImages()
-    private var images: [String: UIImage] = [:]
-    private var order: [String] = []
-
-    static func key(scope: String?, task: String, run: Int, artifact: Int) -> String { "\(scope ?? "-")\u{0}\(task)#\(run)#\(artifact)" }
-
-    func image(_ key: String) -> UIImage? { images[key] }
-
-    func keep(_ image: UIImage, for key: String) {
-        if images[key] == nil { order.append(key) }
-        images[key] = image
-        while order.count > 16 { images[order.removeFirst()] = nil }
-    }
-
-    func clear() {
-        images.removeAll()
-        order.removeAll()
-    }
-}
-
 /// What the web's result shows besides the change: its proof screenshots and its check's output. Shown only when the
 /// Mac sends them; nothing at all when it doesn't (an older Mac) or the result saved neither.
 struct ResultEvidenceSection: View {
@@ -2942,7 +2919,7 @@ struct ResultEvidenceSection: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            let shots = evidence?.screenshots ?? []
+            let shots = evidence?.otherScreenshots ?? []
             if onDemand && evidence == nil && !failed {
                 ProgressView()
             } else if failed {
@@ -2958,13 +2935,17 @@ struct ResultEvidenceSection: View {
                     }
                     if !shots.isEmpty { screenshots(shots) }
                     if let count = evidence.unavailableScreens { Text("Screenshots unavailable (\(count))") }
-                    else if shots.isEmpty { Text("No screenshots saved") }
+                    else if evidence.screenshots.isEmpty { Text("No screenshots saved") }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
+                VStack(alignment: .leading, spacing: 14) {
+                    beforeAfter(evidence)
+                    if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
+                }
             } else if let evidence, !evidence.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     // What it looks like before how it was checked.
+                    beforeAfter(evidence)
                     if !shots.isEmpty {
                         screenshots(shots)
                     }
@@ -2992,6 +2973,13 @@ struct ResultEvidenceSection: View {
             if let shown = evidence?.run {
                 ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: evidence?.screenshots ?? [shot], start: shot)
             }
+        }
+    }
+
+    @ViewBuilder
+    private func beforeAfter(_ evidence: TaskResultEvidence) -> some View {
+        if let comparisons = evidence.beforeAfter, !comparisons.isEmpty {
+            BeforeAfterProofView(appState: appState, task: task, scope: scope, comparisons: comparisons)
         }
     }
 
@@ -3038,22 +3026,24 @@ struct ResultShotImage: View {
     let shot: ResultScreenshot
     var fit: ContentMode = .fit
 
-    @State private var image: UIImage?
+    @State private var image: ProofImage?
     @State private var failed = false
     @State private var attempt = 0
 
+    /// The row's are small; full screen they can be zoomed.
+    private var detail: ProofDetail { fit == .fill ? .row : .full }
     private var key: String { ResultImages.key(scope: scope, task: task, run: run, artifact: shot.artifact) }
 
     var body: some View {
         ZStack {
             ToolrollTheme.raised
-            if let image = image ?? ResultImages.shared.image(key) {
+            if let image = (image ?? ResultImages.shared.picture(key, detail)).map({ Image(decorative: $0.image, scale: 1) }) {
                 // Filled, it shows the top of the screen, where a screen says what it is.
                 if fit == .fill {
                     // Its overflow is clipped but would still take taps meant for the row below.
-                    Color.clear.overlay(alignment: .top) { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
+                    Color.clear.overlay(alignment: .top) { image.resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
                 } else {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
+                    image.resizable().aspectRatio(contentMode: fit)
                 }
             } else if failed {
                 Button { failed = false; attempt += 1 } label: {
@@ -3067,12 +3057,8 @@ struct ResultShotImage: View {
         }
         .task(id: "\(key)#\(attempt)") {
             guard image == nil else { return }
-            if let kept = ResultImages.shared.image(key) { image = kept; return }
             do {
-                let data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
-                guard let decoded = UIImage(data: data) else { failed = true; return }
-                ResultImages.shared.keep(decoded, for: key)
-                image = decoded
+                image = try await ResultImages.shared.load(shot, detail, run: run, appState: appState, task: task, scope: scope)
             } catch {
                 if !(error is CancellationError) { failed = true }
             }

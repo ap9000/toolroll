@@ -2447,6 +2447,9 @@ async function mcpCommand(
     return EXIT.refused;
   };
 
+  const tools = flags.get("tools");
+  if (tools !== undefined && tools !== "all") return said("--tools takes only `all`, which lists every tool. Leave it out for the short list.");
+
   const fromFile = text(flags, "token-file");
   const fromEnv = envValue(process.env, "COORDINATOR");
   if (fromFile !== undefined && fromEnv !== undefined && fromEnv !== "") {
@@ -2532,7 +2535,7 @@ async function mcpCommand(
         store.close();
         resolvePromise(code);
       },
-    }, undefined, enrolled, join(dirname(file), "evidence"), () => canvasEnrollment(store));
+    }, undefined, enrolled, join(dirname(file), "evidence"), () => canvasEnrollment(store), tools === "all");
     if (!outcome.ok) {
       reader.close();
       store.close();

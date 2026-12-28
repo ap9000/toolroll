@@ -42,7 +42,14 @@ export function plainPermissionSummary(profile: ExecutionProfile | null | undefi
 const BEFORE_PATTERN = /(?:^|[\s:(\-_/.])before(?:$|[\s:)\-_/.])/i;
 const AFTER_PATTERN = /(?:^|[\s:(\-_/.])after(?:$|[\s:)\-_/.])/i;
 
-function normalizePairKey(caption: string): string {
+/** The side a caption or file name says it is; null when it names neither, or both. */
+export function sideNamed(caption: string): "before" | "after" | null {
+  const before = BEFORE_PATTERN.test(caption), after = AFTER_PATTERN.test(caption);
+  return before === after ? null : before ? "before" : "after";
+}
+
+/** A screenshot's name with before/after and its file type taken out, so the two sides of one screen match. */
+export function normalizePairKey(caption: string): string {
   return caption
     .replace(/\b(?:before|after)\b/gi, "")
     .replace(/\.(?:png|jpe?g|webp|gif)\b/gi, "")
@@ -64,11 +71,10 @@ export function pairBeforeAfterShots<T extends BeforeAfterCandidate>(
   const afters = new Map<string, number[]>();
 
   shots.forEach((shot, index) => {
-    const isBefore = BEFORE_PATTERN.test(shot.caption) && !AFTER_PATTERN.test(shot.caption);
-    const isAfter = AFTER_PATTERN.test(shot.caption) && !BEFORE_PATTERN.test(shot.caption);
-    if (!isBefore && !isAfter) return;
+    const side = sideNamed(shot.caption);
+    if (side === null) return;
     const key = normalizePairKey(shot.caption);
-    const bucket = isBefore ? befores : afters;
+    const bucket = side === "before" ? befores : afters;
     const list = bucket.get(key) ?? [];
     list.push(index);
     bucket.set(key, list);

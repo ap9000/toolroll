@@ -714,27 +714,41 @@ function agentsOver(store: Store, taskId: string, now: Date): Record<string, unk
 }
 
 /**
- * The tools every request advertises (docs/plans/lead-deferred-tools.md): the ones most replies use, and every tool a
- * safety guard requires read in an earlier step (get_result before propose_review, get_decision before propose_answer).
- * The rest are found with find_tools and advertised from the next request of the same reply.
+ * The tools every request carries: the ones most replies use, and every tool a safety guard requires read in an earlier
+ * step (get_result before propose_review, get_decision before propose_answer, search_project_memory and get_capabilities
+ * before a draft). The rest load with find_tools, by name or by what they do, from the next step of the same reply.
+ * Which list a tool is on never changes what it may do: that is checked on every call, the same for both.
  */
 export const LEAD_CORE_TOOLS: ReadonlySet<string> = new Set([
-  "find_tools", "get_brief", "recap", "list_repos", "get_project_context", "get_project_activity", "search_project_memory", "get_capabilities",
-  "list_tasks", "get_task", "get_result", "get_diff", "get_check_log", "list_decisions", "get_decision",
-  "get_actions", "get_action_status", "propose_action", "propose_task", "propose_start", "propose_scope", "propose_steer",
-  "propose_answer", "propose_review", "remember", "ask_owner", "commit_to",
-  // The lead's queue verbs: basic, and small enough that deferring them saves almost nothing.
-  "queue", "propose_next", "propose_reserve", "propose_hold", "propose_unhold", "propose_cancel",
-  // Task and result acts a reply uses often (links to a control, a result's images and evidence, the task's own acts):
-  // small, so deferral is kept for the large, occasional families (flows, subagents, sweeps, project tools).
-  "show_control", "get_controls", "get_result_images", "get_acceptance_evidence", "offer_approval", "propose_task_action", "propose_agents",
-  "get_agents", "propose_dependency_repair",
-  // Code
-  "list_files", "search_code", "read_code",
+  "find_tools", "recap", "list_repos", "search_project_memory", "get_capabilities",
+  "list_tasks", "get_task", "get_result", "get_diff", "get_check_log",
+  // "What needs me?" is asked too often to wait a step.
+  "list_decisions", "get_decision",
+  "propose_task", "propose_start", "propose_steer", "propose_answer", "propose_review", "propose_task_action",
+  // Pausing work can't wait a step while its tool loads; a reply that claims a screenshot gets one step to attach it.
+  "propose_hold", "get_result_images",
+  "get_actions", "propose_action", "offer_approval", "show_control", "remember", "ask_owner", "commit_to",
+  // Code, and what a change to it touches
+  "list_files", "search_code", "read_code", "get_project_context",
 ]);
 
 /** Words a deferred tool is found by, beyond its name and description. */
 const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
+  tidy_preview: ["tidy", "clean up", "cleanup", "put away", "archive", "old tasks", "stale", "clutter"],
+  get_brief: ["brief", "catch up", "overview", "everything", "project knowledge"],
+  get_project_activity: ["activity", "elapsed", "how long", "revisions", "cost", "backlog", "history", "throughput"],
+  get_action_status: ["action", "status", "outcome", "did it work", "confirmed"],
+  propose_scope: ["plan", "scope", "goal", "criteria", "touches", "revise the plan", "rewrite"],
+  queue: ["queue", "order", "next up", "waiting to start", "line"],
+  propose_next: ["next", "top of the queue", "first", "priority", "jump", "bump"],
+  propose_reserve: ["reserve", "assign", "worker", "agent", "for codex", "for claude"],
+  propose_unhold: ["unhold", "resume", "release", "continue", "unpause", "let it go"],
+  propose_cancel: ["cancel", "drop", "stop", "abandon", "not needed"],
+  get_controls: ["control", "controls", "settings", "page", "pages", "button"],
+  get_acceptance_evidence: ["evidence", "acceptance", "proof", "criteria", "checks"],
+  propose_agents: ["agent", "agents", "model", "builder", "planner", "use codex", "use claude", "effort", "switch"],
+  get_agents: ["agent", "agents", "model", "builder", "planner", "which model"],
+  propose_dependency_repair: ["dependency", "dependencies", "lockfile", "install", "packages", "npm", "repair"],
   toolroll_view_read: ["workbench", "ui", "app", "appearance", "theme", "colours", "colors", "color", "colour", "palette", "pantone", "chat", "bubble", "bubbles", "message", "accent", "background", "look", "restyle", "style", "terminal", "mac", "dark", "light", "sidebar"],
   toolroll_view_set: ["workbench", "ui", "app", "appearance", "theme", "colours", "colors", "color", "colour", "palette", "pantone", "chat", "bubble", "bubbles", "message", "accent", "background", "look", "restyle", "style", "density", "glyphs", "columns", "sidebar", "side", "mac", "make it look"],
   list_direct_chats: ["direct chat", "chat", "chats", "thread", "threads", "claude", "codex", "gemini", "conversation", "interactive", "session"],
@@ -790,14 +804,23 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
 /** At most this many find_tools searches per reply, results per search, and bytes of found tool schemas per reply. */
 const FIND_TOOLS_PER_TURN = 3;
 const FIND_TOOLS_MAX_RESULTS = 6;
-const FIND_TOOLS_SCHEMA_BYTES = 48_000;
-const FIND_TOOLS_NONE = "Nothing matched. The other tools cover flows, subagents, sweeps, agents and models, project tools and integrations, controls and settings pages, holds and the queue, task actions (retry, stop, merge), result images and evidence, people, promises, Direct Chats, and Toolroll's UI appearance/theme/colors/chat bubbles — search again with one of those words.";
+// With the core tools, the same most a reply could carry before some of those moved here (30 KB + 48 KB).
+const FIND_TOOLS_SCHEMA_BYTES = 56_000;
+/** A search that matched nothing answers with every name it could have loaded, so the next one can't miss. */
+const FIND_TOOLS_NONE = `Nothing matched. Ask for one of these by name: ${Object.keys(LEAD_TOOL_INPUTS).filter(name => !LEAD_CORE_TOOLS.has(name)).sort().join(", ")}.`;
 
 const MAKE_WORDS = new Set(["make", "add", "create", "set", "draft", "new", "start", "change", "edit", "build", "run", "hold", "cancel", "release", "move", "switch", "turn"]);
 const LOOK_WORDS = new Set(["show", "list", "see", "what", "which", "how", "check", "read", "look", "find", "open", "where"]);
 
 /** The deferred tools a query finds, best first: an exact name, then words in the name, keywords and description. */
 export function findLeadTools(query: string): { name: string; summary: string }[] {
+  // Asked for by exact name: just those, in the order named, never whatever else looks similar. A plain word that is also
+  // a name ("queue") counts only in a list of nothing but names.
+  const asked = [...new Set(query.toLowerCase().split(/[^a-z_]+/).filter(one => one !== ""))];
+  const onlyNames = asked.every(one => LEAD_TOOLS.some(tool => tool.name === one));
+  const named = asked.filter(one => onlyNames || one.includes("_"))
+    .map(name => LEAD_TOOLS.find(tool => tool.name === name && !LEAD_CORE_TOOLS.has(name))).filter(tool => tool !== undefined);
+  if (named.length > 0) return named.slice(0, FIND_TOOLS_MAX_RESULTS).map(tool => ({ name: tool.name, summary: summaryLine(tool.description) }));
   // A plural matches its singular ("sweeps" finds sweep tools).
   const words = query.toLowerCase().split(/[^a-z0-9-]+/).filter(one => one.length >= 3).map(one => one.length > 4 && one.endsWith("s") && !one.endsWith("ss") ? one.slice(0, -1) : one);
   const exact = query.trim().toLowerCase();
@@ -812,6 +835,16 @@ export function findLeadTools(query: string): { name: string; summary: string }[
     return { tool, score };
   }).filter(one => one.score > 0).sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name));
   return scored.slice(0, FIND_TOOLS_MAX_RESULTS).map(({ tool }) => ({ name: tool.name, summary: summaryLine(tool.description) }));
+}
+
+/** Load one of the lead's other tools for the rest of this reply: true once it can be called from the next step, false
+ * when the schemas already loaded leave no room for it. */
+export function loadLeadTool(found: Set<string>, name: string): boolean {
+  if (found.has(name)) return true;
+  const bytesOf = (one: string): number => Buffer.byteLength(JSON.stringify(LEAD_TOOL_SCHEMAS.find(tool => tool.name === one) ?? {}), "utf8");
+  if ([...found, name].reduce((sum, one) => sum + bytesOf(one), 0) > FIND_TOOLS_SCHEMA_BYTES) return false;
+  found.add(name);
+  return true;
 }
 
 /** A description's first sentence, at most 160 characters. */
@@ -996,22 +1029,12 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   find_tools: {
     // Counted before the call is read, so an invalid search still uses one of the reply's three.
     prepare: (ctx, raw) => { if (ctx.findTools !== undefined) ctx.findTools.searches++; return raw; },
-    description: "Find the lead's other tools by what you want to do — flows, subagents, sweeps, agents and models, project tools and integrations, controls and settings pages, holds and the queue, task actions (retry, stop, merge), result images and evidence, people, promises. Search before saying something can't be done. Matching tools become available from your next step in this reply: call them then, not in the same step.",
+    description: "Load your other tools, by exact name (up to 6, comma-separated) or by what you want to do. They cover the queue (order, reserve, release, cancel), editing a plan, agents and models, project activity and knowledge, acceptance evidence, flows, subagents, sweeps, the roadmap, Pages, Canvas feedback, cards and charts, Direct Chats, the web and GitHub, project tools and integrations, skills, settings pages, people, promises, usage limits, attachments, handoffs, tidying up, and Toolroll's look. Search before saying something can't be done. What loads can be called from your next step in this reply, not in the same step.",
     handle: (ctx, args) => {
       const state = ctx.findTools;
       if (state === undefined) return { ok: false, message: "find_tools works inside a conversation reply." };
       if (state.searches > FIND_TOOLS_PER_TURN) return { ok: false, message: `You have searched ${FIND_TOOLS_PER_TURN} times this reply. Use the tools you found, or answer with what you have.` };
-      const bytesOf = (name: string): number => Buffer.byteLength(JSON.stringify(LEAD_TOOL_SCHEMAS.find(one => one.name === name) ?? {}), "utf8");
-      let used = [...state.found].reduce((sum, name) => sum + bytesOf(name), 0);
-      const tools: { name: string; summary: string }[] = [];
-      for (const one of findLeadTools(args.query)) {
-        if (!state.found.has(one.name)) {
-          if (used + bytesOf(one.name) > FIND_TOOLS_SCHEMA_BYTES) continue;
-          used += bytesOf(one.name);
-          state.found.add(one.name);
-        }
-        tools.push(one);
-      }
+      const tools = findLeadTools(args.query).filter(one => loadLeadTool(state.found, one.name));
       return { ok: true, body: { tools, next: tools.length === 0 ? FIND_TOOLS_NONE : "These are available from your next step in this reply: call one then." } };
     },
   },

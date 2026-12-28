@@ -84,6 +84,14 @@ export const GATEWAY_TOOL_INPUTS = {
   wait_thread: z.strictObject({ thread, since: z.string().regex(/^[0-9a-f]{16}$/).optional(), timeout_seconds: z.int().min(1).max(50).optional() }),
 } as const;
 
+/** How a coordinator reaches the tools tools/list doesn't name (mcp-lookup.ts). */
+const callOther = z.strictObject({ name: z.string().min(1).max(64), arguments: z.object({}).catchall(z.unknown()).optional() });
+export const GATEWAY_LOOKUP_INPUTS = {
+  find_tools: z.strictObject({ query: z.string().min(1).max(200) }),
+  call_read_tool: callOther,
+  call_write_tool: callOther,
+} as const;
+
 export type GatewayToolName = keyof typeof GATEWAY_TOOL_INPUTS;
 export type GatewayToolInput<N extends GatewayToolName> = z.infer<(typeof GATEWAY_TOOL_INPUTS)[N]>;
 
