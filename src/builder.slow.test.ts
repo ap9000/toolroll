@@ -65,6 +65,7 @@ const AGENT_SAID = JSON.stringify({ result: "Added the guard and a test for it."
 
 import { cpSync, existsSync as existsSync2, mkdtempSync, readdirSync as readdirSync2, realpathSync, rmSync, readFileSync, renameSync as renameSync2, writeFileSync as writeSync2 } from "node:fs";
 import { steerStandingWords } from "./steer-status.js";
+import { storeStructuredAttempt } from "./structured-output.js";
 import { tmpdir as tmpdir2 } from "node:os";
 import { join as join2 } from "node:path";
 
@@ -5285,25 +5286,34 @@ describe("an agent that stops before its handoff keeps its work (run 2085)", () 
     expect(store.artifactsFor(runId).find(one => one.kind === "proof")).toMatchObject({ redacted: from !== "the build's own turn" });
   });
 
-  test.each([
-    ["an AWS secret with words after it", "SecretAccessKey", `${"wJ4x".repeat(10)} (old)`],
-    ["an AWS secret with a line after it", "SecretAccessKey", `${"wJ4x".repeat(10)}\nold`],
-    ["an AWS secret of letters only", "SecretAccessKey", "wJax".repeat(10)],
-    ["a short npm token", "note", ["_auth", "Token=abcdef"].join("")],
-  ])("a proof that breaks the rules is saved without the line that holds %s", async (_name, field, value) => {
+  const half = "wJ4xQ7z/".repeat(5), letters = "wJax".repeat(10), body = "Az7/9xQ+".repeat(8);
+  const inJson = (more: object) => JSON.stringify({ version: 1, criteria: "Every line.", ...more }, null, 2);
+  test.each<[string, string, string[], boolean]>([
+    ["an access key and its other half under other names", inJson({ first: keyShaped, second: half }), [keyShaped.slice(4), half], true],
+    ["an AWS secret with words after it", inJson({ SecretAccessKey: `${half} (old)` }), [half, "(old)"], true],
+    ["an AWS secret with a line after it", inJson({ SecretAccessKey: `${half}\nold` }), [half], true],
+    ["an AWS secret of letters only", inJson({ SecretAccessKey: letters }), [letters], true],
+    ["a short npm token", inJson({ note: ["_auth", "Token=abcdef"].join("") }), ["abcdef"], true],
+    ["a PuTTY key", [["PuTTY-User-Key", "File-3: ssh-ed25519"].join("-"), "Encryption: none", "Private-Lines: 2", body, "shortTail=="].join("\n"), [body, "shortTail"], false],
+    ["a private key with no last line", [["-----BEGIN", "PRIVATE KEY-----"].join(" "), body, "shortTail=="].join("\n"), [body, "shortTail"], false],
+  ])("a proof that breaks the rules, and a reply, are saved without %s", async (_name, raw, hidden, rest) => {
     const { runId, result } = buildWith(async (_file, args) => {
       writeSync2(join2(wt, "names.ts"), "export const name = \"new\";\n");
       writeSync2(join2(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Renamed it." }));
-      writeSync2(join2(wt, attemptFile(promptOf(args), "PROOF")!), JSON.stringify({ version: 1, criteria: "Every line.", [field]: value }, null, 2));
+      writeSync2(join2(wt, attemptFile(promptOf(args), "PROOF")!), raw);
       return { ...OK, stdout: AGENT_SAID };
     });
     expect(await result).toMatchObject({ ok: true, committed: true });
-    const proof = store.artifactsFor(runId).find(one => one.kind === "proof")!, read = readVerifiedArtifact(evidence, proof);
-    expect(proof).toMatchObject({ captureStatus: "failed", redacted: true });
-    const saved = read.ok ? read.content.toString("utf8") : "";
-    expect(saved).toContain("Every line.");
-    expect(saved).toContain("detected on this line]");
-    expect(saved).not.toContain(value.slice(-6));
+    const reply = storeStructuredAttempt(store, evidence, runId, { phase: "reviewer", attempt: 1, authoredRunId: runId, raw, accepted: false, normalized: false, now: T0 });
+    const saved = store.artifactsFor(runId).filter(one => one.kind === "proof" || one.id === reply);
+    expect(saved).toHaveLength(2);
+    for (const one of saved) {
+      const read = readVerifiedArtifact(evidence, one), text = read.ok ? read.content.toString("utf8") : "";
+      expect(one).toMatchObject({ redacted: true, captureStatus: "failed" });
+      expect(text).toContain("[redacted");
+      if (rest) expect(text).toContain("Every line.");
+      for (const part of hidden) expect(text).not.toContain(part);
+    }
   });
 
   test("a key an agent writes in a question is not in the decision, its message or its saved record", async () => {
