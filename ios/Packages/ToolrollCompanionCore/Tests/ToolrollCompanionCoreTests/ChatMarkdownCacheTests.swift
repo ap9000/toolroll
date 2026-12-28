@@ -362,6 +362,13 @@ func drawerKeepsChatPosition() {
         #expect(follow.followingBottom && !follow.showsJumpButton)
     }
 
+    var cancelled = follow
+    _ = cancelled.observe(metrics(1400, 600), userScrolling: true)
+    let duringDrag = cancelled.noteReplyUpdate(userScrolling: true)
+    #expect(!duringDrag)
+    let afterCancellation = cancelled.noteReplyUpdate(userScrolling: false)
+    #expect(afterCancellation && cancelled.followingBottom)
+
     var interrupted = follow
     for _ in 0..<2 {
         _ = interrupted.observe(metrics(1200, 410), userScrolling: false, anchoringShelf: true)
@@ -376,6 +383,8 @@ func drawerKeepsChatPosition() {
     #expect(replay == .resize && follow.followingBottom && !follow.showsJumpButton)
     _ = dragging.observe(metrics(1400, 595), userScrolling: true, anchoringShelf: true)
     #expect(!dragging.followingBottom)
+    let replyAfterDrag = dragging.noteReplyUpdate(userScrolling: false)
+    #expect(!replyAfterDrag && !dragging.followingBottom)
 
     _ = follow.observe(metrics(1390, 410), userScrolling: true, anchoringShelf: true)
     #expect(!follow.followingBottom)

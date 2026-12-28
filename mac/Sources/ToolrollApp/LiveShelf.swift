@@ -6,7 +6,8 @@ import ToolrollSharedUI
 @MainActor @Observable
 final class MacShelfPane {
     var selection = LiveShelfModel.Selection()
-    var mounted = false
+    var mounts: Set<Namespace.ID> = []
+    var mounted: Bool { !mounts.isEmpty }
     var capturesEscape: Bool { mounted && selection.expanded }
 }
 
@@ -51,7 +52,7 @@ extension View {
             .onChange(of: focused, initial: true) { _, active in
                 if active { store.focusedShelf = pane }
             }
-            .onDisappear { if store.focusedShelf === pane { store.focusedShelf = nil } }
+            .onDisappear { if !pane.mounted && store.focusedShelf === pane { store.focusedShelf = nil } }
     }
 }
 
@@ -63,6 +64,7 @@ struct MacLiveShelf: View, Equatable {
     let store: WorkbenchStore
     var pane: MacShelfPane? = nil
     var decision = false
+    @Namespace private var mountID
     @State private var visible = false
     @Environment(\.liveShelfHeight) private var height
 
@@ -104,17 +106,23 @@ struct MacLiveShelf: View, Equatable {
             }
         }
         .environment(\.liveShelfHeight, decision ? height / 2 : height)
-        .background { ShelfWindow(visible: $visible) }
-        .onAppear { store.mountedShelves += 1; owner.mounted = !shelf.projects.isEmpty }
-        .onChange(of: shelf.projects.isEmpty) { _, empty in owner.mounted = !empty }
+        .background {
+            if !shelf.projects.isEmpty {
+                ShelfWindow(visible: $visible)
+                    .onAppear { owner.mounts.insert(mountID) }
+                    .onDisappear {
+                        owner.mounts.remove(mountID)
+                        if !owner.mounted && store.focusedShelf === owner { store.focusedShelf = nil }
+                    }
+            }
+        }
+        .onAppear { store.mountedShelves += 1 }
         .onChange(of: owner.selection.expanded) { _, expanded in
             if expanded { store.focusedShelf = owner }
         }
         .onChange(of: store.accountMark) { owner.selection = .init() }
         .onDisappear {
             store.mountedShelves = max(0, store.mountedShelves - 1)
-            owner.mounted = false
-            if store.focusedShelf === owner { store.focusedShelf = nil }
         }
     }
 }

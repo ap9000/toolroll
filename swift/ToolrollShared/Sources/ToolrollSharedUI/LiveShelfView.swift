@@ -21,17 +21,39 @@ private enum ShelfHeight: EnvironmentKey {
     static let defaultValue: CGFloat = 240
 }
 
-private struct ShelfBounds: ViewModifier {
-    @State private var height: CGFloat = 0
-
-    func body(content: Content) -> some View {
-        content.environment(\.liveShelfHeight, max(44, height * 0.45))
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+public extension View {
+    func liveShelfBounds() -> some View {
+        GeometryReader { pane in
+            self.environment(\.liveShelfHeight, max(44, (pane.size.height * 0.45).rounded()))
+                .frame(width: pane.size.width, height: pane.size.height)
+        }
     }
 }
 
-public extension View {
-    func liveShelfBounds() -> some View { modifier(ShelfBounds()) }
+// A periodic TimelineView inside a lazy row can keep AppKit scheduling layouts during sheet presentation.
+public struct LiveShelfTime<Content: View>: View {
+    @Environment(\.liveShelfClock) private var clock
+    @State private var tick: Date?
+    private let until: Date?
+    private let content: (Date) -> Content
+
+    public init(until: Date? = nil, @ViewBuilder content: @escaping (Date) -> Content) {
+        self.until = until
+        self.content = content
+    }
+
+    public var body: some View {
+        content(tick ?? clock()).task(id: until) {
+            while !Task.isCancelled {
+                let now = clock()
+                tick = now
+                let remaining = until?.timeIntervalSince(now) ?? 1
+                guard remaining > 0 else { return }
+                do { try await Task.sleep(for: .seconds(min(1, remaining))) }
+                catch { return }
+            }
+        }
+    }
 }
 
 private struct ShelfViewport: Equatable {
@@ -39,7 +61,7 @@ private struct ShelfViewport: Equatable {
     let gap: CGFloat
 
     init(height: CGFloat, gap: CGFloat) {
-        self.height = height
+        self.height = height.rounded()
         self.gap = min(2, max(0, gap.rounded()))
     }
 }
@@ -49,7 +71,10 @@ public struct ShelfThreadScroll<Content: View>: View {
     private let proxy: ScrollViewProxy
     private let content: Content
     @Namespace private var end
-    @State private var previous: ShelfViewport?
+    private final class History {
+        var previous: ShelfViewport?
+    }
+    @State private var history = History()
 
     public init(_ proxy: ScrollViewProxy, @ViewBuilder content: () -> Content) {
         self.proxy = proxy
@@ -71,8 +96,9 @@ public struct ShelfThreadScroll<Content: View>: View {
                         guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
                         return ShelfViewport(height: bounds.height, gap: geometry.size.height - bounds.maxY)
                     } action: { next in
+                        let previous = history.previous
+                        history.previous = next
                         if let previous, let next { resize(from: previous, to: next) }
-                        previous = next
                     }
             }
         }
@@ -388,8 +414,8 @@ public struct LiveShelfView: View {
         .accessibilityIdentifier("shelf.open.\(lane.id)")
     }
 
-    @ViewBuilder private func time(_ lane: LiveShelfModel.Lane) -> some View {
-        if let elapsed = lane.elapsed(at: clock()) {
+    @ViewBuilder private func time(_ lane: LiveShelfModel.Lane, at date: Date) -> some View {
+        if let elapsed = lane.elapsed(at: date) {
             Text(verbatim: elapsed).font(DesignTokens.typeFootnote).monospacedDigit()
                 .accessibilityLabel("Step time \(elapsed)")
         }
@@ -411,10 +437,10 @@ public struct LiveShelfView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if active && lane.runningSince != nil {
                         if drawing {
-                            TimelineView(.periodic(from: clock(), by: 1)) { _ in time(lane) }
+                            LiveShelfTime { time(lane, at: $0) }
                                 .layoutPriority(1)
                         } else {
-                            time(lane)
+                            time(lane, at: clock())
                         }
                     }
                 }

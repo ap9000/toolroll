@@ -100,12 +100,20 @@ func liveShelfJourney() async throws {
     #expect(store.primaryShelf.selection.project == "toolroll")
 
     let other = MacShelfPane()
-    let split = Screen(MacLiveShelf(store: store, pane: other).frame(width: 420, height: 320).shelfPane(store, other, focused: true))
+    func pane() -> some View {
+        MacLiveShelf(store: store, pane: other).frame(width: 420, height: 320).shelfPane(store, other, focused: true)
+    }
+    let outgoing = Screen(pane())
+    defer { outgoing.close() }
     try await until { other.mounted && store.ownsEscape(other) }
+    let split = Screen(pane())
+    try await until { other.mounts.count == 2 }
     #expect(!other.selection.expanded && !store.ownsEscape(store.primaryShelf))
     try await until { split.press(summary) }
     try await until { split.press("cadence, Running tests") }
-    #expect(other.capturesEscape && other.selection.project == "cadence")
+    outgoing.window.contentView = nil
+    try await until { other.mounts.count == 1 }
+    #expect(store.ownsEscape(other) && other.capturesEscape && other.selection.project == "cadence")
     #expect(store.primaryShelf.selection.project == "toolroll")
     let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: split.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
@@ -175,5 +183,89 @@ extension AccountSwitchTests {
         #expect(store.shelfFeed.builds == builds)
         store.chatThreads = []
         #expect(shelf.model.projects.isEmpty)
+    }
+}
+
+private struct LeadSheetWindow: View {
+    @Bindable var store: WorkbenchStore
+
+    var body: some View {
+        WorkHomeView(store: store)
+            .sheet(isPresented: $store.isNewLeadSheetOpen) {
+                Text("New conversation").frame(width: 420, height: 240)
+            }
+    }
+}
+
+private final class ShelfLayoutHost: NSHostingView<LeadSheetWindow> {
+    var layouts = 0
+
+    override func layout() {
+        layouts += 1
+        super.layout()
+    }
+}
+
+@MainActor
+@Test("A sheet over a just-sent Lead message settles across the take-back clock tick")
+func leadSheetLayouts() async throws {
+    for expanded in [false, true] {
+        let store = WorkbenchStore(demoMode: true)
+        let history = (1...32).map {
+            LeadMessage(id: $0, role: "assistant", text: LeadWorkFixtures.answer.text, at: LeadWorkFixtures.answer.at)
+        }
+        LeadWorkFixtures.open(store, history)
+        store.primaryShelf.selection.expanded = expanded
+        let host = ShelfLayoutHost(rootView: LeadSheetWindow(store: store))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 710),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        host.sizingOptions = []
+        window.contentView = host
+        window.makeKeyAndOrderFront(nil)
+        defer {
+            if let child = window.attachedSheet { window.endSheet(child) }
+            window.contentView = nil
+            window.close()
+        }
+
+        func until(_ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !ready() && ContinuousClock.now < deadline {
+                await Task.yield()
+                host.layoutSubtreeIfNeeded()
+            }
+            try #require(ready())
+        }
+        func transcript(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView, scroll.documentVisibleRect.height > 300 { return scroll }
+            return view.subviews.lazy.compactMap(transcript).first
+        }
+        try await until { transcript(host)?.documentVisibleRect.minY ?? 0 > 500 }
+        let scroll = try #require(transcript(host))
+        let before = scroll.documentVisibleRect.minY
+        let question = LeadMessage(id: 33, role: "operator", text: "Which checks are left?", at: Date.now.ISO8601Format())
+        store.chats.sendingLeadMessage = question
+        try await until { scroll.documentVisibleRect.minY > before + 200 }
+        store.leadChat = LeadChatResponse(messages: history + [question], session: 7)
+        store.chats.sendingLeadMessage = nil
+        try await until { abs((scroll.documentView?.frame.height ?? 0) - scroll.documentVisibleRect.maxY) < 2 }
+
+        host.layouts = 0
+        store.isNewLeadSheetOpen = true
+        window.setContentSize(NSSize(width: 830, height: 674))
+        try await until { window.attachedSheet != nil }
+        let sent = try #require(question.createdDate)
+        let nextTick = sent.addingTimeInterval(LeadMessage.takeBackWindowSeconds - Double(question.takeBackRemainingSeconds()) + 2)
+        try await until { host.layouts > 60 || Date.now >= nextTick }
+        for height in [667, 673, 667, 673, 667, 710] {
+            window.setContentSize(NSSize(width: 830, height: height))
+            host.layoutSubtreeIfNeeded()
+        }
+        store.isNewLeadSheetOpen = false
+        try await until { window.attachedSheet == nil }
+        try await until { abs((scroll.documentView?.frame.height ?? 0) - scroll.documentVisibleRect.maxY) < 2 }
+        #expect(host.layouts <= 60, "Shelf open \(expanded), \(host.layouts) layouts")
+        #expect(store.primaryShelf.selection.expanded == expanded)
     }
 }

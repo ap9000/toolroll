@@ -202,8 +202,8 @@ struct LeadLiveRow: View {
                     .id(shown.words)
                     .transition(.opacity)
                 if let since {
-                    TimelineView(.periodic(from: since, by: 1)) { tick in
-                        Text(LeadWorkTime.words(milliseconds: tick.date.timeIntervalSince(since) * 1000))
+                    LiveShelfTime { now in
+                        Text(LeadWorkTime.words(milliseconds: now.timeIntervalSince(since) * 1000))
                             .monospacedDigit()
                     }
                     .fixedSize()
@@ -336,7 +336,6 @@ struct LeadTranscript: View {
     private var pageTicket: String {
         "\(store.pageSessionID)-\(store.sseConnected)-\(active)-\(window.revision)-\(window.requested(refs))"
     }
-    @State private var viewport: CGFloat = 0
     @State private var showsJump = false
     @State private var hasNewReply = false
     @State private var sentHere = false
@@ -344,6 +343,14 @@ struct LeadTranscript: View {
 
     private final class ScrollState {
         var follow = LeadScrollFollow()
+        var last: ScrollFrame?
+
+        func shouldAnchor(_ frame: ScrollFrame) -> Bool {
+            let resized = last?.viewport != frame.viewport || last?.height != frame.height
+            last = frame
+            let catchUp = follow.observe(top: frame.top, height: frame.height, viewport: frame.viewport)
+            return resized && catchUp
+        }
     }
 
     private struct ScrollFrame: Equatable {
@@ -372,11 +379,20 @@ struct LeadTranscript: View {
         let keys = LeadAnswerKey.saved(messages)
         let replySignal = "\(messages.last?.id ?? 0):\(store.liveLeadTurn?.turnId ?? 0):\(store.liveLeadTurn?.text.count ?? 0):\(store.liveLeadTurn?.work?.parts.count ?? 0)"
         ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: spacing) {
-                        ForEach(messages[..<current]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
-                        if current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty {
+            ScrollView {
+                VStack(alignment: .leading, spacing: spacing) {
+                    if current > messages.startIndex {
+                        LazyVStack(alignment: .leading, spacing: spacing) {
+                            ForEach(messages[..<current]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
+                        }
+                    }
+                    if current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty {
+                        ZStack(alignment: .topLeading) {
+                            if sentHere {
+                                Color.clear.containerRelativeFrame(.vertical) { height, _ in
+                                    max(0, height - top - spacing - bottom)
+                                }
+                            }
                             VStack(alignment: .leading, spacing: spacing) {
                                 ForEach(messages[current...]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
                                 if let sending { row(sending, keys: keys, deliveries: layout.deliveryByMessageId) }
@@ -397,28 +413,27 @@ struct LeadTranscript: View {
                                     .accessibilityIdentifier("lead.waiting.\(waiting.id)")
                                 }
                             }
-                            .frame(maxWidth: .infinity, minHeight: sentHere ? max(0, viewport - top - spacing - bottom) : nil,
-                                   alignment: .topLeading)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
                         }
-                        Color.clear.frame(height: bottom).id(Self.end)
                     }
-                    .padding(.horizontal, wide ? 28 : 14)
-                    .padding(.top, top)
-                    .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .onGeometryChange(for: ScrollFrame?.self) { geometry in
-                        guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
-                        return ScrollFrame(top: bounds.minY, height: geometry.size.height, viewport: bounds.height)
-                    } action: { frame in
-                        guard let frame, frame.viewport > 0 else { return }
-                        viewport = frame.viewport
-                        if scroll.follow.observe(top: frame.top, height: frame.height, viewport: frame.viewport) {
-                            withTransaction(Transaction(animation: nil)) { proxy.scrollTo(Self.end, anchor: .bottom) }
-                        }
-                        syncJumpState()
-                    }
+                    Color.clear.frame(height: bottom).id(Self.end)
                 }
-
+                .padding(.horizontal, wide ? 28 : 14)
+                .padding(.top, top)
+                .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .onGeometryChange(for: ScrollFrame?.self) { geometry in
+                    guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
+                    return ScrollFrame(top: bounds.minY.rounded(), height: geometry.size.height.rounded(), viewport: bounds.height.rounded())
+                } action: { frame in
+                    guard let frame, frame.viewport > 0 else { return }
+                    if scroll.shouldAnchor(frame) {
+                        withTransaction(Transaction(animation: nil)) { proxy.scrollTo(Self.end, anchor: .bottom) }
+                    }
+                    syncJumpState()
+                }
+            }
+            .overlay(alignment: .bottom) {
                 if showsJump {
                     Button { toEnd(proxy) } label: {
                         HStack(spacing: 6) {
@@ -518,9 +533,9 @@ struct LeadTranscript: View {
     }
 
     @ViewBuilder private func row(_ message: LeadMessage, keys: [Int: String], deliveries: [Int: LeadDeliveryStatus]) -> some View {
-        if message.id == store.newestOperatorLeadMessageId {
-            TimelineView(.periodic(from: .now, by: 1)) { context in
-                messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: message.takeBackRemainingSeconds(now: context.date))
+        if message.id == store.newestOperatorLeadMessageId, let sent = message.createdDate {
+            LiveShelfTime(until: sent.addingTimeInterval(LeadMessage.takeBackWindowSeconds)) { now in
+                messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: message.takeBackRemainingSeconds(now: now))
             }
         } else {
             messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: 0)

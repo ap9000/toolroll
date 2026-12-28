@@ -58,14 +58,15 @@ struct DirectChatView: View {
     @State private var showingTurbo = false
     @State private var turboAction: TurboAction?
     @State private var turboFailure: (action: TurboAction, message: String)?
-    @State private var availableHeight: CGFloat = 0
 
     @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
     @State private var composerFocused = false
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
-    @State private var userScrolling = false
+    @State private var phaseScrolling = false
+    @GestureState private var dragging = false
+    private var userScrolling: Bool { phaseScrolling || dragging }
     @State private var prewarmTask: Task<Void, Never>?
     @State private var changes = false
     @State private var visible = false
@@ -135,15 +136,16 @@ struct DirectChatView: View {
     }
 
     var body: some View {
-        ZStack {
-            chatLayer
-            terminalLayer
+        GeometryReader { pane in
+            ZStack {
+                chatLayer
+                terminalLayer
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .composerBar { directComposerBar(availableHeight: pane.size.height) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { directToolbar }
-        .composerBar { directComposerBar }
-        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { availableHeight = $0 }
         .sheet(isPresented: $showingTurbo) {
             if let rails, let snapshot {
                 TurboModeSheet(rails: rails, enabled: canAct(on: snapshot), saving: turboAction != nil,
@@ -350,7 +352,7 @@ struct DirectChatView: View {
     }
 
     @ViewBuilder
-    private var directComposerBar: some View {
+    private func directComposerBar(availableHeight: CGFloat) -> some View {
         if !showingTerminal, let snapshot {
             DirectComposerDock(
                 app: app,
@@ -730,7 +732,7 @@ struct DirectChatView: View {
                     }
                 }
             ))
-            .modifier(UserScrollTracker(isScrolling: $userScrolling))
+            .modifier(UserScrollTracker(isScrolling: $phaseScrolling, dragging: $dragging))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded {

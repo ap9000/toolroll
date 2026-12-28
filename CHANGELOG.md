@@ -31,8 +31,11 @@ the older format.
 
 ### Fixed
 
-- **Live work in chat.** Paused tasks no longer count as live. Opening a question clears its dot and keeps it waiting
-  until you answer. On Mac, Escape folds the shelf in the focused pane first.
+- **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
+- **Live work in chat.** Paused tasks keep their label on the web and no longer count as live. Opening a question
+  clears its dot and keeps it waiting until you answer.
+- **Following replies.** On Mac, Escape folds the focused shelf first, even after switching chats. On iOS 17,
+  cancelling a drag at the end of a chat keeps new replies in view.
 - **Weekly upkeep can be created on the web.** Its page refused every package manager with "Choose npm, pip or cargo."
 - **Starts no longer block others.** Starting a plan or build could stop other work with "database is locked" while
   Toolroll read your project. It now reads the project first and saves in a moment.

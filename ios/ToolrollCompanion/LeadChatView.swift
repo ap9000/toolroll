@@ -311,7 +311,9 @@ struct LeadChatView: View {
     @State private var handoffTask: String?
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
-    @State private var userScrolling = false
+    @State private var phaseScrolling = false
+    @GestureState private var dragging = false
+    private var userScrolling: Bool { phaseScrolling || dragging }
     @State private var folds = WorkFolds()
     @State private var replyPages = LeadPageWindow()
     @Environment(\.scenePhase) private var pagePhase
@@ -1095,7 +1097,7 @@ struct LeadChatView: View {
                     }
                 }
             ))
-            .modifier(UserScrollTracker(isScrolling: $userScrolling))
+            .modifier(UserScrollTracker(isScrolling: $phaseScrolling, dragging: $dragging))
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             .onAppear {
                 Self.signposter.emitEvent("LeadThreadOpen")
@@ -1592,9 +1594,9 @@ private struct LeadScrollObserver: View {
     }
 }
 
-/// Tracks active user scroll gestures on iOS 18+ so streaming auto-scroll never fights the user's finger.
 struct UserScrollTracker: ViewModifier {
     @Binding var isScrolling: Bool
+    let dragging: GestureState<Bool>
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -1603,9 +1605,9 @@ struct UserScrollTracker: ViewModifier {
                 if active != isScrolling { isScrolling = active }
             }
         } else {
+            // The system can cancel an interactive drag without delivering onEnded.
             content.simultaneousGesture(DragGesture(minimumDistance: 2)
-                .onChanged { _ in isScrolling = true }
-                .onEnded { _ in isScrolling = false })
+                .updating(dragging) { _, active, _ in active = true })
         }
     }
 }

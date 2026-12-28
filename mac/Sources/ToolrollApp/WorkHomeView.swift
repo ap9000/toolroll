@@ -1149,9 +1149,9 @@ struct LeadActivityLine: View {
     let turn: LiveLeadTurn?
 
     var body: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { tick in
+        LiveShelfTime { now in
             let words = turn?.status.isEmpty == false ? turn!.status : "Thinking…"
-            KineticThinkingRow(label: ChatReplyWords.timedStatus(words, started: turn?.stepStartedAt, now: tick.date))
+            KineticThinkingRow(label: ChatReplyWords.timedStatus(words, started: turn?.stepStartedAt, now: now))
                 .monospacedDigit()
         }
     }
