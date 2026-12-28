@@ -293,16 +293,12 @@ struct DirectChatView: View {
             ToolbarItem(placement: .principal) {
                 if let rails {
                     Button { showingTurbo = true } label: {
-                        VStack(spacing: 0) {
-                            if !dynamicType.isAccessibilitySize {
-                                Text(info.title).font(.headline).foregroundStyle(.primary)
-                            }
-                            Text(rails.line).font(.caption.weight(rails.state == "paused" ? .semibold : .regular))
-                                .foregroundStyle(rails.state == "paused" ? ToolrollTheme.ink : ToolrollTheme.muted)
-                                .layoutPriority(1)
-                        }
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
+                        ThreadBreadcrumbView(
+                            project: info.project,
+                            title: info.title,
+                            subtitle: rails.line,
+                            compact: true
+                        )
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -311,10 +307,12 @@ struct DirectChatView: View {
                     .accessibilityValue(info.title)
                     .accessibilityHint("Show Turbo mode details")
                 } else {
-                    VStack(spacing: 0) {
-                        Text(info.title).font(.headline)
-                        Text(subtitle(for: info)).font(.caption).foregroundStyle(ToolrollTheme.muted)
-                    }.lineLimit(1)
+                    ThreadBreadcrumbView(
+                        project: info.project,
+                        title: info.title,
+                        subtitle: subtitleAgent(for: info),
+                        compact: true
+                    )
                 }
             }
         }
@@ -554,11 +552,11 @@ struct DirectChatView: View {
         )
     }
 
-    private func subtitle(for info: DirectChatSummary) -> String {
+    private func subtitleAgent(for info: DirectChatSummary) -> String {
         if !authority.isAuthoritative(for: currentAuthorityContext) && !app.isOffline && readError == nil {
             return "\(info.agent) · Updating…"
         }
-        return info.project.isEmpty ? info.agent : "\(info.agent) · \(info.project)"
+        return info.agent
     }
 
     private func hydrateCachedIfNeeded() {

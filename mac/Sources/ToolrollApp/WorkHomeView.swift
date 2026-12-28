@@ -147,7 +147,7 @@ struct WorkHomeView: View {
                 homeCanvas
             }
         }
-        .background(ToolrollPalette.ground)
+        .background(ToolrollPalette.ground.opacity(0.45))
         .onAppear {
             if let pending = store.pendingComposerDraft, !pending.isEmpty {
                 store.workDraftText = store.workDraftText.isEmpty ? pending : "\(store.workDraftText)\n\(pending)"
@@ -464,33 +464,36 @@ struct WorkHomeView: View {
                 }
             }
 
-            TextField(
-                "Plan, ask, build…",
-                text: $store.workDraftText,
-                axis: .vertical
-            )
-            .textFieldStyle(.plain)
-            .font(.system(size: 14.5))
-            .foregroundStyle(ToolrollPalette.ink)
-            .lineLimit(1...6)
-            .focused($quickPromptFocused)
-            .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
-            .onSubmit { submitQuickPrompt() }
-            .padding(.horizontal, 2)
-            .padding(.top, 2)
-
-            HStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
                 ComposerAttachMenuButton(demoMode: store.activeProfile.isDemo, compact: true) { incoming in
                     appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
                 }
 
+                TextField(
+                    "Plan, ask, build…",
+                    text: $store.workDraftText,
+                    axis: .vertical
+                )
+                .textFieldStyle(.plain)
+                .font(.system(size: 13.5))
+                .foregroundStyle(ToolrollPalette.ink)
+                .lineLimit(1...4)
+                .focused($quickPromptFocused)
+                .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
+                .onSubmit { submitQuickPrompt() }
+                .frame(minWidth: 120, minHeight: 28)
+                .padding(.vertical, 3)
+
                 ViewThatFits(in: .horizontal) {
                     composerSettings
-                    ScrollView(.horizontal) { composerSettings }
-                        .scrollIndicators(.hidden)
+                    HStack(spacing: 6) {
+                        projectSelectorMenu.frame(maxWidth: 110)
+                        gearSwitch
+                    }
+                    gearSwitch
                 }
+                .fixedSize(horizontal: true, vertical: false)
 
-                Spacer(minLength: 0)
                 if store.workDraft.isSending { working }
 
                 VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
@@ -501,7 +504,7 @@ struct WorkHomeView: View {
                         Task { [sender = store.sender] in await store.stopLeadTurn(from: sender) }
                     } label: {
                         Image(systemName: "stop.fill").font(.callout)
-                            .frame(width: 32, height: 32)
+                            .frame(width: 28, height: 28)
                             .foregroundStyle(ToolrollPalette.ink)
                             .background(ToolrollPalette.raised, in: Circle())
                     }
@@ -512,28 +515,26 @@ struct WorkHomeView: View {
                     .disabled(!store.leadCanStop)
                 }
 
+                let sendDisabled = store.workDraft.isEmpty || store.workDraft.isSending
+                    || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo)
                 Button { submitQuickPrompt() } label: {
-                    Image(systemName: "arrow.up").font(.body.bold())
-                        .frame(width: 32, height: 32)
-                        .foregroundStyle(ToolrollPalette.onTint)
-                        .background(ToolrollPalette.tint, in: Circle())
+                    Image(systemName: "arrow.up").font(.system(size: 12.5, weight: .bold))
+                        .frame(width: 28, height: 28)
+                        .foregroundStyle(sendDisabled ? ToolrollPalette.muted : ToolrollPalette.onTint)
+                        .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(submitLabel)
                 .help(submitLabel)
-                .disabled(
-                    store.workDraft.isEmpty || store.workDraft.isSending
-                        || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo)
-                )
+                .disabled(sendDisabled)
             }
         }
-        .padding(13)
-        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
         .overlay {
-            if isComposerDropTargeted {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(ToolrollPalette.live)
-            }
+            RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous)
+                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.line.opacity(0.45), lineWidth: isComposerDropTargeted ? 1.5 : 0.75)
         }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
