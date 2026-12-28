@@ -8,7 +8,7 @@ import type { HandlerContext } from "../../src/server/handler-context.js";
 import type { ServerRuntime } from "../../src/server/runtime.js";
 import { matchRoute } from "../../src/server/route-table.js";
 import { browserApprovalDigest, browserStanding, browserTermsOf, signFlowBrowser } from "../../src/flow-browser.js";
-import { addFlowTriggerTo } from "../../src/flow-triggers.js";
+import { addFlowTriggerTo, setFlowTriggerOn } from "../../src/flow-triggers.js";
 import { addCardToFlow, advanceFlows } from "../../src/flow-engine.js";
 import { flowDigest, flowFromSteps, optionLines, optionRows, validateFlowDefinition, type FlowDefinition } from "../../src/flows.js";
 import type { WorkflowIntent } from "../../src/workflow-intent.js";
@@ -551,11 +551,51 @@ test("a schedule or merging takes a passkey for exactly that change; taking eith
   const after = JSON.parse(store.getFlow(id)!.definitionJson) as FlowDefinition;
   expect(after.stages).toEqual(before.stages.map(({ merge: _merge, ...stage }) => stage));
   const wake = await sign(ask({ act: "schedule", schedule: "weekly:1:09:00@Europe/London" }));
-  // Nor is the time it replaces, below the line that gives both.
-  expect(wake.lines[0]).toContain("Paused · Every Monday at 9:00 → Every Monday at 9:00");
-  expect(JSON.stringify([wake.rows.slice(1), wake.lines.slice(1)])).not.toMatch(/Monday|Paused/i);
   await confirm({ ...wake.review, ...wake.proof });
   expect(store.flowTriggers(id).map(row => row.state)).toEqual(["active"]);
+});
+
+test("the review of a schedule says all that is saved or turned on, once: first, moved or woken", async () => {
+  // What a workflow was given on the Mac, which a phone only sets another time for.
+  const at = (config: Record<string, unknown> | null, name = "Weekly upkeep") => {
+    const id = upkeep(), flow = store.getFlow(id)!;
+    if (name !== flow.name) store.saveFlow(id, { name, definitionJson: flow.definitionJson, sawRevision: flow.revision, by: "sam" }, now);
+    if (config) expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", ...config }, "sam", now, null).ok).toBe(true);
+    return id;
+  };
+  const review = (id: number, schedule: string) => {
+    const { revision, intent } = open(String(id));
+    const { rows, lines } = actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change: { act: "schedule", schedule } } }) as WorkflowReview;
+    const facts = rows.filter(row => row.kind === "fact").map(row => `${row.label} · ${row.text}`);
+    // The same in both, in the same words, whichever a phone shows.
+    for (const fact of facts) for (const line of fact.split("\n")) expect(lines.join("\n")).toContain(line);
+    return { facts, lines };
+  };
+  const monday = "weekly:1:09:00@Europe/London", given = { schedule: monday, title: "Pay every invoice", description: "Start with the oldest.", zone: "update" };
+  const said = ["Each scheduled run is called · Pay every invoice", "Each scheduled run is told · “Start with the oldest.”", "Each scheduled run starts in · Update them"];
+  const old = (words: string[]) => words.filter(line => /Starts ·|Also starts|Paused ·|every Monday/i.test(line));
+
+  const fresh = at(null, "Upkeep, quietly"), first = review(fresh, monday);
+  expect(first.lines.slice(0, 2)).toEqual(["Runs · When you start it → Every Monday at 9:00 (every Monday at 09:00 Europe/London)", "Each scheduled run is called · “Upkeep, quietly”"]);
+  expect(first.facts.slice(0, 2)).toEqual(first.lines.slice(0, 2));
+
+  // Under the name it was shown by, without the marks that show where the name ends.
+  const { revision, intent } = open(String(fresh)), signed = await sign({ project, id: String(fresh), revision, stamp: intent!.stamp, change: { act: "schedule", schedule: monday } });
+  await confirm({ ...signed.review, ...signed.proof });
+  expect(JSON.parse(store.flowTriggers(fresh)[0]!.configJson)).toMatchObject({ title: "Upkeep, quietly", description: null, zone: null });
+
+  const moving = at(given), moved = review(moving, "daily:08:00@America/New_York");
+  expect(moved.lines.slice(0, 4)).toEqual(["Runs · Every Monday at 9:00 (every Monday at 09:00 Europe/London) → Every day at 8:00 (daily at 08:00 America/New_York)", ...said]);
+  expect(moved.facts.slice(0, 4)).toEqual(moved.lines.slice(0, 4));
+  expect([old(moved.lines.slice(1)), old(moved.facts.slice(1))]).toEqual([[], []]);
+
+  setFlowTriggerOn(store, store.flowTriggers(moving)[0]!, false, now, "sam");
+  for (const [schedule, runs] of [[monday, "Paused · Every Monday at 9:00 → Every Monday at 9:00 (every Monday at 09:00 Europe/London)"], ["daily:08:00@Europe/London", "Paused · Every Monday at 9:00 → Every day at 8:00 (daily at 08:00 Europe/London)"]] as const) {
+    const woken = review(moving, schedule);
+    expect(woken.lines.slice(0, 5)).toEqual([`Runs · ${runs}`, "Paused schedule · Turned back on", ...said]);
+    expect(woken.facts.slice(0, 5)).toEqual(woken.lines.slice(0, 5));
+    expect([old(woken.lines.slice(1)), old(woken.facts.slice(1))]).toEqual([[], []]);
+  }
 });
 
 test("merging still needs a person's decision before it, and a console can't use the phone's quick changes", async () => {

@@ -25,7 +25,7 @@ export function checkWorkflowText(words: string[], phone: boolean) {
 export function workflowDrawing(store: Store, who: VerifiedApprover, repo: string, definition: FlowDefinition, phone: boolean,
   { flow, trigger, first = trigger?.zone ?? definition.start, pressed, clock }: {
     flow?: FlowRow | undefined; trigger?: TriggerConfig | undefined; first?: string | undefined; pressed?: number | undefined;
-    /** The schedule this review gives another time, 0 for a first one. The review says when it runs itself, so what was true before isn't said here too. */
+    /** The schedule this review changes, 0 for a first one. All of it is said there (prepareChange), as it will be, so what was true before isn't said here too. */
     clock?: number | undefined;
   }, rows?: WorkflowReviewRow[]) {
   const starts = flow ? store.flowTriggers(flow.id).map(row => {
@@ -44,6 +44,11 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
   let start = manualStart;
   const notes: string[] = [];
   for (const { id, state, config } of starts) {
+    if (id === clock) {
+      // Only a schedule that review says in full may be left to it.
+      if (config.kind !== "schedule" || config.order || config.script || config.secrets?.length) throw Error(onMac);
+      continue;
+    }
     if (phone && (takesDeliveries(config) || config.kind === "schedule" && (config.order || config.script))) throw Error(onMac);
     let project = "";
     if (config.kind === "flow") {
@@ -55,10 +60,9 @@ export function workflowDrawing(store: Store, who: VerifiedApprover, repo: strin
     const details = !flow || id === pressed ? notes : watches;
     if (!flow && config.kind !== "button") start = source;
     else if (!flow || id === pressed) details.push("Using · " + source);
-    else if (id === clock) { if (config.zone) details.push("Scheduled runs start in " + stepTitle(config.zone)); }
     else details.push((state === "paused" ? "Paused" : "Also starts from") + " · " + source + " → " + stepTitle(config.zone ?? definition.start));
     if (config.kind === "schedule") {
-      if (config.description) details.push((id === clock ? "Each scheduled run is told · " : "") + flowReviewDetails(config.description));
+      if (config.description) details.push(flowReviewDetails(config.description));
       if (config.script) scripts.push(store.flowScript(repo, config.script));
       details.push(...scriptGets(config));
       if (config.order) details.push(...describeStandingOrder(config.order, repo, config.schedule));
