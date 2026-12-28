@@ -2127,9 +2127,12 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
       try { bound(); } catch { return false; }
       return options.beforeSpawn?.(names) ?? true;
     },
-    omitEnv: [...options.omitEnv ?? [], ...ALL_CREDENTIAL_ENV, ...TELEGRAM_TOKEN_ENVS, ...leadTokenEnvNames(process.env)],
+    omitEnv: [...options.omitEnv ?? [], ...guardedCheckOmits()],
   });
 }
+
+/** Sign-ins kept in the environment, which no check gets. */
+const guardedCheckOmits = () => [...ALL_CREDENTIAL_ENV, ...TELEGRAM_TOKEN_ENVS, ...leadTokenEnvNames(process.env)];
 
 /**
  * A build's setup and check commands, run in its fence (arc 2): the same denies as its agent's (Toolroll's state,
@@ -2139,7 +2142,7 @@ async function guardedCheck(store: Store, own: string, repo: string, checkout: s
  * (a checkout whose binding no longer proves) runs nothing.
  */
 export function fencedCommands(store: Store, runId: number, writes: WritesMode, inner: Runner, available: () => boolean = () => macosFenceAvailable() || linuxFenceAvailable(),
-  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, customEvidenceRoot: string | null = null): Runner {
+  access: CheckAccess = CHECK_ACCESS_DEFAULT, network?: NetworkProfile, sandbox: LaunchSandbox = LEGACY_SANDBOX, customEvidenceRoot: string | null = null, ownSandbox: () => boolean = () => false): Runner {
   // An injected runner (tests) starts no real command, as an injected agent starts no real agent (invokeAgent).
   if (inner !== runCommand) return inner;
   return async (file, args, options) => {
@@ -2166,6 +2169,11 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       if (unsandboxed) {
         const repo = checkout === null ? null : store.getWorktree(checkout)?.repo;
         if (!repo || !checkout) return guardFailure();
+        // Asked again right before the launch (scope.ts passkeyDeployCheckOf).
+        if (ownSandbox()) {
+          stampLaunch(store, [runId], unfencedStamp());
+          return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) }, omitEnv: [...options?.omitEnv ?? [], ...guardedCheckOmits()] });
+        }
         return await guardedCheck(store, own, repo, checkout, [runId], customEvidenceRoot, file, args,
           { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });
       }

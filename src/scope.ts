@@ -2010,7 +2010,7 @@ import { isProtectedWork, protectedChanges } from "./approval-policy.js";
 import { permissionPlainWords } from "./chat-terms.js";
 import { limitRecognised } from "./exhaustion.js";
 import { SUBSCRIPTION_CAPABLE } from "./keys.js";
-import { releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
+import { purposeCheckMode, releaseCheckPurposeDigest, releaseTermsDigest, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
 import { CHECK_ACCESS_WIDTH, autoEvidenceOf, belongsToRelease, carriesUnsandboxed, carryCovers, checksReachWide, newestReleaseGeneration, releaseAuthorityOfTask, releaseAutoApproves, releaseSealProblem, releaseStateAt, type AutoEvidence, type ReleaseAuthority, type ReleaseCarry } from "./release-authority.js";
 
 /** Whether the command running now is a machine's: the lead (its token), Grok Bot (its token), or a remote API run. Trusted context only. */
@@ -2055,6 +2055,19 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
   if (origin.origin === "machine") return { ok: false, why: origin.lead ? "approved by the lead, not by a person" : "approved with a machine credential, not by a person" };
   if (origin.origin !== "person") return { ok: false, why: "no record shows a person approved these exact words; approve it again" };
   return { ok: true, by: scope.approvedBy, at: scope.approvedAt, method: origin.method };
+}
+
+/**
+ * Whether `sha` is the main release a person approved with their passkey for the deploy check, outside a sandbox. That
+ * check starts a stricter sandbox of its own, and macOS refuses one inside another, so it alone starts outside the
+ * agent guard (invoke.ts fencedCommands). An automatic approval, another commit or any other check never does.
+ */
+export function passkeyDeployCheckOf(store: Store, taskId: string, sha: string): boolean {
+  const scope = store.getScope(taskId), purpose = scope?.releaseCheck ?? null;
+  if (purposeCheckMode(purpose) !== "deploy" || purpose!.access !== "unsandboxed" || purpose!.approvedSha !== sha
+    || !checksOnlyRelease(scope, store.lookupRef(taskId)?.repo ?? null)) return false;
+  const approval = personApprovalOf(store, taskId);
+  return approval.ok && approval.method === "passkey";
 }
 
 /**

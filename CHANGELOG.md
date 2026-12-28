@@ -5,6 +5,15 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.259 — 2026-12-27
+
+Releases can be checked again.
+
+### Fixed
+
+- **The release check runs again.** 0.9.256 stopped every release check before it began. The check of a release you
+  approve with your passkey now runs with only its own protection. Every other check stays protected as before.
+
 ## 0.9.258 — 2026-12-27
 
 `toolroll release` works again.
