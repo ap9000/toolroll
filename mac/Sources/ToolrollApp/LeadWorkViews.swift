@@ -427,8 +427,14 @@ struct LeadTranscript: View {
                     return ScrollFrame(top: bounds.minY.rounded(), height: geometry.size.height.rounded(), viewport: bounds.height.rounded())
                 } action: { frame in
                     guard let frame, frame.viewport > 0 else { return }
+                    let opening = scroll.last == nil
                     if scroll.shouldAnchor(frame) {
                         withTransaction(Transaction(animation: nil)) { proxy.scrollTo(Self.end, anchor: .bottom) }
+                        if opening {
+                            Task { @MainActor in
+                                if scroll.follow.following { proxy.scrollTo(Self.end, anchor: .bottom) }
+                            }
+                        }
                     }
                     syncJumpState()
                 }

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import os
 import ToolrollCore
 import ToolrollSharedUI
 @testable import ToolrollApp
@@ -8,6 +9,18 @@ import ToolrollSharedUI
 @MainActor
 @Test("Live work unfolds above the Lead draft and returns to the conversation")
 func liveShelfJourney() async throws {
+    try await checkShelfJourney(animated: false)
+}
+
+@MainActor
+@Test("The Lead shelf keeps the reading position while animating in a window",
+      .enabled(if: ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] != nil))
+func animatedLiveShelfJourney() async throws {
+    try await checkShelfJourney(animated: true)
+}
+
+@MainActor
+private func checkShelfJourney(animated: Bool) async throws {
     let store = WorkbenchStore(demoMode: true)
     let history = (1...9).map { index in
         LeadMessage(id: index, role: "assistant", text: LeadWorkFixtures.answer.text, at: "2026-12-19T11:0\(index):00.000Z")
@@ -15,26 +28,29 @@ func liveShelfJourney() async throws {
     LeadWorkFixtures.open(store, history + [LeadWorkFixtures.question])
     let draft = "Which tests are still running?"
     store.workDraftText = draft
-    let screen = Screen(WorkHomeView(store: store).frame(width: 880, height: 720).liveShelfBounds())
+    let screen = Screen(
+        WorkHomeView(store: store).frame(width: 880, height: 720).liveShelfBounds()
+            .transaction { if !animated { $0.animation = nil } }
+    )
     defer { screen.close() }
 
-    func until(_ condition: () -> Bool) async throws {
+    func until(_ what: String, _ condition: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(10)
         while !condition() {
-            try #require(ContinuousClock.now < end)
+            try #require(ContinuousClock.now < end, "Waiting for \(what)")
             await Task.yield()
         }
     }
 
     func press(_ label: String) async throws {
-        try await until { screen.press(label) }
+        try await until("button \(label)") { screen.press(label) }
     }
 
     func transcript(_ view: NSView?) -> NSScrollView? {
         if let scroll = view as? NSScrollView, scroll.documentVisibleRect.height > 200 { return scroll }
         return view?.subviews.lazy.compactMap(transcript).first
     }
-    try await until {
+    try await until("the Lead transcript to open at its end") {
         guard let scroll = transcript(screen.window.contentView), let document = scroll.documentView else { return false }
         return scroll.documentVisibleRect.minY > 300 && abs(document.frame.height - scroll.documentVisibleRect.maxY) < 2
     }
@@ -43,13 +59,13 @@ func liveShelfJourney() async throws {
     let summary = "3 live · 2 projects"
     #expect(!store.primaryShelf.selection.expanded)
     try await press(summary)
-    try await until { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("the unseen waiting project") { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
-    try await until { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("the waiting project after opening it") { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
     #expect(!MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     #expect(store.primaryShelf.selection.project == "toolroll")
-    try await until {
+    try await until("the latest message above the steps and Send below them") {
         let root = screen.window.contentView
         guard let message = shelfFrame("You: " + LeadWorkFixtures.question.text, in: root),
               let header = shelfFrame("Back to projects", in: root),
@@ -65,34 +81,36 @@ func liveShelfJourney() async throws {
     try await press(summary)
     #expect(!store.primaryShelf.selection.expanded)
     #expect(store.workDraftText == draft)
-    try await until { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
+    try await until("the folded height after leaving the project") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
     scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.documentVisibleRect.minY - 250))
     scroll.reflectScrolledClipView(scroll.contentView)
-    try await until { shelfFrame("Jump to latest", in: screen.window.contentView) != nil }
+    try await until("Jump to latest after scrolling up") { shelfFrame("Jump to latest", in: screen.window.contentView) != nil }
     let reading = scroll.documentVisibleRect.minY
     let readingHeight = scroll.documentVisibleRect.height
     try await press(summary)
-    try await until { scroll.documentVisibleRect.height < readingHeight - 180 }
+    try await until("the project list while reading earlier messages") { scroll.documentVisibleRect.height < readingHeight - 180 }
     #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
     try await press("toolroll, Start workflow on preset task creation")
-    try await until { scroll.documentVisibleRect.height < readingHeight - 210 }
+    try await until("the steps while reading earlier messages") { scroll.documentVisibleRect.height < readingHeight - 210 }
     #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
     try await press("Fold shelf")
-    try await until { abs(scroll.documentVisibleRect.height - readingHeight) < 1 }
+    try await until("the original height while reading earlier messages") { abs(scroll.documentVisibleRect.height - readingHeight) < 1 }
     #expect(abs(scroll.documentVisibleRect.minY - reading) < 1)
     try await press("Jump to latest")
-    try await until { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
+    try await until("the full height after jumping to the latest message") { abs(scroll.documentVisibleRect.height - fullHeight) < 1 }
     try await press(summary)
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Ask " + store.leadChat.leadName)
-    try await until { store.leadChat.messages.contains { $0.text == draft } }
+    try await until("the draft in the Lead transcript") { store.leadChat.messages.contains { $0.text == draft } }
     #expect(store.primaryShelf.selection.project == "toolroll")
     try await press("Fold shelf")
     #expect(!store.primaryShelf.selection.expanded)
+    #expect(!MacLiveShelf(store: store).model.needsYou)
+    store.demoShelfSeen = false
     try await press(summary)
-    try await until { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("a new unseen question after sending") { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
-    try await until { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("the new question after opening it") { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
     #expect(!MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Modular Workflow Step")
@@ -105,30 +123,30 @@ func liveShelfJourney() async throws {
     }
     let outgoing = Screen(pane())
     defer { outgoing.close() }
-    try await until { other.mounted && store.ownsEscape(other) }
+    try await until("the outgoing pane to own Escape") { other.mounted && store.ownsEscape(other) }
     let split = Screen(pane())
-    try await until { other.mounts.count == 2 }
+    try await until("both shelf views to be mounted") { other.mounts.count == 2 }
     #expect(!other.selection.expanded && !store.ownsEscape(store.primaryShelf))
-    try await until { split.press(summary) }
-    try await until { split.press("cadence, Running tests") }
+    try await until("the split pane to open its projects") { split.press(summary) }
+    try await until("the split pane to open cadence") { split.press("cadence, Running tests") }
     outgoing.window.contentView = nil
-    try await until { other.mounts.count == 1 }
+    try await until("the outgoing shelf to unmount") { other.mounts.count == 1 }
     #expect(store.ownsEscape(other) && other.capturesEscape && other.selection.project == "cadence")
     #expect(store.primaryShelf.selection.project == "toolroll")
     let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
         windowNumber: split.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
         isARepeat: false, keyCode: 53))
-    try await until { shelfFrame("Back to projects, cadence", in: split.window.contentView) != nil }
+    try await until("the cadence header before Escape") { shelfFrame("Back to projects, cadence", in: split.window.contentView) != nil }
     if !split.window.performKeyEquivalent(with: escape) { split.window.sendEvent(escape) }
-    try await until { other.selection.project == nil }
+    try await until("Escape to return to projects") { other.selection.project == nil }
     #expect(other.capturesEscape && store.primaryShelf.selection.project == "toolroll")
-    try await until { shelfFrame(summary, in: split.window.contentView) != nil }
+    try await until("the summary before a second Escape") { shelfFrame(summary, in: split.window.contentView) != nil }
     if !split.window.performKeyEquivalent(with: escape) { split.window.sendEvent(escape) }
-    try await until { !other.capturesEscape }
-    try await until { split.press(summary) }
+    try await until("Escape to fold the split shelf") { !other.capturesEscape }
+    try await until("the split shelf to reopen") { split.press(summary) }
     split.window.contentView = nil
     split.close()
-    try await until { !other.capturesEscape && store.ownsEscape(store.primaryShelf) }
+    try await until("Escape to return to the primary pane") { !other.capturesEscape && store.ownsEscape(store.primaryShelf) }
 }
 
 @MainActor
@@ -188,9 +206,15 @@ extension AccountSwitchTests {
 
 private struct LeadSheetWindow: View {
     @Bindable var store: WorkbenchStore
+    var now: Date
+    let lastTick = OSAllocatedUnfairLock<Date?>(initialState: nil)
 
     var body: some View {
         WorkHomeView(store: store)
+            .environment(\.liveShelfClock, { [now, lastTick] in
+                lastTick.withLock { $0 = now }
+                return now
+            })
             .sheet(isPresented: $store.isNewLeadSheetOpen) {
                 Text("New conversation").frame(width: 420, height: 240)
             }
@@ -207,65 +231,127 @@ private final class ShelfLayoutHost: NSHostingView<LeadSheetWindow> {
 }
 
 @MainActor
-@Test("A sheet over a just-sent Lead message settles across the take-back clock tick")
+@Test("Resizing a Lead chat after sending settles across the take-back clock tick",
+      .enabled(if: ProcessInfo.processInfo.environment["TOOLROLL_LAYOUT_COUNT"] != nil))
+func leadResizeLayouts() async throws {
+    try await checkLeadLayouts(presentSheet: false)
+}
+
+@MainActor
+@Test("A sheet over a just-sent Lead message settles across the take-back clock tick",
+      .enabled(if: ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] != nil))
 func leadSheetLayouts() async throws {
+    try await checkLeadLayouts(presentSheet: true)
+}
+
+@MainActor
+private func checkLeadLayouts(presentSheet: Bool) async throws {
     for expanded in [false, true] {
         let store = WorkbenchStore(demoMode: true)
         let history = (1...32).map {
-            LeadMessage(id: $0, role: "assistant", text: LeadWorkFixtures.answer.text, at: LeadWorkFixtures.answer.at)
+            LeadMessage(id: $0, role: "assistant", text: LeadWorkFixtures.answer.text, at: LeadWorkFixtures.question.at)
         }
         LeadWorkFixtures.open(store, history)
         store.primaryShelf.selection.expanded = expanded
-        let host = ShelfLayoutHost(rootView: LeadSheetWindow(store: store))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 830, height: 710),
+        let question = LeadMessage(id: 33, role: "operator", text: "Which checks are left?", at: LeadWorkFixtures.answer.at)
+        let sent = try #require(question.createdDate)
+        let host = ShelfLayoutHost(rootView: LeadSheetWindow(store: store, now: sent))
+        let bounds = NSRect(x: 0, y: 0, width: 830, height: 710)
+        let window = NSWindow(contentRect: bounds,
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         host.sizingOptions = []
-        window.contentView = host
-        window.makeKeyAndOrderFront(nil)
+        host.frame = bounds
+        if presentSheet {
+            window.contentView = host
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            let container = NSView()
+            window.contentView = container
+            container.addSubview(host)
+            window.alphaValue = 0
+            window.ignoresMouseEvents = true
+            window.orderFront(nil)
+        }
+        func resize(to height: CGFloat) {
+            let size = NSSize(width: bounds.width, height: height)
+            if presentSheet { window.setContentSize(size) } else { host.setFrameSize(size) }
+            host.layoutSubtreeIfNeeded()
+        }
         defer {
             if let child = window.attachedSheet { window.endSheet(child) }
             window.contentView = nil
             window.close()
         }
 
-        func until(_ ready: () -> Bool) async throws {
-            let deadline = ContinuousClock.now + .seconds(5)
-            while !ready() && ContinuousClock.now < deadline {
-                await Task.yield()
-                host.layoutSubtreeIfNeeded()
-            }
-            try #require(ready())
-        }
         func transcript(_ view: NSView) -> NSScrollView? {
-            if let scroll = view as? NSScrollView, scroll.documentVisibleRect.height > 300 { return scroll }
+            if let scroll = view as? NSScrollView, (scroll.documentView?.frame.height ?? 0) > 500 { return scroll }
             return view.subviews.lazy.compactMap(transcript).first
         }
-        try await until { transcript(host)?.documentVisibleRect.minY ?? 0 > 500 }
+        func until(_ what: String, _ ready: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(5)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                if ready() { return }
+                await Task.yield()
+            } while ContinuousClock.now < deadline
+            host.layoutSubtreeIfNeeded()
+            let scroll = transcript(host)
+            let rect = scroll?.documentVisibleRect ?? .zero
+            let height = scroll?.documentView?.frame.height ?? 0
+            let detail = scroll == nil ? "no long document in host \(host.bounds)" :
+                "visible \(rect), document \(height), end gap \(height - rect.maxY)"
+            try #require(ready(), "Waiting for \(what), shelf open \(expanded), \(detail), \(host.layouts) layouts")
+        }
+        func quiet() async {
+            var idle = 0
+            while idle < 20, host.layouts <= 200 {
+                let before = host.layouts
+                await Task.yield()
+                host.layoutSubtreeIfNeeded()
+                idle = host.layouts == before ? idle + 1 : 0
+            }
+        }
+        func atEnd(_ scroll: NSScrollView) -> Bool {
+            guard let document = scroll.documentView else { return false }
+            return abs(document.frame.height - scroll.documentVisibleRect.maxY) < 2
+        }
+        try await until("history scrolled past 500 points and within 2 points of the end") {
+            guard let scroll = transcript(host) else { return false }
+            return scroll.documentVisibleRect.minY > 500 && atEnd(scroll)
+        }
         let scroll = try #require(transcript(host))
         let before = scroll.documentVisibleRect.minY
-        let question = LeadMessage(id: 33, role: "operator", text: "Which checks are left?", at: Date.now.ISO8601Format())
         store.chats.sendingLeadMessage = question
-        try await until { scroll.documentVisibleRect.minY > before + 200 }
+        try await until("the sent question to scroll past \(before + 200)") { scroll.documentVisibleRect.minY > before + 200 }
         store.leadChat = LeadChatResponse(messages: history + [question], session: 7)
         store.chats.sendingLeadMessage = nil
-        try await until { abs((scroll.documentView?.frame.height ?? 0) - scroll.documentVisibleRect.maxY) < 2 }
+        try await until("the saved question at the end") { atEnd(scroll) }
+        let clock = host.rootView.lastTick
+        let initial = clock.withLock { $0 }
+        #expect(initial == sent, "The saved question did not read the initial take-back time")
 
         host.layouts = 0
-        store.isNewLeadSheetOpen = true
-        window.setContentSize(NSSize(width: 830, height: 674))
-        try await until { window.attachedSheet != nil }
-        let sent = try #require(question.createdDate)
-        let nextTick = sent.addingTimeInterval(LeadMessage.takeBackWindowSeconds - Double(question.takeBackRemainingSeconds()) + 2)
-        try await until { host.layouts > 60 || Date.now >= nextTick }
-        for height in [667, 673, 667, 673, 667, 710] {
-            window.setContentSize(NSSize(width: 830, height: height))
+        defer { #expect(host.layouts <= 60, "Shelf open \(expanded), \(host.layouts) layouts") }
+        if presentSheet { store.isNewLeadSheetOpen = true }
+        resize(to: 674)
+        if presentSheet { try await until("the sheet to attach") { window.attachedSheet != nil } }
+        for second in 1...3 {
+            let tick = sent.addingTimeInterval(Double(second))
+            host.rootView.now = tick
             host.layoutSubtreeIfNeeded()
+            let rendered = clock.withLock { $0 }
+            #expect(rendered == tick, "Missing take-back tick \(second), shelf open \(expanded)")
+            for height: CGFloat in [667, 673, 667, 673, 667, bounds.height] {
+                resize(to: height)
+                await quiet()
+            }
         }
-        store.isNewLeadSheetOpen = false
-        try await until { window.attachedSheet == nil }
-        try await until { abs((scroll.documentView?.frame.height ?? 0) - scroll.documentVisibleRect.maxY) < 2 }
-        #expect(host.layouts <= 60, "Shelf open \(expanded), \(host.layouts) layouts")
+        if presentSheet {
+            store.isNewLeadSheetOpen = false
+            try await until("the sheet to close") { window.attachedSheet == nil }
+        }
+        try await until("the end after resizing") { atEnd(scroll) }
         #expect(store.primaryShelf.selection.expanded == expanded)
     }
 }

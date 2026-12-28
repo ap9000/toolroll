@@ -815,7 +815,8 @@ public actor ToolrollClient {
                 throw ToolrollClientError.unreachable("No HTTP response")
             }
             if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
-            if let decoded = try? decoder.decode(DirectChatsListResponse.self, from: data) {
+            if let decoded = try? decoder.decode(DirectChatsListResponse.self, from: data),
+               http.statusCode == 200 || (http.statusCode == 403 && !decoded.available && decoded.threads.isEmpty) {
                 return decoded
             }
             throw ToolrollClientError.httpStatus(http.statusCode, "Could not load direct chats.")

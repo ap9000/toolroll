@@ -31,6 +31,8 @@ the older format.
 
 ### Fixed
 
+- **Following Lead replies on Mac.** Resizing the window after sending a message keeps the latest reply in view.
+- **Direct chats on Mac.** A failed refresh no longer closes the chat and clears a key you’re entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Live work in chat.** Paused tasks keep their label on the web and no longer count as live. Opening a question
   clears its dot and keeps it waiting until you answer.

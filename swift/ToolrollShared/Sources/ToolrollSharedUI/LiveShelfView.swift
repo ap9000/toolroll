@@ -3,9 +3,11 @@ import ToolrollShared
 
 public extension EnvironmentValues {
     var liveShelfClock: @Sendable () -> Date {
-        get { self[ShelfClock.self] }
+        get { suppliedShelfClock ?? { .now } }
         set { self[ShelfClock.self] = newValue }
     }
+
+    fileprivate var suppliedShelfClock: (@Sendable () -> Date)? { self[ShelfClock.self] }
 
     var liveShelfHeight: CGFloat {
         get { self[ShelfHeight.self] }
@@ -14,7 +16,7 @@ public extension EnvironmentValues {
 }
 
 private enum ShelfClock: EnvironmentKey {
-    static let defaultValue: @Sendable () -> Date = { .now }
+    static let defaultValue: (@Sendable () -> Date)? = nil
 }
 
 private enum ShelfHeight: EnvironmentKey {
@@ -32,7 +34,7 @@ public extension View {
 
 // A periodic TimelineView inside a lazy row can keep AppKit scheduling layouts during sheet presentation.
 public struct LiveShelfTime<Content: View>: View {
-    @Environment(\.liveShelfClock) private var clock
+    @Environment(\.suppliedShelfClock) private var clock
     @State private var tick: Date?
     private let until: Date?
     private let content: (Date) -> Content
@@ -43,15 +45,23 @@ public struct LiveShelfTime<Content: View>: View {
     }
 
     public var body: some View {
-        content(tick ?? clock()).task(id: until) {
-            while !Task.isCancelled {
-                let now = clock()
-                tick = now
-                let remaining = until?.timeIntervalSince(now) ?? 1
-                guard remaining > 0 else { return }
-                do { try await Task.sleep(for: .seconds(min(1, remaining))) }
-                catch { return }
+        if let clock {
+            content(clock())
+        } else {
+            content(tick ?? .now).task(id: until) {
+                await runClock()
             }
+        }
+    }
+
+    private func runClock() async {
+        while !Task.isCancelled {
+            let now = Date.now
+            tick = now
+            let remaining = until?.timeIntervalSince(now) ?? 1
+            guard remaining > 0 else { return }
+            do { try await Task.sleep(for: .seconds(min(1, remaining))) }
+            catch { return }
         }
     }
 }
