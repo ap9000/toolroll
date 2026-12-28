@@ -989,10 +989,10 @@ const valueName = (option: FlowOption, value: FlowOption["values"][number]) =>
 
 /** What a new or changed option is, in rows: what it is set to once saved, what it tells the agent, and where. The review
  * and the change a phone was shown open with the same ones. */
-export function optionRows(option: FlowOption, fresh: boolean, titleOf: (id: string) => string): { label: string; text: string }[] {
+export function optionRows(option: FlowOption, isNew: boolean, titleOf: (id: string) => string): { label: string; text: string }[] {
   const toggle = option.kind === "toggle", said = (value: FlowOption["values"][number]) => toggle ? valueName(option, value).toLowerCase() : valueName(option, value);
   const first = said(option.values.find(one => one.id === option.value)!), tells = option.values.filter(one => one.says !== "");
-  return [{ label: fresh ? "Option added" : "Option changed", text: `${flowReviewLabel(option.label)} (${toggle ? "" : "set to "}${first} ${fresh ? "to begin with" : "once saved"})` },
+  return [{ label: isNew ? "Option added" : "Option changed", text: `${flowReviewLabel(option.label)} (${toggle ? "" : "set to "}${first} ${isNew ? "to begin with" : "once saved"})` },
     // Told only while it is on, unless its other side says something too.
     ...(toggle && tells.length === 1 && tells[0]!.id === "on" ? [{ label: "What it tells the agent", text: flowReviewDetails(tells[0]!.says) }]
       : option.values.map(one => ({ label: `What ${said(one)} tells the agent`, text: one.says === "" ? "Nothing" : flowReviewDetails(one.says) }))),
