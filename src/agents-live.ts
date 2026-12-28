@@ -9,7 +9,8 @@ import { runActivityOf } from "./task-activity.js";
 import type { NowCard } from "./activity-line.js";
 import { relayChainForTask, taskCoordinatorOf } from "./agent-handoff.js";
 import { openLiveTrusted } from "./live-open.js";
-import { agentsLiveRuns, type AgentsLiveRun, type Store } from "./store.js";
+import { projectName } from "./project.js";
+import { BUILT_IN, familyMemberSql, agentsLiveRuns, type AgentsLiveRun, type Store } from "./store.js";
 import { wasInterrupted } from "./run-ending.js";
 
 /** An ended agent stays on the grid this long, then leaves (it remains on the List). */
@@ -17,12 +18,13 @@ const LIVE_ENDED_KEEP_MS = 10 * 60_000;
 /** Bounded tail window read from `<runId>.sub.jsonl` when counting helpers for a tile. */
 const SUB_COUNT_SCAN_BYTES = 128 * 1024;
 
-type AgentLiveState = "working" | "needs-you" | "done" | "failed" | "stopped" | "parked";
+type AgentLiveState = "paused" | "working" | "needs-you" | "done" | "failed" | "stopped" | "parked";
 
 export type AgentLiveTile = {
   runId: number;
   role: AgentsLiveRun["role"];
   taskId: string;
+  rootId?: string;
   title: string;
   project: string | null;
   agent: string;
@@ -45,6 +47,7 @@ export type AgentLiveTile = {
   /** Latest concise activity / status / open tool 1-liner for Quick Peek. */
   now?: string | null;
   current?: NowCard;
+  activeStepAt?: string;
   /** Only on an explicit foreground read, for a running local group. */
   cpuPercent?: number;
   rssBytes?: number;
@@ -110,6 +113,19 @@ export function agentsLiveOf(
   viewer: { account?: string; canSee: (run: AgentsLiveRun) => boolean; localRunner: string | undefined; evidenceRoot?: string },
 ): AgentLiveTile[] {
   const tiles: AgentLiveTile[] = [];
+  // Follow only verified revision briefs within the already admitted project, as Work does.
+  const member = store.handle.prepare(familyMemberSql(null));
+  const rootOf = (run: AgentsLiveRun): string => {
+    let id = run.taskId;
+    for (let depth = 0; depth < 64; depth++) {
+      const row = member.get(BUILT_IN, id, 1, 1);
+      if (!row || row["repo"] !== run.repo) break;
+      if (row["revision_of"] === null) return id;
+      if (row["parent_ref"] == null || row["source_ref"] !== row["parent_ref"]) break;
+      id = String(row["revision_of"]);
+    }
+    return run.taskId;
+  };
   const runs = agentsLiveRuns(store, new Date(now.getTime() - LIVE_ENDED_KEEP_MS)).filter(run => viewer.canSee(run));
   const ids = runs.map(run => run.id);
   const changes = modelChanges(store, ids);
@@ -133,6 +149,7 @@ export function agentsLiveOf(
     let changedFiles: number | undefined;
     try {
       ({ now: current, legacyNote } = runActivityOf(store, run, now));
+      if (current?.state === "paused") state = "paused";
       if (current?.state === "waiting-you" && state === "working") why = "question";
       if (current?.reason.code === "quiet") { why = "quiet"; quietSince = current.lastSignalAt; }
       if (why === "question") state = "needs-you";
@@ -142,14 +159,17 @@ export function agentsLiveOf(
     const subagentCount = local && viewer.evidenceRoot !== undefined ? subagentCountOf(viewer.evidenceRoot, run.id) : undefined;
     const coordinator = taskCoordinatorOf(store, run.taskId);
     const relayChain = relayChainForTask(store, run.taskId, run.builtIn ? store.runsFor(run.taskRef) : undefined);
+    const rootId = run.builtIn && !run.finishedAt ? rootOf(run) : run.taskId;
     const seen = viewer.account && (run.finishedAt || state === "needs-you") ? seenRuns.has(run.id) : undefined;
     tiles.push({
       ...(seen === undefined ? {} : { seen }),
-      runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo, agent: run.provider, model: run.model, ...(modelChange && { modelChange }),
+      ...(rootId !== run.taskId ? { rootId } : {}),
+      runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo === null ? null : projectName(run.repo), agent: run.provider, model: run.model, ...(modelChange && { modelChange }),
       startedAt: run.startedAt, endedAt: run.finishedAt, state, why, quietSince,
       local,
       parentRun: run.role === "repair" ? run.parentRun : null,
       taskHref: run.builtIn ? `/t/${encodeURIComponent(run.taskId)}` : null,
+      ...(current?.activeStepAt ? { activeStepAt: current.activeStepAt } : {}),
       now: legacyNote ?? current?.text ?? null, ...(current ? { current } : {}),
       ...(subagentCount !== undefined && subagentCount > 0 ? { subagentCount } : {}),
       ...(changedFiles !== undefined ? { changedFiles } : {}),

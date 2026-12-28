@@ -458,6 +458,16 @@ struct ClientRequestTests {
         #expect(preview.termsDigest == digest)
         #expect(preview.canAutoMerge == true)
         expectFormAct(server.requests[4], path: "/engine/direct-chats/\(tid)/ship-preview", fields: [("mode", "ship")])
+
+        for response in [StubReply.json(404, "{}"), .json(200, "{}"), .json(503, #"{"threads":[]}"#)] {
+            let (failed, _) = self.client(StubServer { _, _ in response })
+            await #expect(throws: ToolrollClientError.self) { _ = try await failed.fetchDirectChats() }
+        }
+        let (denied, _) = self.client(StubServer { _, _ in
+            .json(403, #"{"available":false,"problem":"Local session required.","threads":[]}"#)
+        })
+        let unavailable = try await denied.fetchDirectChats()
+        #expect(!unavailable.available && unavailable.threads.isEmpty)
     }
 }
 

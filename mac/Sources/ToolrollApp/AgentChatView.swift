@@ -88,6 +88,8 @@ public struct AgentChatView: View {
     @State private var atEnd = false
 
     var paneFocused: Bool? = nil
+    @State private var splitShelf = MacShelfPane()
+    private var shelfPane: MacShelfPane { paneFocused == nil || store.selectedChatThreadId == thread.id ? store.primaryShelf : splitShelf }
 
     public init(store: WorkbenchStore, thread: AgentChatThread, paneFocused: Bool? = nil) {
         self.paneFocused = paneFocused
@@ -310,7 +312,7 @@ public struct AgentChatView: View {
     private var structuredChatPane: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
-                ScrollView {
+                ShelfThreadScroll(proxy) {
                     LazyVStack(alignment: .leading, spacing: 14) {
                         if !thread.attachments.isEmpty {
                             threadAttachmentsStrip
@@ -403,8 +405,13 @@ public struct AgentChatView: View {
             .layoutPriority(1)
             .animation(reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion ? nil : .easeOut(duration: 0.15),
                        value: thread.pendingStep?.id)
+            if store.chatMode(for: thread.id) != .terminal {
+                MacLiveShelf(store: store, pane: shelfPane, decision: thread.pendingStep != nil).equatable()
+                    .padding(.horizontal, 20).frame(maxWidth: 868)
+            }
             composerFooter
         }
+        .shelfPane(store, shelfPane, focused: replyFocused || paneFocused == true)
         .onGeometryChange(for: CGSize.self) { $0.size } action: { chatSize = $0 }
     }
 
@@ -1369,7 +1376,7 @@ public struct AgentChatView: View {
                         } else if msg.isStreaming {
                             ToolrollKineticLoader(provider: thread.provider.rawValue, height: 11)
                                 .frame(width: 12, height: 12)
-                            Text(isWritingText ? "Writing reply…" : liveStepHeadline(tool: runningTool ?? msg.tools.last))
+                            Text(isWritingText ? "Writing reply…" : AgentChatToolEvent.liveStepHeadline(tool: runningTool ?? msg.tools.last))
                                 .font(.system(size: 12, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.ink.opacity(0.85))
                                 .lineLimit(1)
@@ -1443,24 +1450,6 @@ public struct AgentChatView: View {
                 KineticThinkingRow(provider: thread.provider.rawValue, label: msg.text.isEmpty ? "Thinking…" : "Writing reply…")
             }
         }
-    }
-
-    private func liveStepHeadline(tool: AgentChatToolEvent?) -> String {
-        guard let tool else { return "Thinking…" }
-        if tool.name.lowercased() == "workspace" {
-            return tool.detail.isEmpty ? "Preparing a project copy…" : tool.detail
-        }
-        let verb: String
-        switch tool.name.lowercased() {
-        case "read": verb = "Reading"
-        case "edit": verb = "Editing"
-        case "write": verb = "Writing"
-        case "bash", "shell", "run": verb = "Running"
-        case "grep", "search": verb = "Searching"
-        case "glob", "browse": verb = "Browsing"
-        default: verb = tool.name
-        }
-        return tool.detail.isEmpty ? "\(verb)…" : "\(verb) \(tool.detail)"
     }
 
     @ViewBuilder
@@ -1611,7 +1600,7 @@ public struct AgentChatView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop")
                     .help("Stop")
-                    .keyboardShortcut(.cancelAction)
+                    .keyboardShortcut(store.ownsEscape(shelfPane) && !shelfPane.capturesEscape && paneFocused != false && store.chatMode(for: thread.id) != .terminal ? .cancelAction : nil)
                 }
 
                 if !draft.isQueued {
@@ -2071,5 +2060,25 @@ private struct DirectChatArtifactLightbox: View {
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
+    }
+}
+
+extension AgentChatToolEvent {
+    static func liveStepHeadline(tool: AgentChatToolEvent?) -> String {
+        guard let tool else { return "Thinking…" }
+        if tool.name.lowercased() == "workspace" {
+            return tool.detail.isEmpty ? "Preparing a project copy…" : tool.detail
+        }
+        let verb: String
+        switch tool.name.lowercased() {
+        case "read": verb = "Reading"
+        case "edit": verb = "Editing"
+        case "write": verb = "Writing"
+        case "bash", "shell", "run": verb = "Running"
+        case "grep", "search": verb = "Searching"
+        case "glob", "browse": verb = "Browsing"
+        default: verb = tool.name
+        }
+        return tool.detail.isEmpty ? "\(verb)…" : "\(verb) \(tool.detail)"
     }
 }

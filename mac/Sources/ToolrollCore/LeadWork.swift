@@ -268,7 +268,7 @@ public struct LeadScrollFollow: Equatable, Sendable {
             last = (top, end)
             endOffScreen = !following && (end - top) > Self.offScreenThreshold
         }
-        if let last, top < last.top - 1, top < end - 2 {
+        if let last, top < min(last.top, last.end) - 1, top < end - 2 {
             following = false
         } else if top >= end - 2 {
             following = true

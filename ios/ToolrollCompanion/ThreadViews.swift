@@ -5,14 +5,16 @@ import enum ToolrollShared.RepoPill
 import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
 import struct ToolrollShared.SessionUsage
+import struct ToolrollShared.LiveShelfModel
 
 extension View {
     @MainActor func runningUsage(_ app: CompanionAppState, visible: Bool) -> some View {
         let scope = visible && !app.isOffline && !app.isDemoMode && app.liveFleetTiles.contains(where: { $0.isActive && $0.local == true }) ? app.chatScope : nil
         return watchSessionUsage(scope: scope) {
-            let fleet = try await app.chatFetch(scope: scope) { try await $0.agentsLiveWithUsage() }
+            await app.loadLiveFleet(usage: true)
+            guard scope == app.chatScope else { return [:] }
             var readings: [Int: SessionUsage] = [:]
-            for tile in fleet.tiles where tile.isActive { readings[tile.runId] = tile.usage }
+            for tile in app.usageTiles where tile.isActive { readings[tile.runId] = tile.usage }
             return readings
         }
     }
@@ -323,8 +325,8 @@ struct ThreadsView: View {
             }
             .runningUsage(app, visible: chat.tab == .threads && chat.threadPath.isEmpty && !isStale)
             .refreshable { await reload() }
-            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
-                guard phase == .active, chat.tab == .threads, !app.isTerminal else { return }
+            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(chat.threadPath.isEmpty)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
+                guard phase == .active, chat.tab == .threads, chat.threadPath.isEmpty, !app.isTerminal else { return }
                 guard app.isDemoMode || app.connection == .connected else {
                     if !app.isOffline { app.startBackgroundReconnect() }
                     return
@@ -363,8 +365,8 @@ struct ThreadsView: View {
         }
         chat.reloadThreads += 1
         await app.loadInbox(.all, quiet: page.value != nil)
-        await app.loadLiveFleet()
-        await chat.readDirectList()
+        await app.loadLiveFleet(afterAction: true)
+        await chat.readDirectList(pushed: true)
     }
 }
 
@@ -487,5 +489,36 @@ struct ReportedSteps: View {
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 22))
+    }
+}
+
+struct PhoneLiveShelf: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.decision == rhs.decision
+    }
+
+    let app: CompanionAppState
+    var decision = false
+    @Environment(\.liveShelfHeight) private var height
+
+    private var model: LiveShelfModel {
+        if app.isDemoMode { return app.demoShelfSeen ? .sampleSeen : .sample }
+        guard !app.isOffline else { return LiveShelfModel([]) }
+        let direct = app.leadChat.shelfLanes(asking: app.shelfAsks)
+        return LiveShelfModel(app.shelfTiles, fallback: app.shelfTasks + direct)
+    }
+
+    var body: some View {
+        LiveShelfView(app.shelfFeed.model { model }, selection: Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
+                      dismissInput: { dismissKeyboard() }, resizing: { app.shelfResizing = $0 }) { thread in
+            let chat = app.leadChat
+            switch thread {
+            case .task(let id): chat.openThread(.route(.task(id)), from: chat.tab)
+            case .direct(let id): chat.openThread(.direct(id), from: chat.tab)
+            }
+        }
+        .environment(\.liveShelfHeight, decision ? height / 2 : height)
+        .onAppear { app.shelfHosts += 1 }
+        .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
     }
 }

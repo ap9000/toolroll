@@ -4,6 +4,7 @@ import os
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import struct ToolrollShared.LiveShelfModel
 import enum ToolrollShared.ChatReplyWords
 import enum ToolrollShared.LeadWorkPart
 
@@ -62,7 +63,24 @@ final class LeadChatModel {
     var threadPath: [ThreadPage] = []
     var returnTab: RootTab = .threads
     var lastThread: ThreadPage?
-    var directList: [DirectChatSummary]?
+    @ObservationIgnored private var liveDetail: DirectChatSummary?
+    @ObservationIgnored private var shelfIndex: [String: DirectChatSummary] = [:]
+    private(set) var shelfChats: [String: LiveShelfModel.Lane] = [:]
+    var directList: [DirectChatSummary]? {
+        didSet {
+            shelfIndex = Dictionary((directList ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let lanes = shelfIndex.compactMapValues { $0.shelfLane(detail: liveDetail) }
+            if shelfChats != lanes { shelfChats = lanes }
+        }
+    }
+
+    func shelfLanes(asking: Set<String>) -> [LiveShelfModel.Lane] {
+        var lanes = shelfChats
+        for id in asking {
+            if let chat = shelfIndex[id] { lanes[id] = chat.shelfLane(turboPending: true) }
+        }
+        return Array(lanes.values)
+    }
     private(set) var directListStale = false
     private(set) var directListSavedAt: Date?
     /// Incremented ONLY when an authoritative `chat.direct.list` succeeds so refused screens can detect genuine
@@ -132,6 +150,7 @@ final class LeadChatModel {
 
     private func syncDirectAccessState() {
         directList = directAccess.directList
+        if let liveDetail, shelfIndex[liveDetail.id] == nil { self.liveDetail = nil }
         directListStale = directAccess.directListStale
         directListSavedAt = directAccess.directListSavedAt
         if directListRevision != directAccess.directListRevision {
@@ -167,7 +186,12 @@ final class LeadChatModel {
         directAccess.admitsThreadRead(ticket)
     }
 
-    func readDirectList() async {
+    func readDirectList(pushed: Bool = false) async {
+        guard let app else { return }
+        await app.directReads.request(pushed: pushed) { [weak self] in await self?.fetchDirectList() }.value
+    }
+
+    private func fetchDirectList() async {
         guard let app, !app.isTerminal, let scope = app.chatScope else { return }
         ensureBook()
         let ticket = fence.ticket()
@@ -256,6 +280,12 @@ final class LeadChatModel {
             at: now,
             persisted: &threadSnapshot
         ) else { return }
+        liveDetail = snapshot.chat
+        let id = snapshot.chat.id
+        if let chat = shelfIndex[id] {
+            let lane = chat.shelfLane(detail: snapshot.chat)
+            if shelfChats[id] != lane { shelfChats[id] = lane }
+        }
         if threadSnapshot != nil {
             claimThreadSnapshotRevision()
             scheduleThreadSnapshotSave()
@@ -453,6 +483,7 @@ final class LeadChatModel {
         // `--lead-draft <text>` fills the composer; `--lead-send <text>` sends it once the conversation has loaded.
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--lead-tab") { tab = .lead }
+        app.demoShelfSeen = args.contains("--shelf-seen")
         if let i = args.firstIndex(of: "--lead-task"), i + 1 < args.count { open(.task(args[i + 1])) }
         // `--lead-past <id>`: an earlier conversation, read only; `--lead-new-lead`: the New Lead sheet once.
         if let i = args.firstIndex(of: "--lead-past"), i + 1 < args.count, let id = Int(args[i + 1]) { open(.past(id), title: "Earlier conversation") }
