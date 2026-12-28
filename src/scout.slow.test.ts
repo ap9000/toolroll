@@ -1119,13 +1119,19 @@ describe("scout tasks, against real git", () => {
     store.close();
   });
 
-  test.each(["the structured answer", "its file"])("a key in a report that was sent back to be shorter takes its other half out of the shorter one: %s", async where => {
+  test.each(["the structured answer", "its file", "a spoken part beside the shorter file"])("a key in a report that was sent back to be shorter takes its other half out of the shorter one: %s", async where => {
     const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join(""), half = "wJ4xQ7z7".repeat(5);
     const { runnerToken } = await setup();
     const long = { ...FOUND, summary: "s".repeat(REPORT_LIMITS.summary + 500), report: `## Finding\nSigned in with ${key}` }, short = { ...FOUND, summary: `It carries ${half}.` };
-    let calls = 0;
+    let calls = 0, name = "";
     const agent: Runner = async (file, args, options) => {
       const report = calls++ === 0 ? long : short;
+      if (where.startsWith("a spoken")) {
+        // The shorten turn says something that is no report, and rewrites the file the first turn was told of.
+        name = REPORT_FILE.exec(String(args[args.indexOf("-p") + 1]))?.[0] ?? name;
+        if (calls === 2) await writeFile(join(options!.cwd!, name), JSON.stringify(report));
+        return planModeAgent(calls === 1 ? { kind: "report", report: { ...long, report: FOUND.report } } : { kind: "none", notes: key })(file, args, options);
+      }
       return where === "its file" ? planModeAgent({ kind: "report", report: calls === 1 ? {} : report }, calls === 1 ? { report } : {})(file, args, options) : planModeAgent({ kind: "report", report })(file, args, options);
     };
     expect(await tick(runnerToken, inSession(agent))).toBe(EXIT.ok);

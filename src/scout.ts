@@ -52,7 +52,7 @@ import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { hiddenByAny, scanForSecrets } from "./evidence.js";
 import { type Held, namedPlaces } from "./secret-shapes.js";
-import { agentValueWithoutKeys, type Answer, answerOf, heldInFile } from "./structured-json.js";
+import { agentValueWithoutKeys, type Answer, answerOf } from "./structured-json.js";
 import { CLAUDE_LIMITS } from "./scope.js";
 import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
@@ -636,7 +636,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
   const asked = readMailbox(join(output, mailbox));
   const handback = structured ? structuredHandback(result.structuredOutput ?? null) : null;
   // A structured answer that can't be used still counts for the file that stands in for it.
-  const spokenHeld = structured && result.structuredOutput != null ? heldInFile(result.structuredOutput) : undefined;
+  const spokenHeld = answerOf(structured ? result.structuredOutput ?? "" : "").held;
   if (asked.ok || handback?.kind === "question") {
     const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.said.text : "", "utf8");
     const parsed = parseAsked(store, taskId, raw.toString("utf8"));
@@ -736,9 +736,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string,
       const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
       const still = await proveTreeUntouched(git, worktree, { ignoredBefore: ignoredBefore!, protocolFiles: handoff ? [] : [mailbox, reportFile], marker: LEASE_MARKER });
       if (head.code !== 0 || head.stdout.trim() !== baseRevision || !still.ok) return null;
+      const said = answerOf(structured ? spoken.outcome.structuredOutput ?? "" : "", before);
       const again = structured ? structuredHandback(spoken.outcome.structuredOutput ?? null, before) : null;
       if (again?.kind === "report") return again.said;
-      return readReportFile(output, reportFile, before)?.said ?? null;
+      return readReportFile(output, reportFile, said.held)?.said ?? null;
     } catch (error) {
       if (error instanceof RunHostHandedOff || error instanceof AbortedHostLaunch || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
@@ -897,8 +898,9 @@ function structuredHandback(structuredOutput: string | null, before?: Held): Han
   }
 }
 
-/** The report file as written and its verdict, or null when the scout wrote none. */
-function readReportFile(worktree: string, reportFile: string, before?: Held): { said: Answer; parsed: ReturnType<typeof parseReport> } | null {
+/** The report file as written and its verdict, or null when the scout wrote none. `before`: what the same
+ * turn said outside it held, and what the versions before it did. */
+function readReportFile(worktree: string, reportFile: string, before: Held): { said: Answer; parsed: ReturnType<typeof parseReport> } | null {
   const spoken = readMailbox(join(worktree, reportFile), REPORT_LIMITS.payload);
   if (!spoken.ok) return null;
   const said = answerOf(spoken.raw.toString("utf8"), before);
