@@ -202,7 +202,6 @@ public struct NotificationBellPopover: View {
 
                 HStack(spacing: 8) {
                     Button("Open") {
-                        store.markDirectChatAlertRead(alert.id)
                         store.isNotificationBellOpen = false
                         store.selectChatThread(alert.threadId)
                     }
@@ -210,7 +209,6 @@ public struct NotificationBellPopover: View {
 
                     if !isFailure && alert.changedFilesCount > 0 {
                         Button("Ship") {
-                            store.markDirectChatAlertRead(alert.id)
                             store.isNotificationBellOpen = false
                             store.selectChatThread(alert.threadId)
                             Task { await store.openChatShipSheet(threadId: alert.threadId) }

@@ -86,6 +86,8 @@ struct IPadRootView: View {
     @State private var selection: IPadSelection?
     @State private var filter: WorkFilter = .needsYou
     @State private var path: [Route] = []
+    @State private var sidebarFrame = CGRect.zero
+    @State private var detailFrame = CGRect.zero
     @State private var columns: NavigationSplitViewVisibility = .all
     @State private var showSettings = false
     @State private var showNewTask = false
@@ -117,10 +119,16 @@ struct IPadRootView: View {
                     watchTarget = WorkInboxView.LiveWatchTarget(taskId: taskId, run: runId, title: title)
                 }
             )
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { sidebarFrame = $0 }
+            .onDisappear { sidebarFrame = .zero }
             .navigationSplitViewColumnWidth(min: 300, ideal: 360, max: 440)
             .toolbar(.hidden, for: .navigationBar)
         } detail: {
             detail
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { detailFrame = $0 }
+                .environment(\.threadCovered, showSettings || showNewTask || showJump || showScanner || watchTarget != nil
+                    || showCanvas || showBrowser || detailFrame.isEmpty
+                    || (columns != .detailOnly && sidebarFrame.intersection(detailFrame).width > 1))
         }
         .navigationSplitViewStyle(.balanced)
         .background(ToolrollTheme.paper.ignoresSafeArea())
@@ -284,6 +292,7 @@ struct IPadRootView: View {
         case .refresh?:
             Task {
                 await appState.loadInbox(filter.view)
+                if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                 if filter != .running { await appState.loadInbox(.running, quiet: true) }
                 refreshed += 1
             }
@@ -464,6 +473,7 @@ private struct IPadSidebar: View {
         .refreshable {
             guard !appState.isTerminal else { return }
             await appState.loadInbox(filter.view)
+            if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
             await appState.loadWorkProjects()
             await appState.loadLiveFleet(quiet: true)
@@ -471,6 +481,7 @@ private struct IPadSidebar: View {
         }
         .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
             await appState.loadInbox(filter.view)
+            if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
             if filter != .running { await appState.loadInbox(.running, quiet: true) }
             if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
             await appState.loadLiveFleet(quiet: true)
@@ -487,13 +498,14 @@ private struct IPadSidebar: View {
         }
         .onChange(of: appState.liveWorkTick) { _, _ in
             guard appState.canAutoRefresh else { return }
-            Task { await reloadQuietly() }
+            Task { await reloadQuietly(fromLive: true) }
         }
     }
 
     /// The lists on show and the running fleet, read again without a loading state.
-    private func reloadQuietly() async {
-        await appState.loadInbox(filter.view, quiet: true)
+    private func reloadQuietly(fromLive: Bool = false) async {
+        if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
+        if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
         if filter != .running { await appState.loadInbox(.running, quiet: true) }
         await appState.loadLiveFleet(quiet: true)
     }

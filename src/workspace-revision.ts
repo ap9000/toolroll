@@ -9,6 +9,7 @@
  * after a liveness or lease gap is a revival and does. Readers on every
  * connection see the committed cursor. No trigger is installed:
  * the schema stays the schema (v114 dropped the 801 per-table triggers). */
+import { THREAD_READ_WRITE } from './thread-alerts.js';
 import type { Database, Statement } from './store.js';
 import { DEFAULT_LIVENESS_MS } from './runner.js';
 import type { Store } from './store.js';
@@ -117,7 +118,7 @@ export function workspaceWrittenTables(db: Database, afterRev: number, throughRe
   const commits = workspaceCommitTables(db, afterRev, throughRev);
   if (commits === null) return null;
   const out = new Set<string>();
-  for (const commit of commits) for (const table of commit) out.add(table);
+  for (const commit of commits) for (const table of commit) out.add(table.startsWith('thread_read:') ? 'thread_read' : table);
   return out;
 }
 /** Only in-process receipts and their own request audits. A gap, unknown
@@ -125,7 +126,7 @@ export function workspaceWrittenTables(db: Database, afterRev: number, throughRe
 export function onlyChatReceipts(db: Database, from: number, to: number): boolean {
   const commits = workspaceCommitTables(db, from, to);
   return commits !== null && commits.length > 0 && commits.every(tables =>
-    tables.size > 0 && [...tables].every(tag => tag === 'thread_read' || tag === 'action_ledger:chat-read'));
+    tables.size > 0 && [...tables].every(tag => tag === 'thread_read' || tag.startsWith('thread_read:') || tag === 'action_ledger:chat-read'));
 }
 
 /** The service_cursor row a write that may move a task between projects also moves: a task's own placement or family
@@ -421,6 +422,7 @@ export function trackWorkspaceWrites(db: Database): Database {
       return passThrough(statement, {
         run: (...params) => effect.kind !== 'write' ? runControl(effect, control, () => statement.run(...params))
           : effect.table === WITNESS_TABLE && !effect.quiet ? witnessWrite(sql, params, () => statement.run(...params))
+          : sql === THREAD_READ_WRITE && typeof params[1] === 'string' ? measured(effect, 'thread_read:' + params[1], () => statement.run(...params))
           : measured(effect, audit && params[2] === null && params[3] === null && params[4] === null
             && params[5] === 'chat thread read' && params[7] === 'request' ? 'action_ledger:chat-read' : tag, () => statement.run(...params)),
         get: (...params) => run(() => statement.get(...params)),

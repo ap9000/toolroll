@@ -106,6 +106,8 @@ pub struct FleetActivity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveFleetTile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
     #[serde(default, alias = "id")]
     pub run_id: i64,
     #[serde(default)]

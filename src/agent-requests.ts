@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { basename, dirname, join } from "node:path";
 import { heldKey } from "./secret-shapes.js";
 
-export type AgentRequestKind = "network" | "worktree-setup" | "live-view";
+type AgentRequestKind = "network" | "worktree-setup" | "live-view";
 export type AgentRequestStatus = "pending" | "approved" | "declined";
 
 type AgentRequestParams = {

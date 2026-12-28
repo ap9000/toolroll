@@ -1201,6 +1201,7 @@ const SWIFT_COMPAT_OPTIONAL_FIELDS = new Set([
   "StepCards.landing",
   "StepCards.room",
   "StepReview.accept",
+  "WorkRow.rank",
   "WorkWaiting.attempt",
   "StepWaiting.attempt",
 ]);

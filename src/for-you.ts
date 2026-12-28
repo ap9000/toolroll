@@ -20,6 +20,7 @@ type ForYouKind = "approve" | "answer" | "failed" | "review" | "other";
 export type LinkedWords = { text: string; href: string | null }[];
 export type ForYouRow = { id: string; title: string; href: string; line: string };
 export type ForYouGroup = {
+  seen?: boolean;
   /** The head task's family, as every Work row names it. */
   id: string; title: string; href: string; project: string | null;
   /** When the head began waiting on this person. */

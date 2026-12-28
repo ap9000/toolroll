@@ -44,6 +44,7 @@ public protocol CompanionDataSource: Sendable {
     func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error>
 
     // MARK: Multi-Agent Live Fleet & In-Flight Inspection (`agents.live`, `run.diff`, `task.pause` / `task.resume`)
+    func openedThread(_ opening: String) async throws
     func agentsLive() async throws -> LiveFleetResponse
     func agentsLiveWithUsage() async throws -> LiveFleetResponse
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff
@@ -337,6 +338,7 @@ public extension CompanionDataSource {
         try await watchRun(run: run, cursor: cursor)
     }
 
+    func openedThread(_ opening: String) async throws {}
     func agentsLiveWithUsage() async throws -> LiveFleetResponse { try await agentsLive() }
 
     func agentsLive() async throws -> LiveFleetResponse {
@@ -621,6 +623,11 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func workspaceEvents(rooms: [String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
         let raw = try await client.watch(method: "workspace.events", params: RoomsParams(rooms: rooms))
         return LiveRoomEvent.decodeStream(raw)
+    }
+
+    public func openedThread(_ opening: String) async throws {
+        struct Receipt: Decodable, Sendable { let ok: Bool }
+        let _: Receipt = try await client.call("thread.opened", params: ["opening": opening])
     }
 
     public func agentsLiveWithUsage() async throws -> LiveFleetResponse {

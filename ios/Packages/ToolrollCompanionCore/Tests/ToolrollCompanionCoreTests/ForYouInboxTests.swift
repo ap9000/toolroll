@@ -8,13 +8,43 @@ private func row(_ id: String, rank: Int, waits: [LinkedWords]? = nil) -> WorkRo
             word: WorkWord(word: "Plan", tone: .needs), group: rank == 0 ? .decide : .rest, rank: rank, waitsFor: waits)
 }
 private func group(_ id: String, _ kind: ForYouKind) -> ForYouGroup {
-    ForYouGroup(id: id, title: id, href: "/t/\(id)", at: "2026-09-08T16:00:00.000Z", kind: kind, action: NeedAction(label: "Review", href: "/t/\(id)"))
+    ForYouGroup(seen: id == "next" ? true : nil, id: id, title: id, href: "/t/\(id)", at: "2026-09-08T16:00:00.000Z", kind: kind, action: NeedAction(label: "Review", href: "/t/\(id)"))
 }
 /// A failure two rows repeat, a plan behind a build (its row waits, so Needs you doesn't list it) and one task of its own.
 private let forYou = ForYou(count: 3, labels: ForYouLabels(first: "Up first", other: "Other tasks"),
                             groups: [group("broken", .failed), group("next", .approve)], grouped: ["broken", "repeats", "late-repeat", "next"])
 private func page(_ rows: [WorkRow], next: String? = nil, forYou: ForYou? = nil) -> WorkRows {
     WorkRows(projectName: "All projects", needsCount: 5, forYou: forYou, rows: rows, next: next, room: "workspace")
+}
+
+@MainActor
+@Test("A local opening and a workspace change refresh For you without a visible inbox")
+func threadOpeningRefreshesForYou() async throws {
+    var opened = false
+    var displayed: [(WorkView, Int, Bool)] = []
+    let inbox = LiveInboxReads { view in
+        let ask = row("receipts", rank: 0)
+        let question = WorkRow(seen: opened, id: ask.id, title: ask.title, href: ask.href, age: "",
+                               status: ask.status, word: ask.word, group: ask.group, rank: 0)
+        let response = WorkRows(alertBadge: opened ? 13 : 14, projectName: "All projects", needsCount: 14, rows: [question], room: "workspace")
+        let page = InboxPage(firstPage: response)
+        let counts = page.visibleCounts(total: response.askingCount, badge: response.alertBadge, lists: ListPreferences(), demo: false)
+        if let waiting = page.waitingRows.first { displayed.append((view, counts.unread, waiting.isUnread)) }
+    }
+    await inbox.request(.needsYou).value
+    let local = try await inbox.openedThread { opened = true }
+    await local.value
+    #expect(displayed.map { $0.1 } == [14, 13])
+
+    let event = try #require(LiveEventsPolicy.refresh(for: .change(room: "workspace")))
+    opened = false
+    await inbox.refresh(event)?.value
+    opened = true
+    for _ in 0..<10 { inbox.refresh(event) }
+    await inbox.refresh(event)?.value
+    #expect(displayed.allSatisfy { $0.0 == .needsYou })
+    #expect(displayed.map { $0.1 } == [14, 13, 14, 13])
+    #expect(displayed.map { $0.2 } == [true, false, true, false])
 }
 
 @Test("Page 1's groups stay for every later page, so no page repeats a task they hold")
@@ -36,6 +66,16 @@ func surfacesFollowTheGroups() throws {
     #expect(glance.needsCount == 3)
     #expect(glance.needs.map(\.taskId) == ["broken", "next", "alone"])
     #expect(needs.waitingRows.map(\.id) == ["broken", "next", "alone"])
+    #expect(needs.waitingRows.map(\.seen) == [nil, true, nil])
+    var phone = needs
+    let local = NeedRow(id: "flow:1", title: "Review", href: "/flow", age: "", state: .needs)
+    phone.otherNeeds = [local]
+    var lists = ListPreferences()
+    lists[local.listKey] = .archived
+    let counts = phone.visibleCounts(total: 4, badge: 4, lists: lists, demo: false)
+    #expect(counts.needs == 3 && counts.unread == 3)
+    #expect(phone.visibleCounts(total: 4, badge: 2, lists: lists, demo: false).unread == 2)
+    #expect(phone.visibleCounts(total: 4, badge: nil, lists: lists, demo: false).unread == 3)
     // An older Mac's page counts and lists as before.
     let plain = CompanionSnapshot(machineId: "m", deviceId: "d", savedAt: Date(), workspaceLabel: "Studio Mac", needsCount: 1, inbox: ["needs-you": InboxPage(firstPage: page(needs.rows))])
     #expect(CompanionGlance(snapshot: plain, showTitles: true).needsCount == 3)
@@ -62,6 +102,16 @@ func onlyAllLoaded() throws {
 @Test("A waiting task says what it waits for in place of Queued")
 func waitingRowsSayWhatFor() {
     let waits = [LinkedWords(text: "Waits for "), LinkedWords(text: "Listing page", href: "/t/listing-page")]
+    for (rank, seen, archived, unread) in [(0, false, false, true), (1, false, false, false), (2, false, false, false),
+                                            (3, false, false, true), (3, true, false, false), (0, false, true, false)] {
+        let sample = row("work", rank: rank)
+        let task = WorkRow(seen: seen, id: sample.id, title: sample.title, href: sample.href, age: "",
+                           status: rank == 3 ? WorkStatus(label: "Complete", tone: .done, token: "assignment-complete") : sample.status,
+                           word: sample.word, group: rank == 1 ? .building : sample.group, rank: rank,
+                           archived: archived ? .init(by: "alex", byKind: "person", reason: "Later", at: "") : nil)
+        #expect(task.isUnread == unread)
+        #expect(ThreadCard(task, tile: nil).isUnread == unread)
+    }
     let waiting = row("held", rank: 2, waits: waits)
     #expect(waiting.workSummary(steps: nil, diff: nil) == "Waits for Listing page")
     #expect(waiting.kind.word(for: waiting) == "Waiting")
