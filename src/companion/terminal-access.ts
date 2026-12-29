@@ -42,11 +42,12 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
     const device = getPairedDevice(db, p.deviceId);
     requireTerminal(device && account?.role === "approver" && store.isInstanceOperator(p.accountName) &&
       admission.operatorAllowed(p.accountName, account.generation));
-    const setting = db.prepare("SELECT enabled, hosted_relay FROM companion_access WHERE singleton=1").get();
+    const setting = db.prepare("SELECT enabled, hosted_relay, changed_by FROM companion_access WHERE singleton=1").get();
     requireTerminal(setting?.["enabled"] === 1);
     const principal = digest([p.workspaceId, p.recoveryGeneration, p.accountName, account.generation, device.deviceId,
       device.phoneStaticPub.toString("hex"), device.createdAt]);
-    const approvedRelay = typeof setting["hosted_relay"] === "string" ? setting["hosted_relay"] : null;
+    // Only the relay this phone's own person turned on. Someone else's choice never reaches their terminals.
+    const approvedRelay = typeof setting["hosted_relay"] === "string" && setting["changed_by"] === p.accountName ? setting["hosted_relay"] : null;
     return { principal, generation: account.generation, approvedRelay };
   }
 

@@ -1004,7 +1004,7 @@ extension PhoneTerminalStore {
                   app.currentSession(app.sessionTicket())?.client === client else { throw CancellationError() }
             _ = try await client.saveTerminalSettings(generation, edit: edit, challenge: approval.challenge, assertion: proof)
         }
-        guard current == life else { throw CancellationError() }
+        guard current == life else { return }
         await refresh()
     }
 

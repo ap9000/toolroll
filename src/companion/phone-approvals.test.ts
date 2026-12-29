@@ -349,6 +349,12 @@ describe("one terminal approval per writer", () => {
       const read = (p = f.p, route: string | null = null) => access.read(p, route, f.project());
       expect(read()).toMatchObject({ level: "watch", revision: 0, inherited: true });
       expect(read(f.p, relay).level).toBe("watch");
+      // Another operator's relay is not this phone owner's choice, and saving an exception doesn't make it so.
+      f.enable(relay, "someone-else");
+      expect(read().level).toBe("watch");
+      expect(await codeOf(() => read(f.p, relay))).toBe("not_found");
+      expect(access.options(f.p)[0]).toMatchObject({ before: "watch", previousRelay: null });
+      f.enable(relay);
       const initial = access.options(f.p)[0]!;
       const denied = async (p: PairedDevicePrincipal, route: string | null = null) => {
         const connection = new TerminalConnection(f.handlers, p, route, () => clockAt, () => true);
