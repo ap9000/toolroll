@@ -177,6 +177,12 @@ test("an app must be one inline document on disk and at publication", () => {
       '<svg><style>body{background:u&#114;l(../private)}</style></svg>',
       '<math><mrow><style>body{background:u&#x72;l(../private)}</style></mrow></math>',
       '<svg><svg></svg><style>p { margin: 0 }</style></svg>',
+      // Where a browser and the parser disagree about the drawing's end, by tag, integration point or implied close.
+      '<svg><desc><p></svg></p><style>body{background:u&#114;l(../private)}</style></desc></svg>',
+      '<svg><foreignObject><div></svg><style>body{background:u&#x72;l(../private)}</style></div></foreignObject></svg>',
+      '<div><svg></div><style>body{background:url&lpar;../private)}</style></svg>',
+      '<div><svg></div><style>body{background:u<!-- -->rl(../private)}</style></svg>',
+      '<div><svg></div><style>body{background:u<b></b>rl(../private)}</style></svg>',
       '<div><table><tr><td><svg></div><style>body{background:u&#114;l(../private)}</style></svg></table></div>',
     ].map(document),
   ]) {

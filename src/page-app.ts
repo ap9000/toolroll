@@ -66,12 +66,13 @@ export function validPageApp(html: string, slashes?: number[]): boolean {
       if (name === "style") css(value);
     },
     ontext(text) {
-      if (styleDepth) css(text);
+      // Inside a drawing a browser decodes references and drops tags in a style, and it decides for itself where the
+      // drawing ends. So no style may hold either, wherever it stands.
+      if (styleDepth) { if (/&[#a-z0-9]|<[a-z!/?]/i.test(text)) invalid(); css(text); }
       if (slashes && tag === "script") scriptSlashes(text, parser.startIndex, slashes);
     },
     onclosetag(name, implied) {
-      // Browsers keep an unclosed svg open where this parser ends it by itself, so only a real end counts.
-      if ((name === "svg" || name === "math") && (!implied || /\/\s*>$/.test(html.slice(parser.startIndex, parser.endIndex + 1)))) foreignDepth--;
+      if (name === "svg" || name === "math") foreignDepth--;
       if (name === "style") styleDepth--;
       if (!implied && html.startsWith("</", parser.startIndex) && /^[a-z][a-z0-9-]*$/.test(name)) {
         slashes?.push(parser.startIndex + 1);
