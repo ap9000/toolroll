@@ -25,6 +25,9 @@ Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead 
 - **Task names on the live shelf.** On iPhone and Mac, one running task shows its name, with its project and step.
 - **The live shelf follows your theme.** On iPhone and Mac, it now matches the message box below it.
 - **One row per task in Lead chat.** On iPhone, a reply about one task no longer lists it twice.
+- **Builds without screenshots.** On Windows and other systems where Toolroll cannot safely read screenshots,
+  prepared builds still run their checks. The result explains how to include the missing images.
+- **Build updates in Lead.** After a retry, Lead gets one update for the saved result. A stopped build no longer reports success.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
 - **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
