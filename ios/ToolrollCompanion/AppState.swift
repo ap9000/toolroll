@@ -2237,15 +2237,15 @@ final class CompanionAppState {
         guard isDemoMode, let json = ProcessInfo.processInfo.environment["TOOLROLL_NEED_READ"],
               let read = try? JSONDecoder().decode(WalkRead.self, from: Data(json.utf8)), read.id == id else { return false }
         if let inbox = read.inbox {
-            cache.inbox[.needsYou] = Loadable(value: InboxPage(firstPage: inbox), phase: .loaded)
-            cache.needsCount = inbox.needsCount
+            store.applyInbox(.needsYou, page: InboxPage(firstPage: inbox), updatedAt: .now,
+                             needsCount: inbox.needsCount, alertBadge: inbox.alertBadge, updateCounts: true, demo: true)
         } else if let detail = read.detail {
             guard let ref = flowCardRef(read.href), detail.flow.id == ref.flow, detail.card.id == ref.card else { return false }
             flowDecision = detail
         } else {
             guard read.row?.id == id, EngineLink(read.row?.href) == .task(id) else { return false }
-            cache.rows[id] = read.row
-            cache.steps[id] = Loadable(value: read.steps, phase: read.steps == nil ? .failed("No such task.") : .loaded)
+            store.taskBox(id).setRow(read.row)
+            store.taskBox(id).setSteps(Loadable(value: read.steps, phase: read.steps == nil ? .failed("No such task.") : .loaded))
         }
         return true
     }
