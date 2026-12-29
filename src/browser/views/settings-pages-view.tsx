@@ -1,6 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
-import { claudeEfforts } from "../../claude-efforts.js";
-import { effortWords } from "../direct-chat/helpers.js";
+import { claudeEfforts, effortWords } from "../../claude-efforts.js";
 import { WindowsProjectAccess } from "./windows-project-access.js";
 import { TurboSettings } from "./turbo-settings.js";
 import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../../terminal-grants.js";

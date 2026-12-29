@@ -1929,8 +1929,8 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: o
   if (!failed.samples.some(one => one.text.startsWith("Let me check the queue first"))) throw new Error(`the failing reply never showed its first words: ${JSON.stringify(failed.samples.slice(-3))}`);
   if (await page.locator("[data-live-text]").count() !== 0) throw new Error("a failed reply's words stayed on screen");
   const reason = await page.locator("[data-lead-failed]").innerText();
-  // A subscription provider's failure is saved with its sign-in detail (v158): the same specific words as live.
-  if (!/its sign-in may have expired/.test(reason)) throw new Error(`the failure shown: ${reason}`);
+  // The provider failed without refusing the sign-in: the saved words don't guess at one.
+  if (!/The chat provider failed\. Try again\./.test(reason)) throw new Error(`the failure shown: ${reason}`);
   // A reload (as after a restart) reads the same failure from the saved turn.
   await page.reload();
   await waitFor(page.locator("[data-lead-failed]"), "the saved failure after a reload");

@@ -480,7 +480,8 @@ async function lead(w: Wire, prove: Proof) {
         async () => new Response((await w.buffered(output(reply))).stdout, { headers: { "content-type": "application/json" } }));
       expect(response).toMatchObject({ ok: true, answer: { calls: [{ name: "recap", args: {} }] } });
     } else {
-      const generic = output({ response: JSON.stringify({ text: "", calls: [{ id: "c1", name: "recap", argumentsJson: "{}" }] }) });
+      // It reads the whole question first, as a real one does: one that ended early would break the pipe.
+      const generic = "/bin/cat > /dev/null\n" + output({ response: JSON.stringify({ text: "", calls: [{ id: "c1", name: "recap", argumentsJson: "{}" }] }) });
       const response = await performSubscriptionLeadRequest({ ...input, provider, model: "default", timeoutMs: 5000 },
         (name, args, opts) => {
           const system = args.indexOf("--system-prompt-file");

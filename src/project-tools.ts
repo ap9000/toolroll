@@ -795,7 +795,7 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     asked = true;
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
     if (answered.status === 401 || answered.status === 403) return refused();
-    if (answered.status >= 500) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, unanswered: true };
+    if (answered.status >= 500 && answered.message?.error === undefined) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, unanswered: true };
     if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, ...(answered.status >= 400 && answered.status < 500 && answered.status !== 408 ? {} : { unanswered: true as const }) };
     if (answered.message.error !== undefined) return troubled(answered.message.error, request.doing, values, answered.status);
     return { ok: true, result: answered.message.result };
