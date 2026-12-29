@@ -540,7 +540,6 @@ struct ThreadsView: View {
                 )
             } else {
                 LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale, selecting: selecting) { open(card) }
-                    .equatable()
             }
         }
     }
@@ -563,7 +562,6 @@ struct ThreadsView: View {
                     )
                 } else {
                     LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
-                        .equatable()
                 }
             }
                 .accessibilityIdentifier(key)
@@ -611,6 +609,8 @@ struct ThreadsView: View {
 
 /// Per-direct-chat row observer: subscribes only to this thread's `DirectChatItemBox` so live
 /// activity updates redraw only this row and never the enclosing `ThreadsView` or `WorkInboxView`.
+/// The card is not wrapped in `.equatable()`: inside a selectable `List` that wrapper clears a held row's tick.
+/// Its label is compared instead.
 struct LiveDirectThreadRow: View {
     let box: DirectChatItemBox
     let fallback: DirectChatSummary
@@ -631,7 +631,6 @@ struct LiveDirectThreadRow: View {
             selecting: selecting,
             open: open
         )
-        .equatable()
     }
 }
 
@@ -653,7 +652,6 @@ private struct LiveTaskThreadRow: View {
             fallbackCard
         }
         LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: stale, selecting: selecting, open: open)
-            .equatable()
     }
 }
 
