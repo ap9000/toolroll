@@ -255,7 +255,13 @@ public enum RowKind: Equatable, Sendable {
 
     public func word(for row: WorkRow? = nil) -> String {
         switch self {
-        case .decide: return row?.need?.ask == .answer ? "Answer" : "Approve plan"
+        case .decide:
+            switch row?.need?.ask {
+            case .answer: return "Answer"
+            case .approve, nil: return "Approve plan"
+            // Anything else in the Mac's own words, such as Open finding.
+            default: return row?.need?.action?.label ?? "Decide"
+            }
         case .review: return "Review result"
         case .unblock: return "Unblock"
         case .running:

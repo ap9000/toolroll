@@ -131,7 +131,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
     let built: Date | null = null;
     await workVisit(runtime, ctx, now => {
       built = now;
-      return deckJob(ctx, viewer, project, cursor, now);
+      return { ...deckJob(ctx, viewer, project, cursor, now), withEvidence: ctx.route.id === "engine.decide.deck" };
     }, result => {
       if (result.kind !== "deck") throw Error("Missing decision deck");
       deliver(result.deck, built ?? ctx.now);

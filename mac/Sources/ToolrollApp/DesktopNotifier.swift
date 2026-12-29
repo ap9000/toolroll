@@ -7,19 +7,60 @@ import UserNotifications
 @MainActor
 public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
     public static let shared = DesktopNotifier()
-    public var onSelectTask: ((String) -> Void)?
-    public var onSelectChatThread: ((String) -> Void)?
+    enum Selection: Equatable {
+        case alert(Int), task(String), chat(String), requests, home
+
+        init(_ info: [AnyHashable: Any], scope: String) {
+            guard info["scope"] as? String == scope else { self = .home; return }
+            if let id = info["alertId"] as? Int, id > 0 { self = .alert(id) }
+            else if let id = info["chatThreadId"] as? String { self = .chat(id) }
+            else if let id = info["taskId"] as? String { self = .task(id) }
+            else if info["requests"] as? Bool == true { self = .requests }
+            else { self = .home }
+        }
+    }
+
+    private let now: () -> ContinuousClock.Instant
+    private var pending: (id: UUID, info: [AnyHashable: Any], expires: ContinuousClock.Instant)?
+    private var opening: UUID?
+    var active = false {
+        didSet { if oldValue && !active { discardTap() } }
+    }
+    var currentTap: UUID? {
+        guard let pending else { return nil }
+        guard now() < pending.expires else { discardTap(); return nil }
+        return pending.id
+    }
+    var hasPendingTap: Bool { currentTap != nil }
+    var onSelect: (@MainActor ([AnyHashable: Any]) async -> Bool)?
+
+    func discardTap() { pending = nil }
+
+    func receive(_ info: [AnyHashable: Any]) async {
+        pending = (UUID(), info, now() + .seconds(30))
+        await deliver()
+    }
+
+    func deliver() async {
+        guard active, let id = currentTap, opening != id, let pending, let onSelect else { return }
+        opening = id
+        let opened = await onSelect(pending.info)
+        if opening == id { opening = nil }
+        if opened && currentTap == id { discardTap() }
+    }
 
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
-    private override init() {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
         super.init()
     }
 
     public func configure() {
         guard isBundledApp else { return }
+        active = NSApp.isActive
         let center = UNUserNotificationCenter.current()
         center.delegate = self
     }
@@ -30,6 +71,18 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
 
     public func updateDockBadge(count: Int) {
         NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+    }
+
+    func notifyAlert(id: Int?, scope: String, playSound: Bool = true) {
+        guard isBundledApp else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Toolroll"
+        content.body = id == nil ? "Approval requested" : "Toolroll needs your attention"
+        content.sound = playSound ? .default : nil
+        content.userInfo = ["scope": scope]
+        if let id { content.userInfo["alertId"] = id }
+        else { content.userInfo["requests"] = true }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
     public func notify(taskId: String, title: String, subtitle: String, body: String, playSound: Bool = true, scope: String? = nil) {
@@ -93,14 +146,10 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let info = response.notification.request.content.userInfo
-        if let chatId = info["chatThreadId"] as? String {
-            NSApp.activate(ignoringOtherApps: true)
-            onSelectChatThread?(chatId)
-        } else if let taskId = info["taskId"] as? String {
-            NSApp.activate(ignoringOtherApps: true)
-            onSelectTask?(taskId)
-        }
+        NSApp.activate(ignoringOtherApps: true)
+        ToolrollWindowCoordinator.shared.showMainWindow()
+        guard ToolrollAppDelegate.activeStore?.activeProfile.isDemo != true else { return }
+        await receive(response.notification.request.content.userInfo)
     }
 }
 

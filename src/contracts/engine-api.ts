@@ -107,6 +107,43 @@ export const liveSessionRefSchema = z.discriminatedUnion("kind", [
 ]);
 
 const hex32 = z.string().regex(/^[0-9a-f]{32}$/);
+export const SESSION_PROCESS_LIMIT = 16;
+const count = z.number().int().nonnegative();
+export const sessionInfoSchema = z.strictObject({
+  version,
+  run: z.number().int().positive().optional(),
+  threadId: hex32.optional(),
+  live: z.boolean(),
+  provider: z.string().max(64).optional(),
+  model: z.string().max(512).optional(),
+  effort: z.string().max(16).optional(),
+  requestedEffort: z.string().max(16).optional(),
+  startedAt: iso.optional(),
+  finishedAt: iso.optional(),
+  elapsedMs: count.optional(),
+  latestTurnOnly: z.literal(true).optional(),
+  tokensIn: count.optional(),
+  tokensOut: count.optional(),
+  cacheRead: count.optional(),
+  cacheWrite: count.optional(),
+  costUsd: z.number().nonnegative().optional(),
+  coveredByPlan: z.literal(true).optional(),
+  providerSessionId: z.string().max(256).optional(),
+  project: z.string().max(256).optional(),
+  folder: z.string().max(1024).optional(),
+  branch: z.string().max(256).optional(),
+  access: z.string().max(512).optional(),
+  network: z.enum(["open", "allowlist"]).optional(),
+  processes: z.array(z.strictObject({
+    pid: z.number().int().min(2),
+    group: z.boolean(),
+    cpuPercent: z.number().nonnegative().optional(),
+    rssBytes: count.optional(),
+  })).max(SESSION_PROCESS_LIMIT).optional(),
+  moreProcesses: z.literal(true).optional(),
+});
+export type SessionInfo = z.infer<typeof sessionInfoSchema>;
+
 const flexibleLevelSchema = z.enum(["supervised", "auto", "full"]);
 /** Where an answer to a thread agent's request stands (flexible-answers.ts): waiting for the person, on its way, sent,
  * confirmed, not sent, couldn't be confirmed, or withdrawn (its turn or agent ended first). */
@@ -316,6 +353,7 @@ const workRowSchema = z.object({
 
 /** `GET /work/rows`: Work's list (`/`) as data, same grouping and Needs-you facts, under the same query keys. */
 export const workRowsSchema = z.object({
+  alerts: z.array(z.number().int()).optional(),
   alertBadge: z.number().int().optional(),
   version,
   project: z.string().nullable(),
@@ -538,6 +576,45 @@ export const approvalCardSchema = z.object({
 // ---- Result diff --------------------------------------------------------------------------------------------------
 
 const diffProblemSchema = z.string().nullable();
+const diffEntrySchema = z.object({ file: z.number().int(), path: z.string(), oldPath: z.string().nullable(), additions: z.number().int(), deletions: z.number().int(), binary: z.boolean(),
+  hunks: z.number().int() });
+const evidenceChecksSchema = z.strictObject({
+  status: z.enum(["passed", "failed", "not-run", "unavailable"]),
+  level: z.enum(["quick", "full", "off"]).nullable(),
+  exitCode: z.int().nullable(),
+  logArtifactId: z.int().positive().nullable(),
+  skipped: z.boolean(),
+  stale: z.boolean(),
+  shortened: z.boolean(),
+  rows: z.array(z.strictObject({
+    label: z.string().max(160), result: z.string().max(160), artifact: z.int().positive().nullable(),
+  })).max(4),
+  omittedRows: count,
+});
+const resultEvidenceSchema = z.strictObject({
+  task: z.string(),
+  run: z.int().positive(),
+  commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+  receipt: z.string().regex(/^[a-f0-9]{64}$/),
+  checks: evidenceChecksSchema,
+  screenshots: z.array(z.strictObject({
+    artifact: z.int().positive(), caption: z.string().max(160), side: z.enum(["before", "after", "main"]),
+  })).max(2),
+  omittedScreenshots: count,
+  unavailableScreens: count,
+  files: z.array(diffEntrySchema).max(10),
+  hunks: z.array(z.strictObject({
+    file: count, header: z.string().max(160), lines: z.array(z.string().max(160)).max(40),
+  })).max(3),
+  omittedFiles: count,
+  omittedHunks: count,
+  omittedLines: count,
+  shortenedLines: count,
+  patchTruncated: z.boolean(),
+  problem: diffProblemSchema,
+}).refine(summary => summary.hunks.reduce((total, hunk) => total + hunk.lines.length, 0) <= 40);
+export type ResultEvidenceSummary = z.infer<typeof resultEvidenceSchema>;
+
 /** `GET /t/<task>/diff[?run=]`: the result's changed files with their counts, from its sealed patch (never the result
  * document). `file` is each file's index for the hunks read. */
 export const resultDiffSchema = z.object({
@@ -545,8 +622,7 @@ export const resultDiffSchema = z.object({
   task: z.string(),
   run: z.number().int().nullable(),
   totals: z.object({ files: z.number().int(), additions: z.number().int(), deletions: z.number().int(), binary: z.number().int(), filesTruncated: z.boolean() }).nullable(),
-  files: z.array(z.object({ file: z.number().int(), path: z.string(), oldPath: z.string().nullable(), additions: z.number().int(), deletions: z.number().int(), binary: z.boolean(),
-    hunks: z.number().int() })),
+  files: z.array(diffEntrySchema),
   patchTruncated: z.boolean(),
   /** Why there is no file list (no result yet, a capture that failed, bytes that didn't verify); null when there is one. */
   problem: diffProblemSchema,
@@ -1203,6 +1279,7 @@ export const taskResultScreenshotSchema = z.object({
 
 /** `GET /t/<task>/result[?run=<id>]`: the task's human-readable verified deliverable (scout report, builder handoff, and verified screenshots). */
 export const taskResultSchema = z.object({
+  evidence: resultEvidenceSchema.optional(),
   version,
   task: z.string(),
   deliverable: z.enum(["code", "report"]),
@@ -1711,6 +1788,7 @@ const decideChoiceSchema = z.strictObject({
 });
 
 const decideCardSchema = z.strictObject({
+  evidence: resultEvidenceSchema.optional(),
   id: z.string(),
   kind: z.enum(DECIDE_CARD_KINDS),
   source: z.enum(DECIDE_CARD_SOURCES),
@@ -2098,6 +2176,7 @@ export const whatsNewSchema = z.strictObject({
 }) satisfies z.ZodType<WhatsNew>;
 
 export const ENGINE_RESPONSES = {
+  sessionInfo: { route: "GET /agents/live/run/<id>?session=1, /engine/direct-chats/<id>?session=1", schema: sessionInfoSchema },
   liveSessionWindow: { route: "GET /agents/live/<kind>/<id>", schema: liveSessionWindowSchema },
   liveThreads: { route: "GET /agents/live/threads", schema: liveThreadsSchema },
   workRows: { route: "GET /work/rows", schema: workRowsSchema },

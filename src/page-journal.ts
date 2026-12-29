@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { pageContentDigest, stableHeader, pageHeader, parsePage, type PageRecord } from "./pages.js";
+import { pageContentDigest, pageSource, stableHeader, pageHeader, parsePage, type PageRecord } from "./pages.js";
 import { uniqueSection } from "./page-sections.js";
 import type { Store } from "./store.js";
 
@@ -15,7 +15,7 @@ type Journal = { token: string; edits: Change[]; undo?: Change; pending?: boolea
 
 export function revision(actor: string, reason: string, now: Date, before: PageRecord, after: PageRecord, sectionId?: string): Change {
   const section = sectionId && uniqueSection(after.body, sectionId);
-  return { actor, reason, at: now.toISOString(), expected: before.digest, before: pageHeader(before) + before.body, next: after.digest,
+  return { actor, reason, at: now.toISOString(), expected: before.digest, before: pageHeader(before) + pageSource(before), next: after.digest,
     ...(section ? { section: { id: section.sectionId, after: section.sectionDigest } } : { content: pageContentDigest(after) }) };
 }
 
@@ -86,5 +86,5 @@ export function restore(page: PageRecord, entry: Journal) {
     if (!restored.ok || uniqueSection(body, edit.section.id)?.sectionDigest !== before.sectionDigest) return null;
     current = restored.page;
   }
-  return { header: pageHeader(current), body: current.body };
+  return { header: pageHeader(current), body: pageSource(current) };
 }

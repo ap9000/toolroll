@@ -170,7 +170,7 @@ public struct InboxSidebarView: View {
                                 SidebarHoverPeekTaskRow(store: store, row: row, group: store.group(for: row.id))
                             }
                             ForEach(asks, id: \.id) { ask in
-                                NeedAskRow(need: ask) { store.openWorkHome() }
+                                NeedAskRow(need: ask) { store.openAsk(ask) }
                             }
                         }
                     } header: {
@@ -233,11 +233,24 @@ public struct InboxSidebarView: View {
                         unifiedThreadsSection(
                             title: ThreadBucket.running.rawValue,
                             projectScope: store.selectedProject ?? store.activeProject ?? store.allProjects.first,
-                            tasks: activeTasks,
+                            tasks: store.runningRows,
                             chats: runningChats,
                             terminals: activeTerminals,
                             isExpanded: $store.isRunningExpanded
                         )
+                        if !store.queuedRows.isEmpty {
+                            Section {
+                                if store.isWaitingExpanded {
+                                    ForEach(store.queuedRows) { row in activeRow(row) }
+                                }
+                            } header: {
+                                CollapsibleBucketHeader(
+                                    title: ThreadBucket.waiting.rawValue,
+                                    count: store.queuedRows.count,
+                                    isExpanded: $store.isWaitingExpanded
+                                )
+                            }
+                        }
                     }
 
                     let settledCount = store.settledRows.count + (store.sidebarGrouping == .status ? settledChats.count : 0)

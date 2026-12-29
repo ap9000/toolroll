@@ -229,7 +229,7 @@ struct ThreadsView: View {
     @State private var showArchived = false
     @State private var restoreFailure: String?
     private var phone: Bool { !sidebar && UIDevice.current.userInterfaceIdiom == .phone }
-    @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running]
+    @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running, .waiting]
     @State private var threadsReload = LiveRead()
     private var page: Loadable<InboxPage> { app.inbox(.all) }
     private struct GroupedThreads {
@@ -271,8 +271,10 @@ struct ThreadsView: View {
             switch row.kind {
             case .decide, .review, .unblock, .stopped, .failed:
                 bucket = .needsYou
-            case .queued, .running:
+            case .running:
                 bucket = .running
+            case .queued:
+                bucket = .waiting
             case .ready, .done:
                 bucket = .settled
             }

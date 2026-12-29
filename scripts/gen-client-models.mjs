@@ -98,6 +98,9 @@ function normalizeSchemaShape(s) {
 
 // Canonical type name mappings by JSON Schema path (from `engineJsonSchemas()`).
 const PATH_TYPE_NAMES = {
+  "responses.sessionInfo": { rust: "SessionInfo", swift: "SessionInfo" },
+  "responses.sessionInfo.processes[]": { rust: "SessionProcess", swift: "SessionProcess" },
+
   // LiveSession
   "responses.liveSessionWindow": { rust: "LiveSessionWindow", swift: "LiveSessionWindow" },
   "responses.liveSessionWindow.session": { rust: "SessionRef", swift: "LiveSessionRef", kind: "tagged_union", tag: "kind" },
@@ -543,6 +546,16 @@ const PATH_TYPE_NAMES = {
   "requests.roadmapReorderProposal": { rust: "RoadmapReorderProposalRequest", swift: "RoadmapReorderProposalRequest" },
   "requests.roadmapBatch": { rust: "RoadmapBatchRequest", swift: "RoadmapBatchRequest" },
 };
+
+for (const parent of ["resultDiff", "taskResult", "decideDeck.cards[]", "roadmapReorderProposal.card", "roadmapBatch.card", "chatTray.items[].card"]) {
+  const path = `responses.${parent}.evidence`;
+  PATH_TYPE_NAMES[path] = { rust: "ResultEvidenceSummary", swift: "ResultEvidenceSummary" };
+  PATH_TYPE_NAMES[`${path}.checks`] = { rust: "EvidenceChecks", swift: "EvidenceChecks" };
+  PATH_TYPE_NAMES[`${path}.checks.rows[]`] = { rust: "EvidenceCheckRow", swift: "EvidenceCheckRow" };
+  PATH_TYPE_NAMES[`${path}.screenshots[]`] = { rust: "EvidenceScreenshot", swift: "EvidenceScreenshot" };
+  PATH_TYPE_NAMES[`${path}.files[]`] = PATH_TYPE_NAMES["responses.resultDiff.files[]"];
+  PATH_TYPE_NAMES[`${path}.hunks[]`] = { rust: "EvidenceHunk", swift: "EvidenceHunk" };
+}
 
 // Enum paths -> Rust closed enums (where Rust models use typed enums) and Swift OpenWireEnums. A Swift `open: true` enum
 // is an open set of ids (agent ids): a struct whose unknown values keep their raw string and encode back unchanged.

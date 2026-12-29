@@ -104,6 +104,7 @@ import { CHECK_LEVEL_WORDS } from "../check-levels.js";
 import { oneTimeTokenScreen, settingsViewScreen } from "./one-time-secret.js";
 import { type Who } from "./session.js";
 import { rereadBrowser } from "./live.js";
+import { recentAlerts, resolveAlert } from "../alert-place.js";
 import { dismissHarnessProblem } from "../harness-problems.js";
 import { movedToRoadmapLabel } from "../move-to-roadmap.js";
 import { workIndexPage } from "../work-index.js";
@@ -233,6 +234,15 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   // no chat step waiting for an answer, keeps its checklist in the chat; the queue's order view is its own page.
   async function homeRedirect(ctx: HandlerContext): Promise<void> {
     const { url, who, response } = ctx;
+    if (url.searchParams.has("alert")) {
+      const alert = who.via === "cookie" ? resolveAlert(runtime, who.name, url.searchParams.get("alert")) : null;
+      if (alert?.target.place === "project" && alert.project && await authorizedProject(liveCeiling(), alert.project)) {
+        const saved = store.handle.prepare("SELECT name FROM project WHERE path = ?").get(alert.project);
+        const name = saved ? String(saved["name"]) : consoleProjects().includes(alert.project) ? projectName(alert.project) : null;
+        if (name && ![".", "..", "pick", "github", "browse"].includes(name)) return redirect(response, projectHref(name, alert.project, true));
+      }
+      return redirect(response, alert?.href ?? "/");
+    }
     if (url.searchParams.get("view") === "order") return work.showOrder(ctx);
     // Only Work itself: an address that names a view, a project or a task is that list, even before the first task.
     await visitList(ctx, built => {
@@ -1675,7 +1685,16 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   }
 
   async function workRows(ctx: HandlerContext): Promise<void> {
-    await visitList(ctx, built => respond(ctx.response, 200, "application/json", JSON.stringify(workRowsBodyOf(built))));
+    const { who, url, request, response } = ctx;
+    if (url.searchParams.has("alert")) {
+      const found = resolveAlert(runtime, who.name, url.searchParams.get("alert"));
+      return respond(response, 200, "application/json", JSON.stringify(found ? { ...found.target, project: found.project } : {}));
+    }
+    await visitList(ctx, built => {
+      const rows = workRowsBodyOf(built);
+      if (request.headers["x-toolroll-alerts"] === "1") rows.alerts = recentAlerts(runtime, who.name, ctx.now);
+      respond(response, 200, "application/json", JSON.stringify(rows));
+    });
   }
 
   function readWorkRows(ctx: HandlerContext, threadRuns?: Map<string, number>): Promise<WorkRows | null> {

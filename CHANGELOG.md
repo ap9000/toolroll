@@ -5,6 +5,32 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### New
+
+- **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
+  Current viewers show a plain message without running the app.
+- **Result evidence.** Result, diff and decision reads now include check outcomes, screenshots and a short diff.
+- **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
+  Remote requests omit folders and process details.
+
+### Changed
+
+- **Waiting has its own group.** Threads and the Mac sidebar no longer count tasks that are only waiting as Running.
+
+### Fixed
+
+- **Open alerts directly.** Alert taps wait for iPhone or Mac to unlock and connect. On the web, sign in
+  to continue to the alert’s destination.
+- **Alert taps expire.** On iPhone and Mac, only the latest tap waits, for up to 30 seconds. Going elsewhere cancels it.
+- **Running stays Running.** A review finding that needs you no longer hides a running build. It asks after.
+- **The right words on iPhone.** Decisions other than a plan say what they are, such as Open finding, not Approve plan.
+- **Builds without screenshots.** On Windows and other systems where Toolroll cannot safely read screenshots,
+  prepared builds still run their checks. The result explains how to include the missing images.
+- **Build updates in Lead.** After a retry, Lead gets one update for the saved result.
+  A stopped build no longer reports success.
+
 ## 0.9.263 — 2026-12-28
 
 Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead that recovers from tool errors.

@@ -3,6 +3,15 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testDemoAlertOpensWorkflowDecision() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--demo-alert"]
+        app.launch()
+        XCTAssertTrue(app.buttons["flow.approve"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Hi Priya'")).firstMatch.exists)
+        keep(app, "demo-alert-decision")
+    }
+
     func testSavePersistentLead() {
         let device = XCUIDevice.shared
         let original = device.appearance

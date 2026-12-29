@@ -281,6 +281,10 @@ struct WorkInboxView: View {
                 showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
+            .onChange(of: path) { SystemRouter.shared.cancelAlert() }
+            .onChange(of: filter) { SystemRouter.shared.cancelAlert() }
+            .cancelAlertOnPresentation(watchTarget != nil || showSettings || showDeck || showCanvas || showBrowser || showWorkflows ||
+                      showNewTask || showActivity || showScanner || showAllMacs)
             .onChange(of: appState.needsOrder) { _, _ in
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
@@ -1202,7 +1206,7 @@ struct WorkInboxView: View {
         let diff = appState.diff(row.id).value
         let tile = appState.liveTile(for: row.id)
         let action = row.kind == .review ? "Open result" : row.kind == .decide
-            ? (row.need?.ask == .answer ? "Answer" : "Review plan") : "Open task"
+            ? ([.approve, nil].contains(row.need?.ask) ? "Review plan" : row.kind.word(for: row)) : "Open task"
         let terms = steps?.waitingTerms
         let card = deckScope == appState.chatScope ? deck.first { $0.taskId == row.id } : nil
         let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at,

@@ -122,3 +122,18 @@ func waitingRowsSayWhatFor() {
     #expect(waiting.kind.word(for: waiting) == "Waiting")
     #expect(ThreadCard(waiting, tile: nil).activity == "Waits for Listing page")
 }
+
+@Test("Only a plan waiting for approval says Approve plan; other decisions use the Mac's own words")
+func decisionsSayWhatTheyAre() {
+    func label(_ ask: WorkAsk?, _ action: String) -> String {
+        let sample = row("work", rank: 0)
+        let need = NeedRow(id: "work", title: "Work", href: "/t/work", age: "", state: .needs, ask: ask, group: .decide,
+                           action: NeedAction(label: action, href: "/t/work#findings"))
+        let task = WorkRow(id: "work", title: "Work", href: "/t/work", age: "", status: sample.status, word: sample.word,
+                           group: .decide, rank: 0, need: need)
+        return task.kind.word(for: task)
+    }
+    #expect(label(.other, "Open finding") == "Open finding")
+    #expect(label(.approve, "Review scope") == "Approve plan")
+    #expect(label(.answer, "Answer question") == "Answer")
+}

@@ -202,9 +202,8 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
   // Pending receipt intents commit atomically inside this transaction; the receipt itself
   // is built and stored right after commit so disk reads never hold the write lock and
   // any failure leaves a durable, diagnosable pending intent for sweep reconstruction.
-  let pendingReceipt: PendingDoneReceipt | null = null;
   const end = (answerFacts: PreparedReads): Disposition => {
-    const ended = disposeBuildOutcomeLocked(context, result, pending => { pendingReceipt = pending; }, answerFacts);
+    const ended = disposeBuildOutcomeLocked(context, result, answerFacts);
     forgetSettledHandoff(context.store, context.runId);
     return ended;
   };
@@ -212,9 +211,8 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
     if (result.ok && result.parked === undefined) askAnswerFacts(context.store, context.evidenceRoot ?? evidenceRoot(homedir()), context.runId, context.worktreePath, facts);
   };
   const facts = new PreparedReads();
-  let disposition: Disposition;
   try {
-    disposition = facts.write(context.store, writing => {
+    return facts.write(context.store, writing => {
       gather(facts);
       return writing ? end(facts) : null;
     })!;
@@ -224,25 +222,21 @@ export function disposeBuildOutcome(context: DisposeContext, result: BuildResult
     const last = new PreparedReads();
     gather(last);
     last.seal();
-    disposition = context.store.transact(() => end(last));
+    return context.store.transact(() => end(last));
   }
-  if (pendingReceipt !== null) {
-    emitWorkerDoneReceipt(context.store, pendingReceipt, context.clock());
-  }
-  return disposition;
 }
 
 function disposeBuildOutcomeLocked(
   context: DisposeContext,
   result: BuildResult,
-  scheduleReceipt: (pending: PendingDoneReceipt) => void,
   answerFacts: PreparedReads,
 ): Disposition {
   const { store, policy, leaseId, runId, taskId, taskRef, runner, repo, branch, origin, provider, model, worktreePath, clock } =
     context;
   const queueReceipt = (outcome: "succeeded" | "failed", evRoot = context.evidenceRoot ?? evidenceRoot(homedir())): void => {
-    markWorkerDonePending(store, { taskId, runId, repo, outcome }, clock());
-    scheduleReceipt({ taskId, runId, repo, evRoot, outcome });
+    const pending = { taskId, runId, repo, evRoot, outcome };
+    markWorkerDonePending(store, pending, clock());
+    store.afterCommit(`worker-done:${runId}`, () => emitWorkerDoneReceipt(store, pending, clock()));
   };
 
   // A slow worker can wake after another one recovered its attempt. That ending stands: the next attempt goes by it.

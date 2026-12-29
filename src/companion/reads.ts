@@ -28,6 +28,7 @@ import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api
 import { readWhatsNew } from "../server/whats-new.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { releaseCheckScope } from "../scope.js";
+import { resolveAlert } from "../alert-place.js";
 import { createHash } from "node:crypto";
 import { FOLLOW_UP_LOG } from "../result-follow-ups.js";
 import { assignmentChecksForRun } from "../assignment.js";
@@ -361,6 +362,14 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
     workRows: (principal, params) => asDevice(principal, async () => {
       if (WORK_ROUTE === undefined) refuse("unavailable", "Work isn't available.");
+      if ("alert" in params) {
+        onlyKeys(params, ["alert"]);
+        const found = resolveAlert(runtime, principal.accountName, stringParam(params, "alert"));
+        if (found?.target.place === "models" && found.project && runtime.managedRepos().includes(found.project)) {
+          return { ...found.target, project: canvasProjectId(found.project, canvasIdKey(store)) };
+        }
+        return found?.target ?? {};
+      }
       const view = WORK_VIEWS.get(stringParam(params, "view") ?? "all");
       const cursor = stringParam(params, "cursor");
       if (view === undefined) refuse("invalid_params", "Unknown view.");
@@ -470,7 +479,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const passkeyUnlocked = approver && activePasskeyLease(store, principal.deviceId, principal.accountName, runtime.clock()) !== null;
         const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
         return {
-          kind: "deck", access, evidenceRoot: runtime.evidenceRoot, project, cursor,
+          kind: "deck", withEvidence: true, access, evidenceRoot: runtime.evidenceRoot, project, cursor,
           projects: managed.map(path => ({ path, name: projectName(path) })),
           viewer: {
             name: principal.accountName,
@@ -613,7 +622,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskResult: (principal, params) => asDevice(principal, () => {
       onlyKeys(params, ["task", "run"]);
       const { family, run } = resultRunInView(params);
-      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock()));
+      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock(), runtime.workAccess()));
       const selected = run === null ? null : resultChecksOf(run, readable?.proof);
       const report = readable === null || readable.report === null || !readable.report.ok
         ? (readable?.report ?? null)
@@ -641,6 +650,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           report,
           handoff: readable?.handoff ?? null,
           screenshots: shots.map(shotWire),
+          ...(readable?.evidence ? { evidence: readable.evidence } : {}),
           ...(beforeAfter.length > 0 ? { beforeAfter } : {}),
           checks: selected?.checks ?? null,
           unavailableScreens: readable?.unavailableScreens,

@@ -392,7 +392,8 @@ final class CompanionAppState {
     /// Bumped on background: a connect that finishes after the app left the foreground is dropped.
     @ObservationIgnored private var connectEpoch = 0
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var isActive = true
+    private(set) var isActive = true
+    private(set) var protectedData = CompanionProtectedData(available: UIApplication.shared.isProtectedDataAvailable)
     /// Bumped each time the app leaves the foreground: an unlock or approval started before never opens the app or
     /// leaves an approvals window behind.
     @ObservationIgnored private var lifecycle = 0
@@ -471,7 +472,7 @@ final class CompanionAppState {
         #else
         if args.contains("--demo") {
             enterDemoMode()
-        } else {
+        } else if protectedData.available {
             restoreSavedWorkspace()
         }
         #endif
@@ -712,6 +713,7 @@ final class CompanionAppState {
     // MARK: Modes
 
     func enterDemoMode() {
+        SystemRouter.shared.cancelAlert()
         cancelPairing()
         cancelRetry()
         epoch += 1
@@ -733,6 +735,7 @@ final class CompanionAppState {
     }
 
     func exitDemoMode() {
+        SystemRouter.shared.cancelAlert()
         epoch += 1
         connectionGeneration &+= 1
         roadmapGuard.resetSession()
@@ -756,6 +759,12 @@ final class CompanionAppState {
     }
 
     /// Launch: the one-Mac layout migrates first (automatic and lossless), then the Mac last on screen comes back.
+    func protectedDataChanged(_ available: Bool) {
+        guard protectedData.changed(to: available, live: !usesDemoData && pairing == .idle) else { return }
+        if connection == .unpaired { restoreSavedWorkspace() }
+        if lockState == .open && (connection == .connecting || isOffline) { startBackgroundReconnect() }
+    }
+
     private func restoreSavedWorkspace() {
         // Copies of dropped files an earlier build kept in the temporary folder.
         ChatDrops.sweepLegacyCopies()
@@ -955,6 +964,7 @@ final class CompanionAppState {
     private func storePairing(_ keys: CompanionPairingKeys, attempt: UInt64) throws {
         guard pairingGate.mayComplete(attempt) else { throw CancellationError() }
         let (mac, replaced) = try pairings.add(keys)
+        SystemRouter.shared.cancelAlert()
         pairingGate.finishing(attempt: attempt)
         if isDemoMode {
             demoStore.reset()
@@ -1762,20 +1772,28 @@ final class CompanionAppState {
 
     /// The same, from a deck card's link or a started workflow's "Open run" card.
     func openFlowDecision(href: String) async -> String? {
-        guard let ref = flowCardRef(href) else { return nil }
+        SystemRouter.shared.cancelAlert()
         do {
-            let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
-            if supportsSkillWorkflows,
-               let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
-                activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
-            } else {
-                flowDecision = read
-            }
+            try await presentFlowDecision(href: href)
             return nil
         } catch let rpc as CompanionRPCError {
             return rpc.message
         } catch {
             return "Couldn't read that card. Try again."
+        }
+    }
+
+    func presentFlowDecision(href: String, current: () -> Bool = { true }) async throws {
+        guard let ref = flowCardRef(href) else { return }
+        let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
+        guard current() else { throw CancellationError() }
+        if supportsSkillWorkflows,
+           let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
+            guard current() else { throw CancellationError() }
+            activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
+        } else {
+            guard current() else { throw CancellationError() }
+            flowDecision = read
         }
     }
 
@@ -4270,6 +4288,7 @@ final class CompanionAppState {
         lastUpdated = nil
         activeMacID = nil
         syncMacs()
+        SystemRouter.shared.cancelAlert()
         notice = message
         if let next = pairings.active ?? macs.max(by: { $0.lastUsedAt < $1.lastUsedAt }) {
             activate(next)
@@ -4397,7 +4416,8 @@ final class CompanionAppState {
     /// Switches the screen to another paired Mac. Every request after this goes to that Mac only, on its own session;
     /// anything still running for the previous Mac finishes on that Mac's session or is dropped. `then` is a route to
     /// open once it's on screen (a task from All Macs or a widget).
-    func switchMac(to id: String, then route: CompanionSystemRoute? = nil) {
+    func switchMac(to id: String, then route: CompanionSystemRoute? = nil, forAlert: Bool = false) {
+        if !forAlert { SystemRouter.shared.cancelAlert() }
         guard pairing == .idle, !isDemoMode else { return }
         guard id != activeMacID else {
             if let route { SystemRouter.shared.route(route) }

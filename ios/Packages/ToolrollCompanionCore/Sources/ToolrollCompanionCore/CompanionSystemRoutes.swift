@@ -4,6 +4,7 @@ import Foundation
 /// Every route only navigates: none approves, sends or changes anything, and each one lands behind the app's unlock
 /// cover when that is on.
 public enum CompanionSystemRoute: Equatable, Sendable {
+    case alert(id: Int, scope: String)
     case threads
     case direct(String)
     case needsYou
@@ -38,7 +39,7 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case .direct(let id):
             c.host = "threads"
             if Self.validChat(id) { c.path = "/" + id }
-        case .needsYou: c.host = "needs-you"
+        case .needsYou, .alert: c.host = "needs-you"
         case .running: c.host = "running"
         case .task(let id):
             c.host = "task"
@@ -173,11 +174,31 @@ public enum CompanionLeadDraft {
     }
 }
 
+public struct CompanionProtectedData: Sendable {
+    public private(set) var available: Bool
+    public init(available: Bool) { self.available = available }
+
+    // Both foreground and unlock can report the same transition. Resume a live session only once.
+    public mutating func changed(to value: Bool, live: Bool) -> Bool {
+        guard available != value else { return false }
+        available = value
+        return value && live
+    }
+}
+
 /// Routes waiting for the tabs (behind the unlock cover, or before the app is on screen). Bounded: when full, the
 /// oldest navigation makes room; a new route is refused (and says so) only when every waiting one is a draft.
 public struct CompanionRouteQueue: Equatable, Sendable {
     public static let limit = 8
     private(set) var items: [CompanionSystemRoute] = []
+
+    private struct Tap: Equatable, Sendable {
+        let id: Int
+        let scope: String
+        let expires: ContinuousClock.Instant
+        var switched = false
+    }
+    private var tap: Tap?
 
     public init() {}
 
@@ -188,7 +209,12 @@ public struct CompanionRouteQueue: Equatable, Sendable {
 
     /// False when it was refused (the queue holds only drafts).
     @discardableResult
-    public mutating func push(_ route: CompanionSystemRoute) -> Bool {
+    public mutating func push(_ route: CompanionSystemRoute, now: ContinuousClock.Instant = .now) -> Bool {
+        if case .alert(let id, let scope) = route {
+            tap = Tap(id: id, scope: scope, expires: now + .seconds(30))
+            return true
+        }
+        cancelAlert()
         if items.count >= Self.limit {
             guard let index = items.firstIndex(where: { !$0.carriesDraft }) else { return false }
             items.remove(at: index)
@@ -197,7 +223,27 @@ public struct CompanionRouteQueue: Equatable, Sendable {
         return true
     }
 
-    /// Takes every waiting route `accept` wants, in the order they came.
+    public enum AlertAction: Equatable, Sendable {
+        case open(Int), switchMac(String), unavailable, discard
+    }
+
+    public func alertAction(active: Bool, unlocked: Bool, protectedData: Bool, connected: Bool,
+                            demo: Bool, macs: [PairedMac], activeMac: String?, now: ContinuousClock.Instant = .now) -> AlertAction? {
+        guard let tap else { return nil }
+        guard now < tap.expires else { return .discard }
+        guard active && unlocked && protectedData else { return nil }
+        func matches(_ device: String) -> Bool {
+            CompanionPushWithdrawal.scope(device: device, id: tap.id) == tap.scope
+        }
+        if demo { return matches("demo") ? .open(tap.id) : .discard }
+        guard let mac = macs.first(where: { matches($0.record.deviceId) }) else { return .unavailable }
+        if mac.id != activeMac { return tap.switched ? .discard : .switchMac(mac.id) }
+        return connected ? .open(tap.id) : nil
+    }
+
+    public mutating func markAlertSwitched() { tap?.switched = true }
+    public mutating func cancelAlert() { tap = nil }
+
     public mutating func takeAll(_ accept: (CompanionSystemRoute) -> Bool) -> [CompanionSystemRoute] {
         let taken = items.filter(accept)
         items.removeAll(where: accept)

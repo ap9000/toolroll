@@ -1,0 +1,22 @@
+{
+  "flow-decision": ["workflow", "/flows/1?card=1"],
+  "flow-card": ["workflow", "/flows/1?card=1"],
+  "project-unreadable": ["projects", "/projects"],
+  "git-incident": ["project", "/projects"],
+  "sync-failed": ["sync", "/agents#models"],
+  "github-nightly-failed": ["board", "/tasks?view=board"],
+  "agent-check-failed": ["checkAgent", "/settings/agents#check-agent"],
+  "auth-expired": ["providers", "/settings/agents#providers"],
+  "auth-restored": ["providers", "/settings/agents#providers"],
+  "routing": ["models", "/settings/models?scope=%2Frepos%2Fflows-home#models-suggested"],
+  "tool-sign-in": ["integrations", "/settings/integrations"],
+  "api-token-expiry": ["sessions", "/settings/sessions"],
+  "backup-failed": ["backups", "/settings/backups"],
+  "protected-storage": ["storage", "/settings/storage"],
+  "security-release": ["updates", "/settings/system#updates"],
+  "harness-problem": ["system", "/agents#models"],
+  "lead-ask": ["lead", "/chat?project=%2Frepos%2Fflows-home"],
+  "lead-update": ["lead", "/chat"],
+  "turn-finished": ["lead", "/chat"],
+  "budget-alert": ["spend", "/spend?month=2026-12"]
+}

@@ -8,21 +8,31 @@ public struct FlowDecisionSession: Identifiable, Equatable {
 }
 
 extension WorkbenchStore {
+    func readFlowDecision(_ ref: (flow: Int, card: Int), client: ToolrollClient) async throws -> FlowDecisionSession? {
+        let view = try await client.fetchFlowDecisionView(flowId: ref.flow)
+        guard view.flow.id == ref.flow, let card = view.cards.first(where: { $0.id == ref.card }) else { return nil }
+        return FlowDecisionSession(flow: view.flow, card: card)
+    }
+
     public func openFlowDecision(href: String?) async {
+        notifier.discardTap()
         guard let ref = flowCardRef(href: href) else { return }
         guard let client, !activeProfile.isDemo else {
             notice = WorkbenchNotice(kind: .info, message: "Workflow decisions open in a connected workspace.")
             return
         }
+        let owner = sender
         do {
-            let view = try await client.fetchFlowDecisionView(flowId: ref.flow)
-            guard let card = view.cards.first(where: { $0.id == ref.card }) else {
+            let session = try await readFlowDecision(ref, client: client)
+            guard still(owner)?.client === client else { return }
+            guard let session else {
                 notice = WorkbenchNotice(kind: .info, message: "That card has moved on.")
                 await refreshWorkList()
                 return
             }
-            flowDecision = FlowDecisionSession(flow: view.flow, card: card)
+            flowDecision = session
         } catch {
+            guard still(owner)?.client === client else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }

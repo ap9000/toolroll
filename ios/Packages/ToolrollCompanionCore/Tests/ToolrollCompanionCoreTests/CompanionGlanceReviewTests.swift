@@ -285,6 +285,51 @@ func routeQueue() {
     #expect(queue.takeAll { _ in true } == [.task("t-1")])
     for i in 0..<(CompanionRouteQueue.limit + 5) { _ = queue.push(.task("t-\(i)")) }
     #expect(queue.count == CompanionRouteQueue.limit)
+    var taps = CompanionRouteQueue()
+    let now = ContinuousClock.now
+    let macs = ["A", "B"].map { id in
+        let record = PairedWorkspaceRecord(workspaceId: id, workspaceLabel: id, machineId: id, paths: [],
+                                           macStaticPubBase64Url: "", deviceId: id, recoveryGeneration: "0", pairedAt: .distantPast)
+        return PairedMac(id: id, record: record, label: nil, keyPrefix: "", lastUsedAt: .distantPast)
+    }
+    var data = CompanionProtectedData(available: false)
+    func action(_ mac: String = "A", active: Bool = true, unlocked: Bool = true,
+                connected: Bool = true, demo: Bool = false, elapsed: Duration = .zero) -> CompanionRouteQueue.AlertAction? {
+        taps.alertAction(active: active, unlocked: unlocked, protectedData: data.available, connected: connected,
+                         demo: demo, macs: macs, activeMac: mac, now: now + elapsed)
+    }
+    let tap = CompanionSystemRoute.alert(id: 7, scope: CompanionPushWithdrawal.scope(device: "B", id: 7))
+    let newer = CompanionSystemRoute.alert(id: 8, scope: CompanionPushWithdrawal.scope(device: "A", id: 8))
+    for _ in 0..<CompanionRouteQueue.limit { taps.push(tap, now: now) }
+    #expect(action() == nil)
+    let restored = data.changed(to: true, live: true)
+    let duplicate = data.changed(to: true, live: true)
+    #expect(restored && !duplicate)
+    #expect(action(active: false) == nil)
+    #expect(action(unlocked: false) == nil)
+    #expect(action() == .switchMac("B"))
+    taps.markAlertSwitched()
+    #expect(action("B", connected: false) == nil)
+    _ = data.changed(to: false, live: true)
+    #expect(action("B") == nil)
+    _ = data.changed(to: true, live: true)
+    #expect(action("B", elapsed: .seconds(29)) == .open(7))
+    #expect(action("B", elapsed: .seconds(30)) == .discard)
+    #expect(action() == .discard)
+    #expect(action(demo: true) == .discard)
+    let accepted = taps.push(newer, now: now)
+    #expect(accepted && action() == .open(8))
+    let drafted = taps.push(.lead(draft: "keep this draft"))
+    #expect(drafted && action() == nil)
+    #expect(taps.takeAll { _ in true } == [.lead(draft: "keep this draft")])
+    taps.push(tap, now: now)
+    taps.push(.threads)
+    #expect(action() == nil)
+    taps.push(.alert(id: 7, scope: CompanionPushWithdrawal.scope(device: "demo", id: 7)), now: now)
+    #expect(action(demo: true) == .open(7))
+    #expect(action() == .unavailable)
+    taps.cancelAlert()
+    #expect(action(demo: true) == nil)
     // Drafts are never the ones dropped while navigation can go.
     var mixed = CompanionRouteQueue()
     _ = mixed.push(.lead(draft: "keep me"))

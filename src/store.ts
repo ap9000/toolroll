@@ -903,9 +903,16 @@ export function parseCapabilityKey(key: string,): { kind: Capability["kind"]; na
 
 /** Supplied by the producer, never inferred from display text or links. */
 export type NotificationSource = { run: number } | { taskRef: number } | { project: string } | { installation: true };
-type NotificationInput = { dedupeKey: string; kind: string; subject: string; body: string; pushClass?: "decision" | "pick" | "merge" | "attention"; link?: string; source?: NotificationSource;
+type NotificationFact = { subject: string; body: string; link?: string; source?: NotificationSource;
   /** v83: one person's notification — only their own phone, chats and browsers get it; no channel-wide webhook does. */
-  recipient?: string };
+  recipient?: string } & (
+    | { kind: string; pushClass?: never }
+    | ({ pushClass?: "decision" | "pick" | "merge" | "attention" } & (
+      | { kind: string; source: { taskRef: number } | { run: number } }
+      | { kind: import("./alert-place.js").AlertKind | "finding" | "decision" | "merge" | "attention" | "task-ask" | "lead-say" | "needs-you" | "attempts-exhausted" }
+    ))
+  );
+type NotificationInput = NotificationFact & { dedupeKey: string };
 
 /** Display words for a lifecycle fact: one line, control-free, bounded, with
  * paths and long hex hidden the way the phone scrub hides them. The inputs
@@ -9280,7 +9287,7 @@ export class Store {
    * uniqueness so a recurrence pages again instead of being suppressed
    * forever by its own past.
    */
-  enqueueEpisode(prefix: string, notification: Omit<NotificationInput, "dedupeKey">, suffix: string, now: Date,): boolean {
+  enqueueEpisode(prefix: string, notification: NotificationFact, suffix: string, now: Date,): boolean {
     return this.transact(() => {
       const head = `${prefix}:`;
       const open = this.getOne(`SELECT 1 AS hit FROM notification WHERE substr(dedupe_key, 1, ?) = ? AND resolved_at IS NULL LIMIT 1`, head.length, head);

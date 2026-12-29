@@ -13,7 +13,7 @@ public struct NotificationBellPopover: View {
     }
 
     private var hasAnything: Bool {
-        !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil || !store.pendingAgentRequests.isEmpty || !store.chats.directChatAlerts.isEmpty
+        !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || !store.otherAsks.isEmpty || !store.pendingAgentRequests.isEmpty || !store.chats.directChatAlerts.isEmpty
     }
 
     public var body: some View {
@@ -69,7 +69,7 @@ public struct NotificationBellPopover: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
-                        if !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil {
+                        if !waitingTasks.isEmpty || !store.turboNeeds.isEmpty || !store.otherAsks.isEmpty {
                             sectionHeader("Needs your attention")
                             ForEach(store.turboNeeds, id: \.id) { need in
                                 TurboNeedRow(store: store, need: need).padding(.horizontal, 6)
@@ -79,12 +79,9 @@ public struct NotificationBellPopover: View {
                                 taskAlertRow(row)
                                 HairlineDivider()
                             }
-                            if store.workRowsResponse.forYou != nil {
+                            if !store.otherAsks.isEmpty {
                                 ForEach(store.otherAsks, id: \.id) { ask in
-                                    NeedAskRow(need: ask) {
-                                        store.isNotificationBellOpen = false
-                                        store.openWorkHome()
-                                    }
+                                    NeedAskRow(need: ask) { store.openAsk(ask) }
                                     .padding(.horizontal, 6)
                                     HairlineDivider()
                                 }
@@ -94,7 +91,11 @@ public struct NotificationBellPopover: View {
                         if !store.pendingAgentRequests.isEmpty {
                             sectionHeader("Agent requests")
                             ForEach(store.pendingAgentRequests) { req in
-                                agentRequestRow(req)
+                                Button {
+                                    store.isNotificationBellOpen = false
+                                    store.openWorkHome()
+                                } label: { agentRequestRow(req).contentShape(Rectangle()) }
+                                .buttonStyle(.plain)
                                 HairlineDivider()
                             }
                         }

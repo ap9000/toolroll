@@ -2,7 +2,18 @@
 export const MAX_PAGE_BYTES = 256 * 1024;
 export const PAGE_TOO_LARGE = "Shorten the page to fit within 256 KB, including page details.";
 
-export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck"] as const;
+export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck", "app"] as const;
+export const PAGE_APP_FALLBACK = "This viewer can’t run interactive apps.";
+
+// Runners must deliver this as the app document's HTTP Content-Security-Policy
+// response header. A meta tag drops sandbox. Block all navigation separately.
+// Require an isolated, ephemeral, opaque origin without network, files, popups,
+// referrer, credentials or host bridge. Otherwise show the ordinary Page body.
+export const PAGE_APP_CSP = "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
+
+// Only the explicit app=1 read with project, slug and digest returns source.
+// A separate response prevents older viewers from editing or exporting it.
+export type PageApp = { digest: string; htmlBase64: string; csp: typeof PAGE_APP_CSP };
 export type PageGenre = (typeof PAGE_GENRES)[number];
 export const PAGE_STATUSES = ["draft", "active", "decided", "archived"] as const;
 export type PageStatus = (typeof PAGE_STATUSES)[number];

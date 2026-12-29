@@ -209,6 +209,7 @@ public final class WorkbenchStore {
         didSet {
             if oldValue != activeProfile { savedLogin.clear() }
             if oldValue.isDemo != activeProfile.isDemo {
+                notifier.discardTap()
                 approvalSecuritySettings = activeProfile.isDemo ? .default : ApprovalSecuritySettingsStore.load()
                 if !activeProfile.isDemo { loadChatPreferences() }
             }
@@ -232,6 +233,7 @@ public final class WorkbenchStore {
 
     public var workspaceMode: WorkspaceMode = .workbench {
         didSet {
+            notifier.discardTap()
             if !activeProfile.isDemo { preferences.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
             if workspaceMode != oldValue {
                 restartSSE()
@@ -243,7 +245,7 @@ public final class WorkbenchStore {
         }
     }
     public var selectedProject: String? = nil {
-        didSet { if selectedProject != oldValue { pickerProjectChanged() } }
+        didSet { if selectedProject != oldValue { notifier.discardTap(); pickerProjectChanged() } }
     }
     public var activeProject: String? = nil {
         didSet { if activeProject != oldValue { pickerProjectChanged() } }
@@ -288,9 +290,9 @@ public final class WorkbenchStore {
             }
         }
     }
-    public var isCommandPaletteOpen: Bool = false
-    public var isNotificationBellOpen: Bool = false
-    var isActivityOpen = false
+    public var isCommandPaletteOpen: Bool = false { didSet { if isCommandPaletteOpen { notifier.discardTap() } } }
+    public var isNotificationBellOpen: Bool = false { didSet { if isNotificationBellOpen { notifier.discardTap() } } }
+    var isActivityOpen = false { didSet { if isActivityOpen { notifier.discardTap() } } }
 
     var activityRows: [WorkActivity] {
         workRowsResponse.rows.compactMap { row in
@@ -298,17 +300,17 @@ public final class WorkbenchStore {
                          waiting: row.rank == 0 || row.need != nil)
         }
     }
-    public var isPairSheetOpen: Bool = false
-    public var isNewTaskSheetOpen: Bool = false
-    var isWorkflowListOpen = false
-    public var isAddProjectSheetOpen: Bool = false
+    public var isPairSheetOpen: Bool = false { didSet { if isPairSheetOpen { notifier.discardTap() } } }
+    public var isNewTaskSheetOpen: Bool = false { didSet { if isNewTaskSheetOpen { notifier.discardTap() } } }
+    var isWorkflowListOpen = false { didSet { if isWorkflowListOpen { notifier.discardTap() } } }
+    public var isAddProjectSheetOpen: Bool = false { didSet { if isAddProjectSheetOpen { notifier.discardTap() } } }
     public private(set) var isAutoConnectingLocal: Bool = false
     public private(set) var queuedChatSwitchByThread: [String: (provider: AgentChatProvider, modelId: String, effort: String)] = [:]
     private var localReconnectTask: Task<Void, Never>? = nil
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
     public var flowDecision: FlowDecisionSession?
-    public var isPhonePairSheetOpen: Bool = false
+    public var isPhonePairSheetOpen: Bool = false { didSet { if isPhonePairSheetOpen { notifier.discardTap() } } }
     var shortcutRevision = 0
     var settingsPane: SettingsPane = .general {
         didSet {
@@ -323,7 +325,12 @@ public final class WorkbenchStore {
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
-    public var isSharedBrowserSheetOpen: Bool = false { didSet { sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil } }
+    public var isSharedBrowserSheetOpen: Bool = false {
+        didSet {
+            sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil
+            if isSharedBrowserSheetOpen { notifier.discardTap() }
+        }
+    }
     @ObservationIgnored private var sharedBrowserSender: Sender?
     public internal(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
     public private(set) var sharedBrowserFrameData: Data? = nil
@@ -386,6 +393,7 @@ public final class WorkbenchStore {
     public var isSetupOpen: Bool = false
     public var isNeedsExpanded: Bool = ThreadBucket.needsYou.defaultExpanded
     public var isRunningExpanded: Bool = ThreadBucket.running.defaultExpanded
+    public var isWaitingExpanded: Bool = ThreadBucket.waiting.defaultExpanded
     public var isSettledExpanded: Bool = ThreadBucket.settled.defaultExpanded
 
     public var defaultHostName: String {
@@ -895,6 +903,8 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                notificationReady = false
+                openedNotification = false
                 if changingLead { cancelModelChange() }
                 shelfFeed.reset()
                 directReads.reset()
@@ -946,6 +956,7 @@ public final class WorkbenchStore {
             self.client = nil
         }
         if client != nil {
+            rowsIdentity = workspaceIdentity
             resetPageDrafts(session: activeProfile.token)
             claimChats()
         }
@@ -1007,6 +1018,7 @@ public final class WorkbenchStore {
     }
 
     private func useSampleWorkspace() {
+        notifier.discardTap()
         sampleLeadEffort = nil
         preferredOrchestrationMode = "lead"
         cancelModelChange()
@@ -2167,8 +2179,11 @@ public final class WorkbenchStore {
         guard let forYou else { return needsOrder.sorted(waitingRows) { $0.need?.at } }
         return forYou.groups.map(headRow) + otherWaitingRows
     }
-    public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
-    public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
+    public var runningRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .running } }
+    public var queuedRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .queued } }
+    var visibleRows: [WorkRow] {
+        needsRows + runningRows + (isWaitingExpanded ? queuedRows : []) + (isSettledExpanded ? settledRows : [])
+    }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }
     public var finishedRows: [WorkRow] { filteredRows.filter { $0.status == .finished || $0.status == .unknown } }
 
@@ -2337,7 +2352,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func selectChatThread(_ id: String) {
+    public func selectChatThread(_ id: String, detail: DirectChatDetailResponse? = nil) {
         workspaceMode = .workbench
         drawerFocused = false
         paneWorkspace.focusPrimaryWork()
@@ -2351,12 +2366,16 @@ public final class WorkbenchStore {
         }
         selectedChatThreadId = id
         detachHiddenTerminals()
+        if let detail { chats.replaceDetail(AgentChatThread(detail: detail)) }
         if let thread = chatThreads.first(where: { $0.id == id }) {
             activeProject = thread.projectName
         }
         restartSSE()
         if !id.hasPrefix("pending-") {
-            Task { await refreshDirectChatDetail(threadId: id) }
+            Task { [client] in
+                guard self.client === client else { return }
+                await refreshDirectChatDetail(threadId: id, loaded: detail)
+            }
         }
     }
 
@@ -2590,8 +2609,10 @@ public final class WorkbenchStore {
 
     private var quietTasks = Set<String>()
 
-    private var bannerScope: String {
-        Data(SHA256.hash(data: Data((activeProfile.origin + "\0" + activeProfile.account).utf8))).base64EncodedString()
+    var bannerScope: String {
+        let scope = [activeProfile.origin, activeProfile.account, isLocalSession ? "local" : "remote",
+                     rowsIdentity?.install ?? accountMark.uuidString].joined(separator: "\0")
+        return Data(SHA256.hash(data: Data(scope.utf8))).base64EncodedString()
     }
 
     func quietDirectChats(_ ids: Set<String>, before cutoff: Date) {
@@ -2788,7 +2809,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func refreshDirectChatDetail(threadId: String) async -> Bool {
+    public func refreshDirectChatDetail(threadId: String, loaded: DirectChatDetailResponse? = nil) async -> Bool {
         if activeProfile.isDemo {
             if let demoDiff = DemoFixtures.directChatDiffs[threadId], chatThreadDiffs[threadId] == nil {
                 chatThreadDiffs[threadId] = demoDiff
@@ -2800,7 +2821,9 @@ public final class WorkbenchStore {
         let queued = chatReplyDrafts[threadId]?.queueID
         let version = detailVersions[threadId, default: 0]
         do {
-            let detail = try await client.fetchDirectChatDetail(threadId: threadId)
+            let detail: DirectChatDetailResponse
+            if let loaded { detail = loaded }
+            else { detail = try await client.fetchDirectChatDetail(threadId: threadId) }
             guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return false }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
@@ -4520,6 +4543,21 @@ public final class WorkbenchStore {
     }
     #endif
 
+    @ObservationIgnored var notifier = DesktopNotifier.shared
+    @ObservationIgnored private var notificationReady = false
+    @ObservationIgnored private var openedNotification = false
+
+    private func deliverNotifications() async {
+        notificationReady = true
+        notifier.onSelect = { [weak self] info in
+            guard let self, self.notificationReady, self.client != nil else { return false }
+            let opened = await self.openNotification(.init(info, scope: self.bannerScope))
+            if opened { self.openedNotification = true }
+            return opened
+        }
+        await notifier.deliver()
+    }
+
     public func start() async {
         #if DEBUG
         if activeProfile.isDemo, let screen = demoScreen {
@@ -4534,17 +4572,6 @@ public final class WorkbenchStore {
             return
         }
         #endif
-        DesktopNotifier.shared.configure()
-        DesktopNotifier.shared.onSelectTask = { [weak self] taskId in
-            guard let self else { return }
-            self.workspaceMode = .workbench
-            Task { await self.selectTask(taskId) }
-        }
-        DesktopNotifier.shared.onSelectChatThread = { [weak self] threadId in
-            guard let self else { return }
-            self.workspaceMode = .workbench
-            self.selectChatThread(threadId)
-        }
         if !activeProfile.isDemo && client == nil {
             isAutoConnectingLocal = true
             if await connectToLocalConsoleIfAvailable(silent: true) {
@@ -4567,7 +4594,7 @@ public final class WorkbenchStore {
             startLocalReconnectLoopIfNeeded()
         }
         await refreshAll()
-        if selectedTaskId == nil, let first = needsRows.first ?? runningRows.first ?? failedRows.first ?? workRowsResponse.rows.first {
+        if !notifier.hasPendingTap, !openedNotification, selectedTaskId == nil, let first = needsRows.first ?? runningRows.first ?? failedRows.first ?? workRowsResponse.rows.first {
             await selectTask(first.id)
         }
         restartSSE()
@@ -4871,6 +4898,7 @@ public final class WorkbenchStore {
 
     private func forgetRowsOfAnotherWorkspace() {
         let identity = workspaceIdentity
+        if rowsIdentity != nil && rowsIdentity != identity { notifier.discardTap() }
         defer { rowsIdentity = identity }
         guard client != nil, identity == nil || identity != rowsIdentity else { return }
         workRowsResponse = WorkRowsResponse()
@@ -5052,6 +5080,7 @@ public final class WorkbenchStore {
     }
 
     public func switchProfile(name: String) async {
+        notifier.discardTap()
         cancelModelChange()
         savedLogin.clear()
         if name == "local" {
@@ -5095,6 +5124,7 @@ public final class WorkbenchStore {
     }
 
     public func savePairedProfile(_ profile: ConnectionProfile) async {
+        notifier.discardTap()
         do {
             try profileStore.save(profile: profile, makeActive: true)
             cancelModelChange()
@@ -5204,6 +5234,7 @@ public final class WorkbenchStore {
             }
             restartSSE()
             maybeAutoRefreshSubscriptionUsage()
+            if self.client === client { await deliverNotifications() }
         } catch {
             if self.client === client, pageDrafts === drafts, localSessionCookie?.value == cookie,
                error as? ToolrollClientError == .unauthenticated { resetPageDrafts() }
@@ -5239,7 +5270,7 @@ public final class WorkbenchStore {
         restartSSE()
     }
 
-    public func selectTask(_ taskId: String, recordHistory: Bool = true) async {
+    public func selectTask(_ taskId: String, recordHistory: Bool = true, steps: StepCardsResponse? = nil) async {
         workspaceMode = .workbench
         drawerFocused = false
         paneWorkspace.focusPrimaryWork()
@@ -5275,7 +5306,7 @@ public final class WorkbenchStore {
         chats.pendingTaskReviewComments = []
         approvalCard = nil
         openingTaskId = client == nil ? nil : taskId
-        await loadSelectedTaskDetails(taskId: taskId)
+        await loadSelectedTaskDetails(taskId: taskId, steps: steps)
         if openingTaskId == taskId { openingTaskId = nil }
         restartSSE()
     }
@@ -5406,7 +5437,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func loadSelectedTaskDetails(taskId: String) async {
+    public func loadSelectedTaskDetails(taskId: String, steps: StepCardsResponse? = nil) async {
         guard selectedTaskId == taskId else { return }
         if activeProfile.isDemo {
             taskOverview = taskId == "t-handoff-rebase" ? DemoFixtures.watch(demoWatch).overview : nil
@@ -5458,7 +5489,10 @@ public final class WorkbenchStore {
         let read = UUID()
         detailRead = read
         defer { if detailRead == read { detailRead = nil } }
-        async let stepsReq = client.fetchSteps(taskId: taskId)
+        async let stepsReq: StepCardsResponse = {
+            if let steps { return steps }
+            return try await client.fetchSteps(taskId: taskId)
+        }()
         async let candsReq = client.fetchCandidates(taskId: taskId)
         async let diffReq = client.fetchDiff(taskId: taskId)
         async let resultReq = client.fetchTaskResult(taskId: taskId)
@@ -7300,7 +7334,7 @@ public final class WorkbenchStore {
     }
 
     public func selectAdjacentTask(delta: Int) async {
-        let ordered = needsRows + runningRows + queuedRows + (isSettledExpanded ? settledRows : [])
+        let ordered = visibleRows
         guard !ordered.isEmpty else { return }
         if let currentId = selectedTaskId,
            let idx = ordered.firstIndex(where: { $0.id == currentId }) {
@@ -7311,8 +7345,22 @@ public final class WorkbenchStore {
         }
     }
 
+    private var lastAlert: (scope: String, id: Int)?
+
     private func processTaskNotifications(_ rows: [WorkRow], before cutoff: Date) {
         updateDockBadge(for: rows)
+
+        if let alerts = workRowsResponse.alerts {
+            let scope = bannerScope
+            let previous = lastAlert?.scope == scope ? lastAlert?.id : nil
+            let settings = notificationPreferences.needsYou
+            if let previous, settings.systemNotification {
+                for id in alerts.reversed() where id > previous {
+                    DesktopNotifier.shared.notifyAlert(id: id, scope: scope, playSound: settings.sound)
+                }
+            }
+            lastAlert = (scope, max(previous ?? 0, alerts.first ?? 0))
+        }
 
         let previouslyQuiet = quietTasks
         quietTasks = Set(rows.filter {
@@ -7460,7 +7508,7 @@ public final class WorkbenchStore {
         _modify { yield &chats.pastLeadChat }
     }
     public internal(set) var teamLeads = TeamLeadsRead()
-    public var isNewLeadSheetOpen = false
+    public var isNewLeadSheetOpen = false { didSet { if isNewLeadSheetOpen { notifier.discardTap() } } }
     public private(set) var isStartingLeadConversation = false
     @ObservationIgnored private var pastReadGeneration = 0
 
@@ -7487,6 +7535,7 @@ public final class WorkbenchStore {
     }
 
     public func openPastConversation(_ id: Int) async {
+        notifier.discardTap()
         if !showLeadConversation { openLeadCanvas() }
         pastReadGeneration &+= 1
         if activeProfile.isDemo { pastLeadChat = DemoFixtures.pastLeadChat; return }
@@ -8123,6 +8172,7 @@ public final class WorkbenchStore {
     }
 
     public func openProjectSettings(projectName: String? = nil) {
+        notifier.discardTap()
         projectSettingsTargetName = projectName ?? selectedRow?.project ?? activeProject ?? selectedProject ?? allProjects.first
         isProjectSettingsOpen = true
     }
@@ -8597,12 +8647,7 @@ public final class WorkbenchStore {
         if notifyNew {
             for req in pending where !knownAgentRequestIds.contains(req.id) {
                 if hadBaseline || isLocalSession {
-                    DesktopNotifier.shared.notify(
-                        taskId: req.id,
-                        title: "\(req.requester) · \(req.projectName)",
-                        subtitle: "Approval requested",
-                        body: req.appliedWords ?? "Wants to change what builds may reach"
-                    )
+                    DesktopNotifier.shared.notifyAlert(id: nil, scope: bannerScope)
                 }
             }
         }
@@ -8970,7 +9015,7 @@ public final class WorkbenchStore {
         if !sseConnected {
             sseConnected = true
             threadRefresh &+= 1
-            if reconnecting && signal != .reload { await refreshAll() }
+            if signal != .reload && (reconnecting || (notifier.hasPendingTap && !isLoading)) { await refreshAll() }
         }
         switch signal {
         case .hello, .ended:

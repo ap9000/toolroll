@@ -1,6 +1,6 @@
 import CryptoKit
-import struct ToolrollShared.ResultCheckRow
 import Foundation
+import ToolrollShared
 
 /// What a result's review shows besides its changes (`work.result.v1`, src/companion/reads.ts `task.result`): the proof
 /// screenshots and the check's output the web's result shows, read from the same saved evidence. An older Mac doesn't
@@ -16,6 +16,7 @@ public struct TaskResultEvidence: Codable, Equatable, Sendable {
     public let run: Int?
     public let screenshots: [ResultScreenshot]
     public let checks: ResultCheckOutput?
+    public private(set) var evidence: ResultEvidenceSummary?
     public private(set) var revision: String?
     public private(set) var proof: [ResultCheckRow]?
     public private(set) var outputArtifact: Int?

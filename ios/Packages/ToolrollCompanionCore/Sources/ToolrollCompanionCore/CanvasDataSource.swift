@@ -86,6 +86,7 @@ public protocol CanvasDataSource: Sendable {
     func savePage(_ edit: CanvasPageEdit) async throws -> CanvasPageDetail
     func pages(at place: CanvasPagePlace) async throws -> CanvasPageList
     func page(project: String, slug: String, head: Bool) async throws -> CanvasPageDetail
+    func pageApp(_ detail: CanvasPageDetail) async throws -> CanvasPageApp
     func pageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply
     func pageEvidence(_ detail: CanvasPageDetail, reference: String) async throws -> PageEvidenceReply
     func pageHistory(_ detail: CanvasPageDetail, reference: String) async throws -> CanvasPageHistory
@@ -110,6 +111,7 @@ public protocol CanvasDataSource: Sendable {
 }
 
 public extension CanvasDataSource {
+    func pageApp(_ detail: CanvasPageDetail) async throws -> CanvasPageApp { throw CanvasPageSaveFailure.reconnect }
     func undoReplyPage(_ page: LeadPage) async throws { throw CanvasPageSaveFailure.reconnect }
     func replyPages(_ ids: [Int]) async throws -> LeadPageBatch { throw CanvasPageSaveFailure.reconnect }
 
@@ -216,6 +218,11 @@ public struct LiveCanvasSource: CanvasDataSource {
     private func pageRead<T: Decodable & Sendable>(_ detail: CanvasPageDetail, field: String, reference: String) async throws -> T {
         try await client.call("canvas.page.read", params: ["project": detail.project.id, "slug": detail.page.slug,
                                                            field: reference, "digest": detail.page.digest])
+    }
+
+    public func pageApp(_ detail: CanvasPageDetail) async throws -> CanvasPageApp {
+        let reply: CanvasPageApp.Reply = try await pageRead(detail, field: "app", reference: "1")
+        return try CanvasPageApp(reply, for: detail)
     }
 
     public func pageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {

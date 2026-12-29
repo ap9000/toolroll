@@ -29,7 +29,7 @@ enum NextStep: Equatable {
             } else {
                 self = .answerOnMac
             }
-        } else if kind == .decide, !(stepsCurrent && steps?.planApproved == true) {
+        } else if kind == .decide, row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true, !(stepsCurrent && steps?.planApproved == true) {
             self = .approvePlan
         } else if steps?.review != nil || kind == .review
                     || steps?.cards?.contains(where: { $0.key == .ready && $0.needsYou }) == true {

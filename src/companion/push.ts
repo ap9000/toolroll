@@ -10,6 +10,8 @@
  *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
  */
 
+import { createHash } from "node:crypto";
+import { alertPlace } from "../alert-place.js";
 import { alertOpened } from "../thread-alerts.js";
 import type { WorkIndexPage } from "../work-index.js";
 import { phaseOf, previewLine } from "../activity-line.js";
@@ -430,17 +432,17 @@ export class ApnsPushCoordinator {
     const now = new Date(this.clock());
     const badge = phoneNeedsCount(this.store, live.accountName, now);
     const update = runAlertOf(this.store, notif, now);
+    const lookup = notif.taskRef === null && alertPlace(notif.kind) !== null;
     const res = await this.sender.sendAlert(
       item.tokenHex,
       {
         notificationId: String(item.notificationId),
         body: update?.body ?? item.body,
-        detailedTitle: item.detailedTitle,
-        detailedBody: update?.detailedBody ?? item.detailedBody,
+        ...(lookup ? { alertScope: createHash("sha256").update(live.deviceId + ":" + notif.id).digest("hex").slice(0, 24) }
+          : { detailedTitle: item.detailedTitle, detailedBody: update?.detailedBody ?? item.detailedBody, taskId: item.taskId }),
         timeSensitive: item.timeSensitive,
         badge,
         url: item.url,
-        taskId: item.taskId,
       },
       { sandbox: item.sandbox },
     );

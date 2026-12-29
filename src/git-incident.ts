@@ -50,7 +50,7 @@ export function gitIncident(input: { checkout: string; repository: string; swapp
 
 /** What noticeGitIncidents needs of the store: its durable outbox, and its own project records. */
 export type IncidentOutbox = {
-  enqueueNotification(notification: { dedupeKey: string; kind: string; subject: string; body: string; pushClass?: "attention"; source?: { project: string } | { installation: true } }, now: Date): boolean;
+  enqueueNotification(notification: { dedupeKey: string; kind: "git-incident"; subject: string; body: string; pushClass?: "attention"; source?: { project: string } | { installation: true } }, now: Date): boolean;
   listProjects(): { path: string; name: string }[];
 };
 const noticed = new WeakSet<object>();

@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { PREPARED_EVIDENCE_FILE, preparedWords, readPreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedWords, readInCheckout, readPreparedEvidence, writePreparedEvidence } from "./prepared-evidence.js";
 import { parseProofAsWritten, proofKeeper, serializeProof } from "./proof.js";
 import { answerOf } from "./structured-json.js";
 import { png } from "../test/canvas-fixture.js";
@@ -28,8 +28,26 @@ test("a picture is found only by the name its list gives it, and the refusal sho
   expect(said).toContain("[redacted: long-value].png is not committed");
   expect(said).not.toContain(half);
   // The same long name is found once it is committed.
-  writeFileSync(join(repo, `${half}.png`), png(640, 480, [40, 90, 200], true));
-  expect(readPreparedEvidence(repo, commit(`${half}.png`), true)?.files.map(one => one.path)).toEqual([PREPARED_EVIDENCE_FILE, `${half}.png`]);
+  const path = `${half}.png`, bytes = png(640, 480, [40, 90, 200], true);
+  writeFileSync(join(repo, path), bytes);
+  const inventory = readPreparedEvidence(repo, commit(path), true)!;
+  expect(inventory.files.map(one => one.path)).toEqual([PREPARED_EVIDENCE_FILE, path]);
+  for (const platform of ["win32", "freebsd"] as const) {
+    const problem = writePreparedEvidence(repo, "proof.json", inventory, platform);
+    expect(problem).toMatch(/screenshots.*run.*Mac.*Linux/i);
+    expect(readInCheckout(repo, path, bytes.length, platform)).toEqual({ ok: false, missing: false, problem });
+    expect(existsSync(join(repo, "proof.json"))).toBe(false);
+  }
+  // The rest reads real files, which only these two systems can do safely.
+  if (process.platform !== "darwin" && process.platform !== "linux") return;
+  const link = join(repo, "linked");
+  symlinkSync(repo, link, "junction");
+  expect.soft(readInCheckout(link, path, bytes.length).ok).toBe(true);
+  expect(readInCheckout(link, `linked/${path}`, bytes.length).ok).toBe(false);
+  bytes.writeUInt8(0, 0);
+  writeFileSync(join(repo, path), bytes);
+  expect(() => writePreparedEvidence(link, "proof.json", inventory)).toThrow(`${path} no longer matches`);
+  expect(existsSync(join(repo, "proof.json"))).toBe(false);
 });
 
 test("a key in a part of the list that reading drops still takes its other half out of what is kept", () => {
