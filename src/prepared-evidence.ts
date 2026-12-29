@@ -75,34 +75,39 @@ export const preparedWords = (inventory: PreparedEvidence, said: string): string
 
 /** `name` in a folder held open, whatever its own path leads to by now. Node can't open a file relative to a folder, so the
  * system's own name for the open one stands in: macOS takes one by its file number (not on exFAT or a network share). */
-function inFolder(folder: number, name: string): string {
-  if (process.platform === 'linux') return `/proc/self/fd/${folder}/${name}`;
+function inFolder(folder: number, name: string, platform: 'darwin' | 'linux'): string {
+  if (platform === 'linux') return `/proc/self/fd/${folder}/${name}`;
   const { dev, ino } = fstatSync(folder, { bigint: true });
   return `/.vol/${dev}/${ino}/${name}`;
 }
 
 /** A file named by its path in the checkout. Every folder on the way is opened in the one before it, never through a link,
  * so one that's swapped meanwhile leads nowhere else. */
-export function readInCheckout(worktree: string, path: string, cap: number): ReturnType<typeof readMailbox> {
+export function readInCheckout(worktree: string, path: string, cap: number, platform = process.platform): ReturnType<typeof readMailbox> {
+  // A path checked before opening can be swapped for a junction on Windows.
+  if (platform !== 'linux' && platform !== 'darwin') {
+    return { ok: false, missing: false, problem: `Toolroll cannot safely read screenshots from the project folder on ${platform === 'win32' ? 'Windows' : platform}.` };
+  }
   const refused = { ok: false as const, missing: false, problem: 'its folder is missing or a link' };
   const parts = path.split('/');
   if (parts.some(part => part === '' || part === '.' || part === '..')) return refused;
   let folder: number | undefined;
   try {
-    folder = openSync(worktree, constants.O_RDONLY | constants.O_DIRECTORY);
+    folder = openSync(worktree, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     for (const part of parts.slice(0, -1)) {
-      const next = openSync(inFolder(folder, part), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const next = openSync(inFolder(folder, part, platform), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
       closeSync(folder);
       folder = next;
     }
-    return readMailbox(inFolder(folder, parts.at(-1)!), cap);
+    return readMailbox(inFolder(folder, parts.at(-1)!, platform), cap);
   } catch { return refused; } finally { if (folder !== undefined) closeSync(folder); }
 }
 
 /** After checkout/setup, read without following links and mint this worker's receipt. */
-export function writePreparedEvidence(worktree: string, nonceFile: string, inventory: PreparedEvidence): void {
+export function writePreparedEvidence(worktree: string, nonceFile: string, inventory: PreparedEvidence, platform = process.platform): void {
   for (const file of inventory.files) {
-    const read = readInCheckout(worktree, file.path, file.cap);
+    const read = readInCheckout(worktree, file.path, file.cap, platform);
+    if (!read.ok && platform === 'win32') throw new Error(read.problem);
     if (!read.ok || !preparedScreenshotMatches(inventory, file.path, read.raw)) fail(`${file.path} no longer matches the saved commit.`);
   }
   writeFileSync(join(worktree, nonceFile), serializeProof(inventory.proof), { flag: 'wx', mode: 0o600 });

@@ -1,15 +1,36 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { PREPARED_EVIDENCE_FILE, preparedWords, readPreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedWords, readInCheckout, readPreparedEvidence, writePreparedEvidence } from "./prepared-evidence.js";
 import { parseProofAsWritten, proofKeeper, serializeProof } from "./proof.js";
 import { answerOf } from "./structured-json.js";
 import { png } from "../test/canvas-fixture.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+
+test("prepared proof refuses Windows reads, linked folders and changed screenshots", () => {
+  const repo = mkdtempSync(join(tmpdir(), "so-prepared-"));
+  dirs.push(repo);
+  const path = "a.png", bytes = png(640, 480, [40, 90, 200], true);
+  writeFileSync(join(repo, path), bytes);
+  const parsed = parseProofAsWritten(JSON.stringify({ version: 1, screenshots: [{ path, caption: "Preview" }] }));
+  if (!parsed.ok) throw new Error("invalid fixture");
+  const files = [{ path, sha256: createHash("sha256").update(bytes).digest("hex"), cap: bytes.length }];
+  const inventory = { ...parsed, files };
+  expect(() => writePreparedEvidence(repo, "proof.json", inventory, "win32")).toThrow(/Windows/);
+  expect(readInCheckout(repo, path, bytes.length, "win32")).toEqual({ ok: false, missing: false, problem: expect.stringMatching(/Windows/) });
+  const link = join(repo, "linked");
+  symlinkSync(repo, link, "junction");
+  expect(readInCheckout(link, path, bytes.length)).toMatchObject({ ok: false });
+  bytes.writeUInt8(0, 0);
+  writeFileSync(join(repo, path), bytes);
+  expect(() => writePreparedEvidence(repo, "proof.json", inventory)).toThrow();
+  expect(existsSync(join(repo, "proof.json"))).toBe(false);
+});
 
 test("a picture is found only by the name its list gives it, and the refusal shows no key", () => {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "so-prepared-"))), git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" }).trim();

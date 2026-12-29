@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { spawn, type ChildProcess } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,8 @@ import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { disposeBuildOutcome } from "./dispose.js";
+import { InputsChanged } from "./prepared-reads.js";
+import { readWorkerDoneReceiptsAfter } from "./worker-receipt.js";
 import { run, runOwnerTag } from "./exec.js";
 import { requestTaskStop, resumeTaskStop, taskControlOf, underStopWatch } from "./task-control.js";
 import { witnessedRunner, preserveObservedProcesses } from "./process-custody.js";
@@ -185,6 +187,33 @@ describe("operator review: cancellation cannot cross custody boundaries", () => 
       expect(f.store.stopOf(f.id)).toBeNull();
     }
     expect(f.store.publicationForRun(f.id)).toBeNull();
+  });
+
+  test.each(["stopped", "built"])("only the committed attempt emits a receipt after a rollback and retry (%s)", ending => {
+    const f = fixture(), other = openStore(join(f.root, "orders.db"));
+    stores.push(other);
+    const db = f.store.handle, exec = db.exec.bind(db);
+    const pending = db.prepare("SELECT 1 FROM action_ledger WHERE run_id = ? AND action = 'worker done receipt pending' LIMIT 1");
+    let retried = false;
+    // Lose the first decision after the intent is written, then let another writer act before the retry.
+    const fault = vi.spyOn(db, "exec").mockImplementation(sql => {
+      if (sql === "COMMIT" && !retried && pending.get(f.id)) throw new InputsChanged();
+      exec(sql);
+      if (sql !== "ROLLBACK" || retried) return;
+      retried = true;
+      if (ending === "stopped") expect(other.requestRunStop({ runId: f.id, taskRef: f.ref, by: "operator", via: "cli" }, f.now).ok).toBe(true);
+      else other.recordOutcomeFacts(f.id, { headRevision: "b".repeat(40) });
+    });
+    try {
+      const disposition = disposeBuildOutcome({ store: f.store, policy: "tick", leaseId: f.leaseId,
+        runId: f.id, taskId: "draft", taskRef: f.ref, runner: "worker", repo: f.root,
+        branch: "draft", origin: "ours", provider: "claude", model: null, worktreePath: f.root, clock: () => f.now },
+      { ok: true, committed: true, branch: "draft", summary: "Done" });
+      expect(retried).toBe(true);
+      expect(disposition.kind).toBe(ending);
+      expect(readWorkerDoneReceiptsAfter(other, 0, [f.root]).receipts).toMatchObject(ending === "stopped" ? [] :
+        [{ receipt: { runId: f.id, outcome: "succeeded", head: "b".repeat(40) } }]);
+    } finally { fault.mockRestore(); }
   });
 
   test("equal local run IDs in independent databases do not share process custody", async () => {
