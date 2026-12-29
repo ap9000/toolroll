@@ -16,7 +16,7 @@ import { ensurePrivateStateFolder, ensureRunnerProcessFolder, RUNNER_PROCESS_DIR
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
 import type { LoopbackMode, NetworkProfile } from "./egress.js";
 import type { ExecutionProfile } from "./scope.js";
-import { HOME_PERSISTENCE, PROTECTED_DIRS, PROTECTED_FILES, resolvedPath } from "./startup-files.js";
+import { HOME_PERSISTENCE, PROTECTED_DIRS, PROTECTED_FILES, namesOf, resolvedPath } from "./startup-files.js";
 import { guardAvailable, GUARD_REFUSAL, guardCommand, RUN_FOLDER_PREFIXES, type GuardPaths } from "./toolroll-guard.js";
 import { storagePath } from "./storage-path.js";
 import { protectedStorageDenies, protectedStorageNames, type ProtectedStorage } from "./protected-storage.js";
@@ -1213,15 +1213,19 @@ export function sandboxedSpawn(file: string, args: readonly string[], _fence: re
   if (grants.exactRegular?.some(path => !valid.includes(path))) throw new ExactFileChanged("A file changed before launch.");
   const launch = guardCommand(file, args, {
     ...grants.guard,
+    // Naming Claude for web search must not let it rewrite the person's account or tool-server settings.
+    ...(grants.guard.agent === "claude" && !grants.guard.keychain && grants.guard.checkout == null ? { agent: null } : {}),
     lookup: grants.guard.lookup?.filter(p => grants.lookup.includes(p)) ?? [],
     ...(grants.runFolders ? { runFolders: grants.runFolders } : {}),
   });
   // Hide just the obsolete file. Claude still needs its project transcripts to resume a planning correction.
   if (process.platform === "darwin" && grants.guard.agent === "claude" && !grants.guard.keychain) {
-    const credentials = join(real(join(grants.guard.home ?? homedir(), ".claude")), ".credentials.json");
-    const file = lstatSync(credentials, { throwIfNoEntry: false });
-    if (file && (!file.isFile() || file.nlink !== 1)) throw Error(GUARD_REFUSAL);
-    denyOnMac(launch, "(deny file-read* file-write* (literal " + JSON.stringify(credentials) + "))");
+    const dir = resolvedPath(join(grants.guard.home ?? homedir(), ".claude"));
+    for (const name of namesOf(join(dir, ".credentials.json"))) {
+      const file = lstatSync(name, { throwIfNoEntry: false });
+      if (file && !file.isSymbolicLink() && (!file.isFile() || file.nlink !== 1)) throw Error(GUARD_REFUSAL);
+      denyOnMac(launch, "(deny file-read* file-write* (literal " + JSON.stringify(name) + "))");
+    }
   }
   return launch;
 }

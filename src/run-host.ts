@@ -24,7 +24,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import type { EffortLevel } from "./contracts/provider.js";
-import { GUARD_REFUSAL } from "./toolroll-guard.js";
+import { readClaudePipe } from "./claude-pipe.js";
+import { agentNamed, GUARD_REFUSAL } from "./toolroll-guard.js";
 import type { FenceGrants } from "./agent-fence.js";
 import { type LoopbackMode, type RunNetworkRecord } from "./egress.js";
 import {
@@ -32,7 +33,7 @@ import {
   type EngineChannel, type RolePushEvent,
 } from "./engine-launch.js";
 import {
-  DEFAULT_STREAM_IDLE_TIMEOUT_MS, sendClaudeToken, takeClaudeToken,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS, sendClaudeToken, takeClaudeToken, watchClaudePipe,
   run as runPlain, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runStreamJsonl,
   terminateOwnedProcesses, type ExecResult, type RunOptions,
 } from "./exec.js";
@@ -776,6 +777,13 @@ export function distSupportsCustodyReceipts(dist: string): boolean {
   }
 }
 
+export function distSupportsClaudePipe(dist: string): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(join(dist, "capabilities.json"), "utf8")) as Record<string, unknown>;
+    return raw["v"] === 1 && raw["claudePipe"] === true;
+  } catch { return false; }
+}
+
 /** Whether a staged runtime `dist` runs the Rust engine supervisor and can adopt engine-owned live hosts. */
 export const distSupportsEngineSupervision = distSupportsCustodyReceipts;
 
@@ -869,19 +877,23 @@ export function spawnRunHost(
   const { specPath, digest } = writeRunHostSpec(sealed.spec);
   const cmd = (options.command ?? defaultRunHostCommand)(specPath, true);
   const env = runHostProcessEnv(sealed.secrets);
-  const token = takeClaudeToken(env);
+  const claude = spec.transport === "claude-stream-jsonl" || (spec.fenceGrants?.guard?.agent ?? agentNamed(spec.file)) === "claude";
+  const token = claude ? takeClaudeToken(env) : undefined;
   const child = spawn(cmd.file, cmd.args, {
     cwd: spec.hostDir,
     env,
     detached: true,
     stdio: token ? ["pipe", "ignore", "ignore", "pipe"] : ["pipe", "ignore", "ignore"],
   } satisfies SpawnOptions);
+  child.stdin?.on("error", () => {});
   if (child.pid === undefined) {
+    child.once("error", () => {});
+    child.stdio?.[3]?.destroy();
+    child.stdin?.destroy();
     throw Error(`Could not start run host for run #${spec.runId}.`);
   }
+  if (token) watchClaudePipe(child, 3);
   const pid = child.pid;
-  child.stdin?.on("error", () => {});
-  if (token) child.stdio[3]?.on("error", () => {});
   let gateClosed = false;
   const abortGate = async (): Promise<boolean> => {
     if (gateClosed) return child.exitCode !== null || child.signalCode !== null;
@@ -900,12 +912,15 @@ export function spawnRunHost(
       timer.unref?.();
       child.once("exit", onExit);
     });
-    try { child.stdin?.destroy(); } catch { /* ignore */ }
+    child.stdio[3]?.destroy();
+    child.stdin?.destroy();
     return exited;
   };
   const probe = options.probe ?? realProcessProbe;
-  const started = probe.start(pid);
+  let started: string | null;
+  try { started = probe.start(pid); } catch { started = null; }
   if (started === null) {
+    child.stdio[3]?.destroy();
     const err = Error(`Could not read process identity for run host ${pid} (run #${spec.runId}).`) as Error & {
       hostSpawnAttempted?: boolean;
       abortGate?: () => Promise<boolean>;
@@ -917,12 +932,15 @@ export function spawnRunHost(
   const releaseGate = () => {
     if (gateClosed) return;
     gateClosed = true;
+    const start = () => {
+      try { child.stdin?.end(JSON.stringify({ start: started, ...(token ? { claudePipe: true } : {}) }) + "\n"); }
+      catch { child.stdin?.destroy(); }
+      try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* Already closed. */ }
+    };
     if (token) {
-      sendClaudeToken(child, token);
-      (child.stdio[3] as import("node:net").Socket).unref();
-    }
-    try { child.stdin?.end(JSON.stringify({ start: started, ...(token ? { claudePipe: true } : {}) }) + "\n"); } catch { /* ignore */ }
-    try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* ignore */ }
+      try { sendClaudeToken(child, token, 3, start); }
+      catch { child.stdin?.destroy(); }
+    } else start();
     child.unref();
   };
   return { pid, started, specPath, specDigest: digest, releaseGate, abortGate };
@@ -2044,6 +2062,8 @@ export async function runHostProcess(
   } = {},
 ): Promise<number> {
   const gate = options.gated ? await waitForStartGate() : null;
+  const piped = gate?.claudePipe ? await readClaudePipe(3) : null;
+  if (gate?.claudePipe && (!piped || process.platform !== "darwin")) return 125;
   const hostStarted = options.gated ? gate?.start ?? null : processStart(process.pid);
   if (options.gated && !hostStarted) return 125;
   const doFsync = options.fsyncFd ?? fsyncSync;
@@ -2070,15 +2090,9 @@ export async function runHostProcess(
     delete process.env[name];
     if (val !== undefined && val !== "") secrets[name] = val;
   }
-  if (gate?.claudePipe) {
-    if (process.platform !== "darwin" || !spec.secretEnv.includes("CLAUDE_CODE_OAUTH_TOKEN")) return 125;
-    try {
-      if (!fstatSync(3).isSocket()) return 125;
-      const token = readFileSync(3, "utf8");
-      closeSync(3);
-      if (!token) return 125;
-      secrets["CLAUDE_CODE_OAUTH_TOKEN"] = token;
-    } catch { return 125; }
+  if (piped) {
+    if (!spec.secretEnv.includes("CLAUDE_CODE_OAUTH_TOKEN")) return 125;
+    secrets["CLAUDE_CODE_OAUTH_TOKEN"] = piped;
   }
   // The copied Pi sign-in is the host's alone (for its carry-back), never the agent's.
   let piCopied: unknown = null;

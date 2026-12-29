@@ -153,9 +153,10 @@ export function signInWorkingElsewhere(store: Store, run: Run, now: Date): boole
     FROM run INDEXED BY run_live_open WHERE id > 0 AND outcome IS NULL ORDER BY id DESC LIMIT 128) r
     WHERE r.id <> ? AND r.role = 'builder' AND r.provider = ? AND r.provider_started_at IS NOT NULL
       AND EXISTS (SELECT 1 FROM claim WHERE lease_id = r.lease_id AND task_ref = r.task_ref AND released_at IS NULL AND expires_at > ?) AND
-      ((r.auth_mode = ? AND r.tokens_out > 0) OR EXISTS (SELECT 1 FROM service_cursor
-        WHERE key = ? || r.task_ref AND value = r.id)) LIMIT 1`)
-    .get(run.id, run.provider, now.toISOString(), run.authMode, `auth-live:${run.authMode}:`);
+      ((r.auth_mode = ? AND r.tokens_out > 0 AND r.provider_started_at > ? AND r.provider_started_at <= ?) OR EXISTS (SELECT 1 FROM service_cursor
+        WHERE key = ? || r.task_ref AND value = r.id AND updated_at > ? AND updated_at <= ?)) LIMIT 1`)
+    .get(run.id, run.provider, now.toISOString(), run.authMode, since, now.toISOString(),
+      `auth-live:${run.authMode}:`, since, now.toISOString());
 }
 
 /**
@@ -340,7 +341,9 @@ export function signInGate(store: Store, providers: readonly string[], now: Date
       if (given) return;
       store.transact(() => {
         if (runId !== null && !store.handle.prepare(`SELECT 1 FROM run
-          WHERE id = ? AND task_ref = ? AND provider_started_at IS NULL AND outcome IS NOT NULL`).get(runId, taskRef)) return;
+          WHERE id = ? AND task_ref = ? AND provider_started_at IS NULL AND outcome IS NOT NULL
+            AND (reason IS NULL OR reason NOT IN ('auth-expired', 'auth-refused'))
+            AND terminal_class IS NOT 'auth-expired'`).get(runId, taskRef)) return;
         if (giveBackAuthTrial(store, trial)) store.setServiceCursor(trialMiss(taskRef), trial.pauseId, ended);
       });
       given = true;

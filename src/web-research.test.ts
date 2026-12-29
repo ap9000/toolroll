@@ -411,7 +411,8 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(call.opts?.env?.["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("test-access-token");
     expect(JSON.stringify(call.args)).not.toContain("test-access-token");
     for (const envName of [...ALL_CREDENTIAL_ENV, "NO_PROXY", "no_proxy", "CLAUDE_CONFIG_DIR"]) {
-      expect(call.opts?.omitEnv).toContain(envName);
+      if (envName === "CLAUDE_CODE_OAUTH_TOKEN") expect(call.opts?.omitEnv).not.toContain(envName);
+      else expect(call.opts?.omitEnv).toContain(envName);
     }
     // Scratch directory was cleaned up after completion.
     expect(existsSync(observedScratchDir)).toBe(false);
@@ -554,10 +555,22 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     const pending = claudeAccessToken(T0, { read: saved(T0.getTime() + 3_600_000) });
     expect(pending).toBeInstanceOf(Promise);
     expect(await pending).toBe("access-value-123");
-    expect(await claudeAccessToken(T0, { read: saved(T0.getTime() + 30_000) })).toBeNull();
+    expect(await claudeAccessToken(T0, { read: saved(T0.getTime() + 30_000) })).toBe("access-value-123");
     expect(await claudeAccessToken(T0, { read: saved(T0.getTime() - 1) })).toBeNull();
     expect(await claudeAccessToken(T0, { read: () => null })).toBeNull();
     expect(await claudeAccessToken(T0, { read: () => "not json" })).toBeNull();
+  });
+
+  test("web search redacts the exact sign-in before returning the answer and sources", async () => {
+    const token = "juniper-test-access";
+    const result = await searchWeb(store, { question: "Elm news", approver: "alex", now: T0 }, {
+      clock: () => T0, locate: name => name === "claude" ? "/fixture/claude" : null,
+      startProxy: async () => ({ url: "http://127.0.0.1:9999", close: async () => {} }),
+      claudeToken: () => token,
+      runner: async () => okResult(claudeStreamOk(`Elm ${token} https://example.org/${token}`)),
+    });
+    expect(result.ok && result.answer.includes("Elm [redacted]")).toBe(true);
+    expect(JSON.stringify(result).includes(token)).toBe(false);
   });
 
   test("web search can time out while a plan waits for the same Claude renewal", async () => {
@@ -820,7 +833,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       expect(JSON.stringify(spec.fenceGrants)).not.toContain(realpathSync(claudeJson));
       expect(spec.fenceGrants.keychain).toBeUndefined();
       expect(spec.fenceGrants.readable).not.toContain(fakeHome);
-      expect(spec.fenceGrants.guard).toEqual({ databaseFile: store.databaseFile() });
+      expect(spec.fenceGrants.guard).toEqual({ databaseFile: store.databaseFile(), agent: "claude", home: realpathSync(fakeHome) });
       expect(spec.fenceGrants.runFolders?.own).toBe(realpathSync(scratchDir));
       expect(spec.fenceGrants.network).toEqual({ mode: "open" });
     } finally {

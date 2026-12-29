@@ -788,7 +788,7 @@ export function buildWebSearcherFence(options: {
 
   const baseGrants: FenceGrants = {
     ...NO_GRANTS,
-    ...(options.databaseFile ? { guard: { databaseFile: options.databaseFile, ...(options.provider === "codex" ? { agent: "codex" } : {}) } } : {}),
+    ...(options.databaseFile ? { guard: { databaseFile: options.databaseFile, agent: options.provider, home } } : {}),
     readable: [...exactFiles, ...(program === null ? [] : [program])],
     exactFiles: [...exactFiles],
     exactRegular: [...exactFiles],
@@ -1296,7 +1296,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           break;
         }
         if (looked.token === null) {
-          failures.push(looked.timedOut ? "claude: sign-in check timed out" : "claude: signed out, or its sign-in has to be renewed");
+          failures.push(looked.timedOut ? "claude: sign-in check timed out" : "claude: couldn’t check the sign-in");
           continue;
         }
         claudeToken = looked.token;
@@ -1381,8 +1381,9 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           return { ok: false, message: "Web search was stopped." };
         }
 
+        const clean = (text: string) => claudeToken ? text.replaceAll(claudeToken, "[redacted]") : text;
         const parsed = provider === "claude"
-          ? parseClaudeSearchStdout(result.stdout, result.stderr)
+          ? parseClaudeSearchStdout(clean(result.stdout), clean(result.stderr))
           : parseCodexSearchStdout(result.stdout, result.stderr);
 
         const hasPartialOnTimeout = result.timedOut;

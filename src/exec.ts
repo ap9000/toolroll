@@ -16,7 +16,7 @@ import { guardCommand, GUARD_REFUSAL, NEVER_STARTED_REASON, saysNeverStarted, ag
 import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import type { Readable, Writable } from "node:stream";
+import { Transform, type Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { drainPipesAfterExit, PIPES_HELD_NOTE } from "./pipes-after-exit.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
@@ -412,10 +412,26 @@ export function takeClaudeToken(env: Record<string, string | undefined>, reader 
   return token || undefined;
 }
 
-export function sendClaudeToken(child: import("node:child_process").ChildProcess, token: string): void {
-  const pipe = child.stdio[3] as Writable;
-  pipe.on("error", () => { /* The reader may already have stopped. */ });
-  pipe.end(token);
+export function watchClaudePipe(child: ReturnType<typeof spawn>, fd: number): void {
+  const pipe = child.stdio?.[fd];
+  if (child.pid === undefined) { pipe?.destroy(); return; }
+  pipe?.on("error", () => { /* The reader may already have stopped. */ });
+  const close = () => pipe?.destroy();
+  child.once("exit", close);
+  child.once("error", close);
+}
+
+export function sendClaudeToken(child: ReturnType<typeof spawn>, token: string, fd = 3, flushed?: () => void): void {
+  const pipe = child.stdio[fd] as Writable;
+  try {
+    pipe.end(token, () => {
+      pipe.destroy();
+      flushed?.();
+    });
+  } catch (error) {
+    pipe.destroy();
+    throw error;
+  }
 }
 
 type ContainedSpawn = {
@@ -444,10 +460,11 @@ function spawnContained(
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
   const held = isHeld(file, bag);
+  const claude = (bag.fenceGrants?.guard?.agent ?? bag.guard?.agent ?? bag.own?.agent ?? agentOf(file)) === "claude";
   const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env, detached: spawnOptions.detached });
   ({ file, args } = sandboxed);
   const env = withSandboxEnv(spawnOptions.env, sandboxed.env, held, bag.guard?.ownPrograms);
-  const token = held ? takeClaudeToken(env, true) : undefined;
+  const token = held && claude && !file.startsWith("/var/empty/") ? takeClaudeToken(env, true) : undefined;
   spawnOptions = { ...spawnOptions, env };
   // The policy refusal comes first: nothing is reserved, recorded or
   // spawned for a spawn that cannot be contained as required.
@@ -467,16 +484,23 @@ function spawnContained(
   let launch: ReturnType<Container["launch"]> | null;
   try { launch = container === null ? null : container.launch(file, args); }
   catch (error) { container?.release(); neverStarted(); throw error; }
+  const stdio = [...spawnOptions.stdio, ...(launch?.extraStdio ?? [])];
+  const tokenFd = stdio.length;
+  if (token) {
+    env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = String(tokenFd);
+    stdio.push("pipe");
+  }
   let child: import("node:child_process").ChildProcess;
   try {
     child = spawn(launch === null ? file : launch.file, launch === null ? [...args] : launch.args, {
       shell: false,
       windowsHide: true,
       detached: spawnOptions.detached,
-      stdio: [...spawnOptions.stdio, ...(token ? ["pipe" as const] : []), ...(launch === null ? [] : launch.extraStdio)],
+      stdio,
       ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
       env: spawnOptions.env ?? withoutLeadTokenEnv(process.env),
     });
+    if (token) watchClaudePipe(child, tokenFd);
   } catch (error) {
     // The OS spawn itself threw: this invocation made no target process.
     try {
@@ -496,14 +520,14 @@ function spawnContained(
     // A descendant may keep stdout/stderr open after the root exits. Begin
     // cleanup at root exit; waiting for `close` would wait for that descendant.
     child.once("exit", () => { void settleContainer(container, bag).then(empty => {
-      if (!empty) { child.stdout?.destroy(); child.stderr?.destroy(); }
+      if (!empty) for (const pipe of child.stdio) pipe?.destroy();
     }); });
     child.once("error", () => { void settleContainer(container, bag); });
   }
   try {
     if (child.pid !== undefined) {
       bag.onSpawn?.(child.pid);
-      if (token) sendClaudeToken(child, token);
+      if (token) sendClaudeToken(child, token, tokenFd);
     } else if (container === null) {
       // No pid: the OS refused the spawn (ENOENT, EACCES) and only an
       // 'error' event follows. A contained spawn settles once its object is
@@ -511,6 +535,7 @@ function spawnContained(
       neverStarted();
     }
   } catch (error) {
+    if (token) child.stdio[tokenFd]?.destroy();
     throw new SpawnCustodyFailure(child, error);
   }
   const attached = launch === null || child.pid === undefined ? Promise.resolve<AttachOutcome>({ ok: true }) : launch.attach(child);
@@ -571,7 +596,7 @@ function startStream(file: string, args: readonly string[], options: RunOptions,
     container = spawned.container;
     void spawned.attached.then(outcome => { if (!outcome.ok) attach.failure = outcome.detail; });
   } catch (error) {
-    void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error)));
+    void reapRejectedSpawn(rejectedChild(error, child), options.processGroup === true).then(() => resolve(refusedResult(error, childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"])));
     return null;
   }
   if (options.processGroup === true) trackLiveProvider(child);
@@ -599,11 +624,12 @@ function spawnStream(
 }
 
 /** The refusal-before-spawn shape shared by every containable transport. */
-function refusedResult(error: unknown): ExecResult {
+function refusedResult(error: unknown, token?: string): ExecResult {
+  const clean = (text: string) => token ? text.replaceAll(token, "[redacted]") : text;
   if (error instanceof ContainmentRefusal) {
-    return { code: CONTAINMENT_REFUSED_CODE, stdout: "", stderr: error.message, timedOut: false, notFound: false, containment: { refused: error.message } };
+    return { code: CONTAINMENT_REFUSED_CODE, stdout: "", stderr: clean(error.message), timedOut: false, notFound: false, containment: { refused: clean(error.message) } };
   }
-  return { code: 1, stdout: "", stderr: String(error instanceof SpawnCustodyFailure ? error.reason : error), timedOut: false, notFound: false };
+  return { code: 1, stdout: "", stderr: clean(String(error instanceof SpawnCustodyFailure ? error.reason : error)), timedOut: false, notFound: false };
 }
 
 const databaseOwners = new WeakMap<object, string>();
@@ -725,7 +751,9 @@ export function liveProviderCount(): number {
  * it from the child env by design, and the agent-facing shell excludes
  * it separately via the provider's own config.)
  */
-const CHAT_KEYS_NEVER_INHERITED: readonly string[] = ["ANTHROPIC_API_KEY"];
+const CHAT_KEYS_NEVER_INHERITED: readonly string[] = [
+  "ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR", "CCR_OAUTH_TOKEN_FILE",
+];
 
 export function resolveChildEnv(options: RunOptions): Record<string, string | undefined> | undefined {
   const { env, omitEnv, envAllowlist } = options;
@@ -771,8 +799,7 @@ function reapRejectedSpawn(child: ReturnType<typeof spawn> | undefined, group: b
       else void settleContainer(container, {}).then(() => resolve());
     });
     child.on("error", () => {});
-    child.stdout?.resume();
-    child.stderr?.resume();
+    for (const pipe of child.stdio) pipe?.destroy();
     if (group) killGroup(child);
     else { try { child.kill("SIGKILL"); } catch { /* The child must still exit before failure is returned. */ } }
   });
@@ -933,7 +960,7 @@ export function run(file: string, args: readonly string[], options: RunOptions =
   const childEnv = resolveChildEnv(options);
 
   // execFile cannot give a provider its own process group or a token pipe.
-  if (options.processGroup === true || (process.platform === "darwin" && childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"] && isHeld(file, options))) {
+  if (options.processGroup === true || childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"]) {
     return retryTransientSpawn(() =>
       runBufferedGroup(file, args, {
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -1077,6 +1104,31 @@ export function run(file: string, args: readonly string[], options: RunOptions =
 export const TERM_GRACE_MS = 2_000;
 export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pipes-after-exit.js";
 
+// A token may straddle any chunk boundary, including one forwarded to a binary sink.
+function redactOutput(token: string): Transform {
+  const secret = Buffer.from(token);
+  let pending = Buffer.alloc(0);
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      let bytes = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      for (let at = bytes.indexOf(secret); at !== -1; at = bytes.indexOf(secret)) {
+        this.push(bytes.subarray(0, at));
+        this.push("[redacted]");
+        bytes = bytes.subarray(at + secret.length);
+      }
+      let keep = Math.min(bytes.length, secret.length - 1);
+      while (keep && !bytes.subarray(-keep).equals(secret.subarray(0, keep))) {
+        const next = bytes.indexOf(secret[0]!, bytes.length - keep + 1);
+        keep = next < 0 ? 0 : bytes.length - next;
+      }
+      this.push(bytes.subarray(0, bytes.length - keep));
+      pending = Buffer.from(bytes.subarray(bytes.length - keep));
+      done();
+    },
+    flush(done) { done(null, pending); },
+  });
+}
+
 /**
  * The buffered transport for process-group providers (claude): spawn
  * detached so the harness and everything it launches share one killable
@@ -1107,7 +1159,7 @@ function runBufferedGroup(
       const left = rejectedChild(error, child);
       void reapRejectedSpawn(left, true).then(() => {
         resolve({
-          result: refusedResult(error),
+          result: refusedResult(error, bag.childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"]),
           transient: left === undefined && isTransientSpawnFailure(error as ExecError),
         });
       });
@@ -1150,13 +1202,22 @@ function runBufferedGroup(
       stderr = "The command's stream closed before delivery completed.";
       killGroup(child);
     };
+    const token = bag.childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"];
+    const output = (stream: Readable | null) => token ? stream?.pipe(redactOutput(token)) : stream;
+    let inputBytes = 0;
+    child.stdout?.on("data", (chunk: Buffer) => {
+      watchdog.touch();
+      if (token && !bag.streamStdout && !bag.pipes?.stdout && (inputBytes += chunk.length) > bag.maxBuffer) {
+        overflowed = true;
+        killGroup(child);
+      }
+    });
+    child.stderr?.on("data", () => watchdog.touch());
     if (bag.pipes?.stdout && child.stdout) {
-      child.stdout.on("data", () => watchdog.touch());
-      transfers.push(pipeline(child.stdout, bag.pipes.stdout).catch(failedTransfer));
+      const transfer = token ? pipeline(child.stdout, redactOutput(token), bag.pipes.stdout) : pipeline(child.stdout, bag.pipes.stdout);
+      transfers.push(transfer.catch(failedTransfer));
     } else {
-      child.stdout?.setEncoding("utf8");
-      child.stdout?.on("data", (chunk: string) => {
-        watchdog.touch();
+      output(child.stdout)?.setEncoding("utf8").on("data", (chunk: string) => {
         if (!bag.streamStdout) stdout += chunk;
         if (stdout.length > bag.maxBuffer) {
           overflowed = true;
@@ -1165,9 +1226,7 @@ function runBufferedGroup(
         try { bag.onStdout?.(chunk); } catch { /* a listener never breaks the run */ }
       });
     }
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (chunk: string) => {
-      watchdog.touch();
+    output(child.stderr)?.setEncoding("utf8").on("data", (chunk: string) => {
       if (stderr.length < bag.maxBuffer) stderr += chunk.slice(0, bag.maxBuffer - stderr.length);
       try { bag.onStderr?.(chunk); } catch { /* a listener never breaks the run */ }
     });
@@ -2280,7 +2339,7 @@ export function runAcpSession(
       }
       later(acp.pipesAfterExitMs ?? ACP_PIPES_AFTER_EXIT_MS, () => {
         if (settled) return;
-        for (const pipe of [child.stdout, child.stderr, child.stdin]) { try { pipe?.destroy(); } catch { /* gone */ } }
+        for (const pipe of child.stdio) { try { pipe?.destroy(); } catch { /* gone */ } }
       });
     });
 

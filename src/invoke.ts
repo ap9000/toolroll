@@ -31,6 +31,7 @@ import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, typ
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
 import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallback.js";
@@ -50,7 +51,7 @@ import type { RunOptions } from "./exec.js";
 import { confirmLegacyHandoff, launchWitnessedRunHost, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks, witnessedRunner } from "./process-custody.js";
 import { runPiStreamJsonl } from "./pi-build.js";
 import {
-  createRunHostDir, hostExitToExecResult, isCredentialEnvName, runHostsRoot, RUN_HOST_PROTOCOL_VERSION,
+  createRunHostDir, distSupportsClaudePipe, hostExitToExecResult, isCredentialEnvName, runHostsRoot, RUN_HOST_PROTOCOL_VERSION,
   discardAbortedHostPointer, spawnRunHost, superviseRunHost, tailLegacyRunHost, writeRunAdoptionContext, writeRunHostRecord,
   type RunAdoptionContext, type RunHostRecord, type RunHostSpec, type RunHostTransport,
 } from "./run-host.js";
@@ -423,15 +424,17 @@ export async function invokeAgent(
   const evalSlot = takeEvalDispatch(`run:${runId}`);
   if (evalSlot.active && !evalSlot.ok) return { kind: "refused", reason: "containment", providerVersion: null, diagnostic: evalSlot.why };
 
-  let answering = false;
+  let lastAnswer = -Infinity;
   const observe = (billing: ClaudeBillingSeen, event: Record<string, unknown>, mode: AuthMode) => {
     observeClaudeBilling(billing, event);
-    if (answering || run.role !== "builder" || spec.provider !== "claude" || !topLevelEvent(event)
+    if (run.role !== "builder" || spec.provider !== "claude" || !topLevelEvent(event)
         || event["type"] !== "assistant" || event["error"] != null) return;
     const message = event["message"] as { usage?: { output_tokens?: number } } | undefined;
     if (!(Number(message?.usage?.output_tokens) > 0)) return;
-    store.setServiceCursor(`auth-live:${mode}:${run.taskRef}`, run.id, clock());
-    answering = true;
+    const now = clock();
+    if (now.getTime() - lastAnswer < 30_000) return;
+    store.setServiceCursor(`auth-live:${mode}:${run.taskRef}`, run.id, now);
+    lastAnswer = now.getTime();
   };
   const adapter = adapterFor(spec.provider);
   const { startSessionId: _untrustedStartSessionId, streamInput: _untrustedStreamInput, ...invocationWithoutStart } = invocation;
@@ -1253,21 +1256,21 @@ export async function invokeAgent(
         && (grants.guard ? !grants.guard.keychain : readOnlyWorkspace)) {
       const stop = new AbortController();
       const signal = runOptions.signal ? AbortSignal.any([stop.signal, runOptions.signal]) : stop.signal;
-      let expired = false;
+      let refused = false;
       const token = await underStopWatch(store, runId, () => claudeAccessToken(clock(), {
-        ...claudeSignIn, store, clock, signal, onExpired: () => { expired = true; },
+        ...claudeSignIn, store, clock, signal, onRefused: () => { refused = true; },
       }), { onStop: () => stop.abort(), ...(launchShouldStop ? { shouldStop: launchShouldStop } : {}) });
       if (signal.aborted || stopRequestedFor(store, runId, launchShouldStop)) {
         return { kind: "refused", reason: "stopped", providerVersion: attested?.version ?? null,
           diagnostic: stopWords(store, runId, run.worktree, "Toolroll stopped the agent.") };
       }
-      if (!token && expired) {
+      if (!token && refused) {
         store.stampTerminalClass(runId, authMode, "auth-expired");
         return { kind: "refused", reason: "provider-init", providerVersion: attested?.version ?? null,
           diagnostic: "Claude needs you to sign in again." };
       }
       if (!token || childOmitEnv.includes("CLAUDE_CODE_OAUTH_TOKEN")) {
-        return { kind: "refused", reason: "auth-mode", providerVersion: attested?.version ?? null,
+        return { kind: "refused", reason: "provider-init", providerVersion: attested?.version ?? null,
           diagnostic: "Toolroll couldn’t read your Claude sign-in from Keychain." };
       }
       childOmitEnv.push("CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
@@ -1391,7 +1394,10 @@ export async function invokeAgent(
       return { kind: "refused", reason: "route-authority", providerVersion: attested === null ? null : attested.version, diagnostic: `the fallback chain's authority lapsed before spawn — ${chainRefusal}` };
     }
     spawnedAt = clock().getTime();
-    if (useRunHost && databaseFileForHost !== null) {
+    // After an in-place rollback the older host cannot read the pipe. Keep custody and the same fence in this worker.
+    const canHost = !launchOptions.env?.["CLAUDE_CODE_OAUTH_TOKEN"] || process.platform !== "darwin"
+      || import.meta.url.endsWith(".ts") || distSupportsClaudePipe(currentRuntimeDist());
+    if (useRunHost && canHost && databaseFileForHost !== null) {
       const stateDir = dirname(databaseFileForHost);
       const hostDir = createRunHostDir(stateDir, runId);
       // Only names enter the sealed spec. The host receives Claude's token on a separate pipe.
@@ -2603,16 +2609,16 @@ async function readKeychainSecretAsync(
   });
 }
 
-async function settleSecretRead(
-  read: () => string | null | Promise<string | null>,
+async function settleSecretRead<T>(
+  read: () => T | null | Promise<T | null>,
   options: { timeoutMs?: number; signal?: AbortSignal },
-): Promise<string | null> {
+): Promise<T | null> {
   if (options.signal?.aborted === true) return null;
   if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
-  return await new Promise<string | null>(resolve => {
+  return await new Promise<T | null>(resolve => {
     let settled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (value: string | null): void => {
+    const finish = (value: T | null): void => {
       if (settled) return;
       settled = true;
       if (timer !== undefined) clearTimeout(timer);
@@ -2630,7 +2636,7 @@ async function settleSecretRead(
     Promise.resolve()
       .then(() => read())
       .then(
-        value => finish(typeof value === "string" ? value : null),
+        value => finish(value),
         () => finish(null),
       );
   });
@@ -2640,7 +2646,7 @@ async function settleSecretRead(
  * Claude Code's current access token for a sandboxed launch that reaches neither the keychain nor the home folder (the
  * Lead's web search or a read-only task): read asynchronously here, outside the sandbox, from where Claude keeps it (the keychain on a Mac,
  * its credentials file elsewhere), under the caller's deadline and Stop signal. The launch gets no refresh token, so it
- * can never renew the sign-in and lose it. Null when there is none, or when it has expired or is about to.
+ * can never renew the sign-in and lose it. Null when there is none, or when it has expired.
  */
 export async function claudeAccessToken(
   now: Date,
@@ -2651,7 +2657,9 @@ export async function claudeAccessToken(
   const deadline = AbortSignal.timeout(Math.min(CLAUDE_RENEWAL_MS, Math.max(1, options.timeoutMs ?? CLAUDE_RENEWAL_MS)));
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
   const generation = (options.platform ?? process.platform) === "darwin" ? store?.serviceCursor(RENEWAL_KEY) ?? 0 : 0;
-  return readClaudeToken(now, { ...options, signal }, generation);
+  const start = performance.now();
+  const clock = options.clock ?? (() => new Date(now.getTime() + performance.now() - start));
+  return readClaudeToken({ ...options, clock, signal }, generation);
 }
 
 type ClaudeTokenOptions = {
@@ -2662,63 +2670,44 @@ type ClaudeTokenOptions = {
   binary?: string;
   store?: Store;
   clock?: () => Date;
-  onExpired?: () => void;
-  renew?: (signal: AbortSignal, args: readonly string[]) => Promise<void>;
+  onRefused?: () => void;
+  renew?: (signal: AbortSignal, args: readonly string[]) => Promise<void | ExecResult>;
   read?: (service: string, readOpts?: { timeoutMs?: number; signal?: AbortSignal }) => string | null | Promise<string | null>;
 };
 
 const RENEWAL_KEY = "renew:claude:subscription";
-type TokenRead = ClaudeTokenOptions & { signal: AbortSignal };
+const RENEWAL_COOLDOWN_MS = 60_000;
+type TokenRead = ClaudeTokenOptions & { signal: AbortSignal; clock: () => Date };
 
-// The worker and web search may be in different processes. Odd generations reserve the request, even ones
-// tell a reader that started earlier to re-read Keychain. A crashed owner cannot strand the next morning's plans.
-async function requestRenewal(options: TokenRead, generation: number, clock: () => Date): Promise<void> {
-  const { store, signal, renew } = options;
-  if (!store) return renewClaudeLogin(signal, store, renew);
+// Odd generations reserve the request across workers. Only the caller that received a refusal can report one.
+// A caller's Stop ends its wait, never the shared request or its cooldown.
+async function requestRenewal({ store, signal, renew, clock }: TokenRead, generation: number): Promise<boolean> {
+  if (!store || signal.aborted) return false;
   const claim = store.transact(() => {
-    const current = store.serviceCursor(RENEWAL_KEY);
+    const row = store.handle.prepare("SELECT value, updated_at FROM service_cursor WHERE key = ?").get(RENEWAL_KEY);
+    const current = Number(row?.["value"] ?? 0);
     if (current !== generation) return null;
     const now = clock();
-    if (current % 2) {
-      const row = store.handle.prepare("SELECT updated_at FROM service_cursor WHERE key = ?").get(RENEWAL_KEY);
-      if (now.getTime() - Date.parse(String(row?.["updated_at"])) <= CLAUDE_RENEWAL_MS) return null;
-    }
+    const age = now.getTime() - Date.parse(String(row?.["updated_at"]));
+    if (row && age < (current % 2 ? CLAUDE_RENEWAL_MS + 5_000 : RENEWAL_COOLDOWN_MS)) return null;
     const next = current + (current % 2 ? 2 : 1);
     store.setServiceCursor(RENEWAL_KEY, next, now);
     return next;
   });
   if (claim === null) {
     while (store.serviceCursor(RENEWAL_KEY) % 2) await delay(100, undefined, { signal });
-    return;
+    return false;
   }
   try {
-    await renewClaudeLogin(signal, store, renew);
+    return await renewClaudeLogin(AbortSignal.timeout(CLAUDE_RENEWAL_MS), store, renew);
   } finally {
-    store.handle.prepare("UPDATE service_cursor SET value = value + 1, updated_at = ? WHERE key = ? AND value = ?")
-      .run(clock().toISOString(), RENEWAL_KEY, claim);
+    await retryWriteOnBusy(store, () => store.handle.prepare(
+      "UPDATE service_cursor SET value = value + 1, updated_at = ? WHERE key = ? AND value = ?"
+    ).run(clock().toISOString(), RENEWAL_KEY, claim));
   }
 }
 
-// The Mac keychain entry is shared. Each caller keeps its own Stop and deadline, including a shorter web search.
-let renewing: { done: Promise<void>; controller: AbortController; waiting: number } | undefined;
-async function waitForRenewal(options: TokenRead, generation: number, now: Date): Promise<void> {
-  if (!renewing) {
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(CLAUDE_RENEWAL_MS)]);
-    const done = requestRenewal({ ...options, signal }, generation, options.clock ?? (() => now))
-      .catch(() => undefined).finally(() => { renewing = undefined; });
-    renewing = { done, controller, waiting: 0 };
-  }
-  const pending = renewing;
-  pending.waiting++;
-  try {
-    await settleSecretRead(async () => { await pending.done; return null; }, options);
-  } finally {
-    if (--pending.waiting === 0) pending.controller.abort();
-  }
-}
-
-async function readClaudeToken(now: Date, options: TokenRead, generation?: number): Promise<string | null> {
+async function readClaudeToken(options: TokenRead, generation?: number): Promise<string | null> {
   if (options.signal?.aborted === true) return null;
   if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
   const keychain = (options.platform ?? process.platform) === "darwin";
@@ -2746,13 +2735,14 @@ async function readClaudeToken(now: Date, options: TokenRead, generation?: numbe
     const expires = (JSON.parse(secret) as { claudeAiOauth?: { expiresAt?: unknown } }).claudeAiOauth?.expiresAt;
     if (expires !== undefined && (typeof expires !== "number" || !Number.isFinite(expires))) return null;
     if (generation === undefined && expires === undefined) return null;
-    if (typeof expires === "number" && expires <= (options.clock?.() ?? now).getTime() + 90_000) {
+    if (typeof expires === "number" && expires <= options.clock().getTime()) {
       if (!keychain || generation === undefined || options.signal.aborted) return null;
-      options.onExpired?.();
       if ((options.read || options.binary) && !options.renew) return null;
-      await waitForRenewal(options, generation, now);
+      const refused = await settleSecretRead(() => requestRenewal(options, generation), options);
       if (options.signal.aborted) return null;
-      return readClaudeToken(now, options);
+      const fresh = await readClaudeToken(options);
+      if (!fresh && refused && !options.signal.aborted) options.onRefused?.();
+      return fresh;
     }
   } catch { return null; }
   const token = entry.token(secret);
