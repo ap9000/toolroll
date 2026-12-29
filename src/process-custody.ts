@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { writeOrWait } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
 import { hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
 import type { RunHostEvent, RunHostRecord } from "./run-host.js";
@@ -118,6 +119,10 @@ export type HostWitnessLaunch<T extends { pid: number; started: string; releaseG
  * run-host metadata durably, and ONLY THEN open the gate so the host starts the agent. Mirrors runner-process.ts:
  * identity is recorded before any token or work starts, and any failure before release aborts the gate and settles
  * the unspawned witness.
+ *
+ * A database another process holds for a moment is waited for, off the event loop: the run is already stamped as
+ * started, so a launch given up here would tell the person an agent ran and its work was lost, when none had. The child
+ * does nothing until its gate opens, so waiting with it already spawned is safe.
  */
 export async function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void | Promise<boolean> }>(
   store: Store,
@@ -128,12 +133,12 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   afterAbortedExit?: () => void,
 ): Promise<HostWitnessLaunch<T>> {
   const previousReserved = store.serviceCursor(`host-reserved:${runId}`);
-  const witness = reserveHostedLaunch(store, runId, clock());
+  const witness = await writeOrWait(store, () => reserveHostedLaunch(store, runId, clock()));
   let spawned: T | null = null;
   let releasing = false;
   try {
-    spawned = spawnHost();
-    store.recordRunProcess(runId, spawned.pid, clock(), true, witness);
+    const child = spawned = spawnHost();
+    await writeOrWait(store, () => store.recordRunProcess(runId, child.pid, clock(), true, witness));
     await beforeRelease(spawned);
     releasing = true;
     spawned.releaseGate();
@@ -141,11 +146,11 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   } catch (error) {
     if (spawned !== null) {
       if (await spawned.abortGate() === true) {
-        store.transact(() => {
+        await writeOrWait(store, () => store.transact(() => {
           afterAbortedExit?.();
           store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
           store.recordRunProcessExits(runId, clock());
-        });
+        }));
         if (!releasing) throw new AbortedHostLaunch(runId, error);
       }
     } else {
@@ -154,18 +159,18 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
         // The gated child started, but identity probing failed before the gate opened. Wait for the
         // unreaped child to exit via waitpid before releasing the reservation so no live host escapes.
         if (await gatedAbort() === true) {
-          store.transact(() => {
+          await writeOrWait(store, () => store.transact(() => {
             store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
             store.finishUnspawnedProcess(witness, clock());
-          });
+          }));
           throw new AbortedHostLaunch(runId, error);
         }
       } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
         try {
-          store.transact(() => {
+          await writeOrWait(store, () => store.transact(() => {
             store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
             store.finishUnspawnedProcess(witness, clock());
-          });
+          }));
         } catch { /* ignore */ }
       }
     }

@@ -5,9 +5,9 @@ import { join } from "node:path";
 import { inject, test, vi } from "vitest";
 
 declare module "vitest" { interface ProvidedContext { custodySeed: string } }
-import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch } from "./store.js";
+import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch, shortWriterWait } from "./store.js";
 import { endedLaunches, hostedLeaseHeld, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
-import { legacyRunHostCustodyCallbacks, launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
+import { AbortedHostLaunch, legacyRunHostCustodyCallbacks, launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
 import { register } from "./runner.js";
 import { acquire, reap, release } from "./claim.js";
 import * as checkouts from "./worktree.js";
@@ -117,6 +117,49 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// The run is stamped as started before its host is launched, so a launch given up over a briefly busy database told the
+// person "the agent ran, but its work couldn't be saved" when no agent had. The lock is let go by a timer: it only
+// fires if the launch waits without holding the event loop.
+for (const held of ["reserving the launch", "recording its process", "cleaning up after a refused gate"] as const) {
+  test(`a database another process holds for a moment doesn't end a launch: ${held}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "custody-busy-"));
+    const file = join(dir, "orders.db");
+    const store = openStore(file), other = openStore(file);
+    const now = new Date("2026-12-01T00:00:00.000Z"), at = now.toISOString();
+    try {
+      shortWriterWait(store, 1);
+      const task = store.refFor("built-in", "custody-busy").id;
+      store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('l-busy',?,1,'w',?,?,?)").run(task, at, at, new Date(now.getTime() + 60_000).toISOString());
+      const runId = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,branch,worktree,started_at) VALUES(?,'builder','l-busy','w','claude','task/busy','/busy',?)").run(task, at).lastInsertRowid);
+      const hold = () => {
+        other.raw().exec("BEGIN IMMEDIATE");
+        setTimeout(() => other.raw().exec("ROLLBACK"), 0);
+      };
+      let opened = 0;
+      const child = { pid: fakePid(9), started: "proc:00000000-0000-0000-0000-000000000000:13", releaseGate: () => { opened++; }, abortGate: async () => { hold(); return true; } };
+      if (held === "reserving the launch") hold();
+      const launch = launchWitnessedRunHost(store, runId, () => now, () => {
+        if (held === "recording its process") hold();
+        return child;
+      }, () => { if (held === "cleaning up after a refused gate") throw Error("refused"); });
+      if (held === "cleaning up after a refused gate") {
+        await assert.rejects(launch, error => error instanceof AbortedHostLaunch && error.message === "refused");
+        assert.equal(opened, 0);
+        assert.equal(store.serviceCursor(`host-reserved:${runId}`), 0);
+        assert.equal(store.openRunProcessCount(runId, now), 0);
+      } else {
+        await launch;
+        assert.equal(opened, 1);
+        assert.equal(store.serviceCursor(`host-reserved:${runId}`), 1);
+      }
+    } finally {
+      other.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
 
 test("pre-spawn failure clears host-reserved while post-spawn failure preserves it, and sealed launches allow sequential re-reservation", async () => {
   const dir = mkdtempSync(join(tmpdir(), "custody-gate-"));

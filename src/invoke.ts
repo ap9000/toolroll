@@ -31,7 +31,7 @@ import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, typ
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
 import { launchFromJson, verifyLaunch } from "./acp-attest.js";
-import { retryWriteOnBusy } from "./busy-retry.js";
+import { retryWriteOnBusy, writeOrWait } from "./busy-retry.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
 import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallback.js";
@@ -1550,7 +1550,7 @@ export async function invokeAgent(
             if (!registered.ok) {
               throw Error(`Could not record durable launch for run #${runId}: ${registered.error ?? `status ${registered.status}`}`);
             }
-            store.transact(() => writeRunHostRecord(stateDir, hostRecord));
+            await writeOrWait(store, () => store.transact(() => writeRunHostRecord(stateDir, hostRecord)));
             await confirmRunHost(runEngine, hostRecord, {
               clock,
               stopping: () => store.workerShutdown !== undefined || launchShouldHandoff?.() === true

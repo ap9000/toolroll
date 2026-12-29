@@ -28,6 +28,8 @@ the older format.
 
 - **Move or remove a waiting message at any moment.** While the Lead answered, a message you had queued was briefly taken,
   so Earlier or Remove could fail, or the reply could miss it.
+- **A busy moment no longer sets a task back.** A start that met a busy database said its agent ran and lost its work,
+  then waited to try again. It now waits a few seconds and goes on.
 - **Test a connected tool at any time.** Test no longer says it didn't run when its sign-in renews at that moment.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
