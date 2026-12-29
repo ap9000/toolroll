@@ -9,6 +9,7 @@ the older format.
 
 ### New
 
+- **Session details.** The engine API can now return recorded timing, usage, access and process information for a run or direct chat.
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
 - **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
   GPT-6.3 Astra offers Persistent when Codex lists it.

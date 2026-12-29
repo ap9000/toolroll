@@ -4,7 +4,7 @@ import { fakePid } from "../test/fake-pid.js";
 import { liveBuild } from "../test/live-steer-fixture.js";
 import { snapshotLiveRuns } from "./peek-cli.js";
 import { groupSampler } from "./session-usage-thread.js";
-import { withSessionUsage } from "./session-usage.js";
+import { knownGroupUsage, withSessionUsage } from "./session-usage.js";
 import { openStore } from "./store.js";
 
 const now = new Date("2026-12-01T12:00:00Z");
@@ -35,7 +35,11 @@ test("peek reports one total per open group and drops an exit during the read", 
       const sampled = sample(rows);
       store.handle.prepare("UPDATE run_process SET exited_at = ? WHERE pid = ?").run(now.toISOString(), E);
       return sampled;
-    });
+    }, () => 0);
+    const witness = Number(store.handle.prepare("SELECT id FROM run_process WHERE pid = ? ORDER BY id LIMIT 1").get(A)?.["id"]);
+    expect(knownGroupUsage(store, runId, witness, A, () => 10)).toEqual({ cpuPercent: 121.5, rssBytes: 5120 * 1024 });
+    expect(knownGroupUsage(store, runId, witness, A, () => 2_001)).toBeUndefined();
+    expect(knownGroupUsage(store, runId + 1, witness, A, () => 10)).toBeUndefined();
     expect(result[0]).toMatchObject({ runId, cpuPercent: 121.5, rssBytes: 6144 * 1024 });
     const again = await withSessionUsage(store, panes, async rows => sample(rows));
     expect(again).toEqual(result);

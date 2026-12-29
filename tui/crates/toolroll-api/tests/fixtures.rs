@@ -26,6 +26,7 @@ fn round_trip<T: DeserializeOwned + Serialize>(name: &str) -> T {
 
 /// Each fixture file and the response it is (src/contracts/engine-api.test.ts FIXTURES).
 const FIXTURES: &[(&str, &str)] = &[
+    ("session-info.json", "sessionInfo"),
     ("live-session-window.json", "liveSessionWindow"),
     ("live-session-window-sub-missing.json", "liveSessionWindow"),
     ("live-session-window-thread.json", "liveSessionWindow"),
@@ -118,7 +119,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
         .collect();
     responses.sort();
     responses.dedup();
-    assert_eq!(responses.len(), 48);
+    assert_eq!(responses.len(), 49);
     let mut modelled: Vec<String> = FIXTURES.iter().map(|(_, r)| r.to_string()).collect();
     modelled.sort();
     modelled.dedup();
@@ -132,6 +133,7 @@ fn every_fixture_is_named_and_every_response_has_a_model() {
 fn every_fixture_round_trips_exactly() {
     for (name, response) in FIXTURES {
         match *response {
+            "sessionInfo" => drop(round_trip::<SessionInfo>(name)),
             "liveSessionWindow" => drop(round_trip::<LiveSessionWindow>(name)),
             "liveThreads" => drop(round_trip::<LiveThreads>(name)),
             "workRows" => drop(round_trip::<WorkRows>(name)),

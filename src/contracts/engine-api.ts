@@ -107,6 +107,43 @@ export const liveSessionRefSchema = z.discriminatedUnion("kind", [
 ]);
 
 const hex32 = z.string().regex(/^[0-9a-f]{32}$/);
+export const SESSION_PROCESS_LIMIT = 16;
+const count = z.number().int().nonnegative();
+export const sessionInfoSchema = z.strictObject({
+  version,
+  run: z.number().int().positive().optional(),
+  threadId: hex32.optional(),
+  live: z.boolean(),
+  provider: z.string().max(64).optional(),
+  model: z.string().max(512).optional(),
+  effort: z.string().max(16).optional(),
+  requestedEffort: z.string().max(16).optional(),
+  startedAt: iso.optional(),
+  finishedAt: iso.optional(),
+  elapsedMs: count.optional(),
+  latestTurnOnly: z.literal(true).optional(),
+  tokensIn: count.optional(),
+  tokensOut: count.optional(),
+  cacheRead: count.optional(),
+  cacheWrite: count.optional(),
+  costUsd: z.number().nonnegative().optional(),
+  coveredByPlan: z.literal(true).optional(),
+  providerSessionId: z.string().max(256).optional(),
+  project: z.string().max(256).optional(),
+  folder: z.string().max(1024).optional(),
+  branch: z.string().max(256).optional(),
+  access: z.string().max(512).optional(),
+  network: z.enum(["open", "allowlist"]).optional(),
+  processes: z.array(z.strictObject({
+    pid: z.number().int().min(2),
+    group: z.boolean(),
+    cpuPercent: z.number().nonnegative().optional(),
+    rssBytes: count.optional(),
+  })).max(SESSION_PROCESS_LIMIT).optional(),
+  moreProcesses: z.literal(true).optional(),
+});
+export type SessionInfo = z.infer<typeof sessionInfoSchema>;
+
 const flexibleLevelSchema = z.enum(["supervised", "auto", "full"]);
 /** Where an answer to a thread agent's request stands (flexible-answers.ts): waiting for the person, on its way, sent,
  * confirmed, not sent, couldn't be confirmed, or withdrawn (its turn or agent ended first). */
@@ -2098,6 +2135,7 @@ export const whatsNewSchema = z.strictObject({
 }) satisfies z.ZodType<WhatsNew>;
 
 export const ENGINE_RESPONSES = {
+  sessionInfo: { route: "GET /agents/live/run/<id>?session=1, /engine/direct-chats/<id>?session=1", schema: sessionInfoSchema },
   liveSessionWindow: { route: "GET /agents/live/<kind>/<id>", schema: liveSessionWindowSchema },
   liveThreads: { route: "GET /agents/live/threads", schema: liveThreadsSchema },
   workRows: { route: "GET /work/rows", schema: workRowsSchema },

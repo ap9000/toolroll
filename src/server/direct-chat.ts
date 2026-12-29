@@ -1,4 +1,5 @@
 import { openedSince } from "../thread-alerts.js";
+import { directSessionInfo } from "./session-info.js";
 import { directOpening } from "../thread-opening.js";
 import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
 import type { Refused } from "../agent-thread/secret-entry.js";
@@ -147,7 +148,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return null;
   }
 
-  const canReachThread = (owner: string, thread: DirectChatThreadRow): boolean =>
+  const canReachThread = (owner: string, thread: Pick<DirectChatThreadRow, "owner" | "repo">): boolean =>
     thread.owner === owner && rowVisible(liveCeiling(), thread.repo) && store.accountCanAccess(owner, thread.repo);
 
   function admitJsonThread(ctx: HandlerContext, act: LocalOwnerAct | null, schema: EngineResponseName, opts?: { notFoundError?: string; pattern?: RegExp }):
@@ -302,6 +303,20 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   async function detail(ctx: HandlerContext): Promise<void> {
     const gate = admit(ctx, null);
     if (!gate.ok) return checked(ctx, gate.status, "refusal", { error: gate.error });
+    if (ctx.url.searchParams.has("session")) {
+      if (ctx.url.searchParams.size !== 1 || ctx.url.searchParams.get("session") !== "1") return checked(ctx, 400, "refusal", { error: "request" });
+      const threadId = THREAD_PATH.exec(ctx.url.pathname)?.[1] ?? "";
+      const owner = gate.who.name;
+      const allowed = () => {
+        const repo = store.handle.prepare("SELECT repo FROM direct_chat_thread WHERE id=? AND owner=? AND archived_at IS NULL").get(threadId, owner)?.["repo"];
+        return typeof repo === "string" && canReachThread(owner, { owner, repo }) ? repo : null;
+      };
+      const repo = allowed();
+      const info = repo === null ? null : directSessionInfo(store, threadId, owner, repo, runtime.clock());
+      if (!info || allowed() !== repo) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
+      if (!admit(ctx, null).ok) return checked(ctx, 403, "refusal", { error: "Your sign-in changed. Sign in again." });
+      return checked(ctx, 200, "sessionInfo", info);
+    }
     const found = host.getThread(gate.who.name, THREAD_PATH.exec(ctx.url.pathname)?.[1] ?? "");
     if (found === null || !canReachThread(gate.who.name, found.thread)) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
     const receipt = directOpening(store, gate.who.name, ctx.now, found.thread.id);

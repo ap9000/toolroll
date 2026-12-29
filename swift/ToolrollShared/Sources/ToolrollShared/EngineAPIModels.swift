@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3"
+    public static let engineContractDigest = "547f5cd38e9c5fcfc6b136d1a189c4388e5e25d7ddc0a6a89aaa675d656023de"
     public static let engineAPIVersion = 1
 }
 
@@ -476,6 +476,78 @@ public enum LiveSessionId: Codable, Equatable, Sendable {
         case .run(let n): try c.encode(n)
         case .thread(let s): try c.encode(s)
         }
+    }
+}
+
+public struct SessionProcess: Codable, Equatable, Sendable {
+    public let pid: Int
+    public let group: Bool
+    public let cpuPercent: Double?
+    public let rssBytes: Int?
+
+    public init(pid: Int, group: Bool, cpuPercent: Double? = nil, rssBytes: Int? = nil) {
+        self.pid = pid
+        self.group = group
+        self.cpuPercent = cpuPercent
+        self.rssBytes = rssBytes
+    }
+}
+
+public struct SessionInfo: Codable, Equatable, Sendable {
+    public let version: Int
+    public let run: Int?
+    public let threadId: String?
+    public let live: Bool
+    public let provider: String?
+    public let model: String?
+    public let effort: String?
+    public let requestedEffort: String?
+    public let startedAt: String?
+    public let finishedAt: String?
+    public let elapsedMs: Int?
+    public let latestTurnOnly: Bool?
+    public let tokensIn: Int?
+    public let tokensOut: Int?
+    public let cacheRead: Int?
+    public let cacheWrite: Int?
+    public let costUsd: Double?
+    public let coveredByPlan: Bool?
+    public let providerSessionId: String?
+    public let project: String?
+    public let folder: String?
+    public let branch: String?
+    public let access: String?
+    public let network: String?
+    public let processes: [SessionProcess]?
+    public let moreProcesses: Bool?
+
+    public init(version: Int = 1, run: Int? = nil, threadId: String? = nil, live: Bool, provider: String? = nil, model: String? = nil, effort: String? = nil, requestedEffort: String? = nil, startedAt: String? = nil, finishedAt: String? = nil, elapsedMs: Int? = nil, latestTurnOnly: Bool? = nil, tokensIn: Int? = nil, tokensOut: Int? = nil, cacheRead: Int? = nil, cacheWrite: Int? = nil, costUsd: Double? = nil, coveredByPlan: Bool? = nil, providerSessionId: String? = nil, project: String? = nil, folder: String? = nil, branch: String? = nil, access: String? = nil, network: String? = nil, processes: [SessionProcess]? = nil, moreProcesses: Bool? = nil) {
+        self.version = version
+        self.run = run
+        self.threadId = threadId
+        self.live = live
+        self.provider = provider
+        self.model = model
+        self.effort = effort
+        self.requestedEffort = requestedEffort
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.elapsedMs = elapsedMs
+        self.latestTurnOnly = latestTurnOnly
+        self.tokensIn = tokensIn
+        self.tokensOut = tokensOut
+        self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+        self.costUsd = costUsd
+        self.coveredByPlan = coveredByPlan
+        self.providerSessionId = providerSessionId
+        self.project = project
+        self.folder = folder
+        self.branch = branch
+        self.access = access
+        self.network = network
+        self.processes = processes
+        self.moreProcesses = moreProcesses
     }
 }
 
