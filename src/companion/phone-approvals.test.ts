@@ -612,6 +612,24 @@ describe("one terminal approval per writer", () => {
     } finally { await f.stop(); }
   });
 
+  test("saving away-from-home access off again also clears a project whose folder is missing", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const relay = "wss://relay.example.test";
+      f.enable(relay);
+      const off = () => access.change(f.p, { ...access.options(f.p)[0]!, device: f.p.deviceId, level: "watch", relay: null }, () => true);
+      off();
+      f.change(f.p, "watch", relay);
+      expect(access.read(f.p, relay, f.project()).level).toBe("watch");
+      renameSync(f.repo, f.repo + "-away");
+      off();
+      renameSync(f.repo + "-away", f.repo);
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+      expect(access.read(f.p, null, f.project()).level).toBe("watch");
+    } finally { await f.stop(); }
+  });
+
   test("an exception follows the default relay, which needs proof even at the same level", async () => {
     const f = await fixture();
     try {
