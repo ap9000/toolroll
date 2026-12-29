@@ -410,7 +410,8 @@ describe("the phone's reads, as its account", () => {
     expect(summary.hunks[0]!.lines[0]).toMatch(/^-\[redacted/);
     expect(summary.hunks[0]!.lines[1]).toMatch(/^\+\[redacted/);
     expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(16 * 1024);
-    expect(await reads.taskDiff(principal, params)).toMatchObject({ evidence: summary });
+    // The file list stays cheap: only the result and its decision card carry this (wire budgets).
+    expect(await reads.taskDiff(principal, params)).not.toHaveProperty("evidence");
     const deck = await reads.decideDeck!(principal, {}) as { cards: { taskId: string; evidence?: ResultEvidenceSummary }[] };
     expect(deck.cards.find(one => one.taskId === params.task)?.evidence).toEqual(summary);
     expect(JSON.stringify(deck)).not.toContain("private.ts");
@@ -433,7 +434,7 @@ describe("the phone's reads, as its account", () => {
     expect(JSON.stringify(await get("/engine/chat/tray"))).not.toContain("src/login.ts");
     expect(card.mainChoice).toMatchObject({ runId: summary.run, digest: summary.receipt });
     expect(taskResultSchema.parse(await get("/t/t-mine/result")).evidence).toEqual(summary);
-    expect(resultDiffSchema.parse(await get("/t/t-mine/diff")).evidence).toEqual(summary);
+    expect(await get("/t/t-mine/diff")).not.toHaveProperty("evidence");
     store.recordAction({ at: T0.toISOString(), actor: "system", repo, taskId: params.task, runId: visibleRun,
       action: RUN_LEVEL_ACTION, outcome: "off", source: "work", detail: "Checks off" });
     expect(await result()).toMatchObject({ checks: { status: "not-run", level: "off", skipped: true } });

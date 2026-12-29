@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "307f30de8f0ca963bf4b9452090d916c933c05dc2fafb0fd868b9a1f6fa25f3a"
+    public static let engineContractDigest = "20e127fe4f40a967a7fe2b6fc887daa21bfc4ccbc731906eda9dd200b3ecb3d8"
     public static let engineAPIVersion = 1
 }
 
@@ -1875,123 +1875,23 @@ public struct ResultDiffEntry: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
-public struct EvidenceCheckRow: Codable, Equatable, Sendable {
-    public let label: String
-    public let result: String
-    public let artifact: Int?
-
-    public init(label: String, result: String, artifact: Int? = nil) {
-        self.label = label
-        self.result = result
-        self.artifact = artifact
-    }
-}
-
-public struct EvidenceChecks: Codable, Equatable, Sendable {
-    public let status: String
-    public let level: String?
-    public let exitCode: Int?
-    public let logArtifactId: Int?
-    public let skipped: Bool
-    public let stale: Bool
-    public let shortened: Bool
-    public let rows: [EvidenceCheckRow]
-    public let omittedRows: Int
-
-    public init(status: String, level: String? = nil, exitCode: Int? = nil, logArtifactId: Int? = nil, skipped: Bool, stale: Bool, shortened: Bool, rows: [EvidenceCheckRow] = [], omittedRows: Int) {
-        self.status = status
-        self.level = level
-        self.exitCode = exitCode
-        self.logArtifactId = logArtifactId
-        self.skipped = skipped
-        self.stale = stale
-        self.shortened = shortened
-        self.rows = rows
-        self.omittedRows = omittedRows
-    }
-}
-
-public struct EvidenceScreenshot: Codable, Equatable, Sendable {
-    public let artifact: Int
-    public let caption: String
-    public let side: String
-
-    public init(artifact: Int, caption: String, side: String) {
-        self.artifact = artifact
-        self.caption = caption
-        self.side = side
-    }
-}
-
-public struct EvidenceHunk: Codable, Equatable, Sendable {
-    public let file: Int
-    public let header: String
-    public let lines: [String]
-
-    public init(file: Int, header: String, lines: [String] = []) {
-        self.file = file
-        self.header = header
-        self.lines = lines
-    }
-}
-
-public struct ResultEvidenceSummary: Codable, Equatable, Sendable {
-    public let task: String
-    public let run: Int
-    public let commit: String
-    public let receipt: String
-    public let checks: EvidenceChecks
-    public let screenshots: [EvidenceScreenshot]
-    public let omittedScreenshots: Int
-    public let unavailableScreens: Int
-    public let files: [ResultDiffEntry]
-    public let hunks: [EvidenceHunk]
-    public let omittedFiles: Int
-    public let omittedHunks: Int
-    public let omittedLines: Int
-    public let shortenedLines: Int
-    public let patchTruncated: Bool
-    public let problem: String?
-
-    public init(task: String, run: Int, commit: String, receipt: String, checks: EvidenceChecks, screenshots: [EvidenceScreenshot] = [], omittedScreenshots: Int, unavailableScreens: Int, files: [ResultDiffEntry] = [], hunks: [EvidenceHunk] = [], omittedFiles: Int, omittedHunks: Int, omittedLines: Int, shortenedLines: Int, patchTruncated: Bool, problem: String? = nil) {
-        self.task = task
-        self.run = run
-        self.commit = commit
-        self.receipt = receipt
-        self.checks = checks
-        self.screenshots = screenshots
-        self.omittedScreenshots = omittedScreenshots
-        self.unavailableScreens = unavailableScreens
-        self.files = files
-        self.hunks = hunks
-        self.omittedFiles = omittedFiles
-        self.omittedHunks = omittedHunks
-        self.omittedLines = omittedLines
-        self.shortenedLines = shortenedLines
-        self.patchTruncated = patchTruncated
-        self.problem = problem
-    }
-}
-
 public struct ResultDiff: Codable, Equatable, Sendable {
     public let version: Int
     public let task: String
     public let run: Int?
     public let totals: ResultDiffTotals?
     public let files: [ResultDiffEntry]
-    public let evidence: ResultEvidenceSummary?
     public let patchTruncated: Bool
     public let problem: String?
     public let source: String?
     public let current: Bool?
 
-    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], evidence: ResultEvidenceSummary? = nil, patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
+    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
         self.version = version
         self.task = task
         self.run = run
         self.totals = totals
         self.files = files
-        self.evidence = evidence
         self.patchTruncated = patchTruncated
         self.problem = problem
         self.source = source
@@ -2123,6 +2023,104 @@ public struct ResultDiffContext: Codable, Equatable, Sendable {
         self.from = from
         self.lines = lines
         self.lineCount = lineCount
+        self.problem = problem
+    }
+}
+
+public struct EvidenceCheckRow: Codable, Equatable, Sendable {
+    public let label: String
+    public let result: String
+    public let artifact: Int?
+
+    public init(label: String, result: String, artifact: Int? = nil) {
+        self.label = label
+        self.result = result
+        self.artifact = artifact
+    }
+}
+
+public struct EvidenceChecks: Codable, Equatable, Sendable {
+    public let status: String
+    public let level: String?
+    public let exitCode: Int?
+    public let logArtifactId: Int?
+    public let skipped: Bool
+    public let stale: Bool
+    public let shortened: Bool
+    public let rows: [EvidenceCheckRow]
+    public let omittedRows: Int
+
+    public init(status: String, level: String? = nil, exitCode: Int? = nil, logArtifactId: Int? = nil, skipped: Bool, stale: Bool, shortened: Bool, rows: [EvidenceCheckRow] = [], omittedRows: Int) {
+        self.status = status
+        self.level = level
+        self.exitCode = exitCode
+        self.logArtifactId = logArtifactId
+        self.skipped = skipped
+        self.stale = stale
+        self.shortened = shortened
+        self.rows = rows
+        self.omittedRows = omittedRows
+    }
+}
+
+public struct EvidenceScreenshot: Codable, Equatable, Sendable {
+    public let artifact: Int
+    public let caption: String
+    public let side: String
+
+    public init(artifact: Int, caption: String, side: String) {
+        self.artifact = artifact
+        self.caption = caption
+        self.side = side
+    }
+}
+
+public struct EvidenceHunk: Codable, Equatable, Sendable {
+    public let file: Int
+    public let header: String
+    public let lines: [String]
+
+    public init(file: Int, header: String, lines: [String] = []) {
+        self.file = file
+        self.header = header
+        self.lines = lines
+    }
+}
+
+public struct ResultEvidenceSummary: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let commit: String
+    public let receipt: String
+    public let checks: EvidenceChecks
+    public let screenshots: [EvidenceScreenshot]
+    public let omittedScreenshots: Int
+    public let unavailableScreens: Int
+    public let files: [ResultDiffEntry]
+    public let hunks: [EvidenceHunk]
+    public let omittedFiles: Int
+    public let omittedHunks: Int
+    public let omittedLines: Int
+    public let shortenedLines: Int
+    public let patchTruncated: Bool
+    public let problem: String?
+
+    public init(task: String, run: Int, commit: String, receipt: String, checks: EvidenceChecks, screenshots: [EvidenceScreenshot] = [], omittedScreenshots: Int, unavailableScreens: Int, files: [ResultDiffEntry] = [], hunks: [EvidenceHunk] = [], omittedFiles: Int, omittedHunks: Int, omittedLines: Int, shortenedLines: Int, patchTruncated: Bool, problem: String? = nil) {
+        self.task = task
+        self.run = run
+        self.commit = commit
+        self.receipt = receipt
+        self.checks = checks
+        self.screenshots = screenshots
+        self.omittedScreenshots = omittedScreenshots
+        self.unavailableScreens = unavailableScreens
+        self.files = files
+        self.hunks = hunks
+        self.omittedFiles = omittedFiles
+        self.omittedHunks = omittedHunks
+        self.omittedLines = omittedLines
+        self.shortenedLines = shortenedLines
+        self.patchTruncated = patchTruncated
         self.problem = problem
     }
 }

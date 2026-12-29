@@ -574,7 +574,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (run === undefined) return refusal(response, 404, "run");
     const remoteRecheck = (): boolean => remoteStillSees(ctx, "diff");
     if (fileParam === null) {
-      const payload = resultDiffOf(store, evidenceRoot, family.root.id, run, { family, access: runtime.workAccess(), now: ctx.now });
+      const payload = resultDiffOf(store, evidenceRoot, family.root.id, run);
       return remoteRecheck() ? sendChecked(response, 200, "resultDiff", payload) : undefined;
     }
     if (fromParam !== null && countParam !== null) {

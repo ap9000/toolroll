@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "307f30de8f0ca963bf4b9452090d916c933c05dc2fafb0fd868b9a1f6fa25f3a";
+    "20e127fe4f40a967a7fe2b6fc887daa21bfc4ccbc731906eda9dd200b3ecb3d8";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1105,65 +1105,6 @@ pub struct DiffFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvidenceCheckRow {
-    pub label: String,
-    pub result: String,
-    pub artifact: Option<i64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct EvidenceChecks {
-    pub status: String,
-    pub level: Option<String>,
-    pub exit_code: Option<i64>,
-    pub log_artifact_id: Option<i64>,
-    pub skipped: bool,
-    pub stale: bool,
-    pub shortened: bool,
-    pub rows: Vec<EvidenceCheckRow>,
-    pub omitted_rows: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvidenceScreenshot {
-    pub artifact: i64,
-    pub caption: String,
-    pub side: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EvidenceHunk {
-    pub file: i64,
-    pub header: String,
-    pub lines: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct ResultEvidenceSummary {
-    pub task: String,
-    pub run: i64,
-    pub commit: String,
-    pub receipt: String,
-    pub checks: EvidenceChecks,
-    pub screenshots: Vec<EvidenceScreenshot>,
-    pub omitted_screenshots: i64,
-    pub unavailable_screens: i64,
-    pub files: Vec<DiffFile>,
-    pub hunks: Vec<EvidenceHunk>,
-    pub omitted_files: i64,
-    pub omitted_hunks: i64,
-    pub omitted_lines: i64,
-    pub shortened_lines: i64,
-    pub patch_truncated: bool,
-    pub problem: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResultDiff {
     pub version: u32,
@@ -1171,8 +1112,6 @@ pub struct ResultDiff {
     pub run: Option<i64>,
     pub totals: Option<DiffTotals>,
     pub files: Vec<DiffFile>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<ResultEvidenceSummary>,
     pub patch_truncated: bool,
     pub problem: Option<String>,
 }
@@ -1232,6 +1171,65 @@ pub struct ResultDiffContext {
     pub from: i64,
     pub lines: Vec<ContextLine>,
     pub line_count: Option<i64>,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceCheckRow {
+    pub label: String,
+    pub result: String,
+    pub artifact: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EvidenceChecks {
+    pub status: String,
+    pub level: Option<String>,
+    pub exit_code: Option<i64>,
+    pub log_artifact_id: Option<i64>,
+    pub skipped: bool,
+    pub stale: bool,
+    pub shortened: bool,
+    pub rows: Vec<EvidenceCheckRow>,
+    pub omitted_rows: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceScreenshot {
+    pub artifact: i64,
+    pub caption: String,
+    pub side: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceHunk {
+    pub file: i64,
+    pub header: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResultEvidenceSummary {
+    pub task: String,
+    pub run: i64,
+    pub commit: String,
+    pub receipt: String,
+    pub checks: EvidenceChecks,
+    pub screenshots: Vec<EvidenceScreenshot>,
+    pub omitted_screenshots: i64,
+    pub unavailable_screens: i64,
+    pub files: Vec<DiffFile>,
+    pub hunks: Vec<EvidenceHunk>,
+    pub omitted_files: i64,
+    pub omitted_hunks: i64,
+    pub omitted_lines: i64,
+    pub shortened_lines: i64,
+    pub patch_truncated: bool,
     pub problem: Option<String>,
 }
 

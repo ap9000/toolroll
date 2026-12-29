@@ -623,7 +623,6 @@ export const resultDiffSchema = z.object({
   run: z.number().int().nullable(),
   totals: z.object({ files: z.number().int(), additions: z.number().int(), deletions: z.number().int(), binary: z.number().int(), filesTruncated: z.boolean() }).nullable(),
   files: z.array(diffEntrySchema),
-  evidence: resultEvidenceSchema.optional(),
   patchTruncated: z.boolean(),
   /** Why there is no file list (no result yet, a capture that failed, bytes that didn't verify); null when there is one. */
   problem: diffProblemSchema,
