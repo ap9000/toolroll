@@ -1038,11 +1038,7 @@ function proposeLocked(store: Store, input: ScopeInput): Scope {
     ...draft,
     proposedAt: now.toISOString(),
     digest: digestOf(draft),
-    // The previous approval is kept rather than cleared, and is invalidated by
-    // the digest no longer matching. Same safety — `approvalOf` requires them
-    // equal — but it preserves the fact that somebody once agreed to
-    // something, so the refusal can say "this was approved and then rewritten"
-    // instead of the much less useful "this was never approved".
+    // Keep who approved and when so a changed scope can explain why it needs approval again.
     approvedAt: previous?.approvedAt ?? null,
     approvedBy: previous?.approvedBy ?? null,
     approvedDigest: previous?.approvedDigest ?? null,

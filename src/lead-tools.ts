@@ -2588,7 +2588,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const scope = ctx.store.getScope(taskId);
       let reviewTerms: { sawReviewRoute: string; before: string } | undefined;
       if (phase === "review") {
-        if (view["reviewStarted"] === true) return { ok: false, message: "Review already started. The reviewer can’t change for this task." };
+        if (view["reviewStarted"] === true) return { ok: false, message: "Review already started or is queued. The reviewer can’t change for this task." };
         if (routed?.kind !== "route") return { ok: false, message: "Open the task and check its plan before changing the reviewer." };
         const reviewer = legOf(routed.route, "review");
         reviewTerms = { sawReviewRoute: routeDigestOf(routed.route), before: `Reviewer · ${specWords(reviewer)}` };

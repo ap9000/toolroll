@@ -843,7 +843,7 @@ func approvalNoteFallbackBindsToOriginalSessionAndDropsAfterSwitch() async {
     let keysA = ActionKeyLedger<WorkAction> { "key-a-1" }
     let saved = await ApprovalNoteFallback.run(
         taskId: "t-42",
-        note: "  Keep error messages concise  ",
+        note: "\u{FEFF}  Keep error messages concise  ",
         response: olderMacResponse,
         source: macA,
         workKeys: keysA,

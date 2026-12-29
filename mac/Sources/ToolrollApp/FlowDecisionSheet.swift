@@ -204,14 +204,16 @@ struct FlowDecisionSheet: View {
     private func replyRow(_ choose: FlowDecisionCard.Choose) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             noteField(placeholder: choose.options.isEmpty ? "Your reply" : "Or reply in your own words")
+            let feedback = FeedbackNote(note)
+            FeedbackCount(feedback)
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: note, from: $0) } }
+                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: feedback.text, from: $0) } }
                     .buttonStyle(KitButtonStyle(.primary))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!feedback.canSend)
             }
         }
     }

@@ -539,8 +539,30 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(executeLeadTool(ctx, "get_agents", { task: "a" })).toMatchObject({ body: { agents: expect.arrayContaining([expect.objectContaining({ role: "reviewer", ...agent })]) } });
     expect(confirm(chooseReviewer({ clear: true }))).toMatchObject({ ok: true });
     expect(store.refFor("built-in", "a").routeOverrides).toEqual([]);
+    expect(store.getScope("a")!.digest).toBe(digest);
+    expect.soft(approvalOf(store.getScope("a"))).toEqual({ approved: false, reason: "changed" });
+    expect.soft(store.sealedRouteOf("a").ok).toBe(false);
+    expect(approve(store, "a", "alex", T0, digest, "alex-password").ok).toBe(true);
     const waiting = chooseReviewer({ agent });
     const taskRef = store.refFor("built-in", "a").id;
+    const at = T0.toISOString();
+    const built = store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, branch, worktree, started_at, finished_at, outcome)
+      VALUES (?, 'build:test', 'worker', 'test', '/test', ?, ?, 'built')`).run(taskRef, at, at).lastInsertRowid;
+    for (const insert of [
+      "INSERT INTO review_request (run, requested_by, requested_at) VALUES (?, 'alex', ?)",
+      "INSERT INTO build_review (run, task_id, repo, state, queued_at) VALUES (?, 'a', 'repo', 'pending', ?)",
+      "INSERT INTO review_pass (source_run, task_id, repo, state, queued_at) VALUES (?, 'a', 'repo', 'not-reviewed', ?)",
+    ]) {
+      store.transact(() => {
+        store.handle.exec("SAVEPOINT review_wait");
+        store.handle.prepare(insert).run(built, at);
+        expect.soft(executeLeadTool(ctx, "get_agents", { task: "a" })).toMatchObject({ body: { reviewStarted: true, choices: { reviewer: [] } } });
+        expect.soft(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent })).toMatchObject({ ok: false });
+        expect.soft(confirm(waiting)).toMatchObject({ ok: false, reason: "stale" });
+        expect.soft(store.scopeSealed("a")).toBe(true);
+        store.handle.exec("ROLLBACK TO review_wait; RELEASE review_wait");
+      });
+    }
     store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at)
       VALUES (?, 'review:test', 'worker', 'reviewer', 'claude', NULL, NULL, ?)`).run(taskRef, T0.toISOString());
     expect(confirm(waiting)).toMatchObject({ ok: false, reason: "stale", said: expect.stringMatching(/review already started/i) });

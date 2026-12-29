@@ -2,6 +2,7 @@ import Foundation
 
 public struct FeedbackNote: Equatable, Sendable {
     public static let limit = 4_000
+    public static let declineLimit = 500
     public let text: String
     public let count: Int
 
@@ -14,6 +15,8 @@ public struct FeedbackNote: Equatable, Sendable {
         count = text.utf16.count
     }
 
+    public var optionalText: String? { text.isEmpty ? nil : text }
+    public var fitsDecline: Bool { count <= Self.declineLimit }
     public var tooLong: Bool { count > Self.limit }
     public var canSend: Bool { count > 0 && !tooLong }
     public var status: String {

@@ -158,17 +158,20 @@ struct FlowDecisionView: View {
     }
 
     private func replyRow(placeholder: String) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            noteField(placeholder)
-            let empty = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            Button {
-                send(.reply(note))
-            } label: {
-                Label("Send", systemImage: "faceid")
+        let feedback = FeedbackNote(note)
+        return VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+            HStack(alignment: .bottom, spacing: DesignTokens.spaceSm) {
+                noteField(placeholder)
+                Button {
+                    send(.reply(feedback.text))
+                } label: {
+                    Label("Send", systemImage: "faceid")
+                }
+                .buttonStyle(ThemeButtonStyle(expand: false, busy: sending == .reply(feedback.text)))
+                .disabled(!feedback.canSend)
+                .accessibilityLabel("Send reply")
             }
-            .buttonStyle(ThemeButtonStyle(expand: false, busy: sending == .reply(note)))
-            .disabled(empty)
-            .accessibilityLabel("Send reply")
+            FeedbackCount(feedback)
         }
     }
 

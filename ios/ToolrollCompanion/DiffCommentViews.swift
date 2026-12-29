@@ -4,14 +4,16 @@ import struct ToolrollShared.FeedbackNote
 import ToolrollSharedUI
 
 struct LineCommentComposer: View {
-    let target: DiffFileView.CommentTarget
+    let key: DiffLineKey
+    let quote: String
     let initial: String
     let cancel: () -> Void
     let onSave: (String) -> Void
     @State private var note: String
 
-    init(target: DiffFileView.CommentTarget, initial: String, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
-        self.target = target
+    init(key: DiffLineKey, quote: String, initial: String, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
+        self.key = key
+        self.quote = quote
         self.initial = initial
         self.cancel = cancel
         self.onSave = onSave
@@ -23,9 +25,9 @@ struct LineCommentComposer: View {
         let trimmed = feedback.text
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(target.key.side == "old" ? "Removed line \(target.key.line)" : "Line \(target.key.line)")
+                Text(key.side == "old" ? "Removed line \(key.line)" : "Line \(key.line)")
                     .foregroundStyle(.secondary)
-                Text(verbatim: target.quote).lineLimit(1)
+                Text(verbatim: quote).lineLimit(1)
             }
             .font(.footnote.monospaced())
             .padding(.horizontal, 12)
@@ -47,6 +49,7 @@ struct SendBackComposer: View {
     let current: Bool
     let cancel: () -> Void
     let onSend: () async -> Void
+    @State private var editing: DiffReview.Draft?
 
     private var grouped: [(path: String, drafts: [DiffReview.Draft])] {
         Dictionary(grouping: review.drafts, by: \.key.path)
@@ -55,6 +58,17 @@ struct SendBackComposer: View {
     }
 
     var body: some View {
+        if let draft = editing {
+            LineCommentComposer(key: draft.key, quote: draft.quote, initial: draft.note, cancel: { editing = nil }) { note in
+                review.setComment(note, for: draft.key, quote: draft.quote)
+                editing = nil
+            }
+        } else {
+            summary
+        }
+    }
+
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !grouped.isEmpty {
                 ScrollView {
@@ -81,6 +95,10 @@ struct SendBackComposer: View {
                                                 if feedback.tooLong { FeedbackCount(feedback) }
                                             }
                                             Spacer(minLength: 8)
+                                            Button { editing = draft } label: {
+                                                Image(systemName: "pencil").frame(width: 44, height: 44)
+                                            }
+                                            .accessibilityLabel("Edit comment")
                                             Button {
                                                 review.removeComment(draft.key)
                                             } label: {
@@ -109,7 +127,7 @@ struct SendBackComposer: View {
             } else if let problem = review.sendProblem {
                 Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
             } else if review.hasLongComment {
-                Text("Shorten the long line comment before sending.")
+                Text("Edit the long comment to shorten it.")
                     .font(DesignTokens.typeFootnote)
             } else if !review.feedback.tooLong {
                 Text("The revision waits for plan approval.")

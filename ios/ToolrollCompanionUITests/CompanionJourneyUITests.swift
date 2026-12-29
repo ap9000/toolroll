@@ -1803,6 +1803,11 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Send back")
         let feedback = app.descendants(matching: .any)["Optional note"]
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
+        tap("Edit comment")
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue((field.value as? String)?.contains("Round each payout to cents") == true)
+        tap("Save")
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10))
         let revisionNote = "Include a half-cent example in the regression test."
         feedback.typeText(revisionNote)
         waitFor("\(revisionNote.utf16.count) of \(4_000.formatted()) characters")

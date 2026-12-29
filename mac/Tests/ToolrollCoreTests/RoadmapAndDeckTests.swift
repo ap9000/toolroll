@@ -562,7 +562,7 @@ struct RoadmapAndDeckTests {
         #expect(deck.undoHeldCommit())
         #expect(deck.draft(for: prompt) == note)
 
-        let res = try await client.executeDecideChoice(card: resultCard, choice: sendBack, note: "Add timeout coverage")
+        let res = try await client.executeDecideChoice(card: resultCard, choice: sendBack, note: "\u{FEFF} Add timeout coverage ")
         #expect(res.ok == true)
         let req = try #require(server.requests.first)
         #expect(req.method == "POST")

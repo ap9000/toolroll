@@ -798,8 +798,10 @@ struct TaskDetailView: View {
         }
 
         if !isDemoDone {
+            let feedback = FeedbackNote(decisionNote)
+            let decline = cards.liveRun == nil ? "Decline (up to \(FeedbackNote.declineLimit) characters)" : "Decline"
             let more = CardMenu(label: "More choices") {
-                Button("Decline", systemImage: "xmark", role: .destructive) {
+                Button(decline, systemImage: "xmark", role: .destructive) {
                     let note = decisionNote
                     Task {
                         if await appState.declineDecision(
@@ -814,10 +816,10 @@ struct TaskDetailView: View {
                         }
                     }
                 }
+                .disabled(cards.liveRun == nil && !feedback.fitsDecline)
                 .accessibilityHint("Declines or stops this task")
             }
             .disabled(appState.actionInFlight || !appState.canRunActions)
-            let feedback = FeedbackNote(decisionNote)
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("Anything to add?", text: $decisionNote, axis: .vertical)
                     .lineLimit(1...4)

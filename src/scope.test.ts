@@ -118,9 +118,19 @@ describe("agreeing what a task is allowed to become", () => {
     scopeIt();
     approve(store, "t-1", "alex", later(1_000), store.getScope("t-1")!.digest, approverToken);
 
+    const original = store.getScope("t-1")!;
+    expect(approvalOf(store.refileScope("t-1", later(1_500))).approved).toBe(true);
     propose(store, { taskId: "t-1", goal: "rewrite the billing model", now: later(2_000) });
-
     expect(approvalOf(store.getScope("t-1"))).toEqual({ approved: false, reason: "changed" });
+    expect.soft(store.getScope("t-1")!.approvedDigest).toBeNull();
+
+    // A stale stamp left by an older installation must not revive on the first edit after upgrading.
+    store.handle.prepare("UPDATE task_scope SET approved_digest = ? WHERE task_id = 't-1'").run(original.digest);
+    scopeIt();
+    const restored = store.getScope("t-1")!;
+    expect(restored).toMatchObject({ digest: original.digest, approvedAt: original.approvedAt, approvedBy: original.approvedBy, approvedRouteJson: original.approvedRouteJson });
+    expect(approvalOf(restored)).toEqual({ approved: false, reason: "changed" });
+    expect(store.scopeSealed("t-1")).toBe(false);
   });
 
   test("says it was approved before, rather than never", () => {
