@@ -19,6 +19,8 @@ import { LEAD_TOOL_CALL_DEPTH, parseLeadProviderWrapper, unwrapLeadCall } from "
 import { createLeadDispatcher } from "./lead-dispatch.js";
 import { leadToolLabel } from "./lead-progress.js";
 import { QUICK_READ_TOOLS } from "./lead-route.js";
+import { bareLegacy } from "../test/route-fixture.js";
+import { deterministicJson } from "./canonical-json.js";
 import { seedMap } from "../test/code-map-seed.js";
 import { fileTaskProposal } from "./proposal.js";
 import { executeLeadTool, findLeadTools, leadViewContextFor, LEAD_CORE_TOOLS, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
@@ -246,6 +248,20 @@ test("unexpected failures log one bounded diagnostic without arguments, secrets 
   } finally {
     capture.mockRestore();
   }
+});
+
+test.each(["AKIAABCDEFGHIJKLMNOP", "t_alex_1"])("an image selection binds the exact private task without serializing it to the Lead (%#)", task => {
+  store.createTask({ id: task, title: "Payout" }, NOW);
+  const taskRef = store.refFor("built-in", task).id;
+  store.placeTask(taskRef, "/repo/alpha");
+  const run = store.startRun({ taskRef, leaseId: "images", runner: "runner", branch: "so/images", worktree: "/pool/images",
+    ...bareLegacy("build", "claude", null), now: NOW });
+  store.finishRun(run, { outcome: "built", committed: true, now: NOW });
+  const result = executeLeadTool({ store, who, now: NOW, evidenceRoot: "test/fixtures", step: 1, readDecisions: new Map(),
+    draft: () => null, mediaDelivery: "documents", selectEvidence: () => [] }, "get_result_images", { task, run });
+  expect(result).toMatchObject({ ok: true, body: { task, run } });
+  expect(deterministicJson(result)).not.toContain(task);
+  expect(JSON.stringify(result)).not.toContain(task);
 });
 
 test("only admitted IDs survive the filter, never a lookalike title, account, credential or foreign task", () => {

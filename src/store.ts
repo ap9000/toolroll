@@ -295,6 +295,16 @@ export type LeadAsk = { turn: number; thread: number; question: string; options:
 export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
+// Seek from the owner's read time before scanning the thread for an earlier update.
+export const UNREAD_LEAD_UPDATE_SQL = `SELECT m.id,m.activity,m.turn FROM lead_thread t
+  LEFT JOIN thread_read r ON r.thread_key='lead:'||t.id AND r.account=t.approver
+  CROSS JOIN lead_message m
+  WHERE t.id=? AND m.thread=t.id AND m.created_at>=coalesce(r.last_read_at,'')
+    AND m.role='assistant' AND m.activity LIKE 'Automatic update%'
+    AND r.last_read_key IS NOT ('lm:'||m.id)
+    AND (r.last_read_at IS NULL OR m.created_at>r.last_read_at OR
+      (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
+  ORDER BY m.created_at DESC,m.id DESC LIMIT 1`;
 export const AUTOMATIC_LEAD_WORK = JSON.stringify({ v: 1, ms: 0, parts: [], automatic: true });
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
 export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
@@ -13251,13 +13261,7 @@ export class Store {
     // combined update later must not expand all its predecessors again.
     let activity = message.activity;
     if (message.role === "assistant" && activity?.startsWith("Automatic update · ")) {
-      const previous = this.getOne(`SELECT m.id,m.activity,m.turn FROM lead_message m JOIN lead_thread t ON t.id=m.thread
-        LEFT JOIN thread_read r ON r.thread_key='lead:'||m.thread AND r.account=t.approver
-        WHERE m.thread=? AND m.role='assistant' AND m.activity LIKE 'Automatic update%'
-          AND r.last_read_key IS NOT ('lm:'||m.id)
-          AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at OR
-            (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
-        ORDER BY m.created_at DESC, m.id DESC LIMIT 1`, message.thread);
+      const previous = this.getOne(UNREAD_LEAD_UPDATE_SQL, message.thread);
       if (previous && (previous["turn"] === null || this.leadAskOpen(Number(previous["turn"]), now) === null)) {
         // Keep the owning turns of unresolved proposals even when the older
         // message later falls outside a client's bounded history window.
@@ -13272,15 +13276,16 @@ export class Store {
     // A queued question keeps its send time in lead_queue. Publish it immediately after the
     // update it waited for. Its smaller id would put it first in a tie, so use the next tick.
     const stamp = now.toISOString();
-    const latest = message.turn !== null || message.pending
+    const automatic = message.role === "assistant" && activity?.startsWith("Automatic update");
+    const latest = automatic || message.turn !== null || message.pending
       ? optStr(this.getOne("SELECT last_message_at FROM lead_thread WHERE id=?", message.thread)?.["last_message_at"]) : null;
     const posted = latest && latest > stamp ? latest : stamp;
     const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending, work) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, posted, message.pending === true ? 1 : 0, message.work ?? null);
     this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", posted, message.thread);
-    if (message.role === "assistant" && message.turn !== null && activity?.startsWith("Automatic update")) {
+    if (automatic) {
       this.runSql(`UPDATE lead_message SET created_at=? WHERE id IN (
           SELECT message FROM lead_queue WHERE approver=(SELECT approver FROM lead_thread WHERE id=?)
-            AND status='queued' AND thread=?
+            AND thread=? AND status IN ('queued','running') AND turn_id IS NULL
         ) AND thread=? AND role='operator' AND pending=1`,
         new Date(Date.parse(posted) + 1).toISOString(), message.thread, message.thread, message.thread);
     }
