@@ -634,6 +634,41 @@ final class CompanionAppState {
         return result
     }
 
+    func agentSignIn(_ provider: String) async throws -> AgentSignIn {
+        try await fetch { try await $0.agentSignIn(provider) }
+    }
+
+    func cancelAgentSignIn(_ provider: String, id: String, pairing: String?) async throws -> AgentSignIn {
+        guard pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.cancelAgentSignIn(provider, id: id) }
+    }
+
+    /// Gives Claude's one-time code to the sign-in waiting on that Mac. It is never saved here.
+    func sendAgentSignInCode(_ provider: String, id: String, code: String, pairing: String?) async throws -> AgentSignIn {
+        guard pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.sendAgentSignInCode(provider, id: id, code: code) }
+    }
+
+    /// Starts an agent's own sign-in on the Mac on screen. Always a passkey of its own, never the unlocked session.
+    func startAgentSignIn(_ provider: String, pairing opened: String?) async throws -> AgentSignIn {
+        guard opened == chatScope else { throw CompanionMacRoutingError.notActive }
+        if isDemoMode { return await demoSource.startSampleSignIn(provider) }
+        guard !actionInFlight, supportsModels, canRunActions, let pairing = chatScope,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let challenge = try await session.source.agentSignInChallenge(provider)
+        guard isCurrent(ticket, session), pairing == chatScope, AgentSignIn.matches(challenge, provider: provider) else {
+            throw ApprovalLocalRefusal("Update Toolroll in Settings to sign in from here.")
+        }
+        try Task.checkCancellation()
+        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        try Task.checkCancellation()
+        guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        // From here the Mac may already be starting it, so the answer is always read: closing the sheet stops it by its ID.
+        return try await Task { try await session.source.startAgentSignIn(provider, challenge: challenge.challenge, assertion: assertion) }.value
+    }
+
     var whatsNewAvailability: WhatsNewAvailability {
         usesDemoData || !isPaired || isTerminal ? .unsupported : WhatsNewAvailability(features: macFeatures)
     }

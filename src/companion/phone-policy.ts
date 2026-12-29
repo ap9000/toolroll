@@ -23,6 +23,9 @@ const routes = {
   "task.approve": "approve", "release.approve": "release", "task.accept": "accept", "task.land": "land",
   "task.ship": "ship", "task.resume": "resume", "passkey.policy": "policy",
   "models.read.v1": "none", "models.set.v1": "policy.models", "agents.check.v1": "none",
+  "agents.signin.read.v1": "none", "agents.signin.start.v1": "policy.agent-sign-in", "agents.signin.cancel.v1": "none",
+  // Only for the sign-in this phone started with a passkey, and only while it waits for one.
+  "agents.signin.code.v1": "none",
   "update.status.v1": "none", "update.start.v1": "update.start", "update.cancel.v1": "update.cancel", "update.rollback.v1": "update.rollback",
   "workflow.list": "none", "workflow.open": "none", "workflow.preview": "none", "workflow.confirm": "flow.workflow",
   "workflow.change": "workflow", "workflow.say": "none", "workflow.adjust": "none", "workflow.presets": "none",

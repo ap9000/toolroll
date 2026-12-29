@@ -54,6 +54,8 @@ export type ServeOptions = {
   /** The environment an agent's own sign-in or install is resolved and started from (the Agents screen; terminals.ts
    * agentStart): default this process's. Tests stand theirs in (a PATH of stand-in binaries). */
   agentCommandEnv?: () => NodeJS.ProcessEnv;
+  /** Test seam: the terminal program an agent's sign-in from a paired phone starts in. */
+  agentSignInSpawn?: import("../live-terminal.js").PtySpawn;
   /** Read-only worker connections for heavy reads (read-executor.ts); only tests may explicitly select 0 for in-process reads. */
   readWorkers?: number;
   store: Store;

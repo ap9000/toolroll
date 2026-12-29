@@ -135,7 +135,7 @@ private struct RootView: View {
                 #if DEBUG && targetEnvironment(simulator)
                 if let benchTarget = DebugTerminalBench.targetID {
                     DebugTerminalBenchView(appState: appState, terminalID: benchTarget)
-                } else if let debugScreen = appState.debugScreen, debugScreen.hasPrefix("workflows:") || debugScreen.hasPrefix("skill:") {
+                } else if let debugScreen = appState.debugScreen, debugScreen.hasPrefix("workflows:") || debugScreen.hasPrefix("skill:") || debugScreen.hasPrefix("agent-signin") {
                     DebugWorkflowPreviewHost(screen: debugScreen, appState: appState)
                 } else {
                     Group {
@@ -345,6 +345,8 @@ private struct DebugWorkflowPreviewHost: View {
         case "workflows:choice": workflows(choice: WorkflowList.example.rows[0])
         case "workflows:editor": workflows(id: "returns")
         case "workflows:started": workflows(result: WorkflowResult(said: "Workflow started (demo).", href: "/flows/12?card=48"))
+        case "agent-signin": AgentSignInView(appState: appState, provider: "codex", name: "Codex") {}
+        case "agent-signin-claude": AgentSignInView(appState: appState, provider: "claude", name: "Claude") {}
         case "skill:new-task": NewTaskView(appState: appState) { _ in }
         default:
             SkillRunSheet(appState: appState, run: .init(read: CompanionDemoFlow.skill,

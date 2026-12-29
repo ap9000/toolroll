@@ -287,6 +287,11 @@ public protocol CompanionDataSource: Sendable {
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings
     func modelChallenge(_ change: ModelChange) async throws -> ApprovalChallengeResponse
     func setModel(_ change: ModelChange, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSettings
+    func agentSignIn(_ provider: String) async throws -> AgentSignIn
+    func agentSignInChallenge(_ provider: String) async throws -> ApprovalChallengeResponse
+    func startAgentSignIn(_ provider: String, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSignIn
+    func cancelAgentSignIn(_ provider: String, id: String) async throws -> AgentSignIn
+    func sendAgentSignInCode(_ provider: String, id: String, code: String) async throws -> AgentSignIn
 
     func updateStatus() async throws -> UpdateStatus
     func updateChallenge(action: UpdateActionKind, attemptId: String?, from: String?, to: String?, when: UpdateWhen?, at: String?, escalate: Bool?) async throws -> ApprovalChallengeResponse
@@ -1386,6 +1391,7 @@ public struct DemoCompanionSource: CompanionDataSource {
     }
 
     let sampleLead = DemoLeadChoices()
+    let sampleSignIn = DemoAgentSignIn()
     /// Simulated latency, so loading states are real in the demo too.
     private let latency: Duration
     private let recordInterval: Duration

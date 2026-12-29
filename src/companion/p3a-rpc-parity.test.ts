@@ -539,6 +539,11 @@ test("paired model settings use the console roles and exact single-use passkey, 
     expect(checked).toMatchObject({ ok: true, result: { agents: expect.arrayContaining([
       expect.objectContaining({ id: "claude", logo: "claude", state: "not-installed" }),
     ]) } });
+    // Codex isn't installed here, so nothing offers a sign-in and nothing starts one.
+    expect(await session.call("agents.signin.read.v1", { provider: "codex" })).toMatchObject({ ok: true, result: { provider: "codex", state: "none" } });
+    expect(await session.call("agents.signin.start.v1", { provider: "codex" })).toMatchObject({ ok: false, code: "passkey_required" });
+    expect(await session.call("agents.signin.start.v1", { provider: "codex", assertion: { useFreshSession: true }, challenge: "any" }))
+      .toMatchObject({ ok: false, code: "passkey_step_up_required" });
     const initial = await read("all");
     const model = initial.catalog.find(group => group.provider === "claude")!.options[0]!.value;
     const plan = { project: "all", digest: initial.digest, role: "plan", provider: "claude", model };

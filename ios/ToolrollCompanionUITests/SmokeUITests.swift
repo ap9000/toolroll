@@ -84,6 +84,44 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    func testAgentSignInShowsItsCode() {
+        for mode in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "agent-signin", "--scheme", mode]
+            app.launch()
+            let code = app.descendants(matching: .any)["signin.code"].firstMatch
+            XCTAssertTrue(code.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.buttons["signin.open"].firstMatch.isHittable)
+            app.buttons["signin.copy"].firstMatch.tap()
+            keep(app, "agent-signin-code-" + mode)
+            XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 30))
+            XCTAssertFalse(code.exists)
+            keep(app, "agent-signin-done-" + mode)
+            app.terminate()
+        }
+    }
+
+    func testClaudeSignInTakesACode() {
+        for mode in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "agent-signin-claude", "--scheme", mode]
+            app.launch()
+            let field = app.textFields["signin.paste"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.buttons["signin.open"].firstMatch.isHittable)
+            XCTAssertFalse(app.buttons["signin.continue"].firstMatch.isEnabled)
+            keep(app, "claude-signin-link-" + mode)
+            field.tap()
+            field.typeText("made-up_code#its-state")
+            keep(app, "claude-signin-code-" + mode)
+            app.buttons["signin.continue"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 30))
+            XCTAssertFalse(field.exists)
+            keep(app, "claude-signin-done-" + mode)
+            app.terminate()
+        }
+    }
+
     func testDemoOpensOnForYou() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]

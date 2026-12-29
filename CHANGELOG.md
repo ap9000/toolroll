@@ -15,6 +15,11 @@ the older format.
 - **Result evidence.** Result and decision reads now include check outcomes, screenshots and a short diff.
 - **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
   Remote requests omit folders and process details.
+- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Sign in agents from your iPhone.** Sign Claude or Codex in again from Settings → Agents & Models, with your passkey.
+  The login stays on your Mac.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
 
 ### Changed
 
