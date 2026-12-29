@@ -24,12 +24,16 @@ private struct RootSystemRoutes: ViewModifier {
     let chat: LeadChatModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable private var router = SystemRouter.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var settings: SettingsLink?
     @State private var workflows = false
 
     func body(content: Content) -> some View {
         content
             .onAppear(perform: handle)
+            .task(id: alertAttempt) { [alertAttempt] in
+                if let alertAttempt { await openAlert(alertAttempt) }
+            }
             .onChange(of: router.generation) { _, _ in handle() }
             .sheet(item: $settings) { link in
                 SettingsView(appState: app, initialLink: link)
@@ -82,6 +86,82 @@ private struct RootSystemRoutes: ViewModifier {
                     UpdateSheet(appState: app, targetMacID: mac)
                 }
             }
+    }
+
+    private struct AlertAttempt: Equatable {
+        let route: CompanionSystemRoute
+        let mac: String?
+        let connection: UInt64
+        let refresh: Int
+        let opened: Int
+    }
+
+    private var alertAttempt: AlertAttempt? {
+        guard let route = router.pending.nextAlert(
+            active: scenePhase == .active && app.isActive,
+            unlocked: app.protectedDataAvailable && app.lockState == .open,
+            offlineDevice: app.canRunActions || app.isTerminal ? nil : app.pairedRecord?.deviceId
+        ), case .alert(let id, let scope) = route else { return nil }
+        let mac = app.macs.first { CompanionPushWithdrawal.scope(device: $0.record.deviceId, id: id) == scope }?.id
+        return AlertAttempt(route: route, mac: mac, connection: app.connectionGeneration, refresh: app.refreshTick, opened: router.alertsOpened)
+    }
+
+    private func openAlert(_ attempt: AlertAttempt) async {
+        func current() -> Bool {
+            !Task.isCancelled && UIApplication.shared.isProtectedDataAvailable && alertAttempt == attempt
+        }
+        guard current(), case .alert(let id, _) = attempt.route else { return }
+        if !app.isDemoMode {
+            guard let mac = attempt.mac else {
+                router.finishAlert(attempt.route)
+                router.route(.needsYou)
+                return
+            }
+            if mac != app.activeMacID {
+                app.switchMac(to: mac)
+                return
+            }
+        }
+        do {
+            let target = try await app.chatFetch { try await $0.alertTarget(id) }
+            guard current() else { return }
+            guard let target else {
+                router.finishAlert(attempt.route)
+                router.route(.needsYou)
+                return
+            }
+            dismissKeyboard()
+            chat.tab = .work
+            switch target.place {
+            case .workflow:
+                if let path = target.cardPath {
+                    try await app.presentFlowDecision(href: path, current: current)
+                } else if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
+                    workflows = true
+                } else { router.route(.needsYou) }
+            case .lead: router.route(.lead(draft: nil))
+            case .projects, .project, .sync, .integrations: settings = SettingsLink(.projects)
+            case .models:
+                settings = target.project.map { SettingsLink(.projects, project: $0) } ?? SettingsLink(.agents)
+            case .providers, .checkAgent: settings = SettingsLink(.agents, nil, "check")
+            case .spend: settings = SettingsLink(.agents)
+            case .sessions, .backups, .storage: settings = SettingsLink(.security)
+            case .updates:
+                if app.supportsUpdates { app.openUpdateRoute(.updates) }
+                else { settings = SettingsLink(.general) }
+            case .system, .board: router.route(.needsYou)
+            }
+        } catch {
+            guard current() else { return }
+            switch error {
+            case is OfflineError, CompanionConnectionError.closed, CompanionConnectionError.unreachable, is CancellationError:
+                if !app.isTerminal { return }
+            default: break
+            }
+            router.route(.needsYou)
+            if let rpc = error as? CompanionRPCError { app.notice = rpc.message }
+        }
+        router.finishAlert(attempt.route)
     }
 
     private func handle() {
@@ -150,52 +230,13 @@ private struct RootSystemRoutes: ViewModifier {
         }
         let opened = router.take {
             switch $0 {
-            case .alert, .direct, .threads: return true
+            case .direct, .threads: return true
             case .task: return sizeClass != .regular
             default: return false
             }
         }
         switch latest {
-        case .alert(let id, let scope):
-            dismissKeyboard()
-            chat.tab = .work
-            if !app.isDemoMode {
-                guard let mac = app.macs.first(where: { CompanionPushWithdrawal.scope(device: $0.record.deviceId, id: id) == scope })
-                else { router.route(.needsYou); return }
-                if mac.id != app.activeMacID {
-                    app.switchMac(to: mac.id, then: latest)
-                    return
-                }
-            }
-            let generation = router.generation
-            let workspace = app.chatScope
-            Task {
-                let target = await app.alertTarget(id)
-                guard generation == router.generation, workspace == app.chatScope else { return }
-                guard let target else { router.route(.needsYou); return }
-                switch target.place {
-                case .workflow:
-                    if let path = target.cardPath {
-                        if let error = await app.openFlowDecision(href: path), workspace == app.chatScope {
-                            router.route(.needsYou)
-                            app.notice = error
-                        }
-                    } else if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
-                        workflows = true
-                    } else { router.route(.needsYou) }
-                case .lead: router.route(.lead(draft: nil))
-                case .projects, .project, .sync, .integrations: settings = SettingsLink(.projects)
-                case .models:
-                    settings = target.project.map { SettingsLink(.projects, project: $0) } ?? SettingsLink(.agents)
-                case .providers, .checkAgent: settings = SettingsLink(.agents, nil, "check")
-                case .spend: settings = SettingsLink(.agents)
-                case .sessions, .backups, .storage: settings = SettingsLink(.security)
-                case .updates:
-                    if app.supportsUpdates { app.openUpdateRoute(.updates) }
-                    else { settings = SettingsLink(.general) }
-                case .system, .board: router.route(.needsYou)
-                }
-            }
+        case .alert: break
         case .lead: chat.tab = .lead
         case .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: chat.tab = .roadmap
         case .updates, .macUpdates: break

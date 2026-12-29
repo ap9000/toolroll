@@ -65,43 +65,65 @@ extension WorkRow {
 }
 
 extension WorkbenchStore {
-    func openNotification(_ selection: DesktopNotifier.Selection) async {
+    @discardableResult
+    func openNotification(_ selection: DesktopNotifier.Selection) async -> Bool {
+        guard let client else { return false }
+        let owner = sender
+        func current() -> Bool { still(owner)?.client === client && notifier.active }
         isNotificationBellOpen = false
-        switch selection {
-        case .home, .requests: openWorkHome()
-        case .task(let id):
-            guard workRowsResponse.rows.contains(where: { $0.id == id }) else { openWorkHome(); return }
-            workspaceMode = .workbench
-            await selectTask(id)
-        case .chat(let id):
-            guard chatThreads.contains(where: { $0.id == id }) else { openWorkHome(); return }
-            workspaceMode = .workbench
-            selectChatThread(id)
-        case .alert(let id):
-            let owner = sender
-            let target = try? await client?.alertTarget(id)
-            guard still(owner)?.client === owner.client else { return }
-            guard let target else { openWorkHome(); return }
-            let project = projectsRead?.projects.first { $0.path == target.project && resolvedProjectPath(for: $0.name) == target.project }?.name
-            switch target.place {
-            case .workflow:
-                openWorkHome()
-                if let path = target.cardPath { await openFlowDecision(href: path) }
-                else { isWorkflowListOpen = true }
-            case .lead:
-                selectedProject = project
-                openLeadCanvas()
-            case .projects, .project, .sync, .integrations:
-                if let project { openProjectSettings(projectName: project) }
-                else if target.place == .project && target.project == nil { openLiveFleet() }
-                else { openWorkHome() }
-            case .providers, .models, .checkAgent: showSettings(.agents)
-            case .sessions, .backups, .storage: showSettings(.connection)
-            case .updates: showSettings(.about)
-            case .system: openLiveFleet()
-            case .board, .spend: openWorkHome()
+        do {
+            switch selection {
+            case .home, .requests: openWorkHome()
+            case .task(let id):
+                guard ToolrollClient.validFiledTaskId(id) else { openWorkHome(); return true }
+                let steps = try await client.fetchSteps(taskId: id)
+                guard current() else { return false }
+                await selectTask(id, steps: steps)
+            case .chat(let id):
+                guard isLocalSession, ToolrollClient.isHex32ThreadId(id) else { openWorkHome(); return true }
+                let detail = try await client.fetchDirectChatDetail(threadId: id)
+                guard current() else { return false }
+                guard detail.thread.id == id else { openWorkHome(); return true }
+                selectChatThread(id, detail: detail)
+            case .alert(let id):
+                let target = try await client.alertTarget(id)
+                guard current() else { return false }
+                guard let target else { openWorkHome(); return true }
+                let project = projectsRead?.projects.first { $0.path == target.project && resolvedProjectPath(for: $0.name) == target.project }?.name
+                switch target.place {
+                case .workflow:
+                    if let ref = flowCardRef(href: target.cardPath) {
+                        let decision = try await readFlowDecision(ref, client: client)
+                        guard current() else { return false }
+                        openWorkHome()
+                        flowDecision = decision
+                    } else {
+                        openWorkHome()
+                        isWorkflowListOpen = true
+                    }
+                case .lead:
+                    selectedProject = project
+                    openLeadCanvas()
+                case .projects, .project, .sync, .integrations:
+                    if let project { openProjectSettings(projectName: project) }
+                    else if target.place == .project && target.project == nil { openLiveFleet() }
+                    else { openWorkHome() }
+                case .providers, .models, .checkAgent: showSettings(.agents)
+                case .sessions, .backups, .storage: showSettings(.connection)
+                case .updates: showSettings(.about)
+                case .system: openLiveFleet()
+                case .board, .spend: openWorkHome()
+                }
+            }
+        } catch {
+            guard current() else { return false }
+            switch error {
+            case ToolrollClientError.unreachable, ToolrollClientError.unauthenticated, is CancellationError: return false
+            case ToolrollClientError.httpStatus(let status, _) where status >= 500: return false
+            default: openWorkHome()
             }
         }
+        return true
     }
 
     func openAsk(_ ask: NeedRow) {

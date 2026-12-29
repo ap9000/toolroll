@@ -20,18 +20,38 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         }
     }
 
-    var onSelect: (([AnyHashable: Any]) -> Void)?
+    private var pending: [[AnyHashable: Any]] = []
+    private var opening = false
+    var active = false
+    var hasPendingTap: Bool { !pending.isEmpty }
+    var onSelect: (@MainActor ([AnyHashable: Any]) async -> Bool)?
+
+    func receive(_ info: [AnyHashable: Any]) async {
+        pending.append(info)
+        await deliver()
+    }
+
+    func deliver() async {
+        guard !opening else { return }
+        opening = true
+        defer { opening = false }
+        while active, let info = pending.first, let onSelect {
+            guard await onSelect(info) else { return }
+            pending.removeFirst()
+        }
+    }
 
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
-    private override init() {
+    override init() {
         super.init()
     }
 
     public func configure() {
         guard isBundledApp else { return }
+        active = NSApp.isActive
         let center = UNUserNotificationCenter.current()
         center.delegate = self
     }
@@ -118,7 +138,8 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         didReceive response: UNNotificationResponse
     ) async {
         NSApp.activate(ignoringOtherApps: true)
-        onSelect?(response.notification.request.content.userInfo)
+        ToolrollWindowCoordinator.shared.showMainWindow()
+        await receive(response.notification.request.content.userInfo)
     }
 }
 

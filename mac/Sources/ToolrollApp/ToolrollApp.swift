@@ -98,6 +98,7 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
+            DesktopNotifier.shared.configure()
             NSApp.setActivationPolicy(.regular)
             #if !UPDATE_TRIAL
             NSApp.activate(ignoringOtherApps: true)
@@ -114,6 +115,17 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
             UpdateTrial.begin()
             #endif
         }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            DesktopNotifier.shared.active = true
+            Task { await DesktopNotifier.shared.deliver() }
+        }
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        MainActor.assumeIsolated { DesktopNotifier.shared.active = false }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

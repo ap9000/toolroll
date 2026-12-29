@@ -285,6 +285,21 @@ func routeQueue() {
     #expect(queue.takeAll { _ in true } == [.task("t-1")])
     for i in 0..<(CompanionRouteQueue.limit + 5) { _ = queue.push(.task("t-\(i)")) }
     #expect(queue.count == CompanionRouteQueue.limit)
+    var taps = CompanionRouteQueue()
+    let tap = CompanionSystemRoute.alert(id: 7, scope: CompanionPushWithdrawal.scope(device: "phone", id: 7))
+    _ = taps.push(tap)
+    _ = taps.push(.threads)
+    #expect(taps.takeAll { _ in true } == [.threads])
+    #expect(taps.nextAlert(active: false, unlocked: true, offlineDevice: nil) == nil)
+    #expect(taps.nextAlert(active: true, unlocked: false, offlineDevice: nil) == nil)
+    #expect(taps.nextAlert(active: true, unlocked: true, offlineDevice: "phone") == nil)
+    #expect(taps.nextAlert(active: true, unlocked: true, offlineDevice: "other") == tap)
+    #expect(taps.nextAlert(active: true, unlocked: true, offlineDevice: nil) == tap)
+    for _ in 0...CompanionRouteQueue.limit { _ = taps.push(.running) }
+    taps.finishAlert(.alert(id: 7, scope: "another Mac"))
+    #expect(taps.nextAlert(active: true, unlocked: true, offlineDevice: nil) == tap)
+    taps.finishAlert(tap)
+    #expect(taps.nextAlert(active: true, unlocked: true, offlineDevice: nil) == nil)
     // Drafts are never the ones dropped while navigation can go.
     var mixed = CompanionRouteQueue()
     _ = mixed.push(.lead(draft: "keep me"))

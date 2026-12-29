@@ -895,6 +895,8 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                notificationReady = false
+                openedNotification = false
                 if changingLead { cancelModelChange() }
                 shelfFeed.reset()
                 directReads.reset()
@@ -2337,7 +2339,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func selectChatThread(_ id: String) {
+    public func selectChatThread(_ id: String, detail: DirectChatDetailResponse? = nil) {
         workspaceMode = .workbench
         drawerFocused = false
         paneWorkspace.focusPrimaryWork()
@@ -2351,12 +2353,16 @@ public final class WorkbenchStore {
         }
         selectedChatThreadId = id
         detachHiddenTerminals()
+        if let detail { chats.replaceDetail(AgentChatThread(detail: detail)) }
         if let thread = chatThreads.first(where: { $0.id == id }) {
             activeProject = thread.projectName
         }
         restartSSE()
         if !id.hasPrefix("pending-") {
-            Task { await refreshDirectChatDetail(threadId: id) }
+            Task { [client] in
+                guard self.client === client else { return }
+                await refreshDirectChatDetail(threadId: id, loaded: detail)
+            }
         }
     }
 
@@ -2788,7 +2794,7 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    public func refreshDirectChatDetail(threadId: String) async -> Bool {
+    public func refreshDirectChatDetail(threadId: String, loaded: DirectChatDetailResponse? = nil) async -> Bool {
         if activeProfile.isDemo {
             if let demoDiff = DemoFixtures.directChatDiffs[threadId], chatThreadDiffs[threadId] == nil {
                 chatThreadDiffs[threadId] = demoDiff
@@ -2800,7 +2806,9 @@ public final class WorkbenchStore {
         let queued = chatReplyDrafts[threadId]?.queueID
         let version = detailVersions[threadId, default: 0]
         do {
-            let detail = try await client.fetchDirectChatDetail(threadId: threadId)
+            let detail: DirectChatDetailResponse
+            if let loaded { detail = loaded }
+            else { detail = try await client.fetchDirectChatDetail(threadId: threadId) }
             guard detail.thread.id == threadId, self.client === client, !deletingChatThreadIds.contains(threadId) else { return false }
             let updated = AgentChatThread(detail: detail)
             if selectedChatThreadId == threadId {
@@ -4520,6 +4528,21 @@ public final class WorkbenchStore {
     }
     #endif
 
+    @ObservationIgnored var notifier = DesktopNotifier.shared
+    @ObservationIgnored private var notificationReady = false
+    @ObservationIgnored private var openedNotification = false
+
+    private func deliverNotifications() async {
+        notificationReady = true
+        notifier.onSelect = { [weak self] info in
+            guard let self, self.notificationReady, self.client != nil else { return false }
+            let opened = await self.openNotification(.init(info, scope: self.bannerScope))
+            if opened { self.openedNotification = true }
+            return opened
+        }
+        await notifier.deliver()
+    }
+
     public func start() async {
         #if DEBUG
         if activeProfile.isDemo, let screen = demoScreen {
@@ -4534,15 +4557,6 @@ public final class WorkbenchStore {
             return
         }
         #endif
-        DesktopNotifier.shared.configure()
-        DesktopNotifier.shared.onSelect = { [weak self] info in
-            ToolrollWindowCoordinator.shared.showMainWindow()
-            guard let self else { return }
-            let selection = DesktopNotifier.Selection(info, scope: self.bannerScope)
-            Task { [sender = self.sender] in
-                if self.still(sender) != nil { await self.openNotification(selection) }
-            }
-        }
         if !activeProfile.isDemo && client == nil {
             isAutoConnectingLocal = true
             if await connectToLocalConsoleIfAvailable(silent: true) {
@@ -4565,7 +4579,7 @@ public final class WorkbenchStore {
             startLocalReconnectLoopIfNeeded()
         }
         await refreshAll()
-        if selectedTaskId == nil, let first = needsRows.first ?? runningRows.first ?? failedRows.first ?? workRowsResponse.rows.first {
+        if !notifier.hasPendingTap, !openedNotification, selectedTaskId == nil, let first = needsRows.first ?? runningRows.first ?? failedRows.first ?? workRowsResponse.rows.first {
             await selectTask(first.id)
         }
         restartSSE()
@@ -5202,6 +5216,7 @@ public final class WorkbenchStore {
             }
             restartSSE()
             maybeAutoRefreshSubscriptionUsage()
+            if self.client === client { await deliverNotifications() }
         } catch {
             if self.client === client, pageDrafts === drafts, localSessionCookie?.value == cookie,
                error as? ToolrollClientError == .unauthenticated { resetPageDrafts() }
@@ -5237,7 +5252,7 @@ public final class WorkbenchStore {
         restartSSE()
     }
 
-    public func selectTask(_ taskId: String, recordHistory: Bool = true) async {
+    public func selectTask(_ taskId: String, recordHistory: Bool = true, steps: StepCardsResponse? = nil) async {
         workspaceMode = .workbench
         drawerFocused = false
         paneWorkspace.focusPrimaryWork()
@@ -5273,7 +5288,7 @@ public final class WorkbenchStore {
         chats.pendingTaskReviewComments = []
         approvalCard = nil
         openingTaskId = client == nil ? nil : taskId
-        await loadSelectedTaskDetails(taskId: taskId)
+        await loadSelectedTaskDetails(taskId: taskId, steps: steps)
         if openingTaskId == taskId { openingTaskId = nil }
         restartSSE()
     }
@@ -5404,7 +5419,7 @@ public final class WorkbenchStore {
         }
     }
 
-    public func loadSelectedTaskDetails(taskId: String) async {
+    public func loadSelectedTaskDetails(taskId: String, steps: StepCardsResponse? = nil) async {
         guard selectedTaskId == taskId else { return }
         if activeProfile.isDemo {
             taskOverview = taskId == "t-handoff-rebase" ? DemoFixtures.watch(demoWatch).overview : nil
@@ -5456,7 +5471,10 @@ public final class WorkbenchStore {
         let read = UUID()
         detailRead = read
         defer { if detailRead == read { detailRead = nil } }
-        async let stepsReq = client.fetchSteps(taskId: taskId)
+        async let stepsReq: StepCardsResponse = {
+            if let steps { return steps }
+            return try await client.fetchSteps(taskId: taskId)
+        }()
         async let candsReq = client.fetchCandidates(taskId: taskId)
         async let diffReq = client.fetchDiff(taskId: taskId)
         async let resultReq = client.fetchTaskResult(taskId: taskId)
@@ -8977,7 +8995,7 @@ public final class WorkbenchStore {
         if !sseConnected {
             sseConnected = true
             threadRefresh &+= 1
-            if reconnecting && signal != .reload { await refreshAll() }
+            if signal != .reload && (reconnecting || (notifier.hasPendingTap && !isLoading)) { await refreshAll() }
         }
         switch signal {
         case .hello, .ended:

@@ -63,10 +63,17 @@ struct ToolrollCompanionApp: App {
                     }
                 }
                 #endif
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    appState.protectedDataChanged(true)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                    appState.protectedDataChanged(false)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     appState.sceneChanged(inactive: phase == .inactive)
                     switch phase {
                     case .active:
+                        appState.protectedDataChanged(UIApplication.shared.isProtectedDataAvailable)
                         Task { await appState.handleForeground() }
                     case .background:
                         Task { await appState.handleBackground() }

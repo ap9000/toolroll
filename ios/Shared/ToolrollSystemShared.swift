@@ -108,6 +108,13 @@ final class SystemRouter {
         return true
     }
 
+    private(set) var alertsOpened = 0
+
+    func finishAlert(_ route: CompanionSystemRoute) {
+        pending.finishAlert(route)
+        alertsOpened += 1
+    }
+
     /// Hands over every waiting route `accept` takes, oldest first.
     func take(_ accept: (CompanionSystemRoute) -> Bool) -> [CompanionSystemRoute] {
         pending.takeAll(accept)

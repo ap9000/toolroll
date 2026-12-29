@@ -180,6 +180,19 @@ describe("the phone's reads, as its account", () => {
       expect(JSON.parse((await serverRequest(server, "/work/rows?alert=" + alert, headers)).body)).toEqual(allowed ? { ...target, project } : {});
       expect((await serverRequest(server, "/?alert=" + alert, headers)).headers.get("location")).toBe(allowed ? href : "/");
     }
+    const alex = store.listNotifications("all").find(n => n.recipient === "alex" && n.link === href)!;
+    const destination = "/?alert=" + alex.id;
+    const login = (await serverRequest(server, destination, { host })).headers.get("location");
+    expect(login).toBe("/login?return=" + encodeURIComponent(destination));
+    expect((await serverRequest(server, login!, { host })).body).toContain(`name="return" value="${destination}"`);
+    const signedIn = await serverRequest(server, "/login", { host, "content-type": "application/x-www-form-urlencoded" },
+      { method: "POST", body: new URLSearchParams({ name: "alex", token: operatorToken, return: destination }).toString() });
+    expect(signedIn.headers.get("location")).toBe(destination);
+    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+    expect((await serverRequest(server, destination, { host, cookie })).headers.get("location")).toBe(href);
+    for (const value of ["0", "01", "1234567890123456", "1&next=//evil", "1&alert=2", "%31"]) {
+      expect((await serverRequest(server, "/?alert=" + value, { host })).headers.get("location")).toBe("/login");
+    }
     const list = async () => JSON.parse((await serverRequest(server, "/work/rows", { ...headers, "x-toolroll-alerts": "1" })).body).alerts;
     const alerts = await list();
     expect(alerts).toHaveLength(1);

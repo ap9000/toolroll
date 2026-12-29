@@ -1,4 +1,3 @@
-import struct ToolrollShared.AlertTarget
 import Foundation
 import UserNotifications
 import LocalAuthentication
@@ -398,7 +397,8 @@ final class CompanionAppState {
     /// Bumped on background: a connect that finishes after the app left the foreground is dropped.
     @ObservationIgnored private var connectEpoch = 0
     @ObservationIgnored private var pairingTask: Task<Void, Never>?
-    @ObservationIgnored private(set) var isActive = true
+    private(set) var isActive = true
+    private(set) var protectedDataAvailable = UIApplication.shared.isProtectedDataAvailable
     /// Bumped each time the app leaves the foreground: an unlock or approval started before never opens the app or
     /// leaves an approvals window behind.
     @ObservationIgnored private var lifecycle = 0
@@ -466,7 +466,7 @@ final class CompanionAppState {
         #endif
         if args.contains("--demo") {
             enterDemoMode()
-        } else {
+        } else if protectedDataAvailable {
             restoreSavedWorkspace()
         }
         #if DEBUG
@@ -716,6 +716,14 @@ final class CompanionAppState {
     }
 
     /// Launch: the one-Mac layout migrates first (automatic and lossless), then the Mac last on screen comes back.
+    func protectedDataChanged(_ available: Bool) {
+        guard protectedDataAvailable != available else { return }
+        protectedDataAvailable = available
+        guard available, !usesDemoData, pairing == .idle else { return }
+        if connection == .unpaired { restoreSavedWorkspace() }
+        if lockState == .open && (connection == .connecting || isOffline) { startBackgroundReconnect() }
+    }
+
     private func restoreSavedWorkspace() {
         // Copies of dropped files an earlier build kept in the temporary folder.
         ChatDrops.sweepLegacyCopies()
@@ -1653,10 +1661,6 @@ final class CompanionAppState {
         }
     }
 
-    func alertTarget(_ id: Int) async -> AlertTarget? {
-        try? await fetch { try await $0.alertTarget(id) }
-    }
-
     // MARK: Workflow decisions (flow.card.*, CompanionFlow.swift)
 
     /// The workflow card open in its decision sheet, read fresh when opened.
@@ -1681,20 +1685,27 @@ final class CompanionAppState {
 
     /// The same, from a deck card's link or a started workflow's "Open run" card.
     func openFlowDecision(href: String) async -> String? {
-        guard let ref = flowCardRef(href) else { return nil }
         do {
-            let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
-            if supportsSkillWorkflows,
-               let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
-                activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
-            } else {
-                flowDecision = read
-            }
+            try await presentFlowDecision(href: href)
             return nil
         } catch let rpc as CompanionRPCError {
             return rpc.message
         } catch {
             return "Couldn't read that card. Try again."
+        }
+    }
+
+    func presentFlowDecision(href: String, current: () -> Bool = { true }) async throws {
+        guard let ref = flowCardRef(href) else { return }
+        let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
+        guard current() else { throw CancellationError() }
+        if supportsSkillWorkflows,
+           let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
+            guard current() else { throw CancellationError() }
+            activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
+        } else {
+            guard current() else { throw CancellationError() }
+            flowDecision = read
         }
     }
 

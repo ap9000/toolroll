@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import ToolrollApp
@@ -75,6 +76,9 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var held: (() -> Void)?
 
+    nonisolated(unsafe) private static var cardUnavailable = false
+    static func interruptCardRead() { lock.withLock { cardUnavailable = true } }
+
     static func answer() { lock.withLock { held }?() }
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.port == port }
@@ -93,7 +97,24 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
                 reply = #"{"id":7,"place":"workflow","flow":3,"card":6}"#
                 return send(200)
             }
+            if url.path == "/work/rows", url.query?.contains("view=") != true { return send(200) }
+            if url.path == "/t/offpage/steps" {
+                reply = #"{"version":1,"task":{"id":"offpage","title":"Later page","state":"queued"},"cards":[]}"#
+                return send(200)
+            }
+            let chat = String(repeating: "a", count: 32)
+            if url.path == "/engine/direct-chats/\(chat)" {
+                reply = #"""
+                {"version":1,"room":"direct-chat:\#(chat)","thread":{
+                  "id":"\#(chat)","title":"Shop","project":"Shop","branch":"shop","provider":"claude","modelId":"opus",
+                  "posture":{"summary":"Local","detail":"Local","sandboxed":false},
+                  "running":false,"changedFilesCount":0,"mainDirtyFiles":[],"createdAt":"2026-12-20T12:00:00Z","updatedAt":"2026-12-20T12:00:02Z"},
+                  "turns":[],"attachments":[],"ships":[],"diff":{"changedFiles":[],"diffText":"","dirty":false}}
+                """#
+                return send(200)
+            }
             if url.path == "/flows/3" {
+                if Self.lock.withLock({ defer { Self.cardUnavailable = false }; return Self.cardUnavailable }) { return send(503) }
                 let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                     .appendingPathComponent("ToolrollCoreTests/Fixtures/flow-view-demo.json")
                 reply = (try? String(contentsOf: fixture, encoding: .utf8)) ?? ""
@@ -129,9 +150,36 @@ func accountChangeForgetsWork() async throws {
     }
     func cleared() -> Bool { !store.isQueueOpen && store.forYouFolds == ForYouFolds() && store.stepCards?.task.id != "far" }
 
+    store.notifier = DesktopNotifier()
+    let scope = Data(SHA256.hash(data: Data("http://127.0.0.1:\(QueueConsole.port)\u{0}one".utf8))).base64EncodedString()
+    await store.notifier.receive(["scope": scope, "alertId": 7])
+    store.notifier.active = true
+    await store.notifier.deliver()
+    #expect(store.notifier.hasPendingTap)
     await join("one")
+    #expect(store.flowDecision?.card.id == 6 && store.selectedTaskId == nil)
+    store.flowDecision = nil
+    await store.notifier.deliver()
+    #expect(!store.notifier.hasPendingTap && store.flowDecision == nil)
+    await store.openNotification(.task("offpage"))
+    #expect(store.stepCards?.task.id == "offpage")
+    await store.openNotification(.task("missing"))
+    #expect(store.selectedTaskId == nil)
+    let chat = String(repeating: "a", count: 32)
+    await store.openNotification(.chat(chat))
+    #expect(store.selectedChatThreadId == chat && store.chatThreads.contains { $0.id == chat })
+    await store.openNotification(.chat(String(repeating: "b", count: 32)))
+    #expect(store.selectedChatThreadId == nil)
     let alert: [AnyHashable: Any] = ["scope": store.bannerScope, "alertId": 7]
-    await store.openNotification(.init(alert, scope: store.bannerScope))
+    store.notifier.active = false
+    await store.notifier.receive(alert)
+    #expect(store.notifier.hasPendingTap && store.flowDecision == nil)
+    QueueConsole.interruptCardRead()
+    store.notifier.active = true
+    await store.notifier.deliver()
+    #expect(store.notifier.hasPendingTap && store.flowDecision == nil)
+    await store.start()
+    #expect(store.selectedTaskId == nil && !store.notifier.hasPendingTap)
     #expect(store.flowDecision?.flow.id == 3 && store.flowDecision?.card.id == 6)
     store.flowDecision = nil
     try fill()

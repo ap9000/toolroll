@@ -2433,7 +2433,7 @@ public actor ToolrollClient {
         try await fileTask(title: title, project: project, body: body, planFirst: planFirst).message
     }
 
-    private static func validFiledTaskId(_ id: String) -> Bool {
+    public static func validFiledTaskId(_ id: String) -> Bool {
         id.range(of: #"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"#, options: .regularExpression) != nil
     }
 

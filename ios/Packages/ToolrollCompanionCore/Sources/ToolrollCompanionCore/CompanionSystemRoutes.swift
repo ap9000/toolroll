@@ -191,22 +191,39 @@ public struct CompanionRouteQueue: Equatable, Sendable {
     @discardableResult
     public mutating func push(_ route: CompanionSystemRoute) -> Bool {
         if items.count >= Self.limit {
-            guard let index = items.firstIndex(where: { !$0.carriesDraft }) else { return false }
+            guard let index = items.firstIndex(where: { !$0.carriesDraft && !$0.isAlert }) else { return false }
             items.remove(at: index)
         }
         items.append(route)
         return true
     }
 
-    /// Takes every waiting route `accept` wants, in the order they came.
+    // An alert still belongs to the queue while the app unlocks, switches Macs or retries a read.
+    public func nextAlert(active: Bool, unlocked: Bool, offlineDevice: String?) -> CompanionSystemRoute? {
+        guard active && unlocked, let next = items.first(where: { $0.isAlert }),
+              case .alert(let id, let scope) = next else { return nil }
+        if let offlineDevice, CompanionPushWithdrawal.scope(device: offlineDevice, id: id) == scope { return nil }
+        return next
+    }
+
+    public mutating func finishAlert(_ route: CompanionSystemRoute) {
+        guard let index = items.firstIndex(where: { $0.isAlert }), items[index] == route else { return }
+        items.remove(at: index)
+    }
+
     public mutating func takeAll(_ accept: (CompanionSystemRoute) -> Bool) -> [CompanionSystemRoute] {
-        let taken = items.filter(accept)
-        items.removeAll(where: accept)
+        let taken = items.filter { !$0.isAlert && accept($0) }
+        items.removeAll { !$0.isAlert && accept($0) }
         return taken
     }
 }
 
 extension CompanionSystemRoute {
+    fileprivate var isAlert: Bool {
+        if case .alert = self { return true }
+        return false
+    }
+
     var carriesDraft: Bool {
         switch self {
         case .lead(let draft): return draft != nil
