@@ -1205,13 +1205,6 @@ function denyOnMac(launch: { args: string[] }, rules: string): void {
   launch.args[profile] += "\n" + rules;
 }
 
-// Same-sandbox children can otherwise inspect their ancestors. The two numeric sysctls have separate names.
-// Leave signals and wait alone so Claude can still stop and reap tools.
-export function protectClaudeProcesses(launch: { args: string[] }): void {
-  denyOnMac(launch, '(deny process-info-pidinfo (target others))\n' +
-    '(deny sysctl-read (sysctl-name-prefix "kern.procargs") (sysctl-name-prefix "kern.procargs2"))');
-}
-
 /** A launch must name the supervisor's database. Recheck pinned files before passing them to the guard. */
 export function sandboxedSpawn(file: string, args: readonly string[], _fence: readonly string[], grants: FenceGrants = NO_GRANTS) {
   if (promisedLimit({ grants })) throw Error(APPROVE_AGAIN);

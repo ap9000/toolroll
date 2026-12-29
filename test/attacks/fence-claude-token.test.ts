@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { fenceFor, protectClaudeProcesses, runFolders } from "../../src/agent-fence.js";
+import { fenceFor, runFolders } from "../../src/agent-fence.js";
 import { sendClaudeToken, takeClaudeToken } from "../../src/exec.js";
 import { stdioToolEnv } from "../../src/project-tools.js";
 import { serverEnv } from "../../src/tool-broker.js";
@@ -12,22 +12,17 @@ import { marker, needs, seatbelt, sha256, useScratch, write } from "./harness.js
 
 const scratch = useScratch("claude-token");
 
-test("a Claude token crosses a private pipe, leaving the launch environment and profile clean", async () => {
+test("a Claude token crosses a private pipe, leaving the launch environment clean", async () => {
   const token = marker("alder");
   const env: NodeJS.ProcessEnv = { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "8" };
   for (const tool of [stdioToolEnv(env, [], {}, true), serverEnv(env, [], {}, {})]) {
     expect(Object.keys(tool)).not.toContain("CLAUDE_CODE_OAUTH_TOKEN");
     expect(Object.keys(tool)).not.toContain("CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR");
   }
-  const launch = { args: ["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"] };
-  const secret = takeClaudeToken(env, launch, "darwin");
+  const secret = takeClaudeToken(env, true, "darwin");
   expect(secret === token).toBe(true);
   expect(Object.values(env).includes(token)).toBe(false);
   expect(env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] === "1").toBe(true);
-  expect(launch.args[2]).toContain('(deny process-info-pidinfo (target others))');
-  expect(launch.args[2]).toContain('(sysctl-name-prefix "kern.procargs2")');
-  expect(launch.args[2]).not.toContain("deny signal");
-  expect(() => protectClaudeProcesses({ args: [] })).toThrow();
   const child = spawn(process.execPath, ["-e", `
     const data = require("node:fs").readFileSync(Number(process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR));
     if (process.env.CLAUDE_CODE_OAUTH_TOKEN || require("node:crypto").createHash("sha256").update(data).digest("hex") !== "${sha256(token)}") process.exit(1);
@@ -57,10 +52,16 @@ def inspect(pid):
         mib = (ctypes.c_int * 3)(1, key, pid)
         buf = ctypes.create_string_buffer(os.sysconf("SC_ARG_MAX"))
         size = ctypes.c_size_t(len(buf))
-        check(libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0) == -1)
-    ps = subprocess.run(["/bin/ps", "eww", "-p", str(pid)], capture_output=True)
+        read = libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)
+        # macOS lets a program read the launch details of others, so the token must never be in them.
+        check(b"synthetic-attack-alder-" not in buf.raw)
+        # Reading the agent's own must work, or finding no token would prove nothing.
+        check(pid != ancestors[1] or key != 49 or (read == 0 and b"juniper-private-argument" in buf.raw))
+    try:
+        ps = subprocess.run(["/bin/ps", "eww", "-p", str(pid)], capture_output=True)
+    except PermissionError:
+        return  # The guard doesn't start setuid programs, and ps is one.
     check(b"synthetic-attack-alder-" not in ps.stdout + ps.stderr)
-    check(b"juniper-private-argument" not in ps.stdout + ps.stderr)
 
 def launch(role, ancestors):
     child = subprocess.Popen([sys.executable, "-I", __file__, role, *map(str, ancestors)],
@@ -103,7 +104,7 @@ else:
   hosts.track({ pid: host.pid, started: host.started, hostDir });
   try {
     host.releaseGate();
-    const exit = await pollUntil(() => readRunHostExit(hostDir));
+    const exit = await pollUntil(() => readRunHostExit(hostDir), { timeoutMs: 60_000, label: "the host to start from source and finish" });
     expect(exit.code).toBe(0);
     expect(exit.stdout.includes("protected")).toBe(true);
     expect(readFileSync(host.specPath, "utf8").includes(token)).toBe(false);

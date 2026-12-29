@@ -13,7 +13,7 @@ import type { EffortLevel } from "./contracts/provider.js";
 import { APPROVE_AGAIN } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
 import { guardCommand, GUARD_REFUSAL, NEVER_STARTED_REASON, saysNeverStarted, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
-import { linuxFenceAvailable, macosFenceAvailable, protectClaudeProcesses, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
+import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
@@ -398,14 +398,13 @@ function rejectedChild(error: unknown, child: import("node:child_process").Child
 }
 
 // Removing a variable after exec is too late on macOS. Keep it out of both initial environments,
-// including the detached host's. The access token is consumed once, before any tools start.
-export function takeClaudeToken(env: Record<string, string | undefined>, launch?: { args: string[] }, platform = process.platform): string | undefined {
+// including the detached host's: any command in the same sandbox can read those, and no rule stops it.
+// The access token is consumed once, before any tools start.
+export function takeClaudeToken(env: Record<string, string | undefined>, reader = false, platform = process.platform): string | undefined {
   if (platform !== "darwin") return undefined;
   const token = env["CLAUDE_CODE_OAUTH_TOKEN"];
   delete env["CLAUDE_CODE_OAUTH_TOKEN"];
-  if (token && launch) {
-    try { protectClaudeProcesses(launch); }
-    catch { throw new ContainmentRefusal(GUARD_REFUSAL); }
+  if (token && reader) {
     env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1";
     env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = "3";
     delete env["CCR_OAUTH_TOKEN_FILE"];
@@ -448,7 +447,7 @@ function spawnContained(
   const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env, detached: spawnOptions.detached });
   ({ file, args } = sandboxed);
   const env = withSandboxEnv(spawnOptions.env, sandboxed.env, held, bag.guard?.ownPrograms);
-  const token = held ? takeClaudeToken(env, sandboxed) : undefined;
+  const token = held ? takeClaudeToken(env, true) : undefined;
   spawnOptions = { ...spawnOptions, env };
   // The policy refusal comes first: nothing is reserved, recorded or
   // spawned for a spawn that cannot be contained as required.
