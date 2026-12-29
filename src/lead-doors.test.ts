@@ -540,7 +540,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(confirm(chooseReviewer({ clear: true }))).toMatchObject({ ok: true });
     expect(store.refFor("built-in", "a").routeOverrides).toEqual([]);
     expect(store.getScope("a")!.digest).toBe(digest);
-    expect.soft(approvalOf(store.getScope("a"))).toEqual({ approved: false, reason: "changed" });
+    expect.soft(approvalOf(store.getScope("a"))).toEqual({ approved: false, reason: "none" });
     expect.soft(store.sealedRouteOf("a").ok).toBe(false);
     expect(approve(store, "a", "alex", T0, digest, "alex-password").ok).toBe(true);
     const waiting = chooseReviewer({ agent });

@@ -3555,7 +3555,7 @@ export class Store {
   ): void {
     this.once(mutation, "saveScope", () => this.transact(() => {
       // The text's current author mark, read before this write (approval policy §1.4).
-      const prior = this.getOne("SELECT proposed_via, release_terms_json, release_check_json, digest, approved_at, approved_digest, approved_profile_json, approval_basis FROM task_scope WHERE task_id = ?", scope.taskId);
+      const prior = this.getOne("SELECT proposed_via, release_terms_json, release_check_json, digest, approved_at, approved_by, approved_digest, approved_profile_json, approval_basis FROM task_scope WHERE task_id = ?", scope.taskId);
       // THE filing invariant (foundations findings 5/13/19): every scope
       // row leaves this method either RESOLVED (working profile stamped,
       // digest recomputed to bind it, version 2) or UNRESOLVED with its
@@ -3777,8 +3777,10 @@ export class Store {
           boundDigest = digestOf(digestInput, null, route);
         }
       }
-      // Reverting an edit must not revive a signature, including one already stale before this save.
-      const approvedDigest = prior?.["digest"] === boundDigest && prior["approved_digest"] === boundDigest ? scope.approvedDigest : null;
+      // The Mac verifies a model change against the previous seal. Keep the stored stamp intact until
+      // reverting would revive it. Changing just its digest would log an approval nobody gave.
+      const reverting = prior?.["approved_digest"] === boundDigest && prior["digest"] !== boundDigest;
+      const stamp = scope.approvedAt === null || reverting ? undefined : prior;
       this.runSql(`INSERT INTO task_scope (task_id, goal, out_of_scope, touches, budget_microusd, proposed_at, digest, approved_at, approved_by, approved_digest, profile_json, profile_state, unresolved_reason,
                     digest_version, profile_provenance, proposed_chain_json, acceptance_json, quality_mode, risk_level, proposed_route_json, route_era, candidate, release_terms_json, release_check_json, computer_use_json) VALUES (?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (task_id) DO UPDATE SET goal = excluded.goal, out_of_scope = excluded.out_of_scope, touches = excluded.touches,
@@ -3786,7 +3788,8 @@ export class Store {
                     = excluded.approved_digest, profile_json = excluded.profile_json, profile_state = excluded.profile_state, unresolved_reason = excluded.unresolved_reason, digest_version =
                     excluded.digest_version, profile_provenance = excluded.profile_provenance, proposed_chain_json = excluded.proposed_chain_json, acceptance_json = excluded.acceptance_json, quality_mode =
                     excluded.quality_mode, risk_level = excluded.risk_level, proposed_route_json = excluded.proposed_route_json, route_era = excluded.route_era, candidate = excluded.candidate, release_terms_json =
-                    excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
+                    excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest,
+        stamp?.["approved_at"] ?? null, stamp?.["approved_by"] ?? null, stamp?.["approved_digest"] ?? null, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
       // Planner finalization clears the previous signature. An unrelated, superseded
       // password signature under current terms is not an access withdrawal. Preserve
       // the password requirement on withdrawn rows (no timestamp) and on old terms.
