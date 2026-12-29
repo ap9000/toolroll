@@ -316,7 +316,8 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
       const ask = await a.approvalChallenge(phone, { verb: "flow", action: "finding.close", ...fields }) as { challenge: string; sessionEligible?: boolean };
       expect(ask.sessionEligible).not.toBe(true);
       const change = { ...fields, challenge: ask.challenge, idempotencyKey: KEY(index + 1) };
-      await expect(w.call(phone, "finding.close", { ...change, assertion: { useFreshSession: true } })).rejects.toMatchObject({ code: "passkey_failed" });
+      await expect(w.call(phone, "finding.close", { ...change, assertion: { useFreshSession: true } })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      expect(getPasskeyChallenge(store.handle, ask.challenge)?.consumedAt).toBeFalsy();
       const signed = { ...change, assertion: assertionPayload(key, ask.challenge, handle()) };
       await expect(w.call(phone, "finding.close", { ...signed, note: "Different note." })).rejects.toMatchObject({ code: "passkey_failed" });
       expect(await w.call(phone, "finding.close", signed)).toMatchObject({ ok: true });
