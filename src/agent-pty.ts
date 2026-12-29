@@ -1,6 +1,6 @@
 /** A setup pane has its own worker until the PTY exits. The console retains the ledger, admission, custody
  * sweep, viewer and sensitive screen rules. Never pass the workbench request or its credentials to the worker. */
-import { loadPtySpawn, TerminalError, type Pty, type PtySpawn } from "./live-terminal.js";
+import { TerminalError, type Pty, type PtySpawn } from "./live-terminal.js";
 import { killGroup, statusSource, statusWorker, stillConfigured } from "./status-executor.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS } from "./status-probe.js";
 import type { Store } from "./store.js";
@@ -9,13 +9,16 @@ type Pane = { cwd: string; cols: number; rows: number };
 /** `browser: false` keeps the program from opening a page on this computer: the person is on their phone. */
 type Program = { binary: string; args: readonly string[]; browser?: false };
 export type SetupJob = ReturnType<typeof statusSource> & Program & { pane: Pane; native: boolean };
-type Command = { file: string; args: string[]; env: Record<string, string> };
+export type Command = { file: string; args: string[]; env: Record<string, string> };
 type Exit = { exitCode: number; signal?: number };
-type Output = { kind: "started"; pid: number; tty: string | null } | { kind: "data"; data: string }
+export type Output = { kind: "started"; pid: number; tty: string | null } | { kind: "data"; data: string }
   | { kind: "drained"; bytes: number } | { kind: "exit"; exit: Exit } | { kind: "error"; message: string }
   | { kind: "standIn"; command: Command };
-type Input = { kind: "write"; data: string } | { kind: "resize"; cols: number; rows: number }
+export type Input = { kind: "write"; data: string } | { kind: "resize"; cols: number; rows: number }
   | { kind: "kill"; signal: string | undefined } | { kind: "pause" | "resume" | "drop" } | { kind: "read"; bytes: number };
+
+/** The start ran out of its three seconds, before or after the worker was ready. */
+export const TOO_SLOW = "The terminal took too long to start. Try again.";
 
 export function startAgentPty(store: Store, repos: () => string[], env: () => NodeJS.ProcessEnv, program: Program,
   pane: Pane, standIn: PtySpawn | null, admit: () => string | null, stop?: AbortSignal): Promise<Pty> {
@@ -49,7 +52,7 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
       // Only a worker that was told to go ahead can have started something.
       if (admitted) hangUp(); else worker.kill("SIGKILL");
     };
-    const timer = setTimeout(() => fail(), Math.max(0, deadline - Date.now()));
+    const timer = setTimeout(() => fail(TOO_SLOW), Math.max(0, deadline - Date.now()));
     const abort = () => { if (!ended) hangUp(); };
     worker.on("error", () => worker.kill("SIGKILL"));
     const closed = () => {
@@ -71,7 +74,8 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
         try {
           const refused = admit();
           if (refused !== null) return fail(refused);
-          if (Date.now() >= deadline || !stillConfigured(store, repos, env(), job)) return fail();
+          if (Date.now() >= deadline) return fail(TOO_SLOW);
+          if (!stillConfigured(store, repos, env(), job)) return fail();
           if (message.kind === "admit") { admitted = true; worker.send(true); return; }
           // Only a caller-supplied stand-in lives on this side of the worker boundary.
           if (!standIn) return fail();
@@ -83,7 +87,7 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
         return;
       }
       switch (message.kind) {
-        case "error": return fail(message.message);
+        case "error": return fail(Date.now() >= deadline ? TOO_SLOW : message.message);
         case "started":
           clearTimeout(timer);
           resolve({
@@ -104,67 +108,5 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
     });
     stop?.addEventListener("abort", abort, { once: true });
     worker.send(job);
-  });
-}
-
-/** Worker side. Keep both directions bounded across the worker hop. Input counts until the native write queue
- * drains. Pause reads while a window of output is in transit, independently of viewer flow control. */
-export async function runAgentPty(job: SetupJob, command: Command, admit: () => Promise<boolean>): Promise<void> {
-  // The console may already have hung up. Without a listener that is an uncaught error, which would end this worker
-  // before it could end the program it just started.
-  const send = (message: Output) => process.send?.(message, () => {});
-  if (!job.native) {
-    send({ kind: "standIn", command });
-    process.disconnect?.();
-    return;
-  }
-  const spawn = loadPtySpawn();
-  if (!spawn || !await admit() || Date.now() >= job.deadline || !process.connected) throw Error("refused");
-  const pty = spawn(command.file, command.args, { ...job.pane, env: command.env });
-  // For its first moments a program doesn't lead its group yet, so end it by its own number first. It is still this
-  // worker's child, so that number can't be anyone else's.
-  process.once("disconnect", () => {
-    if (!live) return;
-    try { process.kill(pty.pid, "SIGKILL"); } catch { /* already gone */ }
-    killGroup(pty.pid);
-  });
-  let live = true;
-  send({ kind: "started", pid: pty.pid, tty: pty.tty });
-  let pending = 0, inTransit = 0, paused = false;
-  let drain: NodeJS.Timeout | undefined;
-  const acknowledge = () => {
-    if (pty.pendingInput() > 0) { drain = setTimeout(acknowledge, 10); return; }
-    drain = undefined;
-    send({ kind: "drained", bytes: pending });
-    pending = 0;
-  };
-  const window = 64 * 1024;
-  pty.onData(data => {
-    inTransit += Buffer.byteLength(data);
-    if (inTransit >= window) pty.pause?.();
-    send({ kind: "data", data });
-  });
-  pty.onExit(exit => {
-    live = false;
-    clearTimeout(drain);
-    pty.dropInput?.();
-    send({ kind: "exit", exit });
-    process.disconnect?.();
-  });
-  process.on("message", (message: Input) => {
-    switch (message.kind) {
-      case "write":
-        pending += Buffer.byteLength(message.data);
-        pty.write(message.data);
-        if (!drain) acknowledge();
-        return;
-      case "resize": pty.resize(message.cols, message.rows); return;
-      case "kill": pty.kill(message.signal); return;
-      case "drop": pty.dropInput?.(); return;
-      case "pause": paused = true; pty.pause?.(); return;
-      case "resume": paused = false; break;
-      case "read": inTransit -= message.bytes; break;
-    }
-    if (!paused && inTransit < window) pty.resume?.();
   });
 }

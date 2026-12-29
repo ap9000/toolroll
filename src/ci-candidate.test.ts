@@ -7,7 +7,7 @@ import { createRequire } from "node:module";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, test } from "vitest";
+import { afterAll, describe, expect, test, vi } from "vitest";
 import { spawnSync } from "node:child_process";
 import { allowedEnv, CANARY_ROUTES, canaryProblems, candidateEnv, convertReport, killAll, launch, newestAttempts, processesOf } from "../scripts/ci-candidate.mjs";
 
@@ -71,6 +71,15 @@ describe("the report's road back", () => {
     expect(settled).toBe(1);
     expect(JSON.parse(convertReport(ended.report!.toString("utf8"), { from: folder, to: "/runner/checkout" })).testResults[0].name).toBe("/runner/checkout/src/a.test.ts");
   });
+  test("a command whose own shell is ended by a signal says which one", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ended = await launch({ checkout: tmpdir() } as never, ["/bin/sh", "-c", "kill -TERM $$"], { env: { PATH: "/usr/bin:/bin" }, identity: {} });
+      expect(ended.code).toBe(128);
+      expect(said).toHaveBeenCalledWith(expect.stringContaining("SIGTERM"));
+    } finally { said.mockRestore(); }
+  });
+
   test("the command itself gets no fd 3: only the trusted shell's last word goes down it", async () => {
     const report = join(folder, "none.json");
     const ended = await launch(state, ["/bin/sh", "-c", "echo forged >&3"], { env: { PATH: "/usr/bin:/bin" }, report, identity: {} });

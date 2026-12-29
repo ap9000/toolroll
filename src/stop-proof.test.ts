@@ -332,7 +332,8 @@ describe("attacks on the automatic stop proof", () => {
     const pid = await new Promise<number>((resolve, reject) => {
       let out = "";
       shell.stdout!.on("data", chunk => { out += String(chunk); });
-      shell.once("exit", () => resolve(Number(out.trim())));
+      // "close", not "exit": the output is all here. An empty answer would read as 0, and signalling 0 ends this whole run.
+      shell.once("close", () => /^[1-9]\d*$/.test(out.trim()) ? resolve(Number(out.trim())) : reject(new Error(`the shell named no process: ${JSON.stringify(out)}`)));
       shell.once("error", reject);
     });
     started.push(pid);

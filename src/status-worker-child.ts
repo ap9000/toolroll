@@ -43,7 +43,7 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
         && (!store || store.databaseFileCurrent()) && Date.now() < deadline;
     };
     if ("pane" in job) {
-      const { runAgentPty } = await import("./agent-pty.js");
+      const { runAgentPty } = await import("./agent-pty-worker.js");
       const untrusted = await excludedFolders(source, job.extra);
       if (!untrusted) return refused(unreadable);
       const launch = prepareCommand(binary, env, untrusted, deadline);

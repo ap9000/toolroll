@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
-import { startAgentPty } from "../../src/agent-pty.js";
+import { startAgentPty, TOO_SLOW } from "../../src/agent-pty.js";
 import { claudeSignInLink, CODEX_SIGN_IN_URL, signInCode } from "../../src/companion/agent-sign-in.js";
 import { keysDir } from "../../src/keys.js";
 import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
@@ -211,18 +211,20 @@ test.skipIf(loadPtySpawn() === null)("what a program prints before anyone listen
 test.skipIf(loadPtySpawn() === null)("a start stopped at any moment leaves nothing running", async () => {
   // While it is admitted, some turns of the event loop later, and once the program runs.
   for (const moment of [0, 1, 5, 50, "running"] as const) {
-    let stopping = new AbortController(), mark = lasting(), ended: Promise<unknown>, admitted: boolean;
-    // A start gives up after three seconds, which a busy computer can spend before it is admitted: that one has no moment
-    // to stop at and must leave nothing either, so the moment is tried again.
-    do {
+    let stopping: AbortController, mark: string, ended: Promise<unknown>;
+    // A start that runs out of its three seconds before it is admitted has no moment to stop at. It must leave nothing
+    // either, and the moment gets two more tries. Anything else that ends a start early fails here with its own error.
+    for (let tries = 1; ; tries++) {
       stopping = new AbortController(); mark = lasting();
       let admit = () => {};
-      const admission = new Promise<true>(done => { admit = () => done(true); });
+      const admission = new Promise<null>(done => { admit = () => done(null); });
       const { started } = run(`exec /bin/sleep ${mark}`, stopping.signal, () => { admit(); if (moment === 0) stopping.abort(); return null; });
       ended = started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
-      admitted = await Promise.race([admission, ended.then(() => false)]);
-      if (!admitted) expect(running(mark)).toBe(false);
-    } while (!admitted);
+      const early = await Promise.race([admission, started.then(() => new Error("It started without being admitted."), error => error as Error)]);
+      if (early === null) break;
+      expect(running(mark)).toBe(false);
+      if (tries === 3 || early.message !== TOO_SLOW) throw early;
+    }
     if (moment === "running") await expect.poll(() => running(mark), { timeout: 10_000 }).toBe(true);
     else for (let turn = 0; turn < moment; turn++) await new Promise(setImmediate);
     stopping.abort();
