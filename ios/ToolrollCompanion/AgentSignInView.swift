@@ -16,6 +16,8 @@ struct AgentSignInView: View {
     @State private var problem: String?
     @State private var copied = 0
     @State private var attempt = 0
+    /// The Mac that was on screen when this opened: nothing here ever acts on another one.
+    @State private var pairing: String?
 
     var body: some View {
         NavigationStack {
@@ -37,7 +39,7 @@ struct AgentSignInView: View {
                         waiting(code)
                     } else {
                         Section {
-                            ProgressView(read?.state == .checking ? "Checking…" : "Getting a code…")
+                            working(read?.state == .checking ? "Checking…" : "Getting a code…")
                         }
                     }
                 }
@@ -78,6 +80,7 @@ struct AgentSignInView: View {
                     .frame(minHeight: 44)
                     .accessibilityIdentifier("signin.copy")
             }
+            .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
             Button("Copy code and open OpenAI", systemImage: "arrow.up.right.square") {
                 copy(code)
                 openURL(AgentSignIn.codexAddress)
@@ -90,8 +93,16 @@ struct AgentSignInView: View {
             Text("Enter it on OpenAI’s page within 15 minutes. Don’t share it. If OpenAI refuses the code, turn on device code login in ChatGPT’s security settings.")
         }
         Section {
-            ProgressView("Waiting for you to finish…")
+            working("Waiting for you to finish…")
         }
+    }
+
+    private func working(_ words: String) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+            Text(words).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private func copy(_ code: String) {
@@ -104,18 +115,34 @@ struct AgentSignInView: View {
         let open = read
         dismiss()
         guard let open, open.isOpen, let id = open.id else { return }
-        Task { _ = try? await appState.cancelAgentSignIn(provider, id: id) }
+        stop(id)
+    }
+
+    private func stop(_ id: String) {
+        let pairing = pairing
+        Task { _ = try? await appState.cancelAgentSignIn(provider, id: id, pairing: pairing) }
     }
 
     private func run() async {
-        let pairing = appState.chatScope
+        pairing = appState.chatScope
         do {
             let now = try await appState.agentSignIn(provider)
             if now.state == .busy {
                 problem = "Another iPhone is signing in to \(name). Try again when it finishes."
                 return
             }
-            read = now.isOpen ? now : try await appState.startAgentSignIn(provider)
+            if now.isOpen {
+                read = now
+            } else {
+                // Its own task, so closing the sheet mid-start still learns which sign-in to stop on the Mac.
+                let starting = Task { try await appState.startAgentSignIn(provider) }
+                let started = try await starting.value
+                if Task.isCancelled {
+                    if let id = started.id { stop(id) }
+                    return
+                }
+                read = started
+            }
         } catch is CancellationError {
             dismiss()
             return
@@ -127,8 +154,19 @@ struct AgentSignInView: View {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             guard pairing == appState.chatScope else { return dismiss() }
-            // A dropped connection keeps the code on screen; the Mac is asked again.
-            guard let next = try? await appState.agentSignIn(provider) else { continue }
+            if let ends = open.expires, Date.now > ends { problem = "The code expired. Try again."; return }
+            // While the person is in Safari there is nobody to show anything to.
+            guard appState.appIsActive else { continue }
+            let next: AgentSignIn
+            do {
+                next = try await appState.agentSignIn(provider)
+            } catch let error as CompanionRPCError where AgentSignIn.ends(error) {
+                problem = error.message
+                return
+            } catch {
+                // A dropped connection keeps the code on screen; the Mac is asked again.
+                continue
+            }
             guard next.id == open.id else { problem = "This sign-in ended. Try again."; return }
             read = next
         }

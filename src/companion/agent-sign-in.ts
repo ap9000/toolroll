@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deviceActors, onlyKeys, refuse, sha256, stringOf } from "../engine-service.js";
+import { readAuthMode } from "../keys.js";
 import type { Pty } from "../live-terminal.js";
 import { authPauseOf, liftAuthPause } from "../provider-auth.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -13,7 +14,7 @@ import { passkeyProofDetail } from "./webauthn.js";
 type Params = Record<string, unknown>;
 type Pane = { cwd: string; cols: number; rows: number };
 /** Starts one of Toolroll's own commands through the guarded road the Agents screen uses (agent-pty.ts). */
-export type StartSignIn = (program: { binary: string; args: readonly string[] }, pane: Pane, admit: () => string | null) => Promise<Pty>;
+export type StartSignIn = (program: { binary: string; args: readonly string[] }, pane: Pane, admit: () => string | null, stop: AbortSignal) => Promise<Pty>;
 
 /** OpenAI's one address for a code sign-in. The phone checks the same constant before it opens anything. */
 export const CODEX_SIGN_IN_URL = "https://auth.openai.com/codex/device";
@@ -44,7 +45,7 @@ type Attempt = { device: string; account: string; id: string; state: State; code
 export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, changed: () => void) {
   const { store } = runtime;
   const gate = deviceActors(runtime, { sameWorkspace: true });
-  let current: Attempt | null = null;
+  let current: Attempt | null = null, closed = false;
 
   function operator(p: Phone): void {
     gate.admit(p);
@@ -70,6 +71,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
 
   function run(p: Phone): void {
     const folder = mkdtempSync(join(tmpdir(), "toolroll-sign-in-"));
+    const stop = new AbortController();
     let pty: Pty | null = null, output = "";
     const one: Attempt = { device: p.deviceId, account: p.accountName, id: sha256(folder).slice(0, 32), state: "starting", code: null,
       expiresAt: runtime.clock().getTime() + LIMIT_MS,
@@ -80,6 +82,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
         clearInterval(watch);
         one.state = state; one.code = null; output = "";
         if (message !== undefined) one.message = message;
+        stop.abort();
         if (pty !== null) killGroup(pty.pid);
         rmSync(folder, { recursive: true, force: true });
         changed();
@@ -91,8 +94,8 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
     const watch = setInterval(() => one.check(), WATCH_MS);
     watch.unref();
     current = one;
-    void start(PROGRAM, { cwd: folder, cols: 200, rows: 40 }, () => over() ? FAILED : problem()).then(started => {
-      if (over()) return killGroup(started.pid);
+    void start(PROGRAM, { cwd: folder, cols: 200, rows: 40 }, () => over() ? FAILED : problem(), stop.signal).then(started => {
+      if (over()) return;
       pty = started;
       pty.onData(data => {
         if (one.state !== "starting" || output.length >= OUTPUT_CAP) return;
@@ -120,12 +123,16 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
     const answer = await runtime.connectionCheck("codex", true);
     if (answer.state !== "connected") return one.end("failed", FAILED);
     // The account could have lost its access while Codex answered. Its pause then stays for a current operator.
-    const why = refused();
+    const why = store.transact(() => {
+      const problem = refused();
+      if (problem !== null) return problem;
+      const now = runtime.clock();
+      store.recordAction({ at: now.toISOString(), actor: p.accountName, repo: null, taskId: null, runId: null, source: "request",
+        action: "Signed Codex in", outcome: "connected", detail: "from a paired iPhone" });
+      liftAuthPause(store, "codex", "person", p.accountName, now);
+      return null;
+    });
     if (why !== null) return one.end("failed", why);
-    const now = runtime.clock();
-    store.recordAction({ at: now.toISOString(), actor: p.accountName, repo: null, taskId: null, runId: null, source: "request",
-      action: "Signed Codex in", outcome: "connected", detail: "from a paired iPhone" });
-    liftAuthPause(store, "codex", "person", p.accountName, now);
     one.end("done");
     void runtime.checkLocalAgents(true).then(changed);
   }
@@ -133,7 +140,8 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
   return {
     /** Whether the phone may offer it: Codex is here on a ChatGPT sign-in, and is signed out or stopped on its sign-in. */
     offered: (p: Phone, state: string): boolean => state !== "not-installed" && (state !== "signed-in" || authPauseOf(store, "codex") !== null)
-      && store.isInstanceOperator(p.accountName) && !store.isDemo() && blocked() === null,
+      && store.isInstanceOperator(p.accountName) && !store.isDemo() && blocked() === null
+      && readAuthMode("codex", runtime.providerHome) === "subscription",
     read: (p: Phone, params: Params) => {
       onlyKeys(params, ["provider"]);
       operator(p); providerOf(params);
@@ -150,15 +158,16 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       // An unlocked session never starts one: this always takes a passkey of its own.
       if (proof.kind === "lease") refuse("passkey_step_up_required", "Confirm this sign-in with your passkey.");
       const before = await runtime.connectionCheck("codex", true);
-      operator(p);
-      const why = blocked();
-      if (why !== null) refuse("refused", why);
+      if (closed) refuse("refused", FAILED);
       if (before.state === "not-installed") refuse("refused", "Codex isn't installed.");
       if (before.mode !== "subscription") refuse("refused", "Codex uses an API key, so there is nothing to sign in to.");
       if (before.state === "connected" && authPauseOf(store, "codex") === null) refuse("refused", "Codex is already signed in.");
       current?.check();
       if (current !== null && current.state !== "done" && current.state !== "failed") refuse("busy", "A Codex sign-in is already open. Finish or cancel it first.");
       store.transact(() => {
+        operator(p);
+        const why = blocked();
+        if (why !== null) refuse("refused", why);
         const now = runtime.clock();
         const verified = verifyBoundPhoneAction(store, { accountName: p.accountName, repo: null, anyProject: true, verb: "policy",
           expectedBinding: binding, proof, now });
@@ -178,6 +187,6 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       return view(p);
     },
     /** The console is stopping. */
-    close: () => current?.end("failed", FAILED),
+    close: () => { closed = true; current?.end("failed", FAILED); },
   };
 }

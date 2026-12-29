@@ -34,3 +34,13 @@ func signInChallengeContract() throws {
         AgentSignIn.Ask(verb: "policy", action: "agent-sign-in", provider: "codex"))) as? [String: String])
     #expect(ask == ["verb": "policy", "action": "agent-sign-in", "provider": "codex"])
 }
+
+@Test("A refusal ends the sign-in on the phone; a slow or broken reply is asked again")
+func signInEndsOnlyWhenTheMacSaysNo() {
+    for code in ["not_operator", "not_found", "refused"] {
+        #expect(AgentSignIn.ends(CompanionRPCError(code: code, message: "")))
+    }
+    for code in [CompanionRPCError.deadlineExceeded, CompanionRPCError.invalidResponse, "handler_error"] {
+        #expect(!AgentSignIn.ends(CompanionRPCError(code: code, message: "")))
+    }
+}

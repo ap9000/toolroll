@@ -2967,6 +2967,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const closeServer = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
     leadClosing = true;
+    agentSignIn.close();
     try { requestBudget.flush(); } catch { /* saved again on the close event when it can be */ }
     flowRooms.close();
     taskRooms.close();
@@ -3056,9 +3057,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const phoneChanged = () => liveBus.publish({ revision: `phone:${Date.now()}` });
   // Codex's code sign-in for a paired phone starts the same way the Agents screen starts one: agent-pty.ts.
-  const agentSignIn = createAgentSignIn(handlerRuntime, (program, pane, admit) => startAgentPty(store, givenRepos(options),
-    options.agentCommandEnv ?? (() => process.env), program, pane, options.agentSignInSpawn ?? null, admit), phoneChanged);
-  server.once("close", () => agentSignIn.close());
+  const agentSignIn = createAgentSignIn(handlerRuntime, (program, pane, admit, stop) => startAgentPty(store, givenRepos(options),
+    options.agentCommandEnv ?? (() => process.env), program, pane, options.agentSignInSpawn ?? null, admit, stop), phoneChanged);
   const companionActions = createCompanionActions({ runtime: handlerRuntime, phoneMerge: true, workspaceLabel: workspaceLabelOf,
     agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged, agentSignIn),
     onMutated: phoneChanged });

@@ -621,8 +621,9 @@ final class CompanionAppState {
         try await fetch { try await $0.agentSignIn(provider) }
     }
 
-    func cancelAgentSignIn(_ provider: String, id: String) async throws -> AgentSignIn {
-        try await fetch { try await $0.cancelAgentSignIn(provider, id: id) }
+    func cancelAgentSignIn(_ provider: String, id: String, pairing: String?) async throws -> AgentSignIn {
+        guard pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.cancelAgentSignIn(provider, id: id) }
     }
 
     /// Starts an agent's own sign-in on the Mac on screen. Always a passkey of its own, never the unlocked session.

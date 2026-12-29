@@ -17,14 +17,19 @@ type Input = { kind: "write"; data: string } | { kind: "resize"; cols: number; r
   | { kind: "kill"; signal: string | undefined } | { kind: "pause" | "resume" | "drop" } | { kind: "read"; bytes: number };
 
 export function startAgentPty(store: Store, repos: () => string[], env: () => NodeJS.ProcessEnv, program: Program,
-  pane: Pane, standIn: PtySpawn | null, admit: () => string | null): Promise<Pty> {
+  pane: Pane, standIn: PtySpawn | null, admit: () => string | null, stop?: AbortSignal): Promise<Pty> {
   const deadline = Date.now() + BACKGROUND_STATUS_TIMEOUT_MS;
   const job: SetupJob = { ...statusSource(store, repos, env(), deadline), ...program, pane, native: standIn === null };
   const worker = statusWorker();
   return new Promise((resolve, reject) => {
     let data: ((chunk: string) => void) | undefined, exit: ((result: Exit) => void) | undefined;
+    // The worker can print and finish before the caller has had a turn to listen. Its read window bounds what waits.
+    const early: string[] = [];
+    let gone: Exit | undefined;
     let pending = 0, pid = 0, ended = false;
     const send = (message: Input) => { if (!ended && worker.connected) worker.send(message); };
+    const pass = (chunk: string) => { data!(chunk); send({ kind: "read", bytes: Buffer.byteLength(chunk) }); };
+    const finish = (result: Exit) => { ended = true; if (exit) exit(result); else gone = result; };
     const fail = (message = "The terminal didn't start.") => {
       clearTimeout(timer);
       ended = true;
@@ -37,9 +42,8 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
       clearTimeout(timer);
       killGroup(pid);
       if (!ended) {
-        ended = true;
-        if (exit) exit({ exitCode: -1 });
-        else reject(new TerminalError("The terminal didn't start."));
+        finish({ exitCode: -1 });
+        reject(new TerminalError("The terminal didn't start."));
       }
     });
     worker.on("message", (message: Output | { kind: "admit" }) => {
@@ -66,7 +70,8 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
           clearTimeout(timer);
           resolve({
             pid: message.pid, tty: message.tty, pendingInput: () => pending,
-            onData(listener) { data = listener; }, onExit(listener) { exit = listener; },
+            onData(listener) { data = listener; for (const chunk of early.splice(0)) pass(chunk); },
+            onExit(listener) { exit = listener; if (gone) queueMicrotask(() => listener(gone!)); },
             write(chunk) { pending += Buffer.byteLength(chunk); send({ kind: "write", data: chunk }); },
             resize(cols, rows) { send({ kind: "resize", cols, rows }); },
             kill(signal) { send({ kind: "kill", signal }); },
@@ -75,10 +80,14 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
           });
           return;
         case "drained": pending -= message.bytes; return;
-        case "data": data?.(message.data); send({ kind: "read", bytes: Buffer.byteLength(message.data) }); return;
-        case "exit": pid = 0; ended = true; exit?.(message.exit);
+        case "data": if (data) pass(message.data); else early.push(message.data); return;
+        case "exit": pid = 0; finish(message.exit);
       }
     });
+    // Ends the worker, and with it whatever it started ("close" above).
+    const abort = () => { if (!ended) fail(); };
+    if (stop?.aborted) return abort();
+    stop?.addEventListener("abort", abort, { once: true });
     worker.send(job);
   });
 }

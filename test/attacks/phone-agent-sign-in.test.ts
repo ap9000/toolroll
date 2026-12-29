@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -6,7 +6,7 @@ import { CODEX_SIGN_IN_URL, signInCode } from "../../src/companion/agent-sign-in
 import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
-import type { Pty } from "../../src/live-terminal.js";
+import { loadPtySpawn, type Pty, type PtySpawn } from "../../src/live-terminal.js";
 import { authPauseOf, pauseForAuth } from "../../src/provider-auth.js";
 import { addApprover } from "../../src/scope.js";
 import { createDecisionServer, phoneActionsOf } from "../../src/serve.js";
@@ -32,17 +32,24 @@ beforeEach(() => {
   if (!alex.ok || !addApprover(store, "kim", now, { name: "alex", token: alex.token }).ok) throw Error("approvers");
   expect(store.setAccountProjects("kim", [repo], "alex", now)).toEqual({ ok: true });
   loadOrCreateCompanionHostKeys(store.handle, now);
+  open((_file, args, options): Pty => {
+    let print: (text: string) => void = () => {}, exit: (code: number) => void = () => {};
+    programs.push({ args, cwd: options.cwd, env: options.env, print: text => print(text), exit: code => exit(code) });
+    return { pid: 2_147_000_000, tty: null, pendingInput: () => 0, onData: listen => { print = listen; },
+      onExit: listen => { exit = code => listen({ exitCode: code }); }, write() {}, resize() {}, kill() {} };
+  });
+});
+/** Without a stand-in, the program in `bins` runs for real, in Toolroll's own guarded terminal. */
+function open(spawn?: PtySpawn): void {
+  const repo = join(dir, "shop");
   server = createDecisionServer({ store, clock: () => now, repos: [repo], evidenceRoot: dir, configDir: dir, connectionHome: dir,
     agentCommandEnv: () => ({ PATH: bins, HOME: dir, TOOLROLL_TOKEN: "never-handed-on", OPENAI_API_KEY: "never-handed-on" }),
     connectionProbe: async () => (answering(), { code: connected ? 0 : 1, stdout: "", stderr: connected ? "Logged in using ChatGPT" : "Not logged in", timedOut: false, notFound: false }),
-    agentSignInSpawn: (_file, args, options): Pty => {
-      let print: (text: string) => void = () => {}, exit: (code: number) => void = () => {};
-      programs.push({ args, cwd: options.cwd, env: options.env, print: text => print(text), exit: code => exit(code) });
-      return { pid: 2_147_000_000, tty: null, pendingInput: () => 0, onData: listen => { print = listen; },
-        onExit: listen => { exit = code => listen({ exitCode: code }); }, write() {}, resize() {}, kill() {} };
-    } });
-});
-afterEach(() => { server.emit("close"); store.close(); for (const one of [dir, bins]) rmSync(one, { recursive: true, force: true }); });
+    ...(spawn === undefined ? {} : { agentSignInSpawn: spawn }) });
+}
+/** A server that never listened has nothing to stop, and says so. */
+const stop = () => new Promise<void>(done => { server.close(() => done()); });
+afterEach(async () => { await stop(); store.close(); for (const one of [dir, bins]) rmSync(one, { recursive: true, force: true }); });
 
 function pair(accountName: string, deviceId: string, byte: number): PairedDevicePrincipal {
   const { id: workspaceId, recoveryGeneration } = store.workspaceIdentity();
@@ -67,11 +74,11 @@ async function setUp() {
     await expect.poll(() => programs.length, { timeout: 10_000 }).toBeGreaterThan(0);
     return view;
   };
-  return { actions, phone, signIn, provider, prove, read, start };
+  return { actions, phone, signIn, provider, prove, read, start, key, handle };
 }
 
 test("only a fresh passkey on an operator's phone starts Codex, once", async () => {
-  const { phone, signIn, provider, prove, read, actions } = await setUp();
+  const { phone, signIn, provider, prove, read, actions, key, handle } = await setUp();
   const refused = (params: Record<string, unknown>, code: string, p = phone) => expect((async () => signIn.start(p, params as never))()).rejects.toMatchObject({ code });
   // The unlocked session that covers ordinary changes never covers this.
   const { challenge, assertion } = await prove();
@@ -81,6 +88,8 @@ test("only a fresh passkey on an operator's phone starts Codex, once", async () 
   await refused({ provider: "claude", challenge, assertion }, "invalid_params");
   const other = await actions.approvalChallenge(phone, { verb: "policy", minutes: 15 }) as { challenge: string };
   await refused({ provider, challenge: other.challenge, assertion }, "passkey_required");
+  // Properly signed, but for a different change.
+  await refused({ provider, challenge: other.challenge, assertion: assertionPayload(key, other.challenge, handle) }, "passkey_required");
   const kim = pair("kim", "limited", 8);
   await refused({ provider, challenge, assertion }, "not_operator", kim);
   expect(() => read(kim)).toThrow(/operator/i);
@@ -132,14 +141,33 @@ test.each(["expired", "revoked", "console closed"] as const)("an %s sign-in ends
   programs[0]!.print(PRINTED);
   expect(read().code).toBe(CODE);
   if (why === "expired") now = new Date(now.getTime() + 15 * 60_000);
-  if (why === "console closed") server.emit("close");
+  if (why === "console closed") await stop();
   if (why === "revoked") {
     revokePairedDeviceRecord(store.handle, phone.deviceId, now);
     expect(() => read()).toThrow();
+    // A phone in good standing asks: the revoked one's sign-in is over, and its folder is gone.
+    expect((phoneActionsOf(server)!.agents!.signIn.read(pair("alex", "second", 4), { provider: "codex" }) as View).state).toBe("none");
+    expect(existsSync(programs[0]!.cwd)).toBe(false);
     return;
   }
   expect(read()).toMatchObject({ state: "failed" });
   expect(read().code).toBeUndefined();
+});
+
+test.skipIf(loadPtySpawn() === null)("a code printed at once is still seen, and stopping the console ends the program", async () => {
+  await stop();
+  const lines = PRINTED.replaceAll("\u001b", "\\033").replaceAll("\r\n", "\\n").replaceAll("%", "%%");
+  writeFileSync(join(bins, "codex"), `#!/bin/sh\necho $$ > pid\nprintf '${lines}'\nexec /bin/sleep 600\n`);
+  open();
+  const { read, signIn, prove, phone } = await setUp();
+  await signIn.start(phone, await prove() as never);
+  await expect.poll(() => read().code, { timeout: 20_000 }).toBe(CODE);
+  const folder = readdirSync(tmpdir()).filter(one => one.startsWith("toolroll-sign-in-")).map(one => join(tmpdir(), one, "pid")).find(existsSync)!;
+  const pid = Number(readFileSync(folder, "utf8"));
+  expect(() => process.kill(pid, 0)).not.toThrow();
+  await stop();
+  await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 10_000 }).toBe(false);
+  await expect(signIn.start(phone, await prove() as never)).rejects.toMatchObject({ code: "refused" });
 });
 
 test("losing access while Codex answers leaves its paused work paused", async () => {

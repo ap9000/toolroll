@@ -31,6 +31,13 @@ public struct AgentSignIn: Decodable, Equatable, Sendable {
     /// Still going on the Mac, so the phone keeps asking.
     public var isOpen: Bool { state == .starting || state == .waiting || state == .checking }
 
+    public var expires: Date? { RelativeTime.date(expiresAt) }
+
+    /// The Mac answered no, as when this account lost its role. A slow or broken reply is asked again instead.
+    public static func ends(_ error: CompanionRPCError) -> Bool {
+        ![CompanionRPCError.deadlineExceeded, CompanionRPCError.invalidResponse, CompanionRPCError.responseTooLarge, "handler_error"].contains(error.code)
+    }
+
     public func validated(for provider: String) throws -> Self {
         let codeIsPlain = code?.wholeMatch(of: /[A-Z0-9]{4}-[A-Z0-9]{4,6}/) != nil
         guard self.provider == provider, state != .waiting || (codeIsPlain && url == Self.codexAddress.absoluteString) else {
