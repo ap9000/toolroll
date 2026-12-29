@@ -77,7 +77,7 @@ import { runTokensCommand } from "./tokens-cli.js";
 import { startTokenNotices } from "./token-notices.js";
 import { liftAuthPause, messageCommand, openAuthPauses, providerName, signInGate, signInWords, startSignInProbes, type SignInGate } from "./provider-auth.js";
 import { createConnectionChecker } from "./provider-connection.js";
-import { agentsSignedOutLines, checkIntegrations, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
+import { agentsSignedOutLines, checkIntegrations, integrationJson, integrationSummary, integrationsBrokenLine, integrationsNow, renderIntegrations, type Integration, type IntegrationIo } from "./integrations.js";
 import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin, type OnboardIo } from "./agent-onboard.js";
 import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
 import { pushLimitSink } from "./provider-limits.js";
@@ -11215,12 +11215,12 @@ async function statusCommand(
   };
   // One line when an integration is Broken, from the last checks only: status never waits on a check.
   const savedList = await savedIntegrations(context).catch((): Integration[] => []);
-  const brokenIntegrations = savedList.filter(one => one.state === "broken");
-  const brokenLine = integrationsBrokenLine(brokenIntegrations);
+  const brokenIntegrations = savedList.filter(one => integrationSummary(one.state) === "broken");
+  const brokenLine = integrationsBrokenLine(savedList);
   // An agent signed out is said as such, with its sign-in command, never as a Broken integration (eight stranger 2).
   const signedOutLines = agentsSignedOutLines(savedList);
   const signedOut = signedOutLines.length === 0 ? {} : { agentsSignedOut: signedOutLines };
-  const integrations = brokenIntegrations.length === 0 ? {} : { integrations: { broken: brokenIntegrations.map(one => ({ key: one.key, name: one.name, fix: one.action.kind === "fix" ? one.action.words : null })) } };
+  const integrations = brokenIntegrations.length === 0 ? {} : { integrations: { broken: brokenIntegrations.map(one => ({ key: one.key, name: one.name, fix: one.action.kind === "fix" ? one.action.words : one.state === "unreachable" ? "Check again in Settings → Integrations." : null })) } };
   // An update waiting, on what, and the action: before anything else, as it holds up new work.
   const waiting = waitingUpdate(context.databaseFile, run => context.store.stopQuiescenceProblem(run) !== null, context.clock());
   const updateWaiting = waiting === null ? {} : { updateWaiting: { app: waiting.app, version: waiting.version, stopped: waiting.stopped, run: waiting.run, on: waiting.on, action: waiting.action } };
@@ -11309,9 +11309,9 @@ async function integrationsCommand(positional: readonly string[], flags: Map<str
   const io = await integrationIoFor(context);
   const list = flag(flags, "saved") ? integrationsNow(io) : await checkIntegrations(io);
   const counts = { connected: 0, "not-set-up": 0, broken: 0 };
-  for (const one of list) counts[one.state === "not-connected" ? "not-set-up" : one.state === "unreachable" || one.state === "sign-in" ? "broken" : one.state] += 1;
+  for (const one of list) counts[integrationSummary(one.state)] += 1;
   const secrets = toolSecretStorage();
-  return succeed(context.write, context.json, command, { integrations: list, counts, secrets: { kind: secrets.kind, words: secrets.words, ...(secrets.problem === undefined ? {} : { problem: secrets.problem }) } }, () => renderIntegrations(list, secrets));
+  return succeed(context.write, context.json, command, { integrations: list.map(integrationJson), counts, secrets: { kind: secrets.kind, words: secrets.words, ...(secrets.problem === undefined ? {} : { problem: secrets.problem }) } }, () => renderIntegrations(list, secrets));
 }
 
 function observation(command: "read" | "wait" | "task wait"): Handler {

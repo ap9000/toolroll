@@ -153,7 +153,7 @@ import { starterOf,switchOnStarter } from "../flow-starters.js";
 import { disconnectGoogle,googleConnected,googleConsent,readGoogleMail,saveGoogleClient } from "../google-mail.js";
 import { onePasswordItems, onePasswordTool } from "../agent-thread/onepassword.js";
 import { DestinationIssue, forgetServiceAccountToken, hasServiceAccount, saveServiceAccountToken } from "../agent-thread/secret-destinations.js";
-import { STATE_WORDS, secretsNote, type Integration, type IntegrationGroup, type SecretsKept } from "../integrations.js";
+import { STATE_WORDS, integrationSummary, secretsNote, type Integration, type IntegrationGroup, type SecretsKept } from "../integrations.js";
 import { setYouiyouxIntake } from "../youiyoux-intake.js";
 import { clearProviderKey, keyStatus, plausibleKey, PROVIDER_KEY_ENV, readAuthMode, readProviderKey, saveProviderKey, setAuthMode, SUBSCRIPTION_CAPABLE, verdictWords, verifyProviderKey } from "../keys.js";
 import { NOTE_SURFACE } from "../lesson-notes.js";
@@ -496,7 +496,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const view = chosen
       ? toolsViewOf(chosen, approver ? lastChecks.known<unknown[] | null>(`codex-tools:${chosen}`)?.value ?? null : null, kit, wanted)
       : { repo: "", project: "No project", connections: [], kit, wanted, tools: [], catalog: [], found: [] };
-    if (chosen && approver) view.others = projects.filter(one => one !== chosen).map(one => ({ repo: one, project: projectName(one), open: connectionsOf(store, one).filter(c => c.state === "open").map(c => c.id) }));
+    if (chosen && approver) view.others = projects.filter(one => one !== chosen).map(one => ({ repo: one, project: projectName(one), open: connectionsOf(store, one, toolHome).filter(c => c.state === "open").map(c => c.id) }));
     return sendScreen(response, 200, settingsViewScreen("Tools", {
       kind: "settings-tools",
       view,
@@ -4620,11 +4620,11 @@ export function buildPolicySections(policy: SavedPolicy, history: readonly Ledge
 
 export function buildIntegrationsSections(list: readonly Integration[], checking: boolean, secrets?: SecretsKept): SettingsSectionBlock[] {
   const groups: readonly [IntegrationGroup, string][] = [["chat", "Chat"], ["code", "Code and issues"], ["mail", "Email"], ["tools", "MCP tools"], ["monitoring", "Monitoring"], ["agents", "Agents"]];
-  const broken = list.filter(one => one.state === "broken").length;
+  const broken = list.filter(one => integrationSummary(one.state) === "broken").length;
   const kept = secretsNote(list, secrets);
   const summaryItems: SettingsBlockItem[] = [];
-  if (broken > 0) summaryItems.push({ type: "notice", text: `${broken} need${broken === 1 ? "s" : ""} fixing.` });
-  else if (checking || list.some(one => !one.checked)) summaryItems.push({ type: "info", text: "Checking in the background. Refresh in a few seconds." });
+  if (broken > 0) summaryItems.push({ type: "notice", text: `${broken} need${broken === 1 ? "s" : ""} attention.` });
+  else if (checking) summaryItems.push({ type: "info", text: "Checking in the background. Refresh in a few seconds." });
   if (kept !== null) summaryItems.push({ type: kept.problem ? "notice" : "note", text: kept.words });
   const sections: SettingsSectionBlock[] = summaryItems.length > 0 ? [{ id: "integrations-summary", title: "Status", items: summaryItems }] : [];
   const needs = new Set(list.filter(one => one.state === "sign-in").map(one => one.group));
@@ -4640,7 +4640,7 @@ export function buildIntegrationsSections(list: readonly Integration[], checking
           const facts = [one.account, one.detail, one.credentials].filter(Boolean).join(" · ");
           const seen = [one.lastSuccessAt === null ? null : `Last success ${utcWhen(one.lastSuccessAt)}`, one.usedBy.length === 0 ? null : `Used by ${one.usedBy.join(", ")}`].filter(Boolean).join(" · ");
           const sub = [facts, seen, one.lastError ? `Last error: ${one.lastError}` : null].filter(Boolean).join(" · ");
-          const badge = !one.checked && one.state === "connected" ? "Checking" : STATE_WORDS[one.state];
+          const badge = STATE_WORDS[one.state];
           const badgeTone = one.state === "connected" ? "ok" as const : one.state === "broken" ? "bad" as const : "neutral" as const;
           const a = one.action;
           if (a.kind === "fix" && a.reconnect) {

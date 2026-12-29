@@ -504,7 +504,7 @@ export const BLANK: GalleryTemplate = { id: "blank", name: "Blank flow", group: 
 export const galleryTemplateOf = (id: string): GalleryTemplate | null => id === BLANK.id ? BLANK : GALLERY.find(one => one.id === id) ?? null;
 
 /** A tool a template uses: where the chosen project stands with it (null with no project), and the zones that use it. */
-export type GalleryTool = { id: string; label: string; state: "connected" | "open" | "taken" | null; zones: string[] };
+export type GalleryTool = { id: string; label: string; state: import("./tool-connection.js").ConnectionState | "open" | "taken" | null; zones: string[] };
 
 /** A tool's name ("Mobbin", "Figma (desktop app)"); null for an id that's neither a one-click service nor an app on this computer. */
 const galleryToolLabel = (id: string): string | null => oneClickOf(id)?.label ?? localConnectOf(id)?.label ?? null;
@@ -521,7 +521,7 @@ function zonesUsing(definition: FlowDefinition, id: string): string[] {
 export function galleryToolsOf(template: GalleryTemplate, definition: FlowDefinition, connections: readonly { id: string; state: import("./tool-connection.js").ConnectionState | "open" | "taken" }[] | null): GalleryTool[] {
   return (template.tools ?? []).map(id => {
     const state = connections?.find(one => one.id === id)?.state;
-    return { id, label: galleryToolLabel(id) ?? id, state: connections === null ? null : state === "unreachable" ? "connected" : state === "connected" || state === "taken" ? state : "open", zones: zonesUsing(definition, id) };
+    return { id, label: galleryToolLabel(id) ?? id, state: connections === null ? null : state ?? "open", zones: zonesUsing(definition, id) };
   });
 }
 
@@ -675,9 +675,9 @@ export function galleryDiagram(template: GalleryTemplate): FlowDefinition {
 export type GalleryPreview = { built: GalleryBuilt; startsFrom: string[]; steps: string[]; tools: GalleryTool[]; digest: string };
 
 /** What using a template will do, in words, before anything is made: its triggers checked as the flow will have them. Throws. */
-export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string): GalleryPreview {
+export function previewGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string, toolHome?: string): GalleryPreview {
   const { built, startsFrom, steps, digest } = resolveGallery(store, template, repo, given, actor);
-  return { built, startsFrom, steps, digest, tools: galleryToolsOf(template, built.definition, connectionsOf(store, repo)) };
+  return { built, startsFrom, steps, digest, tools: galleryToolsOf(template, built.definition, connectionsOf(store, repo, toolHome)) };
 }
 
 function resolveGallery(store: Store, template: GalleryTemplate, repo: string, given: GalleryAnswers, actor: string) {

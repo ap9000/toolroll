@@ -18,7 +18,7 @@ import { projectToolsOf, secretsSetFor, toolStanding } from "./project-tools.js"
 import { conversationSkills } from "./project-skills.js";
 import { asReadOnlyRequest } from "./read-only-request.js";
 import { CHECK_LEVEL_WORDS, liveQuickCommand, projectCheckLevel } from "./check-levels.js";
-import { SIGN_IN_NEXT, connectionState } from "./tool-connection.js";
+import { connectionNext, connectionState } from "./tool-connection.js";
 import { STATE_WORDS, type Integration } from "./integrations.js";
 // Code
 import { codeCapabilityOf } from "./lead-code.js";
@@ -122,7 +122,7 @@ function toolsOf(store: Store, repo: string, home?: string): Capability[] {
     const lets = `builds in this project can use ${tool.name}${tool.spec.about ? ` (${tool.spec.about})` : ""}`;
     const connection = connectionState(tool, set);
     if (connection) return { name: tool.name, state, ok: standing.ready, lets,
-      next: standing.ready ? null : connection === "unreachable" ? "Check again on the Integrations page" : SIGN_IN_NEXT,
+      next: connectionNext(connection),
       link: standing.ready ? null : "integrations" };
     if (state.startsWith("Needs")) return { name: tool.name, state, ok: false, lets, next: `Add ${state.slice("Needs ".length)} on the Tools page; never in chat.`, link: "tools" };
     if (state === "Last test failed") return { name: tool.name, state, ok: false, lets, next: `Fix it and test it again on the Tools page${tool.lastTest?.problem ? `: ${tool.lastTest.problem}` : ""}.`, link: "tools" };
@@ -201,9 +201,9 @@ function integrationCapabilities(list: readonly Integration[]): Capabilities["in
   return list.map(one => {
     const link: ChatControl = one.group === "agents" ? "providers" : one.group === "tools" ? "tools" : INTEGRATION_LINK[one.key.replace(/^.*:/, "").toLowerCase()] ?? INTEGRATION_LINK[one.name.toLowerCase()] ?? "integrations";
     const lets = one.usedBy.length > 0 ? `use ${one.name} for ${one.usedBy.join(", ")}` : `use ${one.name}`;
-    if (one.state === "sign-in" || one.state === "unreachable" || one.state === "not-connected") {
+    if (one.state === "unchecked" || one.state === "sign-in" || one.state === "unreachable" || one.state === "not-connected") {
       return { name: one.name, kind: one.group, state: STATE_WORDS[one.state], ok: false, account: one.account, usedBy: one.usedBy, lastError: one.lastError, lets,
-        next: one.state === "unreachable" ? "Check again on the Integrations page" : SIGN_IN_NEXT, link: "integrations" };
+        next: connectionNext(one.state), link: "integrations" };
     }
     const next = one.action.kind === "setup" ? `Not set up: set up ${one.name} in Settings` : one.action.kind === "fix" ? `Fix: ${one.action.words}`
       : one.action.kind === "switch" ? (one.action.words !== null ? `Fix: ${one.action.words}` : one.action.on ? `Turned off: turn ${one.name} on in Settings → Integrations` : null) : null;

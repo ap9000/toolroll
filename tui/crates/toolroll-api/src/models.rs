@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "f9313405360f93e0b238bb44fec313776f5bdb2395dc009c3fa7213155320385";
+    "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1266,16 +1266,6 @@ pub struct WhatsNew {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolDiagnostic {
-    pub id: i64,
-    pub tool: String,
-    pub source: String,
-    pub error: String,
-    pub count: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentSetup {
     pub install: Option<String>,
@@ -1338,8 +1328,6 @@ pub struct FirstTask {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AgentsRead {
     pub version: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool_diagnostics: Option<Vec<ToolDiagnostic>>,
     pub checked_at: Option<String>,
     pub agents: Vec<AgentRow>,
     pub first_task: Option<FirstTask>,

@@ -49,7 +49,7 @@ import { isAcpProvider } from "./acp-agents.js";
 import { PI_TOOLS_ENV } from "./pi-tools-extension.js";
 import type { AcpMcpOffer } from "./acp-client.js";
 import { SecretLockBusy, SecretStoreError, asyncBackend, destroyOwnFile, prepareSecretFolder, registerSecretFolder, pathIn, readOwnFile, readSealed, readSealedAsync, removeValue, removeValueAsync, secretBackend, secretFolder, secretStorage, serviceOf, withSecretLock, withSecretLockAsync, writeOwnFile, writeSealed, writeSealedAsync, type SecretBackend, type SecretFolder, type SecretItem, type SecretStoreKind } from "./tool-secret-store.js";
-import { ACCESS, GRANTED, REFRESH, RenewalLate, mintRunToken, mintsRunTokens, oneAtATime, runScope, scopeList, signedIn, withinDeadline } from "./oauth-run-token.js";
+import { ACCESS, GRANTED, REFRESH, RenewalLate, mintRunToken, mintsRunTokens, oneAtATime, revokeAccessToken, runScope, scopeList, signedIn, withinDeadline } from "./oauth-run-token.js";
 import { HEADER_NAME, SECRET_NAME, TOOL_NAME as NAME, TOOL_SPEC_LIMITS as LIMITS, readToolSpec, type ToolSecret, type ToolSpec } from "./contracts/integration-metadata.js";
 import { canonicalJson } from "./canonical-json.js";
 import { chromeLaunchArgs, playwrightMcpEnv } from "./chrome-launch.js";
@@ -395,7 +395,7 @@ export const SECRET_SAVE_MS = 10_000;
  * ("superseded"). Read and write happen under the one lock, so nothing can change it in between.
  */
 export async function setToolSecretsAsync(repo: string, tool: string, values: Record<string, string>, state?: string,
-  options: { expectRefresh?: string; timeoutMs?: number } = {}): Promise<"saved" | "superseded"> {
+  options: { expectRefresh?: string; timeoutMs?: number; acceptSave?: () => boolean } = {}): Promise<"saved" | "superseded"> {
   checkedValues(values);
   const folder = secretFolder(state);
   const backend = secretBackend();
@@ -414,8 +414,20 @@ export async function setToolSecretsAsync(repo: string, tool: string, values: Re
     if (store === null) writeStored(null, folder, repo, tool, next);
     else if (Object.keys(next).length === 0) await removeValueAsync(store, item);
     else await writeSealedAsync(store, folder, item, JSON.stringify(next));
-    writeNames(folder, repo, tool, Object.keys(next));
-    return "saved" as const;
+    // A disconnect can win while the keychain writes. Roll back under this same lock,
+    // before another connection can put a replacement in this slot.
+    let accepted = false;
+    try {
+      writeNames(folder, repo, tool, Object.keys(next));
+      accepted = options.acceptSave?.() ?? true;
+      return accepted ? "saved" as const : "superseded" as const;
+    } finally {
+      if (!accepted && options.acceptSave) {
+        if (backend) await removeValueAsync(asyncBackend(backend, AbortSignal.timeout(timeoutMs)), item);
+        else writeStored(null, folder, repo, tool, {});
+        writeNames(folder, repo, tool, []);
+      }
+    }
   }, { staleMs: 30_000, waitMs: timeoutMs });
 }
 
@@ -917,7 +929,7 @@ export function projectToolsOf(store: ToolRows, repo: string): ProjectTool[] {
       const spec = validateToolSpec(JSON.parse(row.specJson) as Record<string, unknown>);
       let lastTest: ToolTest | null = null;
       try { lastTest = row.lastTestJson === null ? null : JSON.parse(row.lastTestJson) as ToolTest; } catch { lastTest = null; }
-      return [{ id: row.id, repo: row.repo, name: row.name, spec, digest: row.digest, source: row.source, createdAt: row.createdAt, createdBy: row.createdBy, lastTest: normalizeCheck(lastTest, spec) }];
+      return [{ id: row.id, repo: row.repo, name: row.name, spec, digest: row.digest, source: row.source, createdAt: row.createdAt, createdBy: row.createdBy, lastTest: normalizeCheck(lastTest, spec, row.failure) }];
     } catch {
       return [];
     }
@@ -1054,7 +1066,7 @@ async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: Prov
       return false;
     });
   }
-  const revokes = toolless ? [] : await signInRun(launch, { computer: !!computer?.allow, readOnly: options.readOnly !== undefined, now: options.now, ...(options.home === undefined ? {} : { home: options.home }), ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }), ...(options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs }) });
+  const revokes = toolless ? [] : await signInRun(store, launch, { computer: !!computer?.allow, readOnly: options.readOnly !== undefined, now: options.now, ...(options.home === undefined ? {} : { home: options.home }), ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }), ...(options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs }) });
   const revoke = () => Promise.all(revokes.splice(0).map(one => one())).then(() => undefined);
   let networkBound = false;
   const offered: ToolLaunchOptions = { ...(options.readOnly === undefined ? {} : { enabledTools: options.readOnly }), ...(options.broker === undefined ? {} : { broker: options.broker }) };
@@ -1182,7 +1194,7 @@ export function recordChatToolsWithheld(store: ChatToolStore, turn: ChatToolTurn
  * (RunSignInError). Only the new access token joins the launch. A tool that can't be signed in is left out, saying
  * why. Returns how to revoke the run's tokens.
  */
-async function signInRun(launch: ToolLaunch, options: { computer: boolean; readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch; waitMs?: number }): Promise<(() => Promise<void>)[]> {
+async function signInRun(store: ToolRows, launch: ToolLaunch, options: { computer: boolean; readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch; waitMs?: number }): Promise<(() => Promise<void>)[]> {
   const waitMs = options.waitMs ?? RUN_SIGN_IN_WAIT_MS;
   // A save gets at most half the run's wait, so a keychain that doesn't answer is said as such, inside the wait.
   const saveMs = Math.min(SECRET_SAVE_MS, Math.ceil(waitMs / 2));
@@ -1195,7 +1207,10 @@ async function signInRun(launch: ToolLaunch, options: { computer: boolean; readO
       if (!signedIn(tool.spec)) { kept.push(tool); continue; }
       let minted: Awaited<ReturnType<typeof mintRunToken>> | { ok: true; token: null };
       try {
+      const activeId = () => store.projectTools(repo).find(row => row.name === tool.spec.name && row.digest === tool.digest)?.id;
+      const id = activeId();
       minted = await renewingSignIn(repo, tool.spec.name, options.home, async turn => {
+        if (id === undefined || activeId() !== id) return { ok: false as const, reason: "the connection changed" };
         const values = readToolSecrets(repo, tool.spec.name, options.home);
         if (options.computer && !(await import("./mcp-connect.js")).readOnlyGrant(scopeList(values[GRANTED]))) {
           return { ok: false as const, reason: "This connection no longer has read-only access." };
@@ -1209,8 +1224,9 @@ async function signInRun(launch: ToolLaunch, options: { computer: boolean; readO
         // Past its deadline the lock is another turn's: nothing is saved out of turn over a newer sign-in. A save that
         // outlives the deadline is still only made over the refresh token this renewal spent (a reconnection wins).
         if (answer.ok && answer.token.rotated !== null && turn.held()) {
-          const saved = await setToolSecretsAsync(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home, { expectRefresh: values[REFRESH]!, timeoutMs: saveMs }).catch(() => null);
-          if (saved === null) {
+          const saved = await setToolSecretsAsync(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home, { expectRefresh: values[REFRESH]!, timeoutMs: saveMs, acceptSave: () => activeId() === id }).catch(() => null);
+          if (saved !== "saved") {
+            if (activeId() !== id) void revokeAccessToken(values, answer.token.rotated, { hint: "refresh_token", ...(options.fetcher ? { fetcher: options.fetcher } : {}) });
             // The service has most likely retired the saved refresh token already, so refusing the run would save
             // nothing: the run goes on without this tool, its token is revoked, and the person is told to connect it again.
             const revoke = answer.token.revoke;
@@ -1314,12 +1330,16 @@ export function removeToolFrom(store: Store, repo: string, name: string, by: str
 }
 
 /** Test one tool of a project and keep the answer on it. */
-export async function testToolOf(store: Store, repo: string, name: string, now: Date, options: { fetcher?: typeof fetch; home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean;
+export async function testToolOf(store: Store, repo: string, name: string, now: Date, options: { fetcher?: typeof fetch; home?: string | undefined; timeoutMs?: number; monotonic?: () => number; omitEnv?: readonly string[]; available?: () => boolean;
   /** Looked at in passing: a failure is not kept, so the tool stands as it stood. */
   inPassing?: true } = {}): Promise<ToolTest | null> {
   const tool = projectToolsOf(store, repo).find(one => one.name === name);
   if (tool === undefined) return null;
-  if (signedIn(tool.spec)) return (await import("./mcp-connect.js")).checkSignIn(store, tool, now, options);
+  if (signedIn(tool.spec)) {
+    const monotonic = options.monotonic ?? (() => performance.now());
+    const deadline = monotonic() + (options.timeoutMs ?? 60_000);
+    return (await import("./mcp-connect.js")).checkSignIn(store, tool, now, { ...options, remaining: () => deadline - monotonic() });
+  }
   const server = toolServerFor(store, repo, { ...(options.home === undefined ? {} : { home: options.home }), ...(options.available === undefined ? {} : { available: options.available }) });
   const outcome = await testTool(tool.spec, readToolSecrets(repo, name, options.home), { server, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) });
   const test: ToolTest = outcome.ok ? { at: now.toISOString(), ok: true, tools: outcome.tools, reads: outcome.reads, problem: null }

@@ -1198,7 +1198,8 @@ export function ToolsPageView({
               const connected = conn.state === "connected";
               if (conn.state === "taken") { return <KSettingsRecord key={conn.id} id={`connect-${conn.id}`} data-state={conn.state} title={conn.label} sub="Added another way" />; }
               const needs = conn.state === "sign-in";
-              const label = conn.state === "unreachable" ? "Check connection" : connected || needs ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
+              const recheck = conn.state === "unreachable" || conn.state === "unchecked";
+              const label = recheck ? "Check connection" : connected || needs ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
               const confirm = (connected || needs) && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
               return (
                 <KSettingsRecord
@@ -1208,12 +1209,12 @@ export function ToolsPageView({
                   title={
                     <>
                       {needs ? <RowStatusGlyph tone="needs" /> : null}
-                      <span>{conn.label}</span> {conn.state === "unreachable" || conn.state === "not-connected" ? <KChip word={CONNECTION_WORDS[conn.state]} /> : connected ? <KChip word="Connected" tone="done" /> : null}
+                      <span>{conn.label}</span> {conn.state === "unchecked" || conn.state === "unreachable" || conn.state === "not-connected" ? <KChip word={CONNECTION_WORDS[conn.state]} /> : connected ? <KChip word="Connected" tone="done" /> : null}
                     </>
                   }
-                  sub={needs ? view.project : connected || conn.state === "unreachable" ? "" : conn.about}
+                  sub={needs ? view.project : connected || recheck ? "" : conn.about}
                   action={
-                    conn.state === "unreachable" ? <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: conn.id }} label={label} /> :
+                    recheck ? <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: conn.id }} label={label} /> :
                     <SettingsSectionForm
                       form={{
                         id: `connect-${conn.id}-form`,

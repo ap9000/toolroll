@@ -1,3 +1,4 @@
+import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
 import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
@@ -13073,11 +13074,15 @@ export class Store {
   // ---- project tools (v80) -------------------------------------------------
 
   /** The tools a project's builds get now (active only), oldest first. */
-  projectTools(repo: string): { id: number; repo: string; name: string; specJson: string; digest: string; source: string; createdAt: string; createdBy: string; lastTestJson: string | null }[] {
-    return this.mapAll("SELECT * FROM project_tool WHERE repo = ? AND state = 'active' ORDER BY id", row => ({
+  projectTools(repo: string): { id: number; repo: string; name: string; specJson: string; digest: string; source: string; createdAt: string; createdBy: string; lastTestJson: string | null; failure?: { at: string; problem: string } }[] {
+    return this.mapAll(`SELECT t.*, c.checked_at AS failed_at, COALESCE(c.problem,c.error) AS problem
+      FROM project_tool t LEFT JOIN integration_check c ON c.key = 'mcp:' || t.repo || ':' || t.name
+        AND c.outcome = 'failed' AND c.checked_at >= t.created_at
+      WHERE t.repo = ? AND t.state = 'active' ORDER BY t.id`, row => ({
       id: Number(row["id"]), repo: String(row["repo"]), name: String(row["name"]), specJson: String(row["spec_json"]), digest: String(row["digest"]),
       source: String(row["source"]), createdAt: String(row["created_at"]), createdBy: String(row["created_by"]),
       lastTestJson: optStr(row["last_test_json"]),
+      ...(row["failed_at"] ? { failure: { at: String(row["failed_at"]), problem: optStr(row["problem"]) ?? "The check failed." } } : {}),
     }), repo);
   }
 
@@ -13600,7 +13605,7 @@ export class Store {
   ): boolean {
     this.spendCache = null; // its spend counts toward the next budget check
     return this.transact(() => {
-      const before = this.getOne("SELECT reserved_microusd AS reserved, session, thread, work FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')", id, generation);
+      const before = this.getOne("SELECT reserved_microusd AS reserved, session, thread, work, approver, created_at FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')", id, generation);
       if (before === undefined) return false;
       const settled = outcome.unknownSpend === true ? Math.max(Number(before["reserved"]), outcome.settledMicrousd) : outcome.settledMicrousd;
       const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ?, work = NULL WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), id, generation);
@@ -13608,6 +13613,17 @@ export class Store {
       this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", settled, Number(before["session"]));
       if (outcome.state === "answered") {
         this.promoteLeadProposals(id);
+        // A completed turn proves its owner even on transports without an ambient actor.
+        if (!outcome.handoff) {
+          const scope = this.getLeadThread(Number(before["thread"]))?.scope;
+          const project = scope?.kind === "project" ? scope.key : scope?.kind === "task" ? this.lookupRef(scope.key)?.repo : null;
+          if (scope && project !== undefined) {
+            try {
+              autoResolveHarnessProblemsOnSuccess(this, { project, agentRole: "lead", actor: String(before["approver"]),
+                currentStartedAt: new Date(String(before["created_at"])), now });
+            } catch { /* Advisory cleanup cannot take away an answered turn. */ }
+          }
+        }
         if (outcome.message !== undefined) {
           this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity, work: outcome.message.work ?? null }, now);
         }
@@ -15406,6 +15422,9 @@ export class Store {
   pingAllowed(row: Pick<Notification, "id" | "kind" | "recipient" | "project" | "taskRef">, account: string): boolean {
     // A security alert always pings, ahead of every rule below: own acts, settled, replaced or release-check tasks.
     if (SECURITY_KINDS.has(row.kind) || row.kind === "evening-digest") return true;
+    if (row.kind === "harness-problem" && !this.exists(
+      "SELECT 1 FROM notification WHERE id = ? AND push_class IS NOT NULL AND resolved_at IS NULL AND (recipient IS NULL OR recipient = ?)", row.id, account,
+    )) return false;
     if (row.recipient !== null && row.kind === "task-ask") return true;
     // The lead's own words reach the person it speaks for, and its claim repaints only that person's card (lead-voice.ts).
     if (row.kind === "lead-say") return row.recipient === account;

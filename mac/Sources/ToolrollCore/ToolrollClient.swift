@@ -1123,7 +1123,9 @@ public actor ToolrollClient {
         var url = URLComponents()
         url.path = "/engine/agents"
         if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
-        return try await send(try makeRequest(path: url.string ?? "/engine/agents"), as: AgentsReadResponse.self)
+        var request = try makeRequest(path: url.string ?? "/engine/agents")
+        if transport.isLocalSession { request.setValue("1", forHTTPHeaderField: "X-Toolroll-Diagnostics") }
+        return try await send(request, as: AgentsReadResponse.self)
     }
 
     public func checkAgents(project: String? = nil) async throws -> AgentsReadResponse {
@@ -1134,7 +1136,7 @@ public actor ToolrollClient {
         var url = URLComponents()
         url.path = "/engine/agents/check"
         if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
-        let req = try makeRequest(
+        var req = try makeRequest(
             path: url.string ?? "/engine/agents/check",
             method: "POST",
             body: Data(body.utf8),
@@ -1142,6 +1144,7 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
+        req.setValue("1", forHTTPHeaderField: "X-Toolroll-Diagnostics")
         return try await send(req, as: AgentsReadResponse.self)
     }
 

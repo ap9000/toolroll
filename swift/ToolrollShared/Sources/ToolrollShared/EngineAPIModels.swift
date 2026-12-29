@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "f9313405360f93e0b238bb44fec313776f5bdb2395dc009c3fa7213155320385"
+    public static let engineContractDigest = "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3"
     public static let engineAPIVersion = 1
 }
 
@@ -2233,22 +2233,6 @@ public struct WhatsNew: Codable, Equatable, Sendable {
     }
 }
 
-public struct ToolDiagnostic: Codable, Equatable, Sendable, Identifiable {
-    public let id: Int
-    public let tool: String
-    public let source: String
-    public let error: String
-    public let count: Int
-
-    public init(id: Int, tool: String, source: String, error: String, count: Int) {
-        self.id = id
-        self.tool = tool
-        self.source = source
-        self.error = error
-        self.count = count
-    }
-}
-
 public struct AgentSetup: Codable, Equatable, Sendable {
     public let install: String?
     public let canInstall: Bool
@@ -2345,15 +2329,13 @@ public struct FirstTaskAgent: Codable, Equatable, Sendable {
 
 public struct AgentsReadResponse: Codable, Equatable, Sendable {
     public let version: Int
-    public let toolDiagnostics: [ToolDiagnostic]?
     public let checkedAt: String?
     public let agents: [AgentRow]
     public let firstTask: FirstTaskAgent?
     public let lines: [String]
 
-    public init(version: Int = 1, toolDiagnostics: [ToolDiagnostic]? = nil, checkedAt: String? = nil, agents: [AgentRow] = [], firstTask: FirstTaskAgent? = nil, lines: [String] = []) {
+    public init(version: Int = 1, checkedAt: String? = nil, agents: [AgentRow] = [], firstTask: FirstTaskAgent? = nil, lines: [String] = []) {
         self.version = version
-        self.toolDiagnostics = toolDiagnostics
         self.checkedAt = checkedAt
         self.agents = agents
         self.firstTask = firstTask

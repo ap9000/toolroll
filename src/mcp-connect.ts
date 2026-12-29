@@ -15,14 +15,14 @@
  */
 import { createHash, randomBytes } from "node:crypto";
 import { basename } from "node:path";
-import { LOCAL_APPS, addToolTo, catalogTool, localAppOf, projectToolsOf, readToolSecrets, secretsSetFor, renewingSignIn, RUN_SIGN_IN_WAIT_MS, setToolSecretsAsync, signInNotice, testTool, testToolOf, type ToolTest, type ProjectTool, type ToolSpec } from "./project-tools.js";
+import { LOCAL_APPS, addToolTo, catalogTool, localAppOf, projectToolsOf, readToolSecrets, secretsSetFor, renewingSignIn, RUN_SIGN_IN_WAIT_MS, SECRET_SAVE_MS, setToolSecretsAsync, signInNotice, testTool, testToolOf, type ToolTest, type ProjectTool, type ToolSpec } from "./project-tools.js";
 import type { Store } from "./store.js";
 import { envValue } from "./names.js";
 import { readAuthorizationServer, readProtectedResource, readRegistration, readTokenResponse, type TokenResponse } from "./contracts/integration-metadata.js";
-import { ACCESS, CLIENT, CLIENT_SECRET, EXPIRES, GRANTED, REFRESH, RESOURCE, REVOKE_URL, RenewalLate, TOKEN_URL, readScope, revokeAccessToken, scopeList, signInAddress, signedIn, mintsRunTokens } from "./oauth-run-token.js";
-import { SecretLockBusy } from "./tool-secret-store.js";
+import { ACCESS, CLIENT, CLIENT_SECRET, EXPIRES, GRANTED, REFRESH, RESOURCE, REVOKE_URL, RenewalLate, TOKEN_URL, readScope, revokeAccessToken, scopeList, signInAddress, signedIn, mintsRunTokens, withinDeadline } from "./oauth-run-token.js";
+import { SecretLockBusy, SecretStoreError } from "./tool-secret-store.js";
 
-import { connectionState, SIGN_IN_NEXT, type ConnectionState } from "./tool-connection.js";
+import { checkedState, connectionState, SIGN_IN_NEXT, type ConnectionState } from "./tool-connection.js";
 
 export { readScope, scopeList };
 
@@ -127,7 +127,7 @@ export function connectionsOf(store: Store, repo: string, home?: string): { id: 
     const one = localConnectOf(app.tool);
     if (one === null) return [];
     const had = tools.find(tool => tool.name === one.id);
-    return [{ ...one, state: had === undefined ? "open" as const : localAppOf(had.spec) !== null ? "connected" as const : "taken" as const, local: true as const }];
+    return [{ ...one, state: had === undefined ? "open" as const : localAppOf(had.spec) !== null ? checkedState(had.lastTest) : "taken" as const, local: true as const }];
   });
   return [...signIn, ...local].sort((a, b) => Number(b.state === "sign-in") - Number(a.state === "sign-in"));
 }
@@ -381,25 +381,46 @@ export async function finishConnect(store: Store, visit: ConnectVisit, code: str
   // the earlier sign-in never lands over this one (a save that outlives its turn is dropped: setToolSecretsAsync).
   try {
     const expected = had ?? projectToolsOf(store, visit.repo).find(one => one.name === spec.name);
-    const saved = await renewingSignIn(visit.repo, spec.name, home, async () => {
+    const saved = await renewingSignIn(visit.repo, spec.name, home, async turn => {
       if (!expected || !active(store, expected) || options.stillStanding?.() === false) return false;
-      await setToolSecretsAsync(visit.repo, spec.name, values, home);
-      return !!store.handle.prepare("UPDATE project_tool SET last_test_json = NULL WHERE id = ? AND state = 'active'").run(expected.id).changes;
+      return await setToolSecretsAsync(visit.repo, spec.name, values, home, {
+        acceptSave: () => store.transact(() => {
+          if (!turn.wanted() || !active(store, expected) || options.stillStanding?.() === false) return false;
+          store.handle.prepare("UPDATE project_tool SET last_test_json = NULL WHERE id = ?").run(expected.id);
+          store.handle.prepare("DELETE FROM integration_check WHERE key = ?").run(`mcp:${visit.repo}:${spec.name}`);
+          signInNotice(store, expected, false, now);
+          return true;
+        }),
+      }) === "saved";
     }, { waitMs: CONNECT_WAIT_MS });
-    if (!saved) return { ok: false, said: "The project or your access changed. Connect again." };
+    if (!saved) {
+      await discardGrant(values, fetcher);
+      return { ok: false, said: "The project or your access changed. Connect again." };
+    }
   } catch (error) {
+    await discardGrant(values, fetcher);
     if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
     return { ok: false, said: `${service.label} is busy renewing its sign-in. Connect again in a moment.` };
   }
   // The success line names the project it went to: the page and chat may be looking at another.
   const to = basename(visit.repo);
-  if (options.test === false) return { ok: true, said: `${service.label} is connected to ${to}.` };
+  if (options.test === false) return { ok: true, said: `${service.label} is signed in for ${to}. Not checked yet.` };
   const tested = await testToolOf(store, visit.repo, spec.name, now, { home, fetcher, ...(options.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) });
   return tested?.ok ? { ok: true, said: `${service.label} is connected to ${to}: ${tested.tools.length} action${tested.tools.length === 1 ? "" : "s"}. Let a subagent use it from its page.` }
     : { ok: true, said: `${service.label} is signed in for ${to}, but its test didn't pass yet: ${tested?.problem ?? "no answer"}.` };
 }
 
-type RenewOptions = { fetcher?: Fetch; home?: string | undefined; signInWaitMs?: number };
+async function discardGrant(values: Record<string, string>, fetcher: Fetch) {
+  await Promise.all([revokeAccessToken(values, values[ACCESS]!, { fetcher }),
+    ...(values[REFRESH] ? [revokeAccessToken(values, values[REFRESH], { fetcher, hint: "refresh_token" })] : [])]);
+}
+
+type RenewOptions = { fetcher?: Fetch; home?: string | undefined; signInWaitMs?: number; timeoutMs?: number; monotonic?: () => number; remaining?: () => number; inPassing?: true };
+function budget(options: RenewOptions, cap: number): number {
+  const ms = Math.min(cap, Math.ceil(options.remaining?.() ?? cap));
+  if (ms <= 0) throw new RenewalLate("The connection check timed out.");
+  return ms;
+}
 type Renewal = { renewed: boolean; failure?: ToolTest; problem?: string };
 const due = (values: Record<string, string>, now: Date, ahead: number) =>
   Date.parse(values[EXPIRES] ?? "") <= now.getTime() + ahead;
@@ -420,7 +441,10 @@ function saveTest(store: Store, tool: ProjectTool, test: ToolTest, now: Date): v
   store.transact(() => {
     const changed = store.handle.prepare("UPDATE project_tool SET last_test_json = ? WHERE id = ? AND state = 'active' AND digest = ?")
       .run(JSON.stringify(test), tool.id, tool.digest);
-    if (changed.changes && (test.ok || test.connection === "sign-in")) signInNotice(store, tool, !test.ok, now);
+    if (!changed.changes) return;
+    if (test.ok) store.handle.prepare("DELETE FROM integration_check WHERE key = ? AND outcome = 'failed' AND checked_at <= ?")
+      .run(`mcp:${tool.repo}:${tool.name}`, test.at);
+    if (test.ok || test.connection === "sign-in") signInNotice(store, tool, !test.ok, now);
   });
 }
 
@@ -432,6 +456,7 @@ async function renew(store: Store, tool: ProjectTool, seen: Record<string, strin
   const idle = { renewed: false };
   const late = "its sign-in didn't renew in time; it is tried again on a later pass";
   try {
+    const waitMs = budget(options, options.signInWaitMs ?? RUN_SIGN_IN_WAIT_MS);
     return await renewingSignIn(repo, name, home, async turn => {
       const current = projectToolsOf(store, repo).find(one => one.id === tool.id && one.digest === tool.digest);
       if (!current) return idle;
@@ -443,7 +468,7 @@ async function renew(store: Store, tool: ProjectTool, seen: Record<string, strin
       const stop = (state: "sign-in" | "unreachable", problem: string): Renewal => {
         const failure = failed(current, now, state, state === "sign-in" ? SIGN_IN_NEXT : problem);
         failure.renewalFailedAt = failure.at;
-        if (turn.held()) saveTest(store, current, failure, now);
+        if (!options.inPassing && turn.wanted()) saveTest(store, current, failure, now);
         return { renewed: false, failure, problem };
       };
       const refused = () => stop("sign-in", "its sign-in ran out; connect it again on the Tools page");
@@ -451,19 +476,25 @@ async function renew(store: Store, tool: ProjectTool, seen: Record<string, strin
       const endpoint = latest[TOKEN_URL];
       if (!mintsRunTokens(latest) || !signInAddress(endpoint)) return refused();
       try {
-        const answer = await fetcher(endpoint, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.any([turn.signal, AbortSignal.timeout(15_000)]),
+        const answer = await fetcher(endpoint, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, signal: AbortSignal.any([turn.signal, AbortSignal.timeout(budget(options, 15_000))]),
           body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: latest[REFRESH]!, client_id: latest[CLIENT]!, ...(latest[CLIENT_SECRET] ? { client_secret: latest[CLIENT_SECRET] } : {}), ...(latest[RESOURCE] ? { resource: latest[RESOURCE] } : {}) }) });
         const body = readTokenResponse(await answer.json().catch(() => null));
         if (answer.status >= 500 || answer.status === 429) return offline();
         if (answer.status === 401 || answer.status === 403 || body?.error === "invalid_grant" || body?.error === "invalid_client") return refused();
         if (!answer.ok || !body?.access_token) return offline();
         const tokens = tokensFrom(body, now.getTime());
-        const drop = () => { void revokeAccessToken(latest, body.access_token!, { fetcher }); };
+        const drop = () => {
+          if (!active(store, tool)) void discardGrant({ ...latest, [ACCESS]: body.access_token!, [REFRESH]: tokens.refresh ?? latest[REFRESH]! }, fetcher);
+          else void revokeAccessToken(latest, body.access_token!, { fetcher });
+        };
         if (!turn.held()) { drop(); return idle; }
         try {
           const saved = await setToolSecretsAsync(repo, name, { [ACCESS]: body.access_token, [EXPIRES]: tokens.expires ?? "",
             ...(tokens.refresh ? { [REFRESH]: tokens.refresh } : {}),
-            ...(body.scopeSaid ? { [GRANTED]: scopeList(body.scope)?.join(" ") ?? "" } : {}) }, home, { expectRefresh: latest[REFRESH]! });
+            ...(body.scopeSaid ? { [GRANTED]: scopeList(body.scope)?.join(" ") ?? "" } : {}) }, home, {
+              expectRefresh: latest[REFRESH]!, timeoutMs: budget(options, Math.min(SECRET_SAVE_MS, Math.ceil(waitMs / 2))),
+              acceptSave: () => active(store, tool),
+            });
           if (saved === "superseded") { drop(); return idle; }
         } catch {
           drop();
@@ -471,49 +502,75 @@ async function renew(store: Store, tool: ProjectTool, seen: Record<string, strin
         }
         return { renewed: true };
       } catch { return offline(); }
-    }, options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs });
+    }, { waitMs });
   } catch (error) {
     if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
     return { renewed: false, failure: failed(tool, now, "unreachable", late), problem: late };
   }
 }
 
-export async function checkSignIn(store: Store, tool: ProjectTool, now: Date, options: RenewOptions & { timeoutMs?: number; inPassing?: true }): Promise<ToolTest | null> {
+export async function checkSignIn(store: Store, tool: ProjectTool, now: Date, options: RenewOptions, justRenewed = false): Promise<ToolTest | null> {
   const { repo, name } = tool;
   if (!signedIn(tool.spec) || !active(store, tool)) return null;
+  if (!options.remaining) {
+    const monotonic = options.monotonic ?? (() => performance.now());
+    const deadline = monotonic() + (options.timeoutMs ?? 60_000);
+    options = { ...options, remaining: () => deadline - monotonic() };
+  }
   const read = () => readToolSecrets(repo, name, options.home);
-  let values = read();
-  const check = () => testTool(tool.spec, values, { ...options, server: { problem: "A sign-in requires a web service." } });
-  const expired = due(values, now, 0);
-  if (expired) {
-    const renewal = await renew(store, tool, values, now, options, false);
-    if (renewal.failure) return renewal.failure;
-    if (!active(store, tool)) return null;
-    values = read();
-  }
-  let answer = await check();
-  // Some services omit expiry or invalidate an access token early. Retry only the read-only check.
-  if (!expired && !answer.ok && answer.refused && mintsRunTokens(values)) {
-    const renewal = await renew(store, tool, values, now, options, false);
-    if (renewal.failure) return renewal.failure;
-    if (!active(store, tool)) return null;
-    values = read();
-    answer = await check();
-  }
-  const test: ToolTest = answer.ok ? { at: now.toISOString(), ok: true, tools: answer.tools, reads: answer.reads, problem: null }
-    : !values[ACCESS] ? failed(tool, now, "not-connected", "Not connected")
-    : failed(tool, now, answer.refused ? "sign-in" : "unreachable", answer.problem);
-  if (test.ok || !options.inPassing) {
-    try {
-      await renewingSignIn(repo, name, options.home, async () => {
-        if (active(store, tool) && read()[ACCESS] === values[ACCESS]) saveTest(store, tool, test, now);
-      });
-    } catch (error) {
-      if (!(error instanceof RenewalLate) && !(error instanceof SecretLockBusy)) throw error;
-      return failed(tool, now, "unreachable", "A sign-in is in progress. Check again.");
+  const before = store.handle.prepare("SELECT last_test_json FROM project_tool WHERE id = ?").get(tool.id)?.["last_test_json"];
+  const unavailable = (reason: string) => {
+    const failure = failed(tool, now, "unreachable", reason);
+    if (!options.inPassing) {
+      store.handle.prepare("UPDATE project_tool SET last_test_json = ? WHERE id = ? AND state = 'active' AND last_test_json IS ?")
+        .run(JSON.stringify(failure), tool.id, before ?? null);
     }
+    return failure;
+  };
+  try {
+    let values = read();
+    const check = () => {
+      const timeoutMs = budget(options, 60_000);
+      return withinDeadline(testTool(tool.spec, values, { ...options, timeoutMs, server: { problem: "A sign-in requires a web service." } }),
+        timeoutMs, "Connection check");
+    };
+    const expired = due(values, now, 0);
+    const refresh = async () => {
+      const result = await renew(store, tool, values, now, options, false);
+      if (result.failure) return result.failure.renewalFailedAt ? result.failure : unavailable(result.failure.problem!);
+      if (!active(store, tool)) return null;
+      values = read();
+      return undefined;
+    };
+    if (!justRenewed && expired) {
+      const failure = await refresh();
+      if (failure !== undefined) return failure;
+    }
+    let answer = await check();
+    // An early rejection can mean a service invalidated the access token before its stated expiry.
+    if (!justRenewed && !expired && !answer.ok && answer.refused && mintsRunTokens(values)) {
+      const failure = await refresh();
+      if (failure !== undefined) return failure;
+      answer = await check();
+    }
+    const test: ToolTest = answer.ok ? { at: now.toISOString(), ok: true, tools: answer.tools, reads: answer.reads, problem: null }
+      : !values[ACCESS] ? failed(tool, now, "not-connected", "Not connected")
+      : failed(tool, now, answer.refused ? "sign-in" : "unreachable", answer.problem);
+    if (test.ok || !options.inPassing) {
+      const saved = await renewingSignIn(repo, name, options.home, async turn => {
+        if (!turn.wanted() || !active(store, tool) || read()[ACCESS] !== values[ACCESS]) return false;
+        budget(options, RUN_SIGN_IN_WAIT_MS);
+        saveTest(store, tool, test, now);
+        return true;
+      }, { waitMs: budget(options, RUN_SIGN_IN_WAIT_MS) });
+      if (!saved) return null;
+    }
+    return test;
+  } catch (error) {
+    if (error instanceof SecretStoreError) return unavailable("The saved sign-in couldn't be read. Check the keychain.");
+    if (error instanceof RenewalLate || error instanceof SecretLockBusy) return unavailable("The connection check timed out. Check again.");
+    throw error;
   }
-  return test;
 }
 
 export async function refreshConnections(store: Store, repos: readonly string[], now: Date, options: RenewOptions = {}): Promise<{ refreshed: number; problems: string[] }> {
@@ -524,7 +581,13 @@ export async function refreshConnections(store: Store, repos: readonly string[],
     if (!due(values, now, 10 * 60_000) || (!mintsRunTokens(values) && !due(values, now, 0))) continue;
     const result = await renew(store, tool, values, now, options, true);
     if (result.problem) report.problems.push(`${tool.name}: ${result.problem}`);
-    if (result.renewed) report.refreshed++;
+    if (result.renewed) {
+      report.refreshed++;
+      if (tool.lastTest && !tool.lastTest.ok) {
+        const checked = await checkSignIn(store, tool, now, options, true);
+        if (checked && !checked.ok) report.problems.push(`${tool.name}: ${checked.problem}`);
+      }
+    }
   }
   return report;
 }

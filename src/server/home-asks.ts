@@ -154,11 +154,8 @@ export function harnessProblemAsks(
   account?: string,
 ): HomeAskRow[] {
   if (!approver) return [];
-  return openHarnessProblems(store, { project, ...(account ? { account } : {}), needsOwner: true, ...(now === undefined ? {} : { now }) })
-    .filter(item => {
-      if (item.project === null) return project === null && allowUnscoped;
-      return (project === null || item.project === project) && allow(item.project);
-    })
+  return openHarnessProblems(store, { project, ...(account ? { account } : {}), needsOwner: true, ...(now === undefined ? {} : { now }),
+    visible: path => path === null ? project === null && allowUnscoped : allow(path) })
     .map(item => {
       const href = item.link ?? "/system";
       return {

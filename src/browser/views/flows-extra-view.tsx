@@ -1,3 +1,4 @@
+import { CONNECTION_WORDS } from "../../tool-connection.js";
 import WorkflowPicker from "../workflow-picker.js";
 import { useRef, useState } from "react";
 import { BRAND_ICONS, type BrandIconId } from "../../brand-icons.js";
@@ -289,7 +290,7 @@ export function NewFlowView({ view }: { view: BrowserNewFlowView }) {
                             {row.tools.map(t => (
                               <li key={t.id} data-tool={t.id} data-state={t.state ?? "unknown"}>
                                 <BrandMark name={t.id.replace(/-desktop$/, "")} label={t.label} connected={t.state === "connected"} />
-                                <span>{t.label}{t.state === "open" ? " (not connected)" : ""}</span>
+                                <span>{t.label}{t.state === "open" ? " (not connected)" : t.state && t.state !== "connected" && t.state !== "taken" ? ` (${CONNECTION_WORDS[t.state]})` : ""}</span>
                               </li>
                             ))}
                           </ul>
@@ -372,7 +373,7 @@ function ConnectToolStepUp() {
 
 export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
   const missing = view.tools.filter(t => t.state !== "connected" && t.state !== "taken");
-  const toolStateLabel: Record<"connected" | "open" | "taken", string> = { connected: "Connected", open: "Not connected", taken: "Added another way" };
+  const toolStateLabel = { ...CONNECTION_WORDS, open: "Not connected", taken: "Added another way" };
   const creates = view.preview !== null;
 
   return (
@@ -399,14 +400,14 @@ export function GalleryUseView({ view }: { view: BrowserGalleryUseView }) {
                     {tool.label}{" "}
                     {tool.state !== null && <KChip word={toolStateLabel[tool.state]} tone={tool.state === "connected" ? "done" : ""} dot={tool.state === "connected"} />}
                   </p>
-                  {tool.state !== "connected" && tool.state !== "taken" && view.canAct && (
+                  {(tool.state === "open" || tool.state === "not-connected" || tool.state === "sign-in") && view.canAct && (
                     <PostForm action="/settings/tools/connect">
                       <input type="hidden" name="repo" value={view.repo} />
                       <input type="hidden" name="shown" value={view.repo} />
                       <input type="hidden" name="template" value={view.template.id} />
                       <KNote>{tool.id === "figma-desktop" ? "Open the Figma desktop app and turn on its Dev Mode MCP server in Preferences." : `You sign in on ${tool.label}, then come back here.`}</KNote>
                       <ConnectToolStepUp />
-                      <KActs><KButton type="submit" name="service" value={tool.id} label={`Connect ${tool.label}`} /></KActs>
+                      <KActs><KButton type="submit" name="service" value={tool.id} label={tool.state === "sign-in" ? CONNECTION_WORDS["sign-in"] : `Connect ${tool.label}`} /></KActs>
                     </PostForm>
                   )}
                 </div>

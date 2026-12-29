@@ -606,7 +606,6 @@ const agentUseSchema = z.object({
  * Facts only, never a credential: a sign-in is "signed in" and how, in fixed words. */
 export const agentsReadSchema = z.object({
   version,
-  toolDiagnostics: z.array(z.object({ id: z.int().positive(), tool: z.string(), source: z.string(), error: z.string(), count: z.int().positive() })).max(10).optional(),
   checkedAt: iso.nullable(),
   agents: z.array(z.object({
     id: z.string(),
@@ -2302,3 +2301,7 @@ export function engineJsonSchemas(): { responses: Record<string, unknown>; reque
 export function engineContractDigest(): string {
   return createHash("sha256").update(JSON.stringify({ version: ENGINE_API_VERSION, ...engineJsonSchemas() })).digest("hex");
 }
+
+export const agentDiagnosticsSchema = agentsReadSchema.extend({
+  toolDiagnostics: z.array(z.object({ id: z.int().positive(), tool: z.string(), source: z.string(), error: z.string(), count: z.int().positive() })).max(10).optional(),
+});
