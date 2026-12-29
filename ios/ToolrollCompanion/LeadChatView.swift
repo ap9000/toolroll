@@ -10,6 +10,8 @@ import class ToolrollShared.ThreadOpening
 
 extension EnvironmentValues {
     @Entry var threadCovered = false
+    /// Set for pages inside the Threads tab, which keep the dock.
+    @Entry var inThreadsTab = false
 }
 
 // A restored navigation destination can load before the person sees it.

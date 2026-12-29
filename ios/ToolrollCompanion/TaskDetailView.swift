@@ -43,6 +43,7 @@ struct TaskDetailView: View {
     @State private var showFullReport = false
     @ScaledMetric(relativeTo: .footnote) private var termLabelWidth: CGFloat = 62
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.inThreadsTab) private var inThreadsTab
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
@@ -226,7 +227,8 @@ struct TaskDetailView: View {
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
         .discardingLinks()
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
+        // By where this page lives, not the tab on show: a task left open in Threads would hide the dock everywhere.
+        .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 ThreadBreadcrumbView(

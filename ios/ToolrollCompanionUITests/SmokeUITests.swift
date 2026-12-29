@@ -336,6 +336,80 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    /// The dock is back on For you after every way out of a task.
+    func testPhoneDockReturnsAfterMovingBetweenPages() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone dock") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        let all = app.segmentedControls.firstMatch.buttons["All"]
+        XCTAssertTrue(all.waitForExistence(timeout: 15))
+        all.tap()
+        let tabs = app.tabBars.firstMatch
+        let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'work.task.'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        var lost: [String] = []
+        func check(_ way: String) {
+            guard !(all.wait(for: \.isHittable, toEqual: true, timeout: 5) && tabs.wait(for: \.isHittable, toEqual: true, timeout: 3)) else { return }
+            lost.append(way)
+            keep(app, "dock-lost-" + way)
+            app.terminate(); app.launch()
+            _ = all.waitForExistence(timeout: 15); all.tap()
+            _ = row.waitForExistence(timeout: 5)
+        }
+        func open() { row.tap(); _ = all.wait(for: \.isHittable, toEqual: false, timeout: 5) }
+        func back() { app.navigationBars.buttons.firstMatch.tap() }
+        func edge(_ far: CGFloat, _ speed: XCUIGestureVelocity) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.0, dy: 0.5))
+                .press(forDuration: 0.02, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: far, dy: 0.5)), withVelocity: speed, thenHoldForDuration: 0.1)
+        }
+        for _ in 0..<3 { open(); back() }
+        check("back")
+        open(); edge(0.25, .slow); edge(0.9, .fast)
+        check("swipe-cancelled-then-done")
+        for _ in 0..<3 { open(); edge(0.9, .fast) }
+        check("swipes")
+        row.tap(); back()
+        check("back-at-once")
+        open(); XCUIDevice.shared.press(.home); app.activate(); back()
+        check("left-the-app")
+        prompt.tap(); _ = tabs.waitForNonExistence(timeout: 5); open(); back()
+        check("keyboard-up")
+        prompt.tap(); XCUIDevice.shared.press(.home); app.activate()
+        if app.buttons["Dismiss keyboard"].exists { app.buttons["Dismiss keyboard"].tap() }
+        check("keyboard-up-left-the-app")
+        for name in ["Threads", "Lead", "Roadmap"] where tabs.buttons[name].exists {
+            tabs.buttons[name].tap(); tabs.buttons["For you"].tap(); row.tap(); back()
+        }
+        check("tabs-then-task")
+        XCTAssertEqual(lost, [], "The dock did not come back")
+    }
+
+    /// A thread left open in Threads can't hide the dock on another tab.
+    func testPhoneDockStaysWhenLeavingAnOpenThread() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone dock") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        let tabs = app.tabBars.firstMatch
+        XCTAssertTrue(tabs.waitForExistence(timeout: 15))
+        app.segmentedControls.firstMatch.buttons["All"].tap()
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'work.task.'")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(tabs.buttons["Threads"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        for name in ["For you", "Lead", "Roadmap", "For you"] {
+            tabs.buttons[name].tap()
+            XCTAssertTrue(tabs.buttons[name].wait(for: \.isSelected, toEqual: true, timeout: 5), name)
+            // Long enough for a late change from the thread behind to land.
+            XCTAssertFalse(tabs.waitForNonExistence(timeout: 2), "The dock left on " + name)
+            keep(app, "dock-" + name.replacingOccurrences(of: " ", with: "-").lowercased())
+            tabs.buttons["Threads"].tap()
+            XCTAssertTrue(tabs.buttons["Threads"].wait(for: \.isSelected, toEqual: true, timeout: 5))
+        }
+    }
+
     func testPhoneForYouComposerWhileScrollingAndEditing() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone composer") }
         let device = XCUIDevice.shared

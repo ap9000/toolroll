@@ -7,6 +7,10 @@ the older format.
 
 ## Unreleased
 
+### Fixed
+
+- **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
+
 ### New
 
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.

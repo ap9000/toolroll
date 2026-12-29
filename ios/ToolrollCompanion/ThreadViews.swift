@@ -463,6 +463,7 @@ struct ThreadsView: View {
             chat.threadPath.append(.route(route))
         })
         .environment(\.replaceTaskRoute, { id in chat.openThread(.route(.task(id)), from: chat.returnTab) })
+        .environment(\.inThreadsTab, true)
         .discardingLinks()
     }
 
