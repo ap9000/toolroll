@@ -2389,6 +2389,10 @@ export function runClaudeStreamJsonl(
 ): Promise<ExecResult> {
   const childEnv = resolveChildEnv(options);
   const live = options.liveInput ?? null;
+  // Both the detached host and the worker persist events. Remove even an echoed token before either sees them.
+  const token = childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"];
+  const clean = (text: string) => token ? text.replaceAll(token, "[redacted]") : text;
+  const overflow = (line: BoundedJsonlLine) => claudeOverflowLine(token ? { ...line, prefix: Buffer.alloc(0) } : line);
 
   return new Promise(resolve => {
     const started = startStream(file, args, options, [live === null ? "ignore" : "pipe", "pipe", "pipe"], childEnv, resolve);
@@ -2466,7 +2470,7 @@ export function runClaudeStreamJsonl(
           // same event set fails regardless of whether it arrived before or
           // after the terminal, while a normal terminal can still account
           // for the turn's usage.
-          if (overflowLine === null) overflowLine = claudeOverflowLine(framed);
+          if (overflowLine === null) overflowLine = overflow(framed);
           return;
         }
         // Nothing inside an oversized result is trusted: the agent shapes its bytes (tool inputs in permission_denials
@@ -2475,15 +2479,15 @@ export function runClaudeStreamJsonl(
         const scanned = { primary: true, account: {} as Record<string, unknown> };
         if (live !== null || resultLine === null) tally(scanned.account, null);
         if (resultLine === null) {
-          resultLine = claudeOverflowLine(framed);
+          resultLine = overflow(framed);
           resultOverflowed = true;
-        } else if (overflowLine === null) overflowLine = claudeOverflowLine(framed);
+        } else if (overflowLine === null) overflowLine = overflow(framed);
         // A live session whose main result was too large to read cannot be steered safely: close its input, so the
         // process ends instead of running further turns nobody can account for.
         if (live !== null && scanned.primary) live.close("settled");
         return;
       }
-      const line = framed.prefix.toString("utf8");
+      const line = clean(framed.prefix.toString("utf8"));
       let event: Record<string, unknown>;
       try {
         event = JSON.parse(line) as Record<string, unknown>;
@@ -2587,6 +2591,7 @@ export function runClaudeStreamJsonl(
       watchdog.stop();
       untrackLiveProvider(child);
       framing.finish();
+      stderr = clean(stderr);
       live?.detach();
       const lines = [initLine, initIdentityLine, conflictingInitLine, initModelLine, modelConflictLine, accountedResultLine(), overflowLine]
         .filter((one): one is string => one !== null)

@@ -12,7 +12,7 @@
  * its key is `signin:auth-expired:<provider>:<ordinal>:<person>`, the ordinal
  * being the incident's own number for that provider.
  */
-import type { Store } from "./store.js";
+import type { Run, Store } from "./store.js";
 import { PROVIDER_IDS, type ProviderId } from "./provider.js";
 import { PI_AGENT, withAcp, type NativeProviderId } from "./acp-agents.js";
 import type { AuthMode } from "./keys.js";
@@ -120,6 +120,37 @@ export function authWaitOf(store: Store, taskRef: number): AuthPause | null {
 /** Every open pause, oldest first. */
 export function openAuthPauses(store: Store): AuthPause[] {
   return store.handle.prepare("SELECT * FROM provider_auth_pause WHERE lifted_at IS NULL ORDER BY id").all().map(readPause);
+}
+
+/** Only a successful provider reply can lift a pause. Keep its time even if a slower refusal hasn't settled yet. */
+export function providerAnswered(store: Store, run: Run, mode: AuthMode, started: Date, now: Date): void {
+  store.transact(() => {
+    store.setServiceCursor(`auth-answer:${run.provider}:${mode}`, run.id, now);
+    if (authPauseOf(store, run.provider)?.authMode === mode) {
+      liftAuthPause(store, run.provider, "run", `run #${run.id}`, now, started);
+    }
+  });
+}
+
+/** A live reply can rule out a new installation-wide outage, never clear an existing pause. */
+export function signInWorkingElsewhere(store: Store, run: Run, now: Date): boolean {
+  if (!run.authMode || authPauseOf(store, run.provider)) return false;
+  const since = run.providerStartedAt ?? run.startedAt;
+  const db = store.handle;
+  if (db.prepare(`SELECT 1 FROM service_cursor WHERE key = ? AND value <> ? AND updated_at > ? AND updated_at <= ?`)
+    .get(`auth-answer:${run.provider}:${run.authMode}`, run.id, since, now.toISOString())) return true;
+  // Older workers have no answer cursor. Bound both reads before filtering by provider.
+  if (db.prepare(`SELECT 1 FROM (SELECT id, provider, auth_mode, provider_started_at, outcome FROM run INDEXED BY run_live_recent
+    WHERE id > 0 AND outcome IS NOT NULL AND finished_at > ? AND finished_at <= ? ORDER BY finished_at DESC LIMIT 128)
+    WHERE id <> ? AND provider = ? AND auth_mode = ? AND provider_started_at IS NOT NULL AND outcome IN ('built','no-change') LIMIT 1`)
+    .get(since, now.toISOString(), run.id, run.provider, run.authMode)) return true;
+  return !!db.prepare(`SELECT 1 FROM (SELECT id, task_ref, lease_id, role, provider, auth_mode, tokens_out, provider_started_at
+    FROM run INDEXED BY run_live_open WHERE id > 0 AND outcome IS NULL ORDER BY id DESC LIMIT 128) r
+    WHERE r.id <> ? AND r.role = 'builder' AND r.provider = ? AND r.provider_started_at IS NOT NULL
+      AND EXISTS (SELECT 1 FROM claim WHERE lease_id = r.lease_id AND task_ref = r.task_ref AND released_at IS NULL AND expires_at > ?) AND
+      ((r.auth_mode = ? AND r.tokens_out > 0) OR EXISTS (SELECT 1 FROM service_cursor
+        WHERE key = ? || r.task_ref AND value = r.id)) LIMIT 1`)
+    .get(run.id, run.provider, now.toISOString(), run.authMode, `auth-live:${run.authMode}:`);
 }
 
 /**
@@ -243,9 +274,12 @@ export type AuthTrial = { pauseId: number; takenAt: string; previous: string | n
  * sign-in); one that fails the same way only counts against the open
  * incident, so nobody is told twice. Null when no trial is due.
  */
-export function claimAuthTrial(store: Store, pause: AuthPause, now: Date): AuthTrial | null {
+export function claimAuthTrial(store: Store, pause: AuthPause, now: Date, taskRef?: number): AuthTrial | null {
   return store.transact(() => {
     const due = new Date(now.getTime() - AUTH_TRIAL_MS).toISOString();
+    // Only the task whose setup failed sits out this window. Even if every setup fails, each gets at most one try.
+    if (taskRef !== undefined && store.handle.prepare(`SELECT 1 FROM service_cursor
+      WHERE key = ? AND value = ? AND updated_at > ?`).get(trialMiss(taskRef), pause.id, due)) return null;
     const row = store.handle.prepare("SELECT last_trial_at FROM provider_auth_pause WHERE id = ?").get(pause.id);
     const previous = row?.["last_trial_at"] == null ? null : String(row["last_trial_at"]);
     const takenAt = now.toISOString();
@@ -256,15 +290,22 @@ export function claimAuthTrial(store: Store, pause: AuthPause, now: Date): AuthT
 }
 
 /** Give a trial back when its task never started (its claim failed), so the next pass may take it. */
-export function giveBackAuthTrial(store: Store, trial: AuthTrial): void {
-  store.handle.prepare("UPDATE provider_auth_pause SET last_trial_at = ? WHERE id = ? AND last_trial_at = ? AND lifted_at IS NULL")
+export function giveBackAuthTrial(store: Store, trial: AuthTrial): boolean {
+  const restored = store.handle.prepare("UPDATE provider_auth_pause SET last_trial_at = ? WHERE id = ? AND last_trial_at = ? AND lifted_at IS NULL")
     .run(trial.previous, trial.pauseId, trial.takenAt);
+  return restored.changes === 1;
 }
+
+const trialMiss = (taskRef: number) => `auth-trial-miss:${taskRef}`;
 
 /** What the sign-in gate decided: the open pause the work waits on, or null
  * when it may go ahead; and, when it goes ahead as a pause's trial, how to
  * give that trial back if its claim then fails. */
-export type SignInGate = { waiting: AuthPause | null; giveBack: () => void };
+export type SignInGate = {
+  waiting: AuthPause | null;
+  giveBack: () => void;
+  settle: ((runId: number | null, now: Date) => void) | null;
+};
 
 /**
  * The sign-in gate every road that starts an agent asks before it claims
@@ -276,7 +317,7 @@ export type SignInGate = { waiting: AuthPause | null; giveBack: () => void };
  */
 export function signInGate(store: Store, providers: readonly string[], now: Date, taskRef?: number): SignInGate {
   const pause = [...new Set(providers)].map(one => authPauseOf(store, one)).find(one => one !== null) ?? null;
-  const trial = pause === null ? null : claimAuthTrial(store, pause, now);
+  const trial = pause === null ? null : claimAuthTrial(store, pause, now, taskRef);
   const waiting = pause !== null && trial === null ? pause : null;
   if (taskRef !== undefined) {
     store.handle.prepare("UPDATE task_ref SET auth_wait_pause = ? WHERE id = ? AND auth_wait_pause IS NOT ?").run(waiting?.id ?? null, taskRef, waiting?.id ?? null);
@@ -284,6 +325,16 @@ export function signInGate(store: Store, providers: readonly string[], now: Date
   let given = false;
   return {
     waiting,
+    // Setup runs under the same process watch as the agent. Only the gateway stamps a provider start.
+    settle: trial === null || taskRef === undefined ? null : (runId, ended) => {
+      if (given) return;
+      store.transact(() => {
+        if (runId !== null && !store.handle.prepare(`SELECT 1 FROM run
+          WHERE id = ? AND task_ref = ? AND provider_started_at IS NULL AND outcome IS NOT NULL`).get(runId, taskRef)) return;
+        if (giveBackAuthTrial(store, trial)) store.setServiceCursor(trialMiss(taskRef), trial.pauseId, ended);
+      });
+      given = true;
+    },
     giveBack: () => {
       if (trial === null || given) return;
       giveBackAuthTrial(store, trial);

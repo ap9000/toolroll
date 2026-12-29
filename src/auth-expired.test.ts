@@ -14,7 +14,16 @@ import { agentSaidOf, openStore, planProblemsOf, type Store } from "./store.js";
 import { classifyTerminal, isAuthFailure } from "./exhaustion.js";
 import { acquire, finalize } from "./claim.js";
 import { observeProviderReadiness, register } from "./runner.js";
-import { invokeAgent } from "./invoke.js";
+import { invokeAgent, claudeAccessToken } from "./invoke.js";
+import { fenceFor, runFolders } from "./agent-fence.js";
+import { resolveChildEnv, runClaudeStreamJsonl, withSandboxEnv, type RunOptions } from "./exec.js";
+import { isCredentialEnvName } from "./run-host.js";
+import { flexibleAgentLaunch } from "./agent-thread/providers.js";
+import { claudeDraftRunner } from "./flow-draft.js";
+import { claudeTurnRunner } from "./subagents.js";
+import { claudeSizer } from "./task-sizing.js";
+import { searchWeb } from "./web-research.js";
+import { performSubscriptionLeadRequest } from "./subscription-chat.js";
 import { addApprover } from "./scope.js";
 import { AUTH_TRIAL_MS, authPauseOf, authWaitOf, claimAuthTrial, giveBackAuthTrial, liftAuthPause, noteSignInProbe, openAuthPauses, pauseForAuth, signInGate, signInNotices } from "./provider-auth.js";
 import { agentlessCommand, diagnoseTaskDispatch } from "./dispatch.js";
@@ -99,6 +108,116 @@ describe("sign-in pauses", () => {
     return { ...one, sealed };
   };
   const authNotices = () => store.handle.prepare("SELECT dedupe_key, kind, subject, body FROM notification WHERE kind IN ('auth-expired', 'auth-restored') ORDER BY id").all();
+
+  const fixtureFence = () => ({
+    databaseFile: join(mkdtempSync(join(tmpdir(), "pond-")), "orders.db"), worktree: null, boundary: null, binding: null,
+    runFolders: runFolders(null), poolRoots: [],
+  });
+  test.each([
+    ["plan", "plan", "token"], ["Linux plan", "plan", "file"], ["plan correction", "repair", "token"], ["scout", "plan", "token"],
+    ["investigation", "build", "token"], ["build", "build", "keychain"], ["repair", "repair", "keychain"],
+    ["review", "review", "keychain"], ["Direct Chat", "direct", "keychain"], ["Flexible thread", "thread", "relay"],
+    ["Lead", "lead", "owner"], ["flow draft and skill", "flow", "owner"], ["helper", "helper", "owner"],
+    ["sizing", "size", "owner"], ["web search", "web", "token"], ["eval grade", "grade", "local"],
+  ] as const)("Claude sign-in for %s", async (name, phase, source) => {
+    const token = "fixture-current-access";
+    const read = () => JSON.stringify({ claudeAiOauth: { accessToken: token, refreshToken: "fixture-private-refresh", expiresAt: at(600_000).getTime() } });
+    const request = { model: "sonnet", prompt: "Describe the pond.", timeoutMs: 1_000 };
+    const calls: RunOptions[] = [];
+    const capture = async (_file: string, args: readonly string[], options: RunOptions = {}) => {
+      expect(JSON.stringify(args)).not.toContain(token);
+      expect(JSON.stringify(options)).not.toContain("fixture-private-refresh");
+      calls.push(options);
+      return { ...OK, code: 1 };
+    };
+    if (phase === "grade") {
+      // A grade runs a local oracle. It must never be granted a provider sign-in.
+      expect(fenceFor("check", fixtureFence()).fenceGrants.guard?.keychain).toBe(false);
+      return;
+    }
+    if (phase === "thread") {
+      const launch = flexibleAgentLaunch("claude", "full", { model: request.model, relay: { url: "http://127.0.0.1:9999", token }, configHome: "/fixture" });
+      expect(launch.ok && launch.spec.env["ANTHROPIC_AUTH_TOKEN"] === token).toBe(true);
+      return;
+    }
+    if (phase === "web") {
+      const web = openStore(fixtureFence().databaseFile);
+      try {
+        await searchWeb(web, { question: request.prompt, approver: "alex", now: T0 }, {
+          clock: () => T0, runner: capture, locate: name => name === "claude" ? "/fixture/claude" : null,
+          claudeToken: now => claudeAccessToken(now, { platform: "darwin", read }),
+          startProxy: async () => ({ url: "http://127.0.0.1:9999", close: async () => {} }),
+        });
+        expect(calls).toHaveLength(1);
+        expect(resolveChildEnv(calls[0]!)?.["CLAUDE_CODE_OAUTH_TOKEN"] === token).toBe(true);
+      } finally { web.close(); }
+      return;
+    }
+    if (phase === "flow") await claudeDraftRunner(capture)(request);
+    else if (phase === "helper") await claudeTurnRunner(capture)(request);
+    else if (phase === "size") await claudeSizer(capture)({ title: request.prompt }, new AbortController().signal);
+    else if (phase === "lead") await performSubscriptionLeadRequest({
+      ...request, provider: "claude-subscription", system: "Help", dataDocument: "{}", tools: [], history: [],
+    }, capture, () => "/fixture/claude");
+    else {
+      const readOnly = phase === "plan" || name === "plan correction" || name === "investigation";
+      const guard = fenceFor(phase === "review" ? "review" : "build", { ...fixtureFence(), provider: "claude", readOnlyCheckout: readOnly }).fenceGrants.guard;
+      expect(guard?.keychain).toBe(source === "keychain");
+      if (phase === "direct") return;
+      const { runId } = attempt("juniper");
+      await invokeAgent(store, runId, { provider: "claude", model: null }, { ...ASK, phase }, {
+        runner: capture, clock: () => T0, readOnlyWorkspace: readOnly && phase !== "plan",
+        claudeSignIn: { platform: source === "file" ? "linux" : "darwin", read },
+      });
+      expect(calls).toHaveLength(1);
+      const env = withSandboxEnv(resolveChildEnv(calls[0]!), {}, true);
+      expect(env?.["CLAUDE_CODE_OAUTH_TOKEN"] === token).toBe(source === "token");
+      expect(isCredentialEnvName("CLAUDE_CODE_OAUTH_TOKEN")).toBe(true);
+      return;
+    }
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.own).toBeDefined();
+    expect(calls[0]?.fence).toBeUndefined();
+  });
+
+  test("a provider error cannot echo the launch token into events or saved output", async () => {
+    const token = "fixture-access-pond";
+    const seen: unknown[] = [];
+    const result = await runClaudeStreamJsonl(process.execPath, ["-e", `
+      const value = ["fixture", "access", "pond"].join("-");
+      process.stderr.write("refused " + value);
+      process.stdout.write(JSON.stringify({type:"result", is_error:true, result:"refused " + value}));
+    `], { env: { CLAUDE_CODE_OAUTH_TOKEN: token }, onStreamEvent: event => seen.push(event) });
+    expect(seen).toHaveLength(1);
+    expect(result.stderr).toBe("refused [redacted]");
+    expect(JSON.stringify([seen, result])).not.toContain(token);
+  });
+
+  test.each([true, false])("a near-expiry login is renewed once before launch, renewed=%s", async renewed => {
+    const { runId } = attempt("sequoia");
+    let renewals = 0;
+    let started = false;
+    const result = await invokeAgent(store, runId, { provider: "claude", model: null }, { ...ASK, phase: "plan" }, {
+      clock: () => T0, claudeSignIn: {
+        platform: "darwin",
+        read: () => JSON.stringify({ claudeAiOauth: {
+          accessToken: renewals ? "fresh-access" : "stale-access", expiresAt: at(renewed && renewals ? 600_000 : 10_000).getTime(),
+        } }),
+        renew: async () => { expect((store.handle as { isTransaction?: boolean }).isTransaction).toBe(false); renewals++; },
+      },
+      runner: async (_file, _args, options) => {
+        started = true;
+        expect(resolveChildEnv(options!)?.["CLAUDE_CODE_OAUTH_TOKEN"] === "fresh-access").toBe(true);
+        return OK;
+      },
+    });
+    expect(renewals).toBe(1);
+    expect(started).toBe(renewed);
+    if (!renewed) {
+      expect(result).toMatchObject({ kind: "refused", reason: "auth-mode", diagnostic: expect.stringContaining("Keychain") });
+      expect(store.getRun(runId)?.providerStartedAt).toBeNull();
+    }
+  });
 
   test("no outbound body carries an attempt's own words: a planner's backoff, stall and malformed plan, and a failed commit", () => {
     const said = "AGENT-SAID: see /Users/me/shop/notes.md and https://x.example/?token=abc";
@@ -254,6 +373,48 @@ describe("sign-in pauses", () => {
     rmSync(keyHome, { recursive: true, force: true });
   });
 
+  test.each(["new answer", "live answer", "older answer", "other login", "only started"])(
+    "a refused plan checks for another working sign-in: %s", async evidence => {
+      const plan = attempt("willow", "claude", "planner");
+      store.stampProviderStart(plan.runId, at(2_000));
+      store.stampTerminalClass(plan.runId, "subscription", "auth-expired");
+      const build = attempt("pine");
+      const settle = () => finalize(store, plan.lease, {
+        kind: "plan-failure", runId: plan.runId, taskId: "willow", failure: "failure", message: "OAuth token revoked", now: at(5_000),
+      });
+      const local = evidence === "live answer" || evidence === "new answer";
+      if (evidence === "other login") {
+        store.stampProviderStart(build.runId, T0);
+        store.stampTerminalClass(build.runId, "api-key", "unknown");
+        store.finishRun(build.runId, { outcome: "built", now: at(3_000) });
+        settle();
+      } else {
+        await invokeAgent(store, build.runId, { provider: "claude", model: null }, ASK, {
+          clock: () => evidence === "older answer" ? T0 : at(3_000),
+          runner: async (_file, _args, options) => {
+            if (evidence === "live answer" || evidence === "only started") {
+              if (evidence === "live answer") options?.onStreamEvent?.({ type: "assistant", message: { usage: { output_tokens: 9 } } });
+              settle();
+              return { ...OK, code: 1 };
+            }
+            return { ...OK, stdout: JSON.stringify({ result: "done", subtype: "success", is_error: false }) };
+          },
+        });
+        if (evidence === "older answer" || evidence === "new answer") settle();
+      }
+      expect(authPauseOf(store, "claude") === null).toBe(local);
+      expect(authNotices()).toHaveLength(local ? 0 : 1);
+      if (local) {
+        expect(diagnoseTaskDispatch(store, "willow", at(6_000))).toMatchObject({
+          code: "launch-blocked", detail: expect.stringContaining("Claude refused the sign-in for this task"),
+        });
+        expect(store.activeHold(build.ref, at(6_000))).toBeNull();
+        expect(store.unhold(plan.ref, {}, at(7_000))).toBe(true);
+        expect(store.activeHold(plan.ref, at(7_000))).toBeNull();
+      }
+    },
+  );
+
   test("a paused provider lets one task through as a trial every ten minutes", () => {
     failAuth("t-1", "claude", at(1_000));
     const pause = authPauseOf(store, "claude")!;
@@ -316,6 +477,31 @@ describe("sign-in pauses", () => {
     const free = signInGate(store, ["claude"], at(1_000 + 3 * AUTH_TRIAL_MS + 2_000));
     expect(free.waiting).toBeNull();
     expect(() => free.giveBack()).not.toThrow();
+  });
+
+  test("when every trial stops before launch, each task waits out its own interval", () => {
+    failAuth("larch");
+    const pause = authPauseOf(store, "claude")!;
+    const due = 1_000 + AUTH_TRIAL_MS;
+    const first = claimAuthTrial(store, pause, at(due))!;
+    const next = due + AUTH_TRIAL_MS;
+    const refs = ["pine", "spruce"].map(id => {
+      store.createTask({ id, title: id }, T0);
+      return store.refFor("built-in", id).id;
+    });
+    for (const ref of refs) {
+      const gate = signInGate(store, ["claude"], at(next), ref);
+      expect(gate.waiting).toBeNull();
+      gate.settle!(null, at(next));
+      expect(signInGate(store, ["claude"], at(next + 1), ref).waiting?.id).toBe(pause.id);
+    }
+    expect(authPauseOf(store, "claude")).toEqual(pause);
+    expect(authNotices()).toHaveLength(1);
+    const restored = claimAuthTrial(store, pause, at(next + AUTH_TRIAL_MS), refs[0])!;
+    expect(restored.previous).toBe(first.takenAt);
+    // A late refund cannot erase another task's reservation.
+    giveBackAuthTrial(store, first);
+    expect(claimAuthTrial(store, pause, at(next + AUTH_TRIAL_MS), refs[1])).toBeNull();
   });
 
   test("a task re-routed to another provider stops saying it waits on the old provider's sign-in", () => {

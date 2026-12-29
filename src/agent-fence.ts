@@ -1205,11 +1205,21 @@ export function sandboxedSpawn(file: string, args: readonly string[], _fence: re
   if (!grants.guard) throw Error(GUARD_REFUSAL);
   const valid = exactFileReads(grants);
   if (grants.exactRegular?.some(path => !valid.includes(path))) throw new ExactFileChanged("A file changed before launch.");
-  return guardCommand(file, args, {
+  const launch = guardCommand(file, args, {
     ...grants.guard,
     lookup: grants.guard.lookup?.filter(p => grants.lookup.includes(p)) ?? [],
     ...(grants.runFolders ? { runFolders: grants.runFolders } : {}),
   });
+  // Hide just the obsolete file. Claude still needs its project transcripts to resume a planning correction.
+  if (process.platform === "darwin" && grants.guard.agent === "claude" && !grants.guard.keychain) {
+    const profile = launch.args.indexOf("/usr/bin/sandbox-exec") + 2;
+    if (profile < 2 || launch.args[profile - 1] !== "-p" || !launch.args[profile]?.startsWith("(version 1)")) throw Error(GUARD_REFUSAL);
+    const credentials = join(real(join(grants.guard.home ?? homedir(), ".claude")), ".credentials.json");
+    const file = lstatSync(credentials, { throwIfNoEntry: false });
+    if (file && (!file.isFile() || file.nlink !== 1)) throw Error(GUARD_REFUSAL);
+    launch.args[profile] += "\n(deny file-read* file-write* (literal " + JSON.stringify(credentials) + "))";
+  }
+  return launch;
 }
 
 /** What a `sign-ins` check reads and writes beyond its fence (check-access.ts): its exact sign-in files, its own Claude
