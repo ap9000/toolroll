@@ -453,6 +453,40 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'
   expect(lines("runs")).toEqual(Array(3).fill("auth status --json"));
 });
 
+test("filing waits eight seconds of the console's clock for a sign-in, then files without one", async () => {
+  const repo = join(dir, "shop");
+  mkdirSync(repo);
+  stub("claude", `#!/bin/sh
+echo "$*" >> '${dir}/runs'
+until [ -f '${dir}/free' ]; do /bin/sleep 0.05; done
+echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+`);
+  server = createDecisionServer({ ...held(), repos: [repo], leadByDefault: true });
+  await commandsStarted(1);
+  const limit = now + 8_000;
+  // The wait drops its timer when it ends, so the timer says whether the filing still waits.
+  const waiting = () => [...timers].some(one => one.at === limit);
+  let settled = false;
+  const filing = post("/tasks/add", { repo, title: "Fix the typo in the README" }).finally(() => { settled = true; });
+  await expect.poll(waiting, { timeout: 10_000, message: "the filing waits on the console's clock" }).toBe(true);
+  // The startup check and its retry take three seconds each. The filing's own check then has three more.
+  await runOutOfTime();
+  await commandsStarted(2);
+  await runOutOfTime();
+  await commandsStarted(3);
+  pass(limit - 1 - now);
+  expect((await serverRequest(server, "/healthz")).status).toBe(200);
+  expect([waiting(), settled]).toEqual([true, false]);
+  pass(1);
+  const reply = await filing;
+  expect(reply.status, reply.body).toBeLessThan(400);
+  expect(waiting()).toBe(false);
+  expect(store.phaseConfig("installation", "build")).toBeNull();
+  // The command it stopped waiting for still runs: nothing released it.
+  expect(() => process.kill(-calls.groups[2]!, 0)).not.toThrow();
+  expect(existsSync(join(dir, "free"))).toBe(false);
+});
+
 test.each(["timer", "answer"])("a check's three seconds are the console clock's: a late %s refuses the sign-in", async end => {
   stub("claude", `#!/bin/sh
 echo "$*" >> '${dir}/runs'
