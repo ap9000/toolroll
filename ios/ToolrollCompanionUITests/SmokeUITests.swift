@@ -13,9 +13,14 @@ final class SmokeUITests: XCTestCase {
             let app = XCUIApplication()
             app.launchArguments = ["--demo", "--screen", "settings"]
             app.launch()
-            let lead = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lead'")).firstMatch
-            XCTAssertTrue(lead.waitForExistence(timeout: 10))
-            lead.tap()
+            let home = app.tabBars.buttons["For you"]
+            XCTAssertTrue(home.waitForExistence(timeout: 10))
+            if home.isHittable, !home.isSelected { home.tap() }
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+            // Settings covers the tab bar, which has a Lead button of its own.
+            let lead = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lead'")).allElementsBoundByIndex.first { $0.isHittable }
+            XCTAssertNotNil(lead)
+            lead?.tap()
             let role = app.buttons["models.role.lead"].firstMatch
             XCTAssertTrue(role.waitForExistence(timeout: 5))
             role.tap()
