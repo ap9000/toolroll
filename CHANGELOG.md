@@ -34,6 +34,8 @@ the older format.
 
 ### Fixed
 
+- **Sign-in checks on a busy computer.** Checking Claude or Codex starts about six times faster, so a slow moment no
+  longer leaves your first task without a model.
 - **Live work on task pages.** On iPhone, the panel starts closed when a task needs you, so it no longer covers the page.
 - **iPad inbox.** Choosing Open inbox in All Macs reveals Needs you even when the sidebar is hidden.
 - **Older Macs.** Lead cards keep their review instructions. Browser sharing and Roadmap explain why an update is needed.

@@ -1,20 +1,20 @@
 /** This worker never sends a status command's stdout, stderr, launch or environment back to the console. */
 import { delimiter, isAbsolute } from "node:path";
-import { agentTrustWords } from "./agent-detect.js";
-import { resolveExecutable } from "./attest.js";
-import { signInFacts } from "./provider-connection.js";
+import { openExclusionRecords, type ExclusionRecords } from "./exclusion-records.js";
+import { resolveExecutable } from "./program-folders.js";
+import { signInFacts } from "./sign-in-facts.js";
 import type { StatusAnswer, StatusJob } from "./status-executor.js";
 import type { SetupJob } from "./agent-pty.js";
 import { npmCommand } from "./toolroll-guard.js";
 import { ownStart, prepareCommand, excludedFolders, statusBinaryDiagnosis, statusProbe } from "./status-probe.js";
-import { openStoreReadOnly, type Store } from "./store.js";
+import { agentTrustWords } from "./trust-repair.js";
 import { boundedAcl } from "./trusted-path.js";
 
 const stop = new AbortController();
 function send(message: object) {
   if (process.connected) process.send?.(message);
 }
-async function admit(job: StatusJob | SetupJob, store: Store | null): Promise<boolean> {
+async function admit(job: StatusJob | SetupJob, store: ExclusionRecords | null): Promise<boolean> {
   if (Date.now() >= job.deadline || stop.signal.aborted || !process.connected || (store && !store.databaseFileCurrent())) return false;
   const answer = new Promise<boolean>(done => process.once("message", accepted => done(accepted === true)));
   send({ kind: "admit" });
@@ -29,9 +29,9 @@ function refused(message: string): void {
 
 async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | void> {
   if (Date.now() >= job.deadline || stop.signal.aborted) return null;
-  const store = job.database === null ? null : openStoreReadOnly(job.database);
+  const store = job.database === null ? null : openExclusionRecords(job.database, job.identity, job.schema);
   try {
-    if (job.database !== null && (!store || !job.identity || store.openedFileIdentity !== job.identity)) {
+    if (job.database !== null && !store) {
       return "pane" in job ? refused(unreadable) : null;
     }
     const source = store ? { store } : { databaseFile: ":memory:" };

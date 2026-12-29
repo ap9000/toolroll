@@ -1,10 +1,13 @@
 /** Non-spending account checks. Only normalized facts leave this module. */
 import { homedir } from "node:os";
-import { type ExecResult, type run } from "./exec.js";
+import type { run } from "./exec.js";
+import { signInFacts } from "./sign-in-facts.js";
 import { statusProbe, type StatusProbeOptions } from "./status-probe.js";
 import { ALL_CREDENTIAL_ENV, inspectionOf, type ProviderId } from "./provider.js";
 import { isKeyedProvider, type KeyedProviderId } from "./acp-agents.js";
 import { keyStatus, PROVIDER_KEY_ENV, readAuthMode, readProviderKey, verifyProviderKey, type AuthMode, type KeyVerdict } from "./keys.js";
+
+export { signInFacts };
 
 export type ProviderConnection = {
   state: "connected" | "signed-out" | "not-installed" | "unverified" | "key-present" | "key-works" | "key-refused" | "missing-key";
@@ -28,33 +31,6 @@ export type ConnectionChecker = (provider: ProviderId, fresh?: boolean) => Promi
  * and every other on-demand check ask fresh at once, and any other answer starts the count again. */
 export const SIGNED_OUT_RECHECK_MS = 10 * 60_000;
 const ANSWER_MS = 30_000;
-
-export function signInFacts(provider: ProviderId, result: ExecResult, now = new Date()): ProviderConnection {
-  const base = { mode: "subscription" as const, checkedAt: now.toISOString() };
-  if (result.notFound) return { ...base, state: "not-installed" };
-  if (result.timedOut) return { ...base, state: "unverified", timedOut: true };
-  if (result.code === 127) return { ...base, state: "unverified", launchIssue: "command-not-found" };
-  if (provider === "claude") {
-    try {
-      const value = JSON.parse(result.stdout) as Record<string, unknown> | null;
-      if (value?.loggedIn === false && (result.code === 0 || result.code === 1)) return { ...base, state: "signed-out" };
-      if (value?.loggedIn !== true || result.code !== 0) return { ...base, state: "unverified" };
-      const email = typeof value.email === "string" && value.email.length <= 254 && /^[\x21-\x7e]+$/.test(value.email) && /^[^\s@<>\x00-\x1f\x7f]+@[^\s@<>\x00-\x1f\x7f]+\.[^\s@<>\x00-\x1f\x7f]+$/.test(value.email) ? value.email : undefined;
-      const plans: Record<string, string> = { max: "Max", pro: "Pro", team: "Team", enterprise: "Enterprise" };
-      const methods: Record<string, string> = { "claude.ai": "Claude account", api_key: "API key", bedrock: "Amazon Bedrock", vertex: "Google Vertex AI" };
-      const plan = typeof value.subscriptionType === "string" && Object.hasOwn(plans, value.subscriptionType) ? plans[value.subscriptionType] : undefined;
-      const method = typeof value.authMethod === "string" && Object.hasOwn(methods, value.authMethod) ? methods[value.authMethod] : undefined;
-      return { ...base, state: value.authMethod === "claude.ai" ? "connected" : "unverified", ...(email ? { email } : {}), ...(plan ? { plan } : {}), ...(method ? { method } : {}) };
-    } catch { return { ...base, state: "unverified" }; }
-  }
-  if (provider === "codex") {
-    const text = `${result.stdout}\n${result.stderr}`;
-    if (result.code === 0 && /^Logged in using ChatGPT\s*$/m.test(text)) return { ...base, state: "connected", method: "ChatGPT account" };
-    if (result.code === 0 && /^Logged in using an? API key\b/m.test(text)) return { ...base, state: "unverified", method: "API key; subscription sign-in is not verified" };
-    if (result.code === 1 && /^Not logged in\s*$/m.test(text)) return { ...base, state: "signed-out" };
-  }
-  return { ...base, state: "unverified" };
-}
 
 export function createConnectionChecker(options: { probe?: typeof run; home?: string; clock?: () => Date; env?: NodeJS.ProcessEnv; verify?: (provider: KeyedProviderId, key: string) => Promise<KeyVerdict>;
   /** A console runs the complete subscription check on its status worker. */

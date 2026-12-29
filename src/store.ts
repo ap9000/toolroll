@@ -84,6 +84,7 @@ import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGR
 import { checkProgressIdentity, isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
 import { instrumentDatabase, measureWriteWait, recordWalCommit, throughRequestReads } from "./sqlite-telemetry.js";
+import { databaseFileIdentity, KNOWN_REPOS_SQL } from "./exclusion-records.js";
 import { isDatabaseBusy, registerNodeWalCheckpointer, tuneConnection } from "./db-tuning.js";
 export { isDatabaseBusy };
 import { WORKSPACE_BUMP, trackWorkspaceWrites } from "./workspace-revision.js";
@@ -2394,13 +2395,11 @@ export class Store {
 
   /** The database's own file (null in memory): where the agent fence begins. */
   databaseFile(): string | null { return this.cachedDatabaseFile; }
+  /** The schema this build speaks, for a helper that opens the same file without loading the Store. */
+  schemaVersion(): number { return SCHEMA_VERSION; }
 
   private fileIdentity(): string | null {
-    if (this.cachedDatabaseFile === null) return null;
-    try {
-      const file = statSync(this.cachedDatabaseFile, { bigint: true });
-      return file.isFile() ? `${file.dev}:${file.ino}` : null;
-    } catch { return null; }
+    return this.cachedDatabaseFile === null ? null : databaseFileIdentity(this.cachedDatabaseFile);
   }
 
   /** A restore can leave this connection reading the file that was moved aside. */
@@ -14147,7 +14146,7 @@ export class Store {
   }
 
   /** Every repo the queue has ever seen — candidates for the opener, never authorization. */
-  knownRepos(): string[] { return this.mapAll(`SELECT DISTINCT repo AS path FROM task_ref WHERE repo IS NOT NULL UNION SELECT DISTINCT repo FROM capability UNION SELECT DISTINCT repo FROM publication_grant`, row => String(row["path"])); }
+  knownRepos(): string[] { return this.mapAll(KNOWN_REPOS_SQL, row => String(row["path"])); }
 
   // ---- the watch episode ---------------------------------------------------
 

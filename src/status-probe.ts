@@ -40,9 +40,10 @@ import { isAuthFailure } from "./exhaustion.js";
 import type { ExecResult, RunOptions } from "./exec.js";
 import { agentNamed, ownCommand } from "./toolroll-guard.js";
 import { personEnv, personPath } from "./program-folders.js";
+import type { ExclusionStore } from "./exclusion-records.js";
 import type { Store } from "./store.js";
 import { trustRepair, type TrustRepair } from "./trust-repair.js";
-import { withoutLeadTokenEnv } from "./names.js";
+import { databasePath, withoutLeadTokenEnv } from "./names.js";
 import { boundedAcl, trustedBinary, trustedFolders, type AclReader } from "./trusted-path.js";
 
 /** How long a status command may take, every check before it included. */
@@ -70,7 +71,6 @@ export function statusInputs(source: Env): Record<string, string> {
   return values;
 }
 
-type ExclusionStore = Pick<Store, "knownRepos" | "listProjects" | "listWorktrees" | "databaseFile">;
 
 const inside = (path: string, root: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : `${root}${sep}`);
 const realOrNull = (path: string): string | null => { try { return realpathSync(path); } catch { return null; } };
@@ -96,7 +96,6 @@ function repositoryOf(dir: string): string | null {
  * database exists but can't be read (every check then refuses).
  */
 export async function excludedFolders(source: { store?: ExclusionStore | undefined; databaseFile?: string | undefined }, extra: readonly string[] = []): Promise<string[] | null> {
-  const { databasePath, openStoreReadOnly } = await import("./store.js");
   const file = source.store?.databaseFile() ?? source.databaseFile ?? databasePath(process.env, homedir());
   const found: string[] = [...extra];
   let store: ExclusionStore | null = source.store ?? null;
@@ -109,6 +108,7 @@ export async function excludedFolders(source: { store?: ExclusionStore | undefin
     if ("error" in registry) return null;
     found.push(...registry.repos);
     if (store === null && existsSync(file)) {
+      const { openStoreReadOnly } = await import("./store.js");
       opened = openStoreReadOnly(file);
       if (opened === null) return null;
       store = opened;
