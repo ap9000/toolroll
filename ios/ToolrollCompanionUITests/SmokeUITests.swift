@@ -122,9 +122,11 @@ final class SmokeUITests: XCTestCase {
         row.press(forDuration: 0.8)
         XCTAssertTrue(selected.waitForExistence(timeout: 5))
         checkPosition()
+        keep(app, "select-scrolled")
         app.navigationBars.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(selected.waitForNonExistence(timeout: 5))
         checkPosition()
+        keep(app, "select-cancelled")
 
         row.press(forDuration: 0.8)
         XCTAssertTrue(selected.waitForExistence(timeout: 5))

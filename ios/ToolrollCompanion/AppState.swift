@@ -2746,9 +2746,6 @@ final class CompanionAppState {
         do {
             let result: ApprovalResult
             do {
-                await session?.takeApprovalTurn()
-                defer { session?.endApprovalTurn() }
-                guard owns(ticket, session), life == lifecycle, !Task.isCancelled else { return nil }
                 // An unconfirmed lock on this Mac: never ride its window; the passkey is asked for now.
                 let safe = await windowSafe(session)
                 let live = alwaysAsk || !safe
@@ -4619,20 +4616,16 @@ extension CompanionAppState {
     /// The unlock for one Mac's session: its challenge, the passkey, its unlock, all on that session. The on-screen
     /// approvals state changes only if that Mac is still on screen; if it isn't by the time the Mac answered, the window
     /// the unlock may have opened there is locked again (over its own session).
-    func unlockApprovalsNow(ticket: MacSessions.Ticket?, session: MacSession,
-                            available: @MainActor () -> Bool = { true }) async throws {
-        let life = currentLifecycle
-        await session.takeApprovalTurn()
-        defer { session.endApprovalTurn() }
-        guard available(), life == currentLifecycle, !Task.isCancelled else { throw CancellationError() }
+    func unlockApprovalsNow(ticket: MacSessions.Ticket?, session: MacSession) async throws {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         let minutes = passkeyStatus?.windowMinutes ?? 0
         guard minutes > 0 else { throw ApprovalLocalRefusal("This \(CompanionDeviceName.current) asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
         // Owned by this Mac on screen, this lifecycle and the app in front, through every suspension: leaving the app
         // (background) counts as leaving. An unlock that may have reached the Mac after the person left — answered or
         // not — is locked again on this same Mac.
+        let life = currentLifecycle
         let response = try await ApprovalsUnlockFlow.run(
-            stillOwns: { [unowned self] in life == currentLifecycle && appIsActive && isCurrent(ticket, session) && available() },
+            stillOwns: { [unowned self] in life == currentLifecycle && appIsActive && isCurrent(ticket, session) },
             notOwned: CompanionMacRoutingError.notActive,
             challenge: { try await session.source.approvalsUnlockChallenge(minutes: minutes) },
             assert: { challenge in try await self.confirmWithPasskey(challenge, demo: false) },
@@ -4683,22 +4676,16 @@ extension CompanionAppState {
         let approvalKeys = session?.approvals ?? demoApprovals
         let life = lifecycle
         do {
-            let result: ApprovalResult
-            do {
-                await session?.takeApprovalTurn()
-                defer { session?.endApprovalTurn() }
-                guard owns(ticket, session), life == lifecycle, !Task.isCancelled else { return nil }
-                let safe = await windowSafe(session)
-                let live = alwaysAsk || !safe
-                // Left the app or the Mac meanwhile: a window this approval may have opened on its Mac is locked again there,
-                // whether it answered or threw (its answer may be lost), before any stale-session return.
-                result = try await LeaveRelock.run({
-                    try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
-                        try await self.confirmWithPasskey(challenge, demo: demo)
-                    }
-                }, left: { [unowned self] in session != nil && (life != lifecycle || !isCurrent(ticket, session!)) },
-                   relock: { if let session { await self.relockAfterLeaving(session, ticket: ticket) } })
-            }
+            let safe = await windowSafe(session)
+            let live = alwaysAsk || !safe
+            // Left the app or the Mac meanwhile: a window this approval may have opened on its Mac is locked again there,
+            // whether it answered or threw (its answer may be lost), before any stale-session return.
+            let result = try await LeaveRelock.run({
+                try await ApprovalRunner.runPreparedCard(prepared, source: source, keys: approvalKeys, alwaysAsk: live) { challenge in
+                    try await self.confirmWithPasskey(challenge, demo: demo)
+                }
+            }, left: { [unowned self] in session != nil && (life != lifecycle || !isCurrent(ticket, session!)) },
+               relock: { if let session { await self.relockAfterLeaving(session, ticket: ticket) } })
             approvalKeys.settle(intent, error: nil)
             preparedCards.removeAll { (try? $0.value(for: $0.mac)) == prepared }
             if demo { demoDoneTasks.insert(intent.task) }
@@ -4829,6 +4816,12 @@ extension CompanionAppState {
         archiveWorkChanged = false
         listRevision += 1
         archiveVisibility.begin(items)
+        // Like archiving one task: until the last one is sent, and locked again, nothing else can use its unlock.
+        let exclusive = archiveVisibility.hasTasks
+        var holding = false
+        let release: @MainActor () -> Void = {
+            if holding { holding = false; self.actionInFlight = false }
+        }
         let batch = archiveVisibility.batch
         let current: @MainActor () -> Bool = {
             self.canvasSession == scope && self.archiveVisibility.batch == batch && self.owns(owner.ticket, owner.session)
@@ -4839,6 +4832,9 @@ extension CompanionAppState {
         }
         let available: @MainActor () -> Bool = { connected() && !self.archiveVisibility.projectChanged }
         Task {
+            while exclusive && actionInFlight && current() && available() { try? await Task.sleep(for: .milliseconds(50)) }
+            if exclusive, current(), available() { (holding, actionInFlight) = (true, true) }
+            defer { release() }
             let result = await ArchiveBatch.run(items, keys: owner.workKeys, owns: current, available: available,
                 latest: { item in
                     if case .list(let key) = item, key.hasPrefix("direct:") {
@@ -4851,7 +4847,7 @@ extension CompanionAppState {
                     return .task(id, stamp: stamp)
                 }, alwaysAsk: ask, windowSafe: { await self.windowSafe(owner.session) }, unlock: {
                     guard let session = owner.session else { throw CancellationError() }
-                    try await self.unlockApprovalsNow(ticket: owner.ticket, session: session, available: available)
+                    try await self.unlockApprovalsNow(ticket: owner.ticket, session: session)
                 }, relock: {
                     if let session = owner.session { self.closeAskedWindow(session, ticket: owner.ticket) }
                 }, send: { item, key in
@@ -4872,6 +4868,7 @@ extension CompanionAppState {
                         try await owner.source.setListItem(id, state: .archived, key: key)
                     }
                 }, reload: { result in
+                    release()
                     let tasks = self.archiveVisibility.hasTasks
                     self.listRevision += 1
                     var updated = self.cache

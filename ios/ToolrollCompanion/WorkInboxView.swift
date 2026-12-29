@@ -898,8 +898,8 @@ struct WorkInboxView: View {
         ForEach(forYou.groups, id: \.id) { group in
             let first = group.id == forYou.groups.first?.id
             Section {
-                ForEach(folds.items(group)) { item in
-                    let row = groupedRow(item, of: group, in: rows)
+                ForEach(groupedItems(group, in: rows)) { entry in
+                    let item = entry.item, row = entry.row
                     if selection.active {
                         if let row { selectionRow(row) }
                         else { inactiveGroupItem(item, group: group) }
@@ -939,6 +939,20 @@ struct WorkInboxView: View {
             .opacity(0.5)
             .selectionDisabled()
             .themedRowSurface()
+    }
+
+    /// Its id is what the list picks: a task's own, never a name every group shares.
+    private struct GroupedItem: Identifiable {
+        let id: String
+        let item: ForYouItem
+        let row: WorkRow?
+    }
+
+    private func groupedItems(_ group: ForYouGroup, in rows: [String: WorkRow]) -> [GroupedItem] {
+        folds.items(group).map { item in
+            let row = groupedRow(item, of: group, in: rows)
+            return GroupedItem(id: row.map { "task:" + $0.id } ?? "\(group.id):\(item.id)", item: item, row: row)
+        }
     }
 
     private func groupedRow(_ item: ForYouItem, of group: ForYouGroup, in rows: [String: WorkRow]) -> WorkRow? {
@@ -1001,7 +1015,7 @@ struct WorkInboxView: View {
                             .contentShape(Rectangle())
                             .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("work.request." + need.id)
-                            .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                            .listRowInsets(EdgeInsets(top: 12, leading: 14, bottom: 12, trailing: 14))
                             .themedRowSurface()
                             .tag(need.listKey)
                         } else {
@@ -2230,7 +2244,8 @@ private struct WorkTitleMenu<Items: View>: ViewModifier {
     @ViewBuilder let items: () -> Items
 
     func body(content: Content) -> some View {
-        content.toolbarTitleMenu { if enabled { items() } }
+        // An empty menu still draws its arrow. Beside the list, adding or removing it leaves the rows alone.
+        content.background { if enabled { Color.clear.toolbarTitleMenu { items() } } }
     }
 }
 

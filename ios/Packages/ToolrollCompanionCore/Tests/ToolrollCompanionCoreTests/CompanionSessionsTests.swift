@@ -64,30 +64,6 @@ func ticketsGoStaleAcrossSwitches() async {
     #expect(all.current(all.ticket())?.id == "aaaa")
 }
 
-@Test("Only simultaneous approval prompts on the same Mac wait for one another")
-@MainActor
-func approvalTurnsStayWithTheirMac() async {
-    let all = sessions()
-    let a = all.activate(mac("aaaa", machine: "m-a", pub: 1))
-    await a.takeApprovalTurn()
-    let started = Gate()
-    var opened = false
-    let second = Task { @MainActor in
-        await started.release()
-        await a.takeApprovalTurn()
-        opened = true
-        a.endApprovalTurn()
-    }
-    await started.wait()
-    let b = all.activate(mac("bbbb", machine: "m-b", pub: 2))
-    await b.takeApprovalTurn()
-    b.endApprovalTurn()
-    #expect(!opened)
-    a.endApprovalTurn()
-    await second.value
-    #expect(opened)
-}
-
 @Test("Removing Mac A while B is on screen retires A only: B stays on screen and current")
 @MainActor
 func removingAWhileBIsOnScreen() async throws {
