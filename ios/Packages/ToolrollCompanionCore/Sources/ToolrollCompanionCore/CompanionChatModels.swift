@@ -1178,17 +1178,15 @@ public enum ChatTimeline {
                     sitsAfterLive = false
                 }
             case .pending(let entry):
-                if let askedKey, entry.key == askedKey {
+                switch entry.state {
+                case .sending:
+                    sitsAfterLive = entry.key != askedKey
+                case .saved(_, let delivery):
+                    // The Mac may already be working on another answer when the phone starts a turn.
+                    sitsAfterLive = delivery?.state == .waiting
+                        || (entry.key != askedKey && (delivery == nil || delivery?.state == .saved))
+                case .notSent, .unconfirmed:
                     sitsAfterLive = false
-                } else {
-                    switch entry.state {
-                    case .sending:
-                        sitsAfterLive = true
-                    case .saved(_, let delivery):
-                        sitsAfterLive = delivery == nil || delivery?.state == .waiting || delivery?.state == .saved
-                    case .notSent, .unconfirmed:
-                        sitsAfterLive = false
-                    }
                 }
             }
             if sitsAfterLive { after.append(item) } else { before.append(item) }

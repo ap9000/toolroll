@@ -122,17 +122,19 @@ public struct ShelfThreadScroll<Content: View>: View {
 private struct ShelfSurface: ViewModifier {
     let expanded: Bool
     @Environment(\.toolrollInterface) private var style
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     @ViewBuilder func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: expanded ? DesignTokens.spaceXl : DesignTokens.radiusComposer,
                                      style: .continuous)
         if opaque || style == .classic || expanded {
-            content.background(DesignTokens.surfaceRaised, in: shape).background(DesignTokens.surfaceCell, in: shape)
+            content.background(colors.composerFill(scheme), in: shape).background(colors.surfaceCell, in: shape)
         } else if #available(iOS 26, macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {
-            content.background(DesignTokens.surfaceFloat, in: shape)
+            content.background(colors.surfaceCell, in: shape)
         }
     }
 }

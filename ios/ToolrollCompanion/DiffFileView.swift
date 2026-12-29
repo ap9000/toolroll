@@ -58,6 +58,7 @@ struct DiffFileView: View {
     @ScaledMetric(relativeTo: .footnote) private var charWidth: CGFloat = 8
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.inThreadsTab) private var inThreadsTab
     @Environment(\.openRoute) private var openRoute
     @State private var commenting: CommentTarget?
     @State private var showFiles = false
@@ -147,7 +148,7 @@ struct DiffFileView: View {
         .background(ToolrollTheme.content.ignoresSafeArea())
         .navigationTitle((route.path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if siblings.count > 1 && commenting == nil && sendBackSource == nil {

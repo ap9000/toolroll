@@ -221,7 +221,7 @@ extension CompanionGlance {
             if allPage.next == nil { return true }
             return allPage.rows.contains { ($0.rank ?? 0) > 1 }
         }()
-        let useAllForRunning = allCoversRunning && allIsFresher(than: runningPage, otherAt: runningAt)
+        let useAllForRunning = (runningPage == nil || allCoversRunning) && allIsFresher(than: runningPage, otherAt: runningAt)
         let runningRows = useAllForRunning
             ? (allPage?.rows ?? []).filter { $0.rank == 1 }
             : (runningPage?.rows ?? [])

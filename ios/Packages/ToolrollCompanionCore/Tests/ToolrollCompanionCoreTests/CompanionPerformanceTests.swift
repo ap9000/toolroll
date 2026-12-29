@@ -305,6 +305,18 @@ struct LiveWatchFeedBuilderTests {
         #expect(incremental.groups[1].desc == "Test runner")
         #expect(incremental.groups[1].status == .running)
         #expect(incremental.groups[1].latestLine == "shell: swift test")
+
+        var window = LiveWatchHelperBuilder(keep: 2)
+        window.noteSkipped(3, stream: 1)
+        window.append(entries[4])
+        for id in 7...8 {
+            window.append(.init(id: id, record: .init(kind: .say, text: ["Late output"], stream: 1)))
+        }
+        #expect(window.activeCount == 0)
+        #expect(window.groups.first?.status == .passed)
+        window.append(contentsOf: [entries[1], entries[5]])
+        #expect(window.groups.map(\.stream) == [2])
+        #expect(window.activeCount == 1)
     }
 
     @Test("Full 500-record main and helper windows evict incrementally with zero full rebuilds")
@@ -500,7 +512,8 @@ struct CompanionOrderingAndSafetyTests {
         rank: Int = 1,
         detail: String? = "Working",
         statusToken: String = "running",
-        threadRun: Int? = nil
+        threadRun: Int? = nil,
+        check: WorkCheck? = nil, problem: String? = nil, tone: WorkWordTone? = nil, label: String? = nil
     ) -> WorkRow {
         let statusTone: WorkStatusTone = switch statusToken {
         case "running": .live
@@ -521,12 +534,12 @@ struct CompanionOrderingAndSafetyTests {
             href: "/t/\(id)",
             project: "toolroll",
             age: "1m",
-            status: WorkStatus(label: statusToken, tone: statusTone, token: statusToken),
-            word: WorkWord(word: statusToken, tone: wordTone),
+            status: WorkStatus(label: label ?? statusToken, tone: statusTone, token: statusToken),
+            word: WorkWord(word: statusToken, tone: tone ?? wordTone),
             chip: nil,
             group: group,
-            rank: rank,
-            detail: detail
+            rank: rank, check: check,
+            detail: detail, problem: problem
         )
         row.threadRun = threadRun
         return row
@@ -706,12 +719,39 @@ struct CompanionOrderingAndSafetyTests {
         #expect(coord.directList == [])
     }
 
+    @Test("A list read overtaken by a batch archive cannot restore a thread")
+    @MainActor
+    func archiveSupersedesHeldRead() {
+        let store = CompanionObservedStore()
+        let gate = ScrollPauseGate()
+        let ticket = store.listRevision
+        let id = "direct:one"
+        var saved = ListPreferences()
+        saved[id] = .pinned
+        gate.setScrolling(true, surface: "threads")
+        gate.applyOrDefer(key: "lists") {
+            store.applyLists(saved, demo: false, ticket: ticket)
+        }
+        store.setListItem(id, to: .archived, demo: false)
+        gate.setScrolling(false, surface: "threads")
+        #expect(store.lists.preferences[id] == .archived)
+    }
+
     @Test("CompanionUrgentChange distinguishes immediate removals/approvals/stops from cosmetic refreshes")
     func urgentChangePredicates() {
         let r1 = Self.makeWorkRow(id: "t-1", detail: "Step 1", threadRun: 41)
         let r1Progress = Self.makeWorkRow(id: "t-1", detail: "Step 2", threadRun: 41)
         let r1Stopped = Self.makeWorkRow(id: "t-1", group: .rest, rank: 3, detail: "Stopped", statusToken: "stopped", threadRun: 41)
         let page1 = InboxPage(rows: [r1], otherNeeds: [], next: nil)
+        for row in [
+            Self.makeWorkRow(id: r1.id, threadRun: 41, check: .failed),
+            Self.makeWorkRow(id: r1.id, threadRun: 41, problem: "Unavailable"),
+            Self.makeWorkRow(id: r1.id, threadRun: 41, tone: .failed),
+            Self.makeWorkRow(id: r1.id, threadRun: 41, label: "Checking")
+        ] {
+            let next = InboxPage(rows: [row], otherNeeds: [], next: nil)
+            #expect(CompanionUrgentChange.inboxRequiresImmediateApply(current: page1, next: next))
+        }
         let pageProgress = InboxPage(rows: [r1Progress], otherNeeds: [], next: nil)
         let pageRemoved = InboxPage(rows: [], otherNeeds: [], next: nil)
         let pageStopped = InboxPage(rows: [r1Stopped], otherNeeds: [], next: nil)
@@ -727,12 +767,32 @@ struct CompanionOrderingAndSafetyTests {
         #expect(CompanionUrgentChange.fleetRequiresImmediateApply(current: [t1], next: []))
         #expect(CompanionUrgentChange.fleetRequiresImmediateApply(current: [t1], next: [t1Paused]))
 
+        let task = StepTask(id: r1.id, root: r1.id, title: r1.title, state: "building")
+        typealias Steps = ToolrollCompanionCore.StepCards
+        let current = Steps(task: task, chain: .justCode)
+        let changes: [Steps] = [
+            .init(task: task, chain: .justCode, failure: .init(line: "Build failed", failedInARow: 1)),
+            .init(task: task, chain: .justCode, held: .init(id: 1, reason: "Paused")),
+            .init(task: task, chain: .justCode, stopped: .init(run: 1)),
+            .init(task: task, chain: .justCode, retry: .init(run: 1, digest: "new")),
+            .init(task: task, chain: .justCode, check: .failed),
+            .init(task: task, chain: .justCode, passkey: .init(protectedPaths: ["deploy"])),
+            .init(task: task, chain: .justCode, cards: [.init(key: .plan, label: "Plan", state: .current,
+                  mark: .needs, sentence: "Review plan", needsYou: true, inChain: true)]),
+            .init(task: task, chain: .justCode, plan: .init(source: "Changed scope")),
+            .init(task: task, chain: .justCode, messages: [.init(answer: true, text: "Ready", agent: nil, receipt: "sent")])
+        ]
+        for (index, change) in changes.enumerated() {
+            let immediate = CompanionUrgentChange.stepsRequiresImmediateApply(current: current, next: change)
+            #expect(immediate, "Task change \(index)")
+        }
+
         let listsA = ListPreferences()
         var listsPinned = ListPreferences()
         listsPinned["task:t-1"] = .pinned
         var listsArchived = ListPreferences()
         listsArchived["task:t-1"] = .archived
-        #expect(!CompanionUrgentChange.listsRequiresImmediateApply(current: listsA, next: listsPinned))
+        #expect(CompanionUrgentChange.listsRequiresImmediateApply(current: listsA, next: listsPinned))
         #expect(CompanionUrgentChange.listsRequiresImmediateApply(current: listsA, next: listsArchived))
 
         let m1 = PhoneChatMessage(id: 1, role: .assistant, text: "Working on it", createdAt: "2026-12-28T18:00:00Z")
@@ -741,7 +801,15 @@ struct CompanionOrderingAndSafetyTests {
         let chatProgress = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: true, busy: true, earlier: false, messages: [m1, m2])
         let chatRevoked = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: false, busy: true, earlier: false, messages: [m1])
         let chatStopped = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: true, busy: false, earlier: false, messages: [m1])
-        #expect(!CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatProgress))
+        #expect(!CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chat1))
+        #expect(CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatProgress))
+        for message in [
+            PhoneChatMessage(id: 1, role: m1.role, text: "Stopped", createdAt: m1.createdAt),
+            PhoneChatMessage(id: 1, role: m1.role, text: m1.text, createdAt: m1.createdAt, delivery: .init(state: .notSent))
+        ] {
+            let edited = PhoneChat(key: "lead", thread: chat1.thread, busy: true, messages: [message])
+            #expect(CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: edited))
+        }
         #expect(CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatRevoked))
         #expect(CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatStopped))
 
@@ -769,6 +837,13 @@ struct CompanionOrderingAndSafetyTests {
         let tile41 = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "working", now: "Exact run 41")
         _ = store.applyLiveFleet([tile41, tile42])
         #expect(store.taskBox("t-1").liveTile?.runId == 41)
+        let done = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "done")
+        store.applyLiveFleet([done, tile42])
+        #expect(store.fleet.taskBucketOverrides["t-1"] == .settled)
+        let repinned = Self.makeWorkRow(id: "t-1", threadRun: 42)
+        store.applyInbox(.all, page: .init(rows: [repinned], otherNeeds: [], next: nil),
+                         updatedAt: nil, needsCount: nil, alertBadge: nil, updateCounts: false, demo: false)
+        #expect(store.fleet.taskBucketOverrides["t-1"] == nil)
 
         // When threadRun is nil, falling back to byTask is allowed.
         let unpinnedRow = Self.makeWorkRow(id: "t-2", threadRun: nil)
@@ -878,6 +953,7 @@ struct CompanionOrderingAndSafetyTests {
             _ = box.apply([liveAsking])
         })
         #expect(settledItem.summary == nil)
+        #expect(box.itemBox(settled.id) !== settledItem)
 
         box.reset()
         #expect(box.layoutList == nil)

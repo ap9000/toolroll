@@ -389,7 +389,6 @@ struct ThreadsView: View {
                                         ForEach(rows) { card in
                                             threadRow(
                                                 card,
-                                                target: target(card, taskFallbacks: grouped.taskFallbacks),
                                                 taskFallbacks: grouped.taskFallbacks,
                                                 directFallbacks: grouped.directFallbacks
                                             )
@@ -481,23 +480,29 @@ struct ThreadsView: View {
 
     private func target(_ card: ThreadCard, taskFallbacks: [String: WorkRow]) -> ThreadTarget? {
         switch card.id {
-        case .task(let id): taskFallbacks[id].map(ThreadTarget.task)
+        case .task(let id): (app.taskBox(id).row ?? taskFallbacks[id]).map(ThreadTarget.task)
         case .direct(let id): .direct(id, archivable: card.status.canArchiveChat)
         }
     }
 
     @ViewBuilder private func threadRow(
         _ card: ThreadCard,
-        target: ThreadTarget?,
         taskFallbacks: [String: WorkRow],
         directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)]
     ) -> some View {
-        if phone, let target {
-            let eligible = target.item(demo: app.usesDemoData) != nil
+        if phone {
+            let id: String = switch card.id {
+            case .task(let task): "task:" + task
+            case .direct(let direct): "direct:" + direct
+            }
+            let eligible: Bool = switch card.id {
+            case .task(let task): app.usesDemoData || app.taskBox(task).canArchive
+            case .direct: card.status.canArchiveChat
+            }
             threadCardView(card, taskFallbacks: taskFallbacks, directFallbacks: directFallbacks, selecting: selection.active)
-                .accessibilityIdentifier(target.id)
-                .modifier(HoldToSelect(app: app, enabled: eligible && !selection.active) { selection.enter(target.id) })
-                .tag(target.id)
+                .accessibilityIdentifier(id)
+                .modifier(HoldToSelect(app: app, enabled: eligible && !selection.active) { selection.enter(id) })
+                .tag(id)
                 .selectionDisabled(!eligible)
                 .opacity(selection.active && !eligible ? 0.5 : 1)
         } else {

@@ -742,7 +742,10 @@ struct LeadChatView: View {
         .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
             if macDestination != nil { Button("Check again") { Task { await chat.refresh() } } }
             handoffActions(handoffURL)
-        } message: { macDestination.map { Text("Open Toolroll → \($0.name).") } ?? handoffMessage(handoffURL) }
+        } message: {
+            if let macDestination { Text("Open Toolroll → \(macDestination.name).") }
+            else { handoffMessage(handoffURL) }
+        }
     }
 
     private func openCardTask(_ id: String) {
@@ -1309,7 +1312,7 @@ struct LeadChatView: View {
             onOpenTask: openCardTask,
             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
             onOpenCardPath: openCardPath,
-            taskLink: { appState.handoffURL(task: $0) },
+            consoleURL: itemCardIDs.isEmpty || appState.isDemoMode ? nil : appState.consoleUrl,
             onRetry: { chat.retry($0) },
             canRetry: chat.canRetry,
             onEdit: { chat.edit($0) },
@@ -1784,7 +1787,7 @@ private struct LeadScrollObserver: View {
             .onChange(of: chat.messageTick) { _, _ in
                 guard follow.noteUserSend() else { return }
                 throttler.reset()
-                if !reduceMotion {
+                if !reduceMotion && !chat.isStreaming {
                     withAnimation(interactionSpring) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
                 } else {
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)

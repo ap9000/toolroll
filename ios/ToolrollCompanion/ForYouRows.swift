@@ -3,42 +3,39 @@ import ToolrollCompanionCore
 import class ToolrollShared.ScrollPauseGate
 import ToolrollSharedUI
 
-/// Signals active scroll phases to `ScrollPauseGate` without writing view `@State`, so starting
-/// or stopping a scroll never invalidates the enclosing list.
-struct ScrollPauseModifier: ViewModifier {
-    let gate: ScrollPauseGate
-    let surface: String
-
-    func body(content: Content) -> some View {
+extension View {
+    @ViewBuilder
+    func scrollPauseGate(_ gate: ScrollPauseGate, surface: String) -> some View {
         if #available(iOS 18, *) {
-            content
-                .onScrollPhaseChange { _, phase in
-                    let scrolling = phase != .idle
-                    #if DEBUG
-                    DebugScrollBenchMetrics.mark("scroll_phase:\(phase)")
-                    if !scrolling {
-                        DebugScrollBenchMetrics.withSpan("scroll_gate.release", detail: surface) {
-                            gate.setScrolling(false, surface: surface)
-                        }
-                    } else {
-                        gate.setScrolling(true, surface: surface)
-                    }
-                    #else
-                    gate.setScrolling(scrolling, surface: surface)
-                    #endif
-                }
-                .onDisappear {
-                    gate.setScrolling(false, surface: surface)
-                }
+            modifier(ScrollMovement(gate: gate, surface: surface))
         } else {
-            content
+            self
         }
     }
 }
 
-extension View {
-    func scrollPauseGate(_ gate: ScrollPauseGate, surface: String) -> some View {
-        modifier(ScrollPauseModifier(gate: gate, surface: surface))
+@available(iOS 18, *)
+private struct ScrollMovement: ViewModifier {
+    let gate: ScrollPauseGate
+    let surface: String
+    @State private var motion = ScrollActivityFlag()
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                (geometry.contentOffset.y + geometry.contentInsets.top).rounded()
+            } action: { _, _ in
+                if motion.isScrolling { gate.setScrolling(true, surface: surface) }
+            }
+            .onScrollPhaseChange { _, phase in
+                motion.isScrolling = phase.isScrolling && phase != .tracking
+                if !motion.isScrolling { gate.setScrolling(false, surface: surface) }
+            }
+            .onChange(of: surface) { old, _ in gate.setScrolling(false, surface: old) }
+            .onDisappear {
+                motion.isScrolling = false
+                gate.setScrolling(false, surface: surface)
+            }
     }
 }
 

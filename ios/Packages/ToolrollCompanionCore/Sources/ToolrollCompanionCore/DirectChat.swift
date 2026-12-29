@@ -35,8 +35,17 @@ public struct DirectChatSummary: Decodable, Equatable, Identifiable, Sendable {
     public let project: String
     public let changed: Int
     public let readOnly: Bool
-    public let live: ThreadLive?
+    public private(set) var live: ThreadLive?
     public let sessionView: SessionView?
+
+    var excludingProgress: Self {
+        var copy = self
+        if live?.state == "running", threadStatus == .working {
+            copy.live?.activity = nil
+            copy.live?.signalAt = nil
+        }
+        return copy
+    }
 
     public init(
         id: String,

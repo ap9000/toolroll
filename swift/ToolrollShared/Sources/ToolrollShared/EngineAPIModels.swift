@@ -1093,7 +1093,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let title: String
     public let href: String
     public let project: String?
-    public let age: String
+    public var age: String
     public let status: WorkStatus
     public let word: WorkWord
     public let ask: String?
@@ -1102,7 +1102,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let rank: Int?
     public let check: WorkCheck?
     public let landed: String?
-    public let detail: String?
+    public var detail: String?
     public let problem: String?
     public let need: NeedRow?
     public let waiting: WorkWaiting?

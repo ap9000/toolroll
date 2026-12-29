@@ -125,7 +125,6 @@ final class LeadChatModel {
     }
 
     func selectTab(_ target: RootTab) {
-        app?.flushScrollHold()
         if target == .threads && tab == .threads {
             showThreadList()
             return
@@ -139,7 +138,6 @@ final class LeadChatModel {
     }
 
     func showThreadList() {
-        app?.flushScrollHold()
         direct.openLead()
         returnTab = .threads
         lastThread = nil
@@ -148,7 +146,6 @@ final class LeadChatModel {
     }
 
     func setThreadPath(_ path: [ThreadPage]) {
-        app?.flushScrollHold()
         let popped = path.isEmpty && !threadPath.isEmpty
         threadPath = path
         guard popped else { return }
@@ -283,6 +280,7 @@ final class LeadChatModel {
             guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
             let refusal = DirectAccessRefusal.of(error)
             guard directAccess.acceptsListFailure(readTicket, isRefusal: refusal != nil) else { return }
+            app.scrollGate.dropDeferred(key: "directList")
             if let refusal {
                 _ = purgeDirectAccess(refusal, ticket: ticket, scope: scope)
             } else if directAccess.directList != nil {
@@ -416,7 +414,7 @@ final class LeadChatModel {
             case .pending(let entry) where entry.key == asked.key:
                 switch entry.state {
                 case .sending: return entry.attempts <= 1 ? asked.at : nil
-                case .saved: return asked.at
+                case .saved(_, let delivery): return delivery?.state == .waiting ? nil : asked.at
                 case .notSent, .unconfirmed: return nil
                 }
             case .message(let message) where message.key == asked.key:

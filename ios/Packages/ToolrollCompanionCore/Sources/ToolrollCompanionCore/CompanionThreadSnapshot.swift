@@ -232,22 +232,8 @@ public struct DirectChatAccessCoordinator: Sendable {
             if persisted.directThreads.contains(where: { !allowedIDs.contains($0.id) }) { return true }
             if persisted.directTails.keys.contains(where: { !allowedIDs.contains($0) }) { return true }
         }
-        let existingById = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
-        for item in list {
-            let prev = existingById[item.id]
-            let status = item.threadStatus
-            if prev == nil {
-                if item.readOnly || status == .asking || status == .stuck { return true }
-                continue
-            }
-            if prev?.readOnly != item.readOnly { return true }
-            if prev?.sessionView?.needsAnswer != item.sessionView?.needsAnswer { return true }
-            if prev?.threadStatus != status,
-               status == .asking || status == .stuck || prev?.threadStatus == .asking || prev?.threadStatus == .stuck {
-                return true
-            }
-        }
-        return false
+        guard existing.count == list.count else { return true }
+        return list.indices.contains { existing[$0].excludingProgress != list[$0].excludingProgress }
     }
 
     public func acceptsListFailure(_ ticket: OrderedReadGate.Ticket, isRefusal: Bool) -> Bool {

@@ -16,7 +16,8 @@ struct ChatMessageRow: View, Equatable {
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
     var onOpenCardPath: (String) -> Void = { _ in }
-    var taskLink: (String) -> URL? = { _ in nil }
+    var consoleURL: String?
+    private func taskLink(_ task: String) -> URL? { CompanionHandoff.taskURL(consoleUrl: consoleURL, taskId: task) }
     let onRetry: (String) -> Void
     var canRetry = false
     let onEdit: (String) -> Void
@@ -56,6 +57,7 @@ struct ChatMessageRow: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
             && lhs.leadName == rhs.leadName
+            && lhs.consoleURL == rhs.consoleURL
             && lhs.canRetry == rhs.canRetry
             && (lhs.onRemoveWaiting != nil) == (rhs.onRemoveWaiting != nil)
             && lhs.loader === rhs.loader

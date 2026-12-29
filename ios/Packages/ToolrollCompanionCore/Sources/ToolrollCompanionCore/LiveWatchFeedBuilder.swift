@@ -219,7 +219,7 @@ public struct LiveWatchPendingBuffer: Sendable {
         if subRing.count > limit, let evicted = subRing.popFirst() {
             let increment = evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1
             droppedSub += increment
-            if let stream = evicted.stream {
+            if let stream = evicted.stream, droppedSubByStream.count < limit || droppedSubByStream[stream] != nil {
                 droppedSubByStream[stream, default: 0] += increment
             }
         }
@@ -415,7 +415,7 @@ public struct LiveWatchFeedBuilder: Sendable {
     /// Returns `true` for stop/failure/truncation records that should flush immediately even while scrolling.
     public static func recordRequiresImmediateFlush(_ record: LiveRecord) -> Bool {
         switch record.kind {
-        case .over, .end, .cut, .cap:
+        case .over, .end, .cut, .cap, .you, .other:
             return true
         case .done where record.ok == false:
             return true
@@ -761,18 +761,13 @@ public struct LiveWatchHelperBuilder: Sendable {
     private struct StreamState: Sendable {
         let stream: Int
         var childDescs = CircularDeque<String?>()
-        var endOks = CircularDeque<Bool?>()
+        var status: LiveWatchCommandBlock.Status = .running
         var totalEntries: Int = 0
         var latestLine: String?
         var feed: LiveWatchFeedBuilder
 
         var desc: String {
             childDescs.first.flatMap { $0 } ?? "Helper #\(stream)"
-        }
-
-        var status: LiveWatchCommandBlock.Status {
-            guard let lastEndOk = endOks.last else { return .running }
-            return lastEndOk == false ? .failed : .passed
         }
 
         init(stream: Int, keep: Int, formatMinute: @escaping @Sendable (Date) -> String) {
@@ -793,7 +788,7 @@ public struct LiveWatchHelperBuilder: Sendable {
                 return
             }
             if rec.kind == .end {
-                endOks.append(rec.ok)
+                status = rec.ok == false ? .failed : .passed
                 return
             }
             feed.append(entry)
@@ -807,10 +802,7 @@ public struct LiveWatchHelperBuilder: Sendable {
                 _ = childDescs.popFirst()
                 return
             }
-            if rec.kind == .end {
-                _ = endOks.popFirst()
-                return
-            }
+            if rec.kind == .end { return }
             _ = feed.evictOldestEntry()
             latestLine = feed.latestDisplayLine
         }
@@ -835,6 +827,7 @@ public struct LiveWatchHelperBuilder: Sendable {
     private var entries = CircularDeque<LiveWatchEntry>()
     private var states: [StreamState] = []
     private var indexByStream: [Int: Int] = [:]
+    private var pendingSkips: [Int: Int] = [:]
 
     public var recordCount: Int { entries.count }
 
@@ -848,16 +841,14 @@ public struct LiveWatchHelperBuilder: Sendable {
 
     public mutating func noteSkipped(_ count: Int, stream: Int) {
         guard count > 0 else { return }
-        let idx = ensureStream(stream)
-        states[idx].noteSkipped(count)
-        if idx < groups.count {
-            groups[idx] = states[idx].makeGroup()
-        } else {
-            groups.append(states[idx].makeGroup())
+        // A stream with only skipped lines must not create a running helper.
+        if pendingSkips.count < keep || pendingSkips[stream] != nil {
+            pendingSkips[stream, default: 0] += count
         }
     }
 
     public mutating func replace(with source: [LiveWatchEntry]) {
+        pendingSkips.removeAll()
         entries.removeAll(keepingCapacity: true)
         let start = max(0, source.count - keep)
         for i in start..<source.count {
@@ -877,7 +868,7 @@ public struct LiveWatchHelperBuilder: Sendable {
                 if let evictedStream = evicted.record.stream, let idx = indexByStream[evictedStream] {
                     let wasActive = states[idx].status == .running
                     states[idx].evictOldest(evicted)
-                    if states[idx].totalEntries == 0 && states[idx].feed.skippedBeforeWindow == 0 {
+                    if states[idx].totalEntries == 0 && entry.record.stream != evictedStream {
                         if wasActive { activeCount -= 1 }
                         states.remove(at: idx)
                         if idx < groups.count {
@@ -886,10 +877,6 @@ public struct LiveWatchHelperBuilder: Sendable {
                         rebuildIndexByStream()
                         touchedStreams.remove(evictedStream)
                     } else {
-                        let isActiveNow = states[idx].status == .running
-                        if wasActive != isActiveNow {
-                            activeCount += isActiveNow ? 1 : -1
-                        }
                         touchedStreams.insert(evictedStream)
                     }
                 }
@@ -897,6 +884,9 @@ public struct LiveWatchHelperBuilder: Sendable {
             entries.append(entry)
             if let stream = entry.record.stream {
                 let idx = ensureStream(stream)
+                if let skipped = pendingSkips.removeValue(forKey: stream) {
+                    states[idx].noteSkipped(skipped)
+                }
                 let wasActive = states[idx].status == .running
                 states[idx].append(entry)
                 let isActiveNow = states[idx].status == .running

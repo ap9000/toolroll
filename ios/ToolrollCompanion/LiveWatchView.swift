@@ -653,6 +653,7 @@ struct LiveWatchView: View {
         streamBuffer.queue.clearMain()
         let entries = window.suffix(Self.keep).map { streamBuffer.makeEntry($0) }
         appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+            drainBufferedRecords()
             feedBuilder.replace(with: entries)
             output = WatchOutput(window)
         }
@@ -662,6 +663,7 @@ struct LiveWatchView: View {
         streamBuffer.queue.clearSub()
         let entries = window.suffix(Self.keep).map { streamBuffer.makeEntry($0) }
         appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+            drainBufferedRecords()
             helperBuilder.replace(with: entries)
         }
     }

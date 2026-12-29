@@ -50,6 +50,7 @@ public struct InboxStructure: Equatable, Sendable {
         public let rank: Int?
         public let group: WorkRowGroup
         public let kind: RowKind
+        public let statusLabel: String
         public let needAt: String?
         public let needGroup: NeedGroupKey?
         public let hasNeed: Bool
@@ -66,6 +67,7 @@ public struct InboxStructure: Equatable, Sendable {
             rank = row.rank
             group = row.group
             kind = row.kind
+            statusLabel = row.status.label
             needAt = row.need?.at
             needGroup = row.need?.group
             hasNeed = row.need != nil
@@ -154,6 +156,7 @@ public final class InboxBox {
     public private(set) var phase: LoadPhase = .idle
     public private(set) var layoutPage: InboxPage?
     public private(set) var structureRevision: UInt64 = 0
+    @ObservationIgnored public private(set) var dataRevision: UInt64 = 0
     @ObservationIgnored public private(set) var latestPage: InboxPage?
     @ObservationIgnored public private(set) var updatedAt: Date?
     @ObservationIgnored private var structure = InboxStructure(page: nil, phase: .idle)
@@ -206,6 +209,7 @@ public final class InboxBox {
     @discardableResult
     public func setMoreFailure(_ message: String?) -> Bool {
         guard latestPage?.moreFailure != message else { return false }
+        dataRevision &+= 1
         latestPage?.moreFailure = message
         if layoutPage != nil {
             layoutPage?.moreFailure = message
@@ -226,6 +230,7 @@ public final class InboxBox {
             return false
         }
         let dataChanged = latestPage != page
+        dataRevision &+= 1
         latestPage = page
         var notified = false
         if phase != nextPhase {
@@ -263,6 +268,7 @@ public final class InboxBox {
 
     public func clear() {
         updatedAt = nil
+        dataRevision &+= 1
         latestPage = nil
         sectionsCache = nil
         let empty = InboxStructure(page: nil, phase: .idle)
@@ -337,46 +343,28 @@ public final class DirectListBox {
 
     public func itemBox(_ id: String) -> DirectChatItemBox {
         if let existing = items[id] { return existing }
-        let initial = latestList?.first { $0.id == id }
-        let box = DirectChatItemBox(id: id, summary: initial)
-        items[id] = box
-        return box
+        return DirectChatItemBox(id: id)
     }
 
     @discardableResult
     public func apply(_ next: [DirectChatSummary]?) -> Bool {
-        if latestList == next {
-            return false
-        }
-        let previousById: [String: DirectChatSummary] = Dictionary(
-            (latestList ?? []).map { ($0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
+        guard latestList != next else { return false }
         latestList = next
-        let changed = true
         let nextStructure = DirectListStructure(next)
         if structure != nextStructure {
             structure = nextStructure
             layoutList = next
             structureRevision &+= 1
-        }
-        if let next {
-            let nextIds = Set(next.map(\.id))
-            for (id, box) in items where !nextIds.contains(id) {
-                _ = box.setSummary(nil)
-            }
-            for item in next {
-                if previousById[item.id] == item, items[item.id]?.summary == item {
-                    continue
-                }
-                _ = itemBox(item.id).setSummary(item)
-            }
-        } else {
-            for box in items.values {
-                _ = box.setSummary(nil)
+            let ids = Set(nextStructure.slots.map(\.id))
+            for id in items.keys where !ids.contains(id) {
+                items.removeValue(forKey: id)?.setSummary(nil)
             }
         }
-        return changed
+        for item in next ?? [] {
+            if let box = items[item.id] { box.setSummary(item) }
+            else { items[item.id] = DirectChatItemBox(id: item.id, summary: item) }
+        }
+        return true
     }
 
     public func reset() {
@@ -401,6 +389,7 @@ public final class DirectListBox {
 public final class TaskItemBox {
     public let id: String
     public private(set) var row: WorkRow?
+    public private(set) var canArchive = false
     public private(set) var steps: Loadable<StepCards> = Loadable()
     public private(set) var diff: Loadable<ResultDiff> = Loadable()
     public private(set) var result: Loadable<PhoneTaskResult> = Loadable()
@@ -421,6 +410,8 @@ public final class TaskItemBox {
     public func setRow(_ next: WorkRow?) -> Bool {
         guard row != next else { return false }
         row = next
+        let eligible = next?.archived == nil && next?.familyStamp?.isEmpty == false
+        if canArchive != eligible { canArchive = eligible }
         return true
     }
 
@@ -572,6 +563,10 @@ public final class LiveFleetBox {
 
     public init() {}
 
+    fileprivate func setOverrides(_ next: [String: ThreadBucket]) {
+        if taskBucketOverrides != next { taskBucketOverrides = next }
+    }
+
     public static func runningBucketOverride(for tile: LiveFleetTile) -> ThreadBucket? {
         switch (tile.state, tile.why) {
         case ("needs-you", "question"): return .needsYou
@@ -643,6 +638,34 @@ public final class LoadableBox<Value: Equatable> {
 
 // MARK: - Split store container (not @Observable itself)
 
+// Keep the identity of boxes in loaded pages. Only a small working set of other
+// destinations needs to survive navigation, including a detail opened by a link.
+@MainActor
+private struct BoxCache<Key: Hashable, Box: AnyObject> {
+    private(set) var boxes: [Key: Box] = [:]
+    private var pinned = Set<Key>()
+    private var recent: [Key] = []
+
+    mutating func pin(_ keys: Set<Key>) {
+        guard keys != pinned else { return }
+        for key in pinned.subtracting(keys) { boxes[key] = nil }
+        pinned = keys
+        recent.removeAll { keys.contains($0) }
+    }
+
+    mutating func get(_ key: Key, make: () -> Box) -> Box {
+        if !pinned.contains(key) {
+            recent.removeAll { $0 == key }
+            recent.append(key)
+            if recent.count > CompanionSnapshot.maxTasks { boxes[recent.removeFirst()] = nil }
+        }
+        if let box = boxes[key] { return box }
+        let box = make()
+        boxes[key] = box
+        return box
+    }
+}
+
 /// Holds all fine-grained `@Observable` boxes for one workspace mode (live or demo).
 /// Looking up a box never creates a container-level observation dependency.
 @MainActor
@@ -653,14 +676,33 @@ public final class CompanionObservedStore {
     public let decideDeck = LoadableBox<DecideDeckResponse>()
     public let roadmapBoard = LoadableBox<RoadmapBoardResponse>()
 
-    private var inboxes: [WorkView: InboxBox] = [:]
-    private var tasks: [String: TaskItemBox] = [:]
-    private var runs: [Int: LiveRunBox] = [:]
-    private var diffFiles: [String: LoadableBox<ResultDiffFile>] = [:]
-    private var roadmapItems: [String: LoadableBox<RoadmapItemDetailResponse>] = [:]
+    public private(set) var listRevision = 0
 
-    /// Non-observed metadata (persisted in snapshots, never invalidates views).
-    public var opened: [String: Date] = [:]
+    public func invalidateListReads() { listRevision &+= 1 }
+
+    private var inboxes: [WorkView: InboxBox] = [:]
+    private var tasks = BoxCache<String, TaskItemBox>()
+    private var runs = BoxCache<Int, LiveRunBox>()
+    private var diffFiles = BoxCache<String, LoadableBox<ResultDiffFile>>()
+    private var roadmapItems = BoxCache<String, LoadableBox<RoadmapItemDetailResponse>>()
+
+    public private(set) var opened: [String: Date] = [:]
+    public func noteOpened(_ task: String, at time: Date) {
+        if opened.updateValue(time, forKey: task) != nil { return }
+        if opened.count > CompanionSnapshot.maxTasks, let oldest = opened.min(by: { $0.value < $1.value }) {
+            opened[oldest.key] = nil
+        }
+        pinLoadedTasks()
+    }
+
+    private func pinLoadedTasks() {
+        var ids = Set(opened.keys)
+        for box in inboxes.values {
+            for row in box.latestPage?.rows ?? [] { ids.insert(row.id) }
+        }
+        tasks.pin(ids)
+    }
+
     public var roadmapViews: RoadmapViewsResponse?
     public var roadmapNextUp: CompanionSnapshot.RoadmapNextUpSnapshot?
 
@@ -680,39 +722,32 @@ public final class CompanionObservedStore {
     }
 
     public func taskBox(_ id: String) -> TaskItemBox {
-        if let existing = tasks[id] { return existing }
-        let box = TaskItemBox(id: id)
-        if let tile = fleet.byTask[id] { _ = box.setLiveTile(tile) }
-        let state = lists.preferences["task:" + id]
-        if state != .normal { _ = box.setListState(state) }
-        tasks[id] = box
-        return box
+        tasks.get(id) { [fleet, lists] in
+            let box = TaskItemBox(id: id)
+            box.setLiveTile(fleet.byTask[id])
+            box.setListState(lists.preferences["task:" + id])
+            return box
+        }
     }
 
     public func runBox(_ runId: Int) -> LiveRunBox {
-        if let existing = runs[runId] { return existing }
-        let box = LiveRunBox(runId: runId)
-        if let tile = fleet.byRun[runId] { _ = box.setTile(tile) }
-        runs[runId] = box
-        return box
+        runs.get(runId) { [fleet] in
+            let box = LiveRunBox(runId: runId)
+            box.setTile(fleet.byRun[runId])
+            return box
+        }
     }
 
     public func diffFileBox(_ key: String) -> LoadableBox<ResultDiffFile> {
-        if let existing = diffFiles[key] { return existing }
-        let box = LoadableBox<ResultDiffFile>()
-        diffFiles[key] = box
-        return box
+        diffFiles.get(key) { LoadableBox() }
     }
 
     public func roadmapItemBox(_ id: String) -> LoadableBox<RoadmapItemDetailResponse> {
-        if let existing = roadmapItems[id] { return existing }
-        let box = LoadableBox<RoadmapItemDetailResponse>()
-        roadmapItems[id] = box
-        return box
+        roadmapItems.get(id) { LoadableBox() }
     }
 
     public var allLoadedRows: [WorkRow] {
-        tasks.values.compactMap(\.row)
+        tasks.boxes.values.compactMap(\.row)
     }
 
     public var loadedInboxViews: [WorkView] {
@@ -757,40 +792,20 @@ public final class CompanionObservedStore {
         demo: Bool
     ) -> Bool {
         let box = inboxBox(view)
-        let previousRows = box.latestPage?.rows
-        let sameOrderAndCount: Bool = {
-            guard let previousRows, previousRows.count == page.rows.count else { return false }
-            for i in previousRows.indices where previousRows[i].id != page.rows[i].id {
-                return false
-            }
-            return true
-        }()
+        let revision = box.structureRevision
         var changed = box.apply(page: page, phase: phase, updatedAt: updatedAt)
-        for (index, row) in page.rows.enumerated() {
-            if sameOrderAndCount,
-               let prevRow = previousRows?[index],
-               prevRow == row,
-               let existingBox = tasks[row.id],
-               existingBox.row == row {
-                let effectiveTile = Self.resolvedTile(
-                    for: row.id,
-                    threadRun: row.threadRun,
-                    byRun: fleet.byRun,
-                    byTask: fleet.byTask
-                )
-                if existingBox.setLiveTile(effectiveTile) { changed = true }
-                continue
-            }
+        if revision != box.structureRevision { pinLoadedTasks() }
+        var overrides = fleet.taskBucketOverrides
+        for row in page.rows {
             let item = taskBox(row.id)
-            if item.setRow(row) { changed = true }
-            let effectiveTile = Self.resolvedTile(
-                for: row.id,
-                threadRun: row.threadRun,
-                byRun: fleet.byRun,
-                byTask: fleet.byTask
-            )
-            if item.setLiveTile(effectiveTile) { changed = true }
+            guard item.setRow(row) else { continue }
+            changed = true
+            let tile = Self.resolvedTile(for: row.id, threadRun: row.threadRun, byRun: fleet.byRun, byTask: fleet.byTask)
+            item.setLiveTile(tile)
+            let bucket = tile.flatMap(LiveFleetBox.runningBucketOverride)
+            if overrides[row.id] != bucket { overrides[row.id] = bucket }
         }
+        fleet.setOverrides(overrides)
         if updateCounts {
             if recomputeCounts(total: needsCount, badge: alertBadge, demo: demo) {
                 changed = true
@@ -831,49 +846,26 @@ public final class CompanionObservedStore {
                 hasActiveLocal = true
             }
         }
-        for (taskId, tile) in byTask {
-            if let bucket = LiveFleetBox.runningBucketOverride(for: tile) {
+        var changed = counts.setHasActiveLocalRun(hasActiveLocal)
+        for (runId, box) in runs.boxes {
+            if box.setTile(byRun[runId]) { changed = true }
+        }
+        runs.pin(Set(byRun.keys))
+        for (taskId, box) in tasks.boxes {
+            let tile = Self.resolvedTile(for: taskId, threadRun: box.row?.threadRun, byRun: byRun, byTask: byTask)
+            if box.setLiveTile(tile) { changed = true }
+            if let tile, let bucket = LiveFleetBox.runningBucketOverride(for: tile) {
                 overrides[taskId] = bucket
             }
         }
-
-        var changed = false
-        if counts.setHasActiveLocalRun(hasActiveLocal) { changed = true }
         if fleet.set(tiles, byTask: byTask, byRun: byRun, overrides: overrides) { changed = true }
-
-        // Update existing run boxes and add boxes for active runs.
-        for (runId, box) in runs {
-            if box.setTile(byRun[runId]) { changed = true }
-        }
-        for (runId, tile) in byRun where runs[runId] == nil {
-            let box = LiveRunBox(runId: runId)
-            _ = box.setTile(tile)
-            runs[runId] = box
-            changed = true
-        }
-
-        // Update every tracked task box whose effective tile changed.
-        for (taskId, box) in tasks {
-            let nextTile = Self.resolvedTile(
-                for: taskId,
-                threadRun: box.row?.threadRun,
-                byRun: byRun,
-                byTask: byTask
-            )
-            if box.setLiveTile(nextTile) { changed = true }
-        }
-        for (taskId, tile) in byTask where tasks[taskId] == nil {
-            let box = taskBox(taskId)
-            if box.setLiveTile(tile) { changed = true }
-        }
-
         return changed
     }
 
     @discardableResult
-    public func applyLists(_ next: ListPreferences, demo: Bool) -> Bool {
-        guard lists.set(next) else { return false }
-        for (taskId, box) in tasks {
+    public func applyLists(_ next: ListPreferences, demo: Bool, ticket: Int? = nil) -> Bool {
+        guard ticket == nil || ticket == listRevision, lists.set(next) else { return false }
+        for (taskId, box) in tasks.boxes {
             _ = box.setListState(next["task:" + taskId])
         }
         _ = recomputeCounts(total: counts.needsCount, badge: counts.alertBadge, demo: demo)
@@ -882,6 +874,7 @@ public final class CompanionObservedStore {
 
     @discardableResult
     public func setListItem(_ key: String, to state: ListState, demo: Bool) -> Bool {
+        invalidateListReads()
         guard lists.setItem(key, to: state) else { return false }
         if key.hasPrefix("task:") {
             let taskId = String(key.dropFirst("task:".count))
@@ -914,6 +907,7 @@ public final class CompanionObservedStore {
         for view in WorkView.allCases {
             inboxBox(view).clear()
         }
+        pinLoadedTasks()
         counts.clearCounts()
     }
 
@@ -921,25 +915,27 @@ public final class CompanionObservedStore {
         for view in WorkView.allCases where InboxTicket.ordered(view) {
             inboxBox(view).clear()
         }
+        pinLoadedTasks()
     }
 
     /// Clears every existing box and drops all references immediately on Mac/account/mode switch so
     /// even a view still tearing down can never see the previous scope's data.
     public func reset() {
+        invalidateListReads()
         counts.clear()
         lists.clear()
         fleet.clear()
         decideDeck.clear()
         roadmapBoard.clear()
         for box in inboxes.values { box.clear() }
-        for box in tasks.values { box.clear() }
-        for box in runs.values { box.clear() }
-        for box in diffFiles.values { box.clear() }
-        for box in roadmapItems.values { box.clear() }
-        tasks.removeAll()
-        runs.removeAll()
-        diffFiles.removeAll()
-        roadmapItems.removeAll()
+        for box in tasks.boxes.values { box.clear() }
+        for box in runs.boxes.values { box.clear() }
+        for box in diffFiles.boxes.values { box.clear() }
+        for box in roadmapItems.boxes.values { box.clear() }
+        tasks = .init()
+        runs = .init()
+        diffFiles = .init()
+        roadmapItems = .init()
         opened.removeAll()
         roadmapViews = nil
         roadmapNextUp = nil
@@ -980,7 +976,7 @@ public final class CompanionObservedStore {
         }
         snapshot.inboxSavedAt = inboxSavedAt.isEmpty ? nil : inboxSavedAt
         for (taskId, openedAt) in opened {
-            let box = tasks[taskId]
+            let box = tasks.boxes[taskId]
             snapshot.tasks[taskId] = .init(
                 row: box?.row,
                 steps: box?.steps.value,
@@ -1001,6 +997,10 @@ public final class CompanionObservedStore {
             guard let view = WorkView(rawValue: raw) else { continue }
             let savedAt = snapshot.inboxSavedAt?[raw] ?? snapshot.savedAt
             _ = inboxBox(view).apply(page: page, phase: .loaded, updatedAt: savedAt)
+        }
+        opened = snapshot.tasks.mapValues(\.openedAt)
+        pinLoadedTasks()
+        for page in snapshot.inbox.values {
             for row in page.rows {
                 let box = taskBox(row.id)
                 _ = box.setRow(row)
@@ -1013,150 +1013,43 @@ public final class CompanionObservedStore {
             if let steps = saved.steps { _ = box.setSteps(Loadable(value: steps, phase: .loaded)) }
             if let diff = saved.diff { _ = box.setDiff(Loadable(value: diff, phase: .loaded)) }
             _ = box.setListState(savedLists["task:" + taskId])
-            opened[taskId] = saved.openedAt
         }
         _ = recomputeCounts(total: snapshot.needsCount, badge: nil, demo: demo)
     }
 }
 
-/// Pure urgency predicates enforcing that access loss, removals, approvals, questions, and
-/// stop/failure states apply immediately even while the user is scrolling, while cosmetic
-/// progress refreshes wait until scrolling stops.
+// Compare whole values after removing only progress fields so new facts default to immediate.
 public enum CompanionUrgentChange {
     public static func inboxRequiresImmediateApply(current: InboxPage?, next: InboxPage) -> Bool {
-        guard let current else { return true }
-        if current.otherNeeds != next.otherNeeds || current.forYou != next.forYou {
-            return true
+        guard var current, current.rows.count == next.rows.count else { return true }
+        for i in current.rows.indices {
+            var row = current.rows[i]
+            let incoming = next.rows[i]
+            if row == incoming { continue }
+            row.age = incoming.age
+            if row.kind == .running { row.detail = incoming.detail }
+            if row != incoming { return true }
         }
-        // Fast O(N) zero-allocation path when row count and order are unchanged.
-        if current.rows.count == next.rows.count {
-            var sameIds = true
-            for i in current.rows.indices {
-                let prev = current.rows[i]
-                let row = next.rows[i]
-                if prev.id != row.id {
-                    sameIds = false
-                    break
-                }
-                if prev.kind != row.kind
-                    || prev.need != row.need
-                    || prev.archived != row.archived
-                    || prev.movedToRoadmap != row.movedToRoadmap
-                    || prev.status.token != row.status.token
-                    || prev.threadRun != row.threadRun {
-                    return true
-                }
-            }
-            if sameIds { return false }
-        }
-        let nextById = Dictionary(next.rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        for oldRow in current.rows where nextById[oldRow.id] == nil {
-            // A task disappeared (removed, archived, or access revoked).
-            return true
-        }
-        let currentById = Dictionary(current.rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        for row in next.rows {
-            guard let prev = currentById[row.id] else {
-                // Newly appearing approval, question, review, stop, failed, or archived row.
-                let isStoppedOrFailed: Bool = switch row.kind {
-                case .stopped, .failed: true
-                default: false
-                }
-                if row.kind.isNeedsYou || isStoppedOrFailed
-                    || row.archived != nil || row.need != nil {
-                    return true
-                }
-                continue
-            }
-            if prev.kind != row.kind
-                || prev.need != row.need
-                || prev.archived != row.archived
-                || prev.movedToRoadmap != row.movedToRoadmap
-                || prev.status.token != row.status.token
-                || prev.threadRun != row.threadRun {
-                return true
-            }
-        }
-        return false
+        current.rows = next.rows
+        return current != next
     }
 
     public static func fleetRequiresImmediateApply(current: [LiveFleetTile], next: [LiveFleetTile]) -> Bool {
-        let nextByRun = Dictionary(next.map { ($0.runId, $0) }, uniquingKeysWith: { _, last in last })
-        for old in current where old.isActive && nextByRun[old.runId] == nil {
-            // An active run disappeared (stopped or finished).
-            return true
-        }
-        let currentByRun = Dictionary(current.map { ($0.runId, $0) }, uniquingKeysWith: { _, last in last })
-        for tile in next {
-            let blocked = (tile.stepStates ?? []).contains("blocked")
-            let urgentState = tile.state == "needs-you"
-                || tile.state == "failed"
-                || tile.state == "stopped"
-                || tile.state == "done"
-                || tile.isPaused
-                || blocked
-            guard let prev = currentByRun[tile.runId] else {
-                if urgentState { return true }
-                continue
-            }
-            let prevBlocked = (prev.stepStates ?? []).contains("blocked")
-            if prev.state != tile.state
-                || prev.why != tile.why
-                || prev.isPaused != tile.isPaused
-                || prevBlocked != blocked {
-                return true
-            }
-        }
-        return false
+        guard current.count == next.count else { return true }
+        return current.indices.contains { current[$0].excludingProgress != next[$0].excludingProgress }
     }
 
     public static func stepsRequiresImmediateApply(current: StepCards?, next: StepCards) -> Bool {
-        guard let current else { return true }
-        return current.task.state != next.task.state
-            || current.question != next.question
-            || current.waitingTerms != next.waitingTerms
-            || current.review != next.review
-            || current.planStopped != next.planStopped
-            || current.movedToRoadmap != next.movedToRoadmap
-            || current.approvesRelease != next.approvesRelease
-            || current.finish != next.finish
-            || current.liveRun != next.liveRun
-    }
-
-    public static func diffRequiresImmediateApply(current: ResultDiff?, next: ResultDiff) -> Bool {
-        guard let current else { return true }
-        return current.run != next.run || current.current != next.current || current.source != next.source
-    }
-
-    public static func resultRequiresImmediateApply(current: PhoneTaskResult?, next: PhoneTaskResult) -> Bool {
-        guard let current else { return true }
-        return current.run != next.run
+        guard var current else { return true }
+        current.headline = next.headline
+        return current != next
     }
 
     public static func listsRequiresImmediateApply(current: ListPreferences, next: ListPreferences) -> Bool {
-        current.hasVisibilityChange(comparedTo: next)
+        current != next
     }
 
     public static func chatRequiresImmediateApply(current: PhoneChat?, next: PhoneChat) -> Bool {
-        guard let current else { return true }
-        if current.canSend != next.canSend || current.busy != next.busy {
-            return true
-        }
-        if current.messages.count > next.messages.count || current.conversations.count > next.conversations.count {
-            return true
-        }
-        let currentById = Dictionary(current.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-        for msg in next.messages {
-            guard let prev = currentById[msg.id] else {
-                if msg.ask != nil || !msg.cards.isEmpty {
-                    return true
-                }
-                continue
-            }
-            if prev.ask != msg.ask || prev.cards != msg.cards {
-                return true
-            }
-        }
-        return false
+        current != next
     }
 }

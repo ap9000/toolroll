@@ -1300,7 +1300,7 @@ struct WorkInboxView: View {
     }
 
     private func selectionRow(_ row: WorkRow) -> some View {
-        let target = ThreadTarget.task(row)
+        let target = ThreadTarget.task(appState.taskBox(row.id).row ?? row)
         let eligible = target.item(demo: appState.usesDemoData) != nil
         return ForYouSelectionTaskRow(
             appState: appState,

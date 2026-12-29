@@ -125,6 +125,32 @@ final class ScrollPerformanceTests: XCTestCase {
         XCTAssertEqual(applied, ["explicit-action"])
     }
 
+    func testOnlyMovementRenewsTheScrollHold() throws {
+        var time = ContinuousClock.now
+        var alarm: (ContinuousClock.Instant, ScrollPauseGate.Wake)?
+        let gate = ScrollPauseGate(now: { time }) { alarm = ($0, $1) }
+        var changes: [Bool] = []
+        var applied: [Int] = []
+        gate.addListener { changes.append($0) }
+        gate.setScrolling(true, surface: "old-task")
+        gate.applyOrDefer(key: "fleet") { applied.append(1) }
+        let first = try XCTUnwrap(alarm)
+        XCTAssertLessThanOrEqual(time.duration(to: first.0), .milliseconds(500))
+        time = first.0 - .milliseconds(10)
+        gate.setScrolling(true, surface: "new-task")
+        time = first.0
+        first.1()
+        XCTAssertTrue(gate.isScrolling)
+        XCTAssertTrue(applied.isEmpty)
+        let last = try XCTUnwrap(alarm)
+        time = last.0
+        gate.applyOrDefer(key: "fleet") { applied.append(2) }
+        last.1()
+        XCTAssertFalse(gate.isScrolling)
+        XCTAssertEqual(applied, [2])
+        XCTAssertEqual(changes, [true, false])
+    }
+
     func testScrollPauseGateTracksMultipleSurfacesIndependently() {
         let gate = ScrollPauseGate(scope: "mac-a")
         var flushed = false

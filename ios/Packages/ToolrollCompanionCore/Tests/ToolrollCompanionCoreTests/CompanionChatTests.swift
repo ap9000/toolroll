@@ -406,6 +406,11 @@ func waitingMessagesPartitionAfterLiveRow() {
     let startLayout = ChatTimeline.partition(items: [initialPending, followUpPending], hasLive: true, askedKey: "k30", waitingIDs: [])
     #expect(startLayout.beforeLive.map(\.id) == ["pk30"])
     #expect(startLayout.afterLive.map(\.id) == ["pk31"])
+
+    let queued = ChatTimelineItem.pending(ChatOutboxEntry(key: "k30", threadKey: "lead", text: "Start turn",
+        createdAt: t0, state: .saved(message: 30, delivery: ChatDelivery(state: .waiting))))
+    let confirmed = ChatTimeline.partition(items: [queued], hasLive: true, askedKey: "k30", waitingIDs: [])
+    #expect(confirmed.afterLive.map(\.id) == ["pk30"])
 }
 
 @Test("Stopped delivery state decodes cleanly and is never treated as not_sent")

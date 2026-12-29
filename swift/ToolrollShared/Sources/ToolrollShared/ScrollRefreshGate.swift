@@ -15,7 +15,9 @@ public final class ScrollPauseGate {
         let work: @MainActor () -> Void
     }
 
-    private var activeSurfaces: Set<String> = []
+    private var activeSurfaces: [String: Instant] = [:]
+    private var alarmPending = false
+    private var retiredVersion: UInt64 = 0
     public private(set) var scope: String
     private var deferred: [String: PendingUpdate] = [:]
     private var acceptedVersions: [String: UInt64] = [:]
@@ -25,7 +27,24 @@ public final class ScrollPauseGate {
     public var isScrolling: Bool { !activeSurfaces.isEmpty }
     public var pendingCount: Int { deferred.count }
 
-    public init(scope: String = "") {
+    typealias Instant = ContinuousClock.Instant
+    typealias Wake = @MainActor () -> Void
+    private let now: @MainActor () -> Instant
+    private let schedule: @MainActor (Instant, @escaping Wake) -> Void
+
+    public convenience init(scope: String = "") {
+        self.init(scope: scope, now: { .now }) { deadline, wake in
+            Task {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                wake()
+            }
+        }
+    }
+
+    init(scope: String = "", now: @escaping @MainActor () -> Instant,
+         schedule: @escaping @MainActor (Instant, @escaping Wake) -> Void) {
+        self.now = now
+        self.schedule = schedule
         self.scope = scope
     }
 
@@ -33,28 +52,44 @@ public final class ScrollPauseGate {
         listeners.append(listener)
     }
 
-    /// Updates whether `surface` is currently scrolling. Transitioning from scrolling back to idle
-    /// flushes all deferred updates belonging to the current scope in insertion order, then notifies
-    /// listeners (such as live-refresh coalescers).
+    // Only offset changes renew the deadline. There is one wakeup, even at 120 frames per second.
     public func setScrolling(_ scrolling: Bool, surface: String) {
         let wasScrolling = isScrolling
         if scrolling {
-            activeSurfaces.insert(surface)
-        } else {
-            activeSurfaces.remove(surface)
+            activeSurfaces[surface] = now() + .milliseconds(250)
+            scheduleExpiry()
+            if !wasScrolling { notifyListeners(true) }
+        } else if activeSurfaces.removeValue(forKey: surface) != nil, !isScrolling {
+            releaseAllSurfacesAndFlush()
         }
-        let nowScrolling = isScrolling
-        guard wasScrolling != nowScrolling else { return }
-        if !nowScrolling {
-            flushDeferred()
-        }
-        notifyListeners(nowScrolling)
     }
 
-    /// Releases every tracked scrolling surface, flushes all deferred updates belonging to the
-    /// current scope immediately, and notifies listeners that scrolling is idle.
-    /// Used on tab changes, real reconnects, and foreground return so nothing held back while
-    /// scrolling can remain stranded behind an unmounted or replaced scroll view.
+    private func scheduleExpiry() {
+        guard !alarmPending, let deadline = activeSurfaces.values.min() else { return }
+        alarmPending = true
+        schedule(deadline) { [weak self] in
+            guard let self else { return }
+            alarmPending = false
+            guard isScrolling else { return }
+            let time = now()
+            activeSurfaces = activeSurfaces.filter { $0.value > time }
+            if isScrolling { scheduleExpiry() }
+            else { releaseAllSurfacesAndFlush() }
+        }
+    }
+
+    // Versions come from a single increasing read sequence. Forgetting a key must never
+    // allow an old response to overwrite it, even after hundreds of other tasks.
+    private func accept(_ version: UInt64, for key: String) -> Bool {
+        guard version > (acceptedVersions[key] ?? retiredVersion) else { return false }
+        acceptedVersions[key] = version
+        if acceptedVersions.count > 256, let oldest = acceptedVersions.min(by: { $0.value < $1.value }) {
+            retiredVersion = max(retiredVersion, oldest.value)
+            acceptedVersions[oldest.key] = nil
+        }
+        return true
+    }
+
     public func releaseAllSurfacesAndFlush() {
         activeSurfaces.removeAll()
         flushDeferred()
@@ -80,10 +115,7 @@ public final class ScrollPauseGate {
     ) {
         let targetScope = itemScope ?? scope
         guard targetScope == scope else { return }
-        if let version {
-            guard version > acceptedVersions[key, default: 0] else { return }
-            acceptedVersions[key] = version
-        }
+        if let version, !accept(version, for: key) { return }
         if !isScrolling {
             deferred.removeValue(forKey: key)
             work()
@@ -102,10 +134,7 @@ public final class ScrollPauseGate {
         _ work: @MainActor () -> Void
     ) {
         if let key {
-            if let version {
-                guard version > acceptedVersions[key, default: 0] else { return }
-                acceptedVersions[key] = version
-            }
+            if let version, !accept(version, for: key) { return }
             deferred.removeValue(forKey: key)
         }
         work()
@@ -124,6 +153,7 @@ public final class ScrollPauseGate {
         scope = newScope
         deferred.removeAll()
         acceptedVersions.removeAll()
+        retiredVersion = 0
         if clearSurfaces {
             activeSurfaces.removeAll()
         }
