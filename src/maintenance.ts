@@ -1,9 +1,20 @@
 /** Serialized background maintenance. It schedules no agent work: callers
  * retain dispatch, ownership and recovery policy. Slow passes never overlap. */
+
+/** Runs `run` once `ms` have passed, or every `ms`, until the returned stop. It never keeps a process alive. */
+export type Schedule = (run: () => void, ms: number, repeat?: "repeat") => () => void;
+/** This computer's own timers. */
+export const computerTimers: Schedule = (run, ms, repeat) => {
+  const timer = repeat ? setInterval(run, ms) : setTimeout(run, ms);
+  timer.unref?.();
+  return () => repeat ? clearInterval(timer) : clearTimeout(timer);
+};
+
 export function startMaintenance(args: {
   intervalMs: number;
   run: () => Promise<void>;
   shouldStop: () => boolean;
+  schedule?: Schedule;
   onError: (error: unknown) => void;
   /** Synchronously cancel owned background work before waiting for the current pass. */
   onStop?: () => void;
@@ -39,14 +50,13 @@ export function startMaintenance(args: {
     }).finally(() => { pending = null; });
     return pending;
   };
-  const timer = setInterval(() => { void runNow(); }, args.intervalMs);
-  timer.unref?.();
+  const stopTimer = (args.schedule ?? computerTimers)(() => { void runNow(); }, args.intervalMs, "repeat");
   return {
     runNow,
     stop: async () => {
       if (!stopped) {
         stopped = true;
-        clearInterval(timer);
+        stopTimer();
         if (retry !== null) { clearTimeout(retry); retry = null; }
         args.onStop?.();
       }

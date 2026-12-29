@@ -9,6 +9,7 @@ import { programEnv } from "./program-folders.js";
 import { readAuthMode } from "./keys.js";
 import type { ProviderConnection } from "./provider-connection.js";
 import type { ProviderId } from "./contracts/provider.js";
+import type { Schedule } from "./maintenance.js";
 import type { Store } from "./store.js";
 import { BACKGROUND_STATUS_TIMEOUT_MS, statusInputs } from "./status-probe.js";
 
@@ -18,6 +19,7 @@ type StatusSource = {
   schema: number;
   extra: string[];
   env: Record<string, string>;
+  /** By this computer's time, which the worker reads too, even when the console is given another clock. */
   deadline: number;
 };
 export type StatusJob = StatusSource & { provider: ProviderId; binary: string; args: readonly string[] };
@@ -38,7 +40,7 @@ export function statusSource(store: Store, repos: () => string[], env: NodeJS.Pr
 
 export function stillConfigured(store: Store, repos: () => string[], env: NodeJS.ProcessEnv, job: StatusSource): boolean {
   try {
-    return !store.isClosed && Date.now() < job.deadline && JSON.stringify(extraFolders(store, repos)) === JSON.stringify(job.extra)
+    return !store.isClosed && JSON.stringify(extraFolders(store, repos)) === JSON.stringify(job.extra)
       && JSON.stringify(statusInputs(env)) === JSON.stringify(job.env);
   } catch { return false; }
 }
@@ -66,7 +68,8 @@ export class StatusExecutor {
   private readonly expired = new WeakMap<ProviderConnection, Promise<void>>();
   private closed = false;
 
-  constructor(private readonly store: Store, private readonly repos: () => string[], private readonly clock: () => Date, private readonly home: string) {}
+  constructor(private readonly store: Store, private readonly repos: () => string[], private readonly clock: () => Date, private readonly home: string,
+    private readonly schedule: Schedule) {}
 
   context() {
     return [statusInputs(process.env), extraFolders(this.store, this.repos)];
@@ -114,14 +117,16 @@ export class StatusExecutor {
   }
 
   async check(provider: ProviderId, binary: string, args: readonly string[]): Promise<ProviderConnection> {
-    const deadline = Date.now() + BACKGROUND_STATUS_TIMEOUT_MS;
+    const deadline = this.clock().getTime() + BACKGROUND_STATUS_TIMEOUT_MS;
+    const left = () => deadline - this.clock().getTime();
     let answer: StatusAnswer | null = null;
     let expired: Promise<void> | undefined;
     try {
-      const job = { ...statusSource(this.store, this.repos, process.env, deadline), provider, binary, args };
+      const until = Date.now() + left(); // wall-clock: the worker compares it with its own time
+      const job = { ...statusSource(this.store, this.repos, process.env, until), provider, binary, args };
       const slot = [...this.slots].find(one => !one.cancel) ?? (this.slots.size < 2 && !this.closed ? this.open() : null);
       if (!this.closed && slot) {
-        const result = await this.submit(slot, job);
+        const result = await this.submit(slot, job, left);
         if (result === "timeout") expired = slot.exited;
         else answer = result;
       }
@@ -136,9 +141,9 @@ export class StatusExecutor {
     return value;
   }
 
-  private submit(slot: Slot, job: StatusJob): Promise<StatusAnswer | "timeout" | null> {
+  private submit(slot: Slot, job: StatusJob, left: () => number): Promise<StatusAnswer | "timeout" | null> {
     const { worker } = slot;
-    const current = () => !this.closed && readAuthMode(job.provider, this.home) === "subscription" && stillConfigured(this.store, this.repos, process.env, job);
+    const current = () => !this.closed && left() > 0 && readAuthMode(job.provider, this.home) === "subscription" && stillConfigured(this.store, this.repos, process.env, job);
     const temp = resolve(tmpdir());
     worker.ref();
     worker.channel?.ref();
@@ -156,9 +161,9 @@ export class StatusExecutor {
         // At expiry the command owns its normal SIGTERM / SIGKILL grace. Shutdown interrupts it.
         if (!expired && worker.connected) worker.send("stop");
       };
-      const timer = setTimeout(() => cancel(true), Math.max(0, job.deadline - Date.now()));
+      const stopTimer = this.schedule(() => cancel(true), Math.max(0, left()));
       const finish = (reply: StatusAnswer | null) => {
-        clearTimeout(timer);
+        stopTimer();
         clearTimeout(reap);
         worker.off("message", receive);
         worker.off("close", failed);

@@ -61,6 +61,9 @@ export type ServeOptions = {
   store: Store;
   evidenceRoot: string;
   clock?: () => Date;
+  /** Tests: a scheduler that keeps `clock`'s time, for a sign-in check's deadline, a new task's wait for one and the
+   * background passes. */
+  schedule?: import("../maintenance.js").Schedule;
   /**
    * The console's canonical https origin, when TLS terminates in front
    * (arc 3 finding 2/16): EXACTLY an origin — no path, query, credentials.

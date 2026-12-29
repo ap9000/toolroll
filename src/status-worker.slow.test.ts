@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { serverRequest } from "../test/server-request.js";
 import { shortTempDir } from "../test/short-temp.js";
 import { addApprover } from "./scope.js";
+import type { Schedule } from "./maintenance.js";
 import { createDecisionServer } from "./serve.js";
 import { PersistentSessions, SESSION_COOKIE } from "./server/session.js";
 import { openStore, type Store } from "./store.js";
@@ -24,8 +25,12 @@ const calls = vi.hoisted(() => ({
   nativeStarts: 0,
   onAdmit: () => {},
   onTimeout: () => {},
+  /** How much later than the console a worker's own limit ends its check. */
+  workerSlackMs: 0,
   /** The commands' groups as the console hears of them, and whether one started while another still ran. */
   groups: [] as number[],
+  /** The worker whose command started last. */
+  running: null as import("node:child_process").ChildProcess | null,
   overlapped: false,
   local: new Int32Array(5),
   instrument(target: Record<string, unknown>, count: (index: number) => void, folder: () => string) {
@@ -95,6 +100,9 @@ vi.mock("node:child_process", async original => {
     const worker = (calls.loading ? undefined : calls.loaded.shift()) ?? tools.fork(new URL("../dist/status-worker-child.js", file), args, { ...options,
       execArgv: ["--import", "data:text/javascript;base64," + Buffer.from(setup).toString("base64")] });
     if (calls.loading) return worker;
+    const send = worker.send.bind(worker) as (message: unknown) => boolean;
+    worker.send = (message: unknown) => send(calls.workerSlackMs > 0 && message !== null && typeof message === "object" && "deadline" in message
+      ? { ...message, deadline: Number(message.deadline) + calls.workerSlackMs } : message);
     calls.workers.add(worker);
     worker.on("message", message => {
       if (message && typeof message === "object" && "kind" in message) {
@@ -102,6 +110,7 @@ vi.mock("node:child_process", async original => {
         if (message.kind === "group" && "pid" in message && Number(message.pid) > 1) {
           calls.overlapped ||= calls.groups.some(group => { try { process.kill(-group, 0); return true; } catch { return false; } });
           calls.groups.push(Number(message.pid));
+          calls.running = worker;
         }
         if (message.kind === "admit") calls.onAdmit();
         if (message.kind === "result" && "answer" in message && (message.answer as StatusAnswer | null)?.value.timedOut) calls.onTimeout();
@@ -175,6 +184,8 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   calls.nativeStarts = 0;
   calls.onAdmit = () => {};
   calls.onTimeout = () => {};
+  calls.workerSlackMs = 0;
+  timers.clear();
   now = Date.now();
   store = openStore(join(dir, "state", "orders.db"));
   expect(addApprover(store, "alex", new Date(now)).ok).toBe(true);
@@ -185,21 +196,42 @@ echo '{"loggedIn":true,"authMethod":"claude.ai","unused":"private-status-output"
   await loadWorkers();
   reset();
 });
-/** Waits in real time. `expect.poll` moves a faked clock on by its interval at every look, which ran a check's three
- *  seconds out in about half that, and an answered check was then asked again. */
-const realTimeout = setTimeout;
-async function sooner<T>(look: () => T | Promise<T>, wanted: T, withinMs: number): Promise<void> {
-  const until = performance.now() + withinMs;
-  for (let seen = await look(); ; seen = await look()) {
-    if (seen === wanted || performance.now() >= until) { expect(seen).toBe(wanted); return; }
-    await new Promise(done => realTimeout(done, 50));
+/** The console's timers on the test's clock: `now` moves only when the test moves it, and `pass` also runs what falls
+ * due on the way. So no check runs out of time unless the test says so, however slow the computer is. */
+const timers = new Set<{ run: () => void; at: number; every: number | null }>();
+const schedule: Schedule = (run, ms, repeat) => {
+  const timer = { run, at: now + ms, every: repeat ? ms : null };
+  timers.add(timer);
+  return () => { timers.delete(timer); };
+};
+function pass(ms: number) {
+  const until = now + ms;
+  for (;;) {
+    const next = [...timers].filter(one => one.at <= until).sort((a, b) => a.at - b.at)[0];
+    if (!next) break;
+    now = Math.max(now, next.at);
+    if (next.every === null) timers.delete(next); else next.at += next.every;
+    next.run();
   }
+  now = until;
 }
-/** From here the console's clock stands, ahead of the workers' own: no check's three seconds can run out, however slow
- *  the computer is. Wait with `sooner` after this, never `expect.poll`, which would move it. */
-const stopClock = () => { vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"], now: Date.now() + 60_000 }); };
+/** Only the console's clock ends a check here: the worker's own limit is a minute further off. */
+function held() {
+  calls.workerSlackMs = 60_000;
+  return { ...options(), schedule };
+}
+const lines = (file: string) => existsSync(join(dir, file)) ? readFileSync(join(dir, file), "utf8").trim().split("\n") : [];
+/** The sign-in command has started `times` times, and the console knows its group. */
+async function commandsStarted(times: number) {
+  await expect.poll(() => [calls.groups.length, lines("runs").length], { timeout: 10_000 }).toEqual([times, times]);
+}
+/** The running check's three seconds go by. Its worker is stopped, and until it is gone it holds one of the two places. */
+async function runOutOfTime() {
+  const worker = calls.running!;
+  pass(BACKGROUND_STATUS_TIMEOUT_MS);
+  await expect.poll(() => calls.workers.has(worker), { timeout: 5_000 }).toBe(false);
+}
 afterEach(async () => {
-  vi.useRealTimers();
   release();
   for (const worker of calls.loaded.splice(0)) worker.kill("SIGKILL");
   await new Promise<void>(done => server.close(() => done()));
@@ -377,11 +409,16 @@ if [ ! -f '${dir}/asked' ]; then
   echo started > '${dir}/asked'
   exec /bin/sleep 30
 fi
+/bin/sleep 3.5
 echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
 `);
-  calls.onTimeout = stopClock;
-  server = createDecisionServer({ ...options(), leadByDefault: true });
-  await sooner(async () => (await agents()).length > 0, true, 45_000);
+  server = createDecisionServer({ ...held(), leadByDefault: true });
+  await commandsStarted(1);
+  await runOutOfTime();
+  await commandsStarted(2);
+  // It answers after 3.5 real seconds, longer than a check may take, while the console's clock stands.
+  await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(calls.overlapped).toBe(false);
   expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
   expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(["auth status --json", "auth status --json"]);
   offLoop("startup after timeout");
@@ -401,21 +438,49 @@ echo '{"loggedIn":true,"authMethod":"claude.ai"}'
   let timeouts = 0;
   calls.onTimeout = () => {
     // First result arrives early. The second crosses the deadline between group exit and result.
-    if (++timeouts === 2) vi.spyOn(Date, "now").mockReturnValueOnce(Date.now() + BACKGROUND_STATUS_TIMEOUT_MS);
+    if (++timeouts === 2) now += BACKGROUND_STATUS_TIMEOUT_MS;
   };
-  server = createDecisionServer({ ...options(), repos: [repo], leadByDefault: true });
-  try {
-    await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
-    expect(timeouts).toBe(2);
-    expect(calls.groups).toHaveLength(2);
-    expect(calls.overlapped).toBe(false);
-    expect(store.phaseConfig("installation", "build")).toBeNull();
-    rmSync(early);
-    stopClock();
-    await post("/tasks/add", { repo, title: "Fix the typo in the README" });
-    expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
-    expect(readFileSync(join(dir, "runs"), "utf8").trim().split("\n")).toEqual(Array(3).fill("auth status --json"));
-  } finally { vi.restoreAllMocks(); }
+  server = createDecisionServer({ ...held(), repos: [repo], leadByDefault: true });
+  await expect.poll(async () => (await agents()).length, { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(timeouts).toBe(2);
+  expect(calls.groups).toHaveLength(2);
+  expect(calls.overlapped).toBe(false);
+  expect(store.phaseConfig("installation", "build")).toBeNull();
+  rmSync(early);
+  // The third command answers after 3.5 real seconds. Neither its check nor the filing's wait runs out meanwhile.
+  await post("/tasks/add", { repo, title: "Fix the typo in the README" });
+  expect(store.phaseConfig("installation", "build")).toMatchObject({ provider: "claude" });
+  expect(lines("runs")).toEqual(Array(3).fill("auth status --json"));
+});
+
+test.each(["timer", "answer"])("a check's three seconds are the console clock's: a late %s refuses the sign-in", async end => {
+  stub("claude", `#!/bin/sh
+echo "$*" >> '${dir}/runs'
+/bin/sleep 3.5
+echo > '${dir}/waited'
+until [ -f '${dir}/free' ]; do /bin/sleep 0.05; done
+echo '{"loggedIn":true,"authMethod":"claude.ai"}'
+`);
+  // The worker has its own clock: one an hour behind here takes nothing from its time.
+  now -= 60 * 60_000;
+  server = createDecisionServer(held());
+  let settled = false;
+  const check = post("/lead/check").finally(() => { settled = true; });
+  await commandsStarted(1);
+  pass(BACKGROUND_STATUS_TIMEOUT_MS - 1);
+  // 3.5 real seconds end nothing.
+  await expect.poll(() => existsSync(join(dir, "waited")), { timeout: 10_000 }).toBe(true);
+  expect(settled).toBe(false);
+  // The clock can reach the deadline before the timer runs, when the answer is already on its way.
+  if (end === "timer") pass(1);
+  else {
+    now += 1;
+    writeFileSync(join(dir, "free"), "");
+  }
+  expect(JSON.parse((await check).body).agent).toBe(false);
+  expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
+  await expect.poll(() => { try { process.kill(-calls.groups[0]!, 0); return true; } catch { return false; } }, { timeout: 3_000 }).toBe(false);
+  expect(lines("runs")).toHaveLength(1);
 });
 
 test("a command that crashed is never run again because its diagnosis outlasted the deadline", async () => {
@@ -439,7 +504,7 @@ exit 126
   expect(runs()).toHaveLength(1);
 });
 
-test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async ({ onTestFinished }) => {
+test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async () => {
   // Busy computer: the startup check, its one retry and the first pass all run out of time; the next pass (30 s on)
   // must ask again, or the welcome says "couldn't check" for two minutes. The test says when it stops being busy:
   // a check stopped before it writes its line would leave a count of lines one short.
@@ -451,30 +516,31 @@ echo answered >> '${dir}/answers'
 echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
 `);
   let passes = 0;
-  server = createDecisionServer({ ...options(), leadByDefault: true, backgroundChecks: true, onBackgroundPass: () => { passes += 1; } });
-  await expect.poll(() => existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").trim().split("\n").length : 0, { timeout: 15_000 }).toBe(2);
-  await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 15_000 }).toBe("unknown");
-  // The console's deadlines, maintenance interval and age check all read this clock. It keeps real time until the
-  // computer stops being busy, then moves only when the test moves it. Workers and IPC stay real.
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-  vi.setTimerTickMode("interval");
-  onTestFinished(() => { vi.useRealTimers(); });
-  const started = Date.now();
+  server = createDecisionServer({ ...held(), leadByDefault: true, backgroundChecks: true, onBackgroundPass: () => { passes += 1; } });
+  const claude = async () => (await agents()).find(one => one.id === "claude")?.state;
+  for (const command of [1, 2]) {
+    await commandsStarted(command);
+    await runOutOfTime();
+  }
+  await expect.poll(claude, { timeout: 10_000 }).toBe("unknown");
+  // The checks that ran out of time ended their workers, so the next ones need loaded ones too (loadWorkers).
+  await loadWorkers();
   server.emit("listening");
-  await sooner(() => passes, 1, 15_000);
-  expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
-  // The checks that ran out of time ended their workers, so the next pass needs loaded ones too (loadWorkers).
+  await commandsStarted(3);
+  await runOutOfTime();
+  await expect.poll(() => passes, { timeout: 10_000 }).toBe(1);
+  expect(await claude()).toBe("unknown");
   await loadWorkers();
   writeFileSync(join(dir, "free"), "");
-  // The command answers after 3.5 real seconds, longer than a check may take. The clock stops exactly at the next pass,
-  // so no deadline can go by while that check runs, however slow the computer is.
-  vi.setTimerTickMode("manual");
-  await vi.advanceTimersByTimeAsync(started + 30_000 - Date.now());
-  await sooner(() => passes, 2, 15_000);
-  await sooner(async () => (await agents()).find(one => one.id === "claude")?.state, "signed-in", 45_000);
+  // The clock stops exactly at the next pass. The command answers after 3.5 real seconds, longer than a check may take.
+  pass(30_000 - BACKGROUND_STATUS_TIMEOUT_MS);
+  await expect.poll(() => passes, { timeout: 10_000 }).toBe(2);
+  await expect.poll(claude, { timeout: 10_000 }).toBe("signed-in");
   // One answered check, asked once.
-  expect(readFileSync(join(dir, "answers"), "utf8").trim().split("\n")).toEqual(["answered"]);
-}, 90_000);
+  expect(lines("answers")).toEqual(["answered"]);
+  expect(lines("runs")).toHaveLength(4);
+  expect(calls.overlapped).toBe(false);
+});
 
 test("the enqueue deadline includes a blocked resolution and no late command starts", async () => {
   server = createDecisionServer(options());
@@ -590,13 +656,14 @@ test("an otherwise idle console waits for its status workers on close", async ()
   const { promisify } = await import("node:util");
   const script = `
     import { StatusExecutor } from "./dist/status-executor.js";
+    import { computerTimers } from "./dist/maintenance.js";
     import { openStore } from "./dist/store.js";
     const store = openStore(":memory:");
-    const status = new StatusExecutor(store, () => [], () => new Date(), process.env.HOME);
-    // Only a finished check leaves an idle worker. Its deadline is read first: move it, so starting that worker on a
-    // busy computer isn't counted. The limit below still catches a check or a close that never settles.
-    const now = Date.now;
-    Date.now = () => { Date.now = now; return now() + 60_000; };
+    // Only a finished check leaves an idle worker. Its deadline is read first: read it a minute ahead, so starting that
+    // worker on a busy computer isn't counted. The limit below still catches a check or a close that never settles.
+    let ahead = 60_000;
+    const clock = () => { const at = new Date(Date.now() + ahead); ahead = 0; return at; };
+    const status = new StatusExecutor(store, () => [], clock, process.env.HOME, computerTimers);
     const answer = await status.check("claude", "claude", ["auth", "status", "--json"]);
     await status.close();
     store.close();

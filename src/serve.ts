@@ -53,7 +53,7 @@ import { displayLeadMessages } from "./lead-display.js";
 import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFollowPass,startLeadFollowWake } from './lead-follow.js';
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
-import { startMaintenance } from './maintenance.js';
+import { computerTimers, startMaintenance } from './maintenance.js';
 import { writerFree, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlanOffLoop } from './checkout-plan-off-loop.js';
 import { asReadOnlyRequest } from './read-only-request.js';
@@ -452,7 +452,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   })();
   // Sign-in status commands only from a trusted install outside every project and worktree, bounded, with their own
   // environment (status-probe.ts); tests pass their own probe.
-  const status = new StatusExecutor(store, givenRepos(options), clock, providerHome);
+  // A check's deadline never reads the one time a page holds (`clock` above).
+  const schedule = options.schedule ?? computerTimers;
+  const status = new StatusExecutor(store, givenRepos(options), serverClock, providerHome, schedule);
   // A display answer (including a retained sign-in) never lifts a pause or chooses models.
   const observed = new WeakMap<ProviderConnection, number>();
   let observation = 0;
@@ -1775,16 +1777,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Joining detection and sharing its one follow-up use the same filing deadline. */
   async function localAgentsSettled(maxMs: number): Promise<void> {
     if (!localSignInChecking && !filingRetry) return;
-    const deadline = Date.now() + maxMs;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const limit = new Promise<void>(done => { timer = setTimeout(done, maxMs); timer.unref?.(); });
+    const deadline = clock().getTime() + maxMs;
+    let stopTimer = () => {};
+    const limit = new Promise<void>(done => { stopTimer = schedule(done, maxMs); });
     try {
       if (localSignInChecking) await Promise.race([localSignInChecking, limit]);
-      if (Date.now() < deadline && firstTaskRouted(store) === null) {
+      if (clock().getTime() < deadline && firstTaskRouted(store) === null) {
         const next = localSignInChecking ?? (filingRetry && checkLocalAgents(false, "filing"));
         if (next) await Promise.race([next, limit]);
       }
-    } finally { clearTimeout(timer); }
+    } finally { stopTimer(); }
   }
   /** The last answer only (docs/plans/get-side-effects.md): this computer is asked again by the background checks or a
    * person's Check now, never because a page was opened. */
@@ -2825,13 +2827,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     libraryFirst.unref?.();
     // This Toolroll's folder for secrets, checked once now, so a page can read which are set without preparing it.
     try { secretFolder(); } catch { /* a page says secrets can't be read; the next action reports why */ }
-    const schedule = { intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, shouldStop: () => leadClosing,
+    const passes = { intervalMs: options.backgroundChecksMs ?? BACKGROUND_CHECKS_MS, schedule, shouldStop: () => leadClosing,
       onError: () => { /* each check keeps its own last answer; the next pass asks again */ } };
     // Start this timer first. A full pass joins these checks, but a slow recovery or lookup never holds the next sign-in.
     let signInPass = Promise.resolve();
-    signInChecks = startMaintenance({ ...schedule,
+    signInChecks = startMaintenance({ ...passes,
       run: () => signInPass = consoleFolders(options, identities, async () => {
-        const now = Date.now();
+        const now = clock().getTime();
         const waits: Promise<unknown>[] = [];
         // While neither agent is signed in and one couldn't be read (its check ran out of time on a busy computer, say),
         // it is asked again on the next pass, not two minutes later: the welcome would say "couldn't check" all that time.
@@ -2849,7 +2851,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       }),
     });
     void signInChecks.runNow();
-    backgroundChecks = startMaintenance({ ...schedule,
+    backgroundChecks = startMaintenance({ ...passes,
       run: () => consoleFolders(options, identities, async () => {
         const signInsAsked = signInPass.catch(() => {}); // Its failure never cuts this pass short.
         const waits: Promise<unknown>[] = [signInsAsked];
