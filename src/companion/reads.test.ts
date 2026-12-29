@@ -634,8 +634,10 @@ describe("the phone's reads, as its account", () => {
       expect(changedReference(store, one, repo, "d".repeat(40))).toBeUndefined();
     }
     const steps = await reads.taskSteps(principal, { task }, true);
-    expect(steps).toMatchObject({ earlier: [expect.any(Number)], review: { run: visibleRun }, recovery: { run: visibleRun, head, digest },
-      resultAsk: { act: "decide", label: "Decide", sentence: expect.stringContaining("decide"), changed: expect.stringContaining("gone") }, findings: [{ summary: "Check bea", state: "with-person" }] });
+    expect(steps).toMatchObject({ earlier: [expect.any(Number), expect.any(Number)], review: { run: visibleRun }, recovery: { run: visibleRun, head, digest },
+      resultAsk: { act: "decide", label: "Decide", sentence: expect.stringContaining("decide"), changed: expect.stringContaining("gone") }, 
+      // Bea decides Bea's own. A teammate's is there to read, and asks nothing of Bea.
+      findings: [{ summary: "Check bea", state: "with-person" }, { summary: "Check alex", state: "open" }] });
     storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(git("diff", "-U1", base, head) + "\n"), "git diff (exit 0)", T0, { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, visibleRun, "diff-stat", "stat.json", budgetedStatJson(parseNumstat(execFileSync("git", ["diff", "--numstat", "-z", base, head], { cwd: repo, encoding: "utf8" }), base, head)), "git diff --numstat (exit 0)", T0, { captureStatus: "ok" });
     const files = (await reads.taskDiff(principal, { task: "t-mine" }) as { files: Array<{ file: number; path: string }> }).files;

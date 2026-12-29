@@ -28,28 +28,29 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
     // The worker can print and finish before the caller has had a turn to listen. Its read window bounds what waits.
     const early: string[] = [];
     let gone: Exit | undefined;
-    let pending = 0, pid = 0, ended = false;
+    let pending = 0, pid = 0, ended = false, admitted = false;
     const send = (message: Input) => { if (!ended && worker.connected) worker.send(message); };
     const pass = (chunk: string) => { data!(chunk); send({ kind: "read", bytes: Buffer.byteLength(chunk) }); };
     const finish = (result: Exit) => { ended = true; if (exit) exit(result); else gone = result; };
-    const fail = (message = "The terminal didn't start.") => {
-      clearTimeout(timer);
-      ended = true;
-      reject(new TerminalError(message));
-      worker.kill("SIGKILL");
-    };
-    const timer = setTimeout(() => fail(), Math.max(0, deadline - Date.now()));
     // A worker that loses its parent ends whatever it started, even a program it hasn't told us about yet, so it gets
-    // a moment to. The caller hears about the end only once the worker is gone ("close" below).
+    // a moment to. The caller of a stopped start hears about the end only once the worker is gone ("close" below).
     let force: NodeJS.Timeout | undefined;
-    const abort = () => {
-      if (ended) return;
+    const hangUp = () => {
       clearTimeout(timer);
       // Node says "close" only when the other side hung up, so here the exit is the end.
       worker.once("exit", closed);
       if (worker.connected) worker.disconnect();
-      force = setTimeout(() => worker.kill("SIGKILL"), 1_000);
+      force ??= setTimeout(() => worker.kill("SIGKILL"), 1_000);
     };
+    const fail = (message = "The terminal didn't start.") => {
+      clearTimeout(timer);
+      ended = true;
+      reject(new TerminalError(message));
+      // Only a worker that was told to go ahead can have started something.
+      if (admitted) hangUp(); else worker.kill("SIGKILL");
+    };
+    const timer = setTimeout(() => fail(), Math.max(0, deadline - Date.now()));
+    const abort = () => { if (!ended) hangUp(); };
     worker.on("error", () => worker.kill("SIGKILL"));
     const closed = () => {
       clearTimeout(timer);
@@ -71,7 +72,7 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
           const refused = admit();
           if (refused !== null) return fail(refused);
           if (Date.now() >= deadline || !stillConfigured(store, repos, env(), job)) return fail();
-          if (message.kind === "admit") { worker.send(true); return; }
+          if (message.kind === "admit") { admitted = true; worker.send(true); return; }
           // Only a caller-supplied stand-in lives on this side of the worker boundary.
           if (!standIn) return fail();
           clearTimeout(timer);
@@ -109,7 +110,9 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
 /** Worker side. Keep both directions bounded across the worker hop. Input counts until the native write queue
  * drains. Pause reads while a window of output is in transit, independently of viewer flow control. */
 export async function runAgentPty(job: SetupJob, command: Command, admit: () => Promise<boolean>): Promise<void> {
-  const send = (message: Output) => process.send?.(message);
+  // The console may already have hung up. Without a listener that is an uncaught error, which would end this worker
+  // before it could end the program it just started.
+  const send = (message: Output) => process.send?.(message, () => {});
   if (!job.native) {
     send({ kind: "standIn", command });
     process.disconnect?.();
@@ -118,7 +121,13 @@ export async function runAgentPty(job: SetupJob, command: Command, admit: () => 
   const spawn = loadPtySpawn();
   if (!spawn || !await admit() || Date.now() >= job.deadline || !process.connected) throw Error("refused");
   const pty = spawn(command.file, command.args, { ...job.pane, env: command.env });
-  process.once("disconnect", () => { if (live) killGroup(pty.pid); });
+  // For its first moments a program doesn't lead its group yet, so end it by its own number first. It is still this
+  // worker's child, so that number can't be anyone else's.
+  process.once("disconnect", () => {
+    if (!live) return;
+    try { process.kill(pty.pid, "SIGKILL"); } catch { /* already gone */ }
+    killGroup(pty.pid);
+  });
   let live = true;
   send({ kind: "started", pid: pty.pid, tty: pty.tty });
   let pending = 0, inTransit = 0, paused = false;

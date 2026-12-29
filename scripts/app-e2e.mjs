@@ -1355,6 +1355,12 @@ async function sendBack(id, note) {
     if (!/Updating the plan/.test(said) && refOf(child)?.plan === "requested") throw new Error(`the revision's Plan row doesn't say the plan is being updated: ${said.slice(0, 300)}`);
   }
   await plannerDrafted(child, "the planner's updated plan");
+  // The open page reloads itself with the finished plan. Going anywhere before that would race its reload.
+  await page.waitForFunction(() => {
+    const row = document.querySelector('.k-steprows .k-steprow[data-step-row="plan"]');
+    return row !== null && !/Updating the plan/.test(row.textContent ?? "");
+  }, null, { timeout: 30_000 });
+  await page.waitForLoadState("load");
   return child;
 }
 const branchFile = (runId, file) => execFileSync("git", ["-C", repo, "show", `refs/heads/${rows(`SELECT branch FROM run WHERE id = ${runId}`)[0].branch}:${file}`], { encoding: "utf8" });

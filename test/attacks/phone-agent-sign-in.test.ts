@@ -1,9 +1,11 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { execFile } from "node:child_process";
-import { tmpdir } from "node:os";
+import { execFile, execFileSync } from "node:child_process";
+import { randomInt } from "node:crypto";
+import { once } from "node:events";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { startAgentPty } from "../../src/agent-pty.js";
 import { claudeSignInLink, CODEX_SIGN_IN_URL, signInCode } from "../../src/companion/agent-sign-in.js";
 import { keysDir } from "../../src/keys.js";
@@ -14,6 +16,7 @@ import { loadPtySpawn, type Pty, type PtySpawn } from "../../src/live-terminal.j
 import { authPauseOf, pauseForAuth } from "../../src/provider-auth.js";
 import { addApprover } from "../../src/scope.js";
 import { createDecisionServer, phoneActionsOf } from "../../src/serve.js";
+import { statusWorker } from "../../src/status-executor.js";
 import { openStore, type Store } from "../../src/store.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
 
@@ -25,12 +28,14 @@ type Program = { typed: string[]; args: string[]; cwd: string; env: NodeJS.Proce
 type View = { state: string; id?: string; url?: string; code?: string; message?: string };
 let dir: string, bins: string, store: Store, server: ReturnType<typeof createDecisionServer>, now: Date, connected: boolean, answering: () => void, programs: Program[], folders: string[];
 
+// A start has three seconds. From source, the first worker spends them compiling Toolroll, which the shipped one never does.
+beforeAll(async () => { const worker = statusWorker(); worker.disconnect(); await once(worker, "exit"); }, 60_000);
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-")));
   now = new Date("2026-12-28T10:00:00Z"); connected = false; programs = []; folders = []; answering = () => {};
   const repo = join(dir, "shop");
-  // Never beside the database: nothing in Toolroll's own folder may run.
-  bins = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-bin-")));
+  // Never beside the database: nothing in Toolroll's own folder may run. On Linux a guarded program's temporary folder is empty.
+  bins = realpathSync(mkdtempSync(join(homedir(), ".phone-sign-in-bin-")));
   mkdirSync(repo);
   for (const name of ["codex", "claude"]) { writeFileSync(join(bins, name), "#!/bin/sh\necho stand-in\n"); chmodSync(join(bins, name), 0o755); }
   store = openStore(join(dir, "state.db"));
@@ -164,37 +169,37 @@ test.each(["expired", "revoked", "console closed"] as const)("an %s sign-in ends
   expect(read().code).toBeUndefined();
 });
 
+/** A wait no other process has. Its number inside the guard isn't its number outside, so it is found by this. */
+const lasting = () => `600.${randomInt(1e9, 9e9)}`;
+const running = (mark: string) => execFileSync("ps", ["-axo", "args"], { encoding: "utf8" }).split("\n").some(line => line.trim() === `/bin/sleep ${mark}`);
+
 test.skipIf(loadPtySpawn() === null)("a code printed at once is still seen, and stopping the console ends the program", async () => {
   await stop();
-  const lines = PRINTED.replaceAll("\u001b", "\\033").replaceAll("\r\n", "\\n").replaceAll("%", "%%");
-  writeFileSync(join(bins, "codex"), `#!/bin/sh\necho $$ > pid\nprintf '${lines}'\nexec /bin/sleep 600\n`);
+  const mark = lasting(), lines = PRINTED.replaceAll("\u001b", "\\033").replaceAll("\r\n", "\\n").replaceAll("%", "%%");
+  writeFileSync(join(bins, "codex"), `#!/bin/sh\nprintf '${lines}'\nexec /bin/sleep ${mark}\n`);
   open();
   const { read, signIn, prove, phone } = await setUp();
   await signIn.start(phone, await prove() as never);
   await expect.poll(() => read().code, { timeout: 20_000 }).toBe(CODE);
-  const folder = readdirSync(tmpdir()).filter(one => one.startsWith("toolroll-sign-in-")).map(one => join(tmpdir(), one, "pid")).find(existsSync)!;
-  const pid = Number(readFileSync(folder, "utf8"));
-  expect(() => process.kill(pid, 0)).not.toThrow();
+  await expect.poll(() => running(mark), { timeout: 10_000 }).toBe(true);
   await stop();
-  await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 10_000 }).toBe(false);
+  await expect.poll(() => running(mark), { timeout: 10_000 }).toBe(false);
   await expect(signIn.start(phone, await prove() as never)).rejects.toMatchObject({ code: "refused" });
 });
 
-const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** Toolroll's own guarded start, with a program that notes its process first. */
+/** Toolroll's own guarded start. */
 function run(script: string, signal?: AbortSignal, admit: () => string | null = () => null) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-run-")));
   folders.push(cwd);
-  writeFileSync(join(bins, "codex"), `#!/bin/sh\necho $$ > pid\n${script}\n`);
+  writeFileSync(join(bins, "codex"), `#!/bin/sh\n${script}\n`);
   return { cwd, started: startAgentPty(store, () => [join(dir, "shop")], () => ({ PATH: bins, HOME: dir }), { binary: "codex", args: ["login"] },
     { cwd, cols: 80, rows: 24 }, null, admit, signal) };
 }
-const noted = (cwd: string) => { try { return Number(readFileSync(join(cwd, "pid"), "utf8")); } catch { return 0; } };
 
 test.skipIf(loadPtySpawn() === null)("what a program prints before anyone listens is kept, and so is its end", async () => {
-  const { cwd, started } = run("printf 'early words'\nexit 3");
+  const { cwd, started } = run("printf 'early words'\n: > printed\nexit 3");
   const pty = await started;
-  await expect.poll(() => noted(cwd) > 0 && !alive(noted(cwd)), { timeout: 10_000 }).toBe(true);
+  await expect.poll(() => existsSync(join(cwd, "printed")), { timeout: 10_000 }).toBe(true);
   // Long enough for the worker's last messages: a whole other process starts and ends.
   await promisify(execFile)(process.execPath, ["-e", "0"]);
   let heard = "";
@@ -206,17 +211,17 @@ test.skipIf(loadPtySpawn() === null)("what a program prints before anyone listen
 test.skipIf(loadPtySpawn() === null)("a start stopped at any moment leaves nothing running", async () => {
   // While it is admitted, some turns of the event loop later, and once the program runs.
   for (const moment of [0, 1, 5, 50, "running"] as const) {
-    const stopping = new AbortController();
+    const stopping = new AbortController(), mark = lasting();
     let admit = () => {};
     const admitted = new Promise<void>(done => { admit = done; });
-    const { cwd, started } = run("exec /bin/sleep 600", stopping.signal, () => { admit(); if (moment === 0) stopping.abort(); return null; });
+    const { started } = run(`exec /bin/sleep ${mark}`, stopping.signal, () => { admit(); if (moment === 0) stopping.abort(); return null; });
     const ended = started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
     await admitted;
-    if (moment === "running") await expect.poll(() => noted(cwd), { timeout: 10_000 }).toBeGreaterThan(0);
+    if (moment === "running") await expect.poll(() => running(mark), { timeout: 10_000 }).toBe(true);
     else for (let turn = 0; turn < moment; turn++) await new Promise(setImmediate);
     stopping.abort();
     expect(["ended", "refused"]).toContain(await ended);
-    if (noted(cwd) > 0) await expect.poll(() => alive(noted(cwd)), { timeout: 10_000 }).toBe(false);
+    await expect.poll(() => running(mark), { timeout: 10_000 }).toBe(false);
   }
 });
 

@@ -130,7 +130,7 @@ struct SendBackComposer: View {
                 Text("Edit the long comment to shorten it.")
                     .font(DesignTokens.typeFootnote)
             } else if !review.feedback.tooLong {
-                Text("The revision waits for plan approval.")
+                Text("This asks an agent for changes. It doesn’t approve the result.")
                     .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).padding(.horizontal, DesignTokens.spaceMd)
             }
             FeedbackCount(review.feedback).padding(.horizontal, DesignTokens.spaceMd)
