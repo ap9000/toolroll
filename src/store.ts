@@ -3569,7 +3569,7 @@ export class Store {
   ): void {
     this.once(mutation, "saveScope", () => this.transact(() => {
       // The text's current author mark, read before this write (approval policy §1.4).
-      const prior = this.getOne("SELECT proposed_via, release_terms_json, release_check_json, approved_at, approved_digest, approved_profile_json, approval_basis FROM task_scope WHERE task_id = ?", scope.taskId);
+      const prior = this.getOne("SELECT proposed_via, release_terms_json, release_check_json, digest, approved_at, approved_by, approved_digest, approved_profile_json, approval_basis FROM task_scope WHERE task_id = ?", scope.taskId);
       // THE filing invariant (foundations findings 5/13/19): every scope
       // row leaves this method either RESOLVED (working profile stamped,
       // digest recomputed to bind it, version 2) or UNRESOLVED with its
@@ -3791,6 +3791,10 @@ export class Store {
           boundDigest = digestOf(digestInput, null, route);
         }
       }
+      // The Mac verifies a model change against the previous seal. Keep the stored stamp intact until
+      // reverting would revive it. Changing just its digest would log an approval nobody gave.
+      const reverting = prior?.["approved_digest"] === boundDigest && prior["digest"] !== boundDigest;
+      const stamp = scope.approvedAt === null || reverting ? undefined : prior;
       this.runSql(`INSERT INTO task_scope (task_id, goal, out_of_scope, touches, budget_microusd, proposed_at, digest, approved_at, approved_by, approved_digest, profile_json, profile_state, unresolved_reason,
                     digest_version, profile_provenance, proposed_chain_json, acceptance_json, quality_mode, risk_level, proposed_route_json, route_era, candidate, release_terms_json, release_check_json, computer_use_json) VALUES (?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (task_id) DO UPDATE SET goal = excluded.goal, out_of_scope = excluded.out_of_scope, touches = excluded.touches,
@@ -3798,7 +3802,8 @@ export class Store {
                     = excluded.approved_digest, profile_json = excluded.profile_json, profile_state = excluded.profile_state, unresolved_reason = excluded.unresolved_reason, digest_version =
                     excluded.digest_version, profile_provenance = excluded.profile_provenance, proposed_chain_json = excluded.proposed_chain_json, acceptance_json = excluded.acceptance_json, quality_mode =
                     excluded.quality_mode, risk_level = excluded.risk_level, proposed_route_json = excluded.proposed_route_json, route_era = excluded.route_era, candidate = excluded.candidate, release_terms_json =
-                    excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, scope.approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
+                    excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest,
+        stamp?.["approved_at"] ?? null, stamp?.["approved_by"] ?? null, stamp?.["approved_digest"] ?? null, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
       // Planner finalization clears the previous signature. An unrelated, superseded
       // password signature under current terms is not an access withdrawal. Preserve
       // the password requirement on withdrawn rows (no timestamp) and on old terms.
@@ -8310,6 +8315,16 @@ export class Store {
     return this.publicationGrantFor(repo) === null ? "none" : "notify";
   }
 
+  reviewStarted(taskRef: number): boolean {
+    // A queued request already binds the route. A blocked pass may never create a reviewer run.
+    return this.getOne(`SELECT 1 FROM run r WHERE r.task_ref = ? AND (
+      r.role = 'reviewer'
+      OR EXISTS (SELECT 1 FROM review_request WHERE run = r.id AND consumed_at IS NULL)
+      OR EXISTS (SELECT 1 FROM build_review WHERE run = r.id)
+      OR EXISTS (SELECT 1 FROM review_pass WHERE source_run = r.id)
+    ) LIMIT 1`, taskRef) !== undefined;
+  }
+
   /**
    * THE ROUTE EDIT (v47): set the task's size, override one phase to an
    * exact agent, or clear an override — ONE authenticated transaction that
@@ -8332,6 +8347,7 @@ export class Store {
       size?: { size: TaskSize; risky: boolean };
       override?: { phase: RouteOverride["phase"]; provider: ProviderId; model: string } | { phase: RouteOverride["phase"]; clear: true };
       expectDigest?: string | null;
+      expectReviewRoute?: string;
       /** v48: the agent must be one of the CONFIGURED, role-valid choices
        * for that role RIGHT NOW — re-proved inside this transaction, so a
        * choice drafted against yesterday's configuration (a card, a form
@@ -8355,13 +8371,22 @@ export class Store {
       if (edit.expectDigest !== undefined && edit.expectDigest !== currentDigest) {
         return { ok: false as const, reason: "changed" as const, detail: before === null ? "the scope was removed while you were editing — reload and try again" : "the scope changed while you were editing — reload, read it again, and try again" };
       }
+      const reviewing = edit.override?.phase === "review";
+      if (reviewing && this.reviewStarted(taskRef)) {
+        return { ok: false as const, reason: "changed" as const, detail: "Review already started or is queued. The reviewer can’t change for this task." };
+      }
+      const checkChoice = edit.configured === true && edit.override !== undefined && !("clear" in edit.override);
+      const routed = checkChoice || reviewing ? routeOfTask(this, ref.externalId, ref, now) : null;
+      const route = routed?.kind === "route" ? routed.route : null;
+      if (reviewing && edit.expectReviewRoute !== undefined && (route === null || routeDigestOf(route) !== edit.expectReviewRoute)) {
+        return { ok: false as const, reason: "changed" as const, detail: "The task’s agents changed. Check them again." };
+      }
       // THE CONFIGURED-CHOICE PROOF (v48), inside the transaction: the
       // pair must be one of the role's configured choices under the
       // configuration and route that stand at this instant — not the ones
       // a card was drafted against. Nothing is written otherwise.
-      if (edit.configured === true && edit.override !== undefined && !("clear" in edit.override)) {
-        const routed = routeOfTask(this, ref.externalId, ref, now);
-        const offered = agentChoicesFor(this, ref.repo, routed !== null && routed.kind === "route" ? routed.route : null)[edit.override.phase].filter(one => one.selectable);
+      if (checkChoice && edit.override !== undefined && !("clear" in edit.override)) {
+        const offered = agentChoicesFor(this, ref.repo, route, reviewing && edit.expectReviewRoute !== undefined)[edit.override.phase].filter(one => one.selectable);
         const wanted = edit.override;
         if (!offered.some(one => one.provider === wanted.provider && one.model === wanted.model)) {
           const noun = { plan: "planner", build: "builder", repair: "repair", review: "reviewer" }[wanted.phase];

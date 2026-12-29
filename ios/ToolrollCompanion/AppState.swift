@@ -5,6 +5,7 @@ import UserNotifications
 import LocalAuthentication
 import Network
 import Observation
+import struct ToolrollShared.FeedbackNote
 import struct ToolrollShared.LiveShelfModel
 import class ToolrollShared.LiveRead
 import class ToolrollShared.LiveRefreshCoalescer
@@ -3405,7 +3406,7 @@ final class CompanionAppState {
 
         case "replan":
             guard let taskId = choice.taskId else { return (false, "Missing task id.") }
-            let clean = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = FeedbackNote(note ?? "").text
             guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
             let ok = await runWorkControl(
                 task: taskId,
@@ -3421,7 +3422,7 @@ final class CompanionAppState {
             guard let taskId = choice.taskId, let runId = choice.runId else {
                 return (false, "Open the result to send it back.")
             }
-            let clean = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = FeedbackNote(note ?? "").text
             guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
             guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
             let sourceKey = choice.source ?? ""
@@ -3987,8 +3988,7 @@ final class CompanionAppState {
 
     @discardableResult
     func approveAndBuild(taskId: String, terms: ApprovalTerms, note: String?) async -> Bool {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let cleanNote = FeedbackNote(note ?? "").optionalText
         guard let outcome = await performApprovalResult(.approve(task: taskId, digest: terms.key, note: cleanNote), shownTerms: terms) else {
             return false
         }
@@ -4030,8 +4030,7 @@ final class CompanionAppState {
 
     @discardableResult
     func planDifferently(taskId: String, cards: StepCards, note: String?) async -> Bool {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let cleanNote = FeedbackNote(note ?? "").optionalText
         if let stopped = cards.planStopped {
             if let cleanNote, canRunActions {
                 guard let owner = actOwner() else {
@@ -4063,8 +4062,8 @@ final class CompanionAppState {
 
     @discardableResult
     func declineDecision(taskId: String, cards: StepCards, note: String?, onOpenOnMac: () -> Void) async -> Bool {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let feedback = FeedbackNote(note ?? "")
+        let cleanNote = feedback.optionalText
         if let run = cards.liveRun {
             if let cleanNote, canRunActions, let owner = actOwner() {
                 _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote, owner: owner)
@@ -4078,7 +4077,10 @@ final class CompanionAppState {
                 _ = try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
             }
         }
-        // An unstarted task: the Mac's task.decline declines it with the note (never through chat).
+        guard feedback.fitsDecline else {
+            setNotice(.init(kind: .failed, text: "Shorten the note to \(FeedbackNote.declineLimit) characters to decline."), for: taskId)
+            return false
+        }
         return await runWorkControl(
             task: taskId,
             action: .decline(task: taskId, note: cleanNote),

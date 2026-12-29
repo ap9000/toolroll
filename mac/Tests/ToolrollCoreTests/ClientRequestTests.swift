@@ -56,9 +56,12 @@ struct ClientRequestTests {
     func decideNamesItsVisit() async throws {
         let server = StubServer { _, _ in .json(200, #"{"ok":true,"said":"Approved."}"#) }
         let (local, _) = client(server)
-        _ = try await local.decideFlowCard(flowId: 3, cardId: 6, entry: 4, decision: .approve, note: nil, draft: nil)
+        _ = try await local.decideFlowCard(flowId: 3, cardId: 6, entry: 4, decision: .approve, note: "\u{FEFF} Keep the draft ", draft: nil)
         let sent = try #require(server.requests.last)
         #expect(sent.path == "/flows/3/cards/6/decide" && sent.form["decision"] == "approve" && sent.form["entry"] == "4")
+        #expect(sent.form["note"] == "Keep the draft")
+        _ = try await local.chooseFlowCard(flowId: 3, cardId: 6, entry: 4, option: nil, reply: " \u{FEFF} Revise it ")
+        #expect(server.requests.last?.form["note"] == "Revise it")
     }
 
     @Test("Remote appearance reads and saves through the bound console")

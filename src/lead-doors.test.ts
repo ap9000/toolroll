@@ -475,10 +475,10 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     // A declared risk level is gone (v115): nothing to read or choose.
     expect(body["risk"]).toBeUndefined();
     expect(body["riskChoices"]).toBeUndefined();
-    expect((body["agents"] as { role: string; provider: string; reasons: string[] }[]).map(one => one.role)).toEqual(["planner", "builder", "repair"]);
+    expect((body["agents"] as { role: string; provider: string; reasons: string[] }[]).map(one => one.role)).toEqual(["planner", "builder", "repair", "reviewer"]);
     const choices = body["choices"] as Record<string, { provider: string; model: string; current: boolean }[]>;
-    // Only active roles are offered; historical reviewer configuration stays out of the choices.
-    expect(choices["reviewer"]).toBeUndefined();
+    expect(choices["reviewer"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "codex", model: "gpt-5-codex", current: false }]);
+    expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent: { provider: "gemini", model: "gemini-2.5-pro" } })).toMatchObject({ ok: false });
     expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent: { provider: "claude", model: "sonnet" } })).toMatchObject({ ok: false });
     expect(choices["builder"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "gemini", model: "gemini-2.5-pro", current: false }]);
     expect(choices["planner"]).toEqual([{ provider: "claude", model: "sonnet", current: true }, { provider: "codex", model: "gpt-5", current: false }]);
@@ -532,6 +532,59 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(clear).toMatchObject({ ok: true, body: { role: "builder", clear: true } });
     if (!clear.ok) return;
     expect(confirmLeadProposal(store, who, (clear.body as { proposal: number }).proposal, clock(), { authority: "full", via: "web" })).toMatchObject({ ok: true, said: expect.stringContaining("the builder choice was cleared") });
+    expect(store.refFor("built-in", "a").routeOverrides).toEqual([]);
+
+    const chooseReviewer = (args: Record<string, unknown>) => {
+      const result = executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", ...args });
+      if (!result.ok) throw new Error(result.message);
+      return (result.body as { proposal: number }).proposal;
+    };
+    const confirm = (card: number) => confirmLeadProposal(store, who, card, clock(), { authority: "full", via: "web" });
+    const agent = { provider: "codex", model: "gpt-5-codex" };
+    const digest = store.getScope("a")!.digest;
+    expect(approve(store, "a", "alex", T0, digest, "alex-password").ok).toBe(true);
+    const withdrawn = chooseReviewer({ agent });
+    store.clearPhaseTierConfig("installation", "review", "strong");
+    expect(confirm(withdrawn)).toMatchObject({ ok: false, reason: "stale" });
+    expect(approvalOf(store.getScope("a")!).approved).toBe(true);
+    store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5-codex", "ops", T0);
+    const pick = chooseReviewer({ agent });
+    expect(store.getLeadProposal(pick)?.payload).toMatchObject({ phase: "review", role: "reviewer", ...agent, sawDigest: digest });
+    expect(confirm(pick)).toMatchObject({ ok: true, taskId: "a" });
+    expect(approvalOf(store.getScope("a")!)).toMatchObject({ approved: false, reason: "changed" });
+    expect(store.refFor("built-in", "a").routeOverrides).toEqual([expect.objectContaining({ phase: "review", ...agent, by: "alex" })]);
+    expect(executeLeadTool(ctx, "get_agents", { task: "a" })).toMatchObject({ body: { agents: expect.arrayContaining([expect.objectContaining({ role: "reviewer", ...agent })]) } });
+    expect(confirm(chooseReviewer({ clear: true }))).toMatchObject({ ok: true });
+    expect(store.refFor("built-in", "a").routeOverrides).toEqual([]);
+    expect(store.getScope("a")!.digest).toBe(digest);
+    expect.soft(approvalOf(store.getScope("a"))).toEqual({ approved: false, reason: "none" });
+    expect.soft(store.sealedRouteOf("a").ok).toBe(false);
+    expect(approve(store, "a", "alex", T0, digest, "alex-password").ok).toBe(true);
+    const waiting = chooseReviewer({ agent });
+    const taskRef = store.refFor("built-in", "a").id;
+    const at = T0.toISOString();
+    const built = store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, branch, worktree, started_at, finished_at, outcome)
+      VALUES (?, 'build:test', 'worker', 'test', '/test', ?, ?, 'built')`).run(taskRef, at, at).lastInsertRowid;
+    for (const insert of [
+      "INSERT INTO review_request (run, requested_by, requested_at) VALUES (?, 'alex', ?)",
+      "INSERT INTO build_review (run, task_id, repo, state, queued_at) VALUES (?, 'a', 'repo', 'pending', ?)",
+      "INSERT INTO review_pass (source_run, task_id, repo, state, queued_at) VALUES (?, 'a', 'repo', 'not-reviewed', ?)",
+    ]) {
+      store.transact(() => {
+        store.handle.exec("SAVEPOINT review_wait");
+        store.handle.prepare(insert).run(built, at);
+        expect.soft(executeLeadTool(ctx, "get_agents", { task: "a" })).toMatchObject({ body: { reviewStarted: true, choices: { reviewer: [] } } });
+        expect.soft(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent })).toMatchObject({ ok: false });
+        expect.soft(confirm(waiting)).toMatchObject({ ok: false, reason: "stale" });
+        expect.soft(store.scopeSealed("a")).toBe(true);
+        store.handle.exec("ROLLBACK TO review_wait; RELEASE review_wait");
+      });
+    }
+    store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at)
+      VALUES (?, 'review:test', 'worker', 'reviewer', 'claude', NULL, NULL, ?)`).run(taskRef, T0.toISOString());
+    expect(confirm(waiting)).toMatchObject({ ok: false, reason: "stale", said: expect.stringMatching(/review already started/i) });
+    expect(executeLeadTool(ctx, "propose_agents", { task: "a", role: "reviewer", agent })).toMatchObject({ ok: false });
+    expect(executeLeadTool(ctx, "get_agents", { task: "a" })).toMatchObject({ body: { reviewStarted: true, choices: { reviewer: [] } } });
     expect(store.refFor("built-in", "a").routeOverrides).toEqual([]);
   });
 

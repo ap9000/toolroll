@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import SwiftUI
 import ToolrollCompanionCore
+import struct ToolrollShared.FeedbackNote
 
 /// Opens a route on the navigation stack that shows the current screen (set by the Work tab; elsewhere it does nothing).
 private struct OpenRouteKey: EnvironmentKey {
@@ -85,7 +86,7 @@ final class DiffReview {
     private(set) var files: [Int: FileState] = [:]
     private(set) var drafts: [Draft] = []
     var overallNote = "" {
-        didSet { if overallNote != oldValue { save() } }
+        didSet { if overallNote != oldValue { sendProblem = nil; save() } }
     }
     private(set) var sending = false
     private(set) var sendProblem: String?
@@ -210,10 +211,13 @@ final class DiffReview {
     func draft(for key: DiffLineKey) -> Draft? { drafts.first { $0.key == key } }
 
     var commentCount: Int { drafts.count }
-    var hasSomethingToSend: Bool { !drafts.isEmpty || !overallNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var feedback: FeedbackNote { FeedbackNote(overallNote) }
+    var hasLongComment: Bool { drafts.contains { FeedbackNote($0.note).tooLong } }
+    var hasSomethingToSend: Bool { !drafts.isEmpty || !feedback.text.isEmpty }
+    var canSend: Bool { hasSomethingToSend && !feedback.tooLong && !hasLongComment }
 
     func setComment(_ note: String, for key: DiffLineKey, quote: String) {
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = FeedbackNote(note).text
         if let index = drafts.firstIndex(where: { $0.key == key }) {
             if trimmed.isEmpty { drafts.remove(at: index) } else { drafts[index].note = trimmed }
         } else if !trimmed.isEmpty, drafts.count < WorkLimits.comments {
@@ -232,8 +236,8 @@ final class DiffReview {
     /// Sends the comments back as one revision; the revision's task on success. A send that may have reached the Mac
     /// keeps its key, so tapping again with the same words can't file a second revision.
     func sendBack(source: String, app: CompanionAppState, decision: FindingPin? = nil) async -> TaskReviseResult? {
-        guard !sending, hasSomethingToSend else { return nil }
-        let note = overallNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sending, canSend else { return nil }
+        let note = feedback.text
         let ordered = drafts.sorted { ($0.key.path, $0.key.line, $0.key.side) < ($1.key.path, $1.key.line, $1.key.side) }
         var request = TaskReviseRequest(task: task, run: run, source: source,
                                         comments: ordered.map { ReviseComment(path: $0.key.path, line: $0.key.line, side: $0.key.side, note: $0.note) },

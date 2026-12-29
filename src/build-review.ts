@@ -78,6 +78,7 @@ import { stopWords } from "./task-control.js";
 import { hardenedGit } from "./teardown-git.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 
+import { CUT_DIFF, LARGE_BRIEF, LARGE_CHANGE, reviewValue } from "./review-words.js";
 import { automaticReviewWanted, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, reviewFollowUpFolded, reviewFollowUpOf } from "./review-switch.js";
 import { followUpParentOf, waitOnParent } from "./follow-up-parent.js";
 export { buildReviewOf } from "./review-switch.js";
@@ -1696,11 +1697,11 @@ async function ownReviewDiff(
         if (saved === null || !saved.ok) return { ok: false, problem: "the saved diff could not be read" };
         // A capture cut at its size limit is only a prefix: reviewing it would pass unseen changes.
         if (diffArtifact?.truncated === true) {
-          return { ok: false, tooLarge: true, problem: "the saved diff was cut at capture; record the project's remote to review the whole change" };
+          return { ok: false, tooLarge: true, problem: CUT_DIFF };
         }
         if (Math.max(saved.content.length, diffArtifact!.bytesOriginal) > maxBytes) {
-          const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
-          return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
+          const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes} bytes`;
+          return { ok: false, tooLarge: true, problem: `${LARGE_CHANGE} The limit is ${limitLabel}.` };
         }
         const raw = saved.content.toString("utf8");
         return { ok: true, patch: reviewPatch(raw, hidden, diffArtifact), hidden };
@@ -1725,8 +1726,8 @@ async function ownReviewDiff(
       return { ok: false, problem: diff.timedOut ? "git diff timed out" : "could not read candidate diff" };
     }
     if (Buffer.byteLength(diff.stdout, "utf8") > maxBytes) {
-      const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes}-byte`;
-      return { ok: false, tooLarge: true, problem: `candidate diff exceeds the ${limitLabel} review limit` };
+      const limitLabel = maxBytes >= 1024 * 1024 ? `${Math.floor(maxBytes / (1024 * 1024))} MiB` : `${maxBytes} bytes`;
+      return { ok: false, tooLarge: true, problem: `${LARGE_CHANGE} The limit is ${limitLabel}.` };
     }
     return { ok: true, patch: reviewPatch(diff.stdout, hidden), hidden, base: baseSha };
   } catch (error) {
@@ -1928,7 +1929,7 @@ async function runReviewer(store: Store, options: {
           // lines only from the detached, verified comparison, within the same limit.
           if (own.base === undefined && own.hidden.size > 0) {
             if (utf8Bytes(actual.stdout) > (options.ownDiffMaxBytes ?? OWN_DIFF_MAX_BYTES)) {
-              return fail("too-large", "candidate diff exceeds the review limit", "refused");
+              return fail("too-large", LARGE_CHANGE, "refused");
             }
             own.hidden = new Set(sealed?.hidden);
             own.patch = reviewPatch(actual.stdout, own.hidden);
@@ -2075,11 +2076,11 @@ async function runReviewer(store: Store, options: {
     }));
     const diffBudget = REVIEW_BRIEF_MAX_BYTES - overhead;
     if (diffBudget < REVIEW_DIFF_MIN_BYTES) {
-      return fail("brief-too-large", `the review brief leaves too little room for the diff within the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
+      return fail("brief-too-large", `${LARGE_BRIEF} The instructions and changes must fit in ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB per part.`);
     }
     const split = splitReviewDiff(escapedDiff, diffBudget);
     if (split.parts.length > REVIEW_MAX_PARTS) {
-      return fail("too-large", `too large to review (needs ${split.parts.length} parts; the limit is ${REVIEW_MAX_PARTS})`, "refused");
+      return fail("too-large", `${LARGE_CHANGE} This change needs ${split.parts.length} parts. The limit is ${REVIEW_MAX_PARTS}.`, "refused");
     }
     const freshPartTexts = split.parts.length > 0 ? split.parts : [""];
     const freshPartRecords: ReviewPartRecord[] = freshPartTexts.map((text, index) => ({
@@ -2096,7 +2097,7 @@ async function runReviewer(store: Store, options: {
         ...(freshPartRecords.length > 1 ? { part: { index: i + 1, total: freshPartRecords.length } } : {}),
       });
       if (utf8Bytes(brief) > REVIEW_BRIEF_MAX_BYTES) {
-        return fail("brief-too-large", `the review brief exceeded the ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB argument size limit`);
+        return fail("brief-too-large", `${LARGE_BRIEF} Each part must fit in ${REVIEW_BRIEF_MAX_BYTES / 1024} KiB.`);
       }
       freshBriefs.push(brief);
     }
@@ -2921,10 +2922,12 @@ function settleReviewPass(
   });
   if ("outcome" in settled) return settled;
   const counted = `${findings.length} finding${findings.length === 1 ? "" : "s"}, ${high.length} high`;
-  const detail = [counted, ...(settled.problem === null ? [] : [settled.problem]), ...(settled.followUp === null ? [] : [`follow-up ${settled.followUp}`])].join("; ");
+  const revision = reviewValue(settled.sentBackAs);
+  const followUp = reviewValue(settled.followUp);
+  const detail = [counted, reviewValue(settled.problem), followUp && `follow-up ${followUp}`].filter(Boolean).join("; ");
   return settled.sentBackAs === null
     ? { run: sourceRunId, outcome: "reviewed", detail }
-    : { run: sourceRunId, outcome: "sent-back", detail: `${counted}; sent back as ${settled.sentBackAs}` };
+    : { run: sourceRunId, outcome: "sent-back", detail: revision ? `${counted}; sent back as ${revision}` : `${counted}; sent back for revision` };
 }
 
 async function runAdmittedReview(

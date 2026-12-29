@@ -24,6 +24,8 @@ the older format.
 
 ### Changed
 
+- **Send back feedback.** On iPhone and Mac, see the character limit before sending. On iPhone, edit line comments from the summary.
+- **Automatic reviews.** Ask the Lead to change the reviewer before review is queued. If a change is too large to review, the result explains how to split it.
 - **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases and secrets still ask.
   End a session in Settings → Phone on your Mac.
 - **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.

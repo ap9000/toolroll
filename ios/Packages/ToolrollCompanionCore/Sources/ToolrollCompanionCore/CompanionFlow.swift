@@ -237,8 +237,7 @@ public enum FlowDecisionRunner {
         idempotencyKey: String = UUID().uuidString.lowercased(),
         confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion
     ) async throws -> Outcome {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = trimmed?.isEmpty == false ? trimmed : nil
+        let note = FeedbackNote(note ?? "").optionalText
         do {
             let challenge = try await source.flowChallenge(read, choice: choice, note: note)
             var key = idempotencyKey

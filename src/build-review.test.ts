@@ -1709,6 +1709,21 @@ test("A47 oversized diffs fail visibly as too-large and lockfiles are filtered b
   });
   expect(bigCalls).toHaveLength(0);
   expect(bigReports[0]).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("review limit") });
+  const saved = buildReviewOf(store, runBig)!;
+  expect(saved).toMatchObject({ state: "not-reviewed", sentBackAs: null, reason: bigReports[0]!.detail });
+  expect(reviewers("over-limit")[0]?.reason).toBe("reviewer-too-large");
+  expect(store.revisionsFromRun(runBig)).toEqual([]);
+  for (const line of [...buildReviewLines(saved), ...assignment("over-limit").attention.filter(one => one.startsWith("Not reviewed"))]) {
+    expect(line).toMatch(/split/i);
+    expect(line).not.toMatch(/sent back|\b(?:none|undefined|null)\b/i);
+  }
+  for (const missing of [null, "None", "undefined", "null", ""]) {
+    const pending = { ...saved, state: "pending" as const, reviewer: missing };
+    const done = { ...saved, state: "reviewed" as const, sentBackAs: missing, followUpTask: missing, followUps: [{ severity: "LOW" as const, file: "test.ts", line: 1, scenario: "Missing case" }] };
+    for (const view of [pending, done, { ...saved, reason: missing }, { ...saved, reason: "sent back as None too large to review" }]) {
+      expect(buildReviewLines(view)[0]).not.toMatch(/\b(?:none|undefined|null)\b/i);
+    }
+  }
 });
 
 test.each([

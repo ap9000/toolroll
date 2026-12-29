@@ -29,6 +29,17 @@ public final class DecideDeckController: ObservableObject {
     @Published public var reasonBanner: String?
     @Published public var statusLine: String?
     @Published public var notePrompt: DecideNotePrompt?
+    private var unsentNotes: [String: (source: String, choice: DecideChoice, note: String)] = [:]
+
+    public func draft(for prompt: DecideNotePrompt) -> String {
+        guard let saved = unsentNotes[prompt.card.id], saved.source == prompt.card.source, saved.choice == prompt.choice else { return "" }
+        return saved.note
+    }
+
+    public func cancelNote() {
+        if let prompt = notePrompt { unsentNotes.removeValue(forKey: prompt.card.id) }
+        notePrompt = nil
+    }
     @Published public var isLoading: Bool = false
     @Published public var isLoadingMore: Bool = false
     @Published public var projectFilter: String?
@@ -101,6 +112,7 @@ public final class DecideDeckController: ObservableObject {
         reasonBanner = nil
         statusLine = nil
         notePrompt = nil
+        unsentNotes.removeAll()
         sendingLabels = []
         isLoading = false
         isLoadingMore = false
@@ -281,13 +293,20 @@ public final class DecideDeckController: ObservableObject {
 
     public func submitNotePrompt(note: String, now: Date = Date(), autoFlush: Bool = true) {
         guard let prompt = notePrompt else { return }
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        let feedback = FeedbackNote(note)
+        guard !feedback.tooLong else { return }
+        guard feedback.canSend else {
             reasonBanner = "Add a short note explaining what should change."
             return
         }
+        guard let latest = currentCard, latest.id == prompt.card.id, latest.source == prompt.card.source, !latest.alreadyAnswered,
+              latest.mainChoice == prompt.choice || latest.upChoice == prompt.choice || latest.otherChoices.contains(prompt.choice) else {
+            reasonBanner = "This card changed. Review it again."
+            return
+        }
+        unsentNotes[prompt.card.id] = (prompt.card.source, prompt.choice, note)
         notePrompt = nil
-        stageCommit(card: prompt.card, choice: prompt.choice, direction: prompt.direction, note: trimmed, now: now, autoFlush: autoFlush)
+        stageCommit(card: prompt.card, choice: prompt.choice, direction: prompt.direction, note: feedback.text, now: now, autoFlush: autoFlush)
     }
 
     public func chooseOtherOption(_ choice: DecideChoice, now: Date = Date(), autoFlush: Bool = true) {
@@ -298,6 +317,7 @@ public final class DecideDeckController: ObservableObject {
             return
         }
         if choice.opensPrompt == "note" {
+            reasonBanner = nil
             notePrompt = DecideNotePrompt(card: card, choice: choice, direction: .left)
             return
         }
@@ -426,6 +446,7 @@ public final class DecideDeckController: ObservableObject {
         }
         guard sessionGeneration == expectedGeneration, !Task.isCancelled else { return }
         if isDemo {
+            unsentNotes.removeValue(forKey: pending.card.id)
             statusLine = "\(pending.choice.label) (demo)."
             return
         }
@@ -441,6 +462,7 @@ public final class DecideDeckController: ObservableObject {
                 return
             }
             if result.ok {
+                unsentNotes.removeValue(forKey: pending.card.id)
                 statusLine = result.message
                 if let onMutated { await onMutated() }
                 guard sessionGeneration == expectedGeneration, self.client === boundClient else { return }
