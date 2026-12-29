@@ -111,7 +111,7 @@ struct IPadRootView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
-                appState: appState, chat: chat, selection: Binding(get: { selection }, set: { if let next = $0 { select(next) } }), filter: $filter,
+                appState: appState, chat: chat, selection: Binding(get: { selection }, set: { if let next = $0 { router.cancelAlert(); select(next) } }), filter: $filter,
                 newTask: { dismissKeyboard(); showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { dismissKeyboard(); showSettings = true },
                 jump: { showJump = true }, pairAnother: { dismissKeyboard(); showScanner = true }, pairAgain: { dismissKeyboard(); showScanner = true },
                 remove: { confirmRemove = true },
@@ -175,7 +175,10 @@ struct IPadRootView: View {
         } message: {
             Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
         }
-        .onChange(of: commands.generation) { _, _ in handle(commands.last) }
+        .onChange(of: commands.generation) { _, _ in router.cancelAlert(); handle(commands.last) }
+        .onChange(of: path) { router.cancelAlert() }
+        .onChange(of: filter) { router.cancelAlert() }
+        .cancelAlertOnPresentation(showSettings || showNewTask || showCanvas || showBrowser || showJump || showScanner)
         .onChange(of: router.generation) { _, _ in takeRoutes() }
         .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: true))
         .onChange(of: chat.tab, initial: true) { _, tab in

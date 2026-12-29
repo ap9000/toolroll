@@ -15,6 +15,7 @@ extension WorkbenchStore {
     }
 
     public func openFlowDecision(href: String?) async {
+        notifier.discardTap()
         guard let ref = flowCardRef(href: href) else { return }
         guard let client, !activeProfile.isDemo else {
             notice = WorkbenchNotice(kind: .info, message: "Workflow decisions open in a connected workspace.")

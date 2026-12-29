@@ -76,6 +76,7 @@ struct ToolrollCompanionApp: App {
                         appState.protectedDataChanged(UIApplication.shared.isProtectedDataAvailable)
                         Task { await appState.handleForeground() }
                     case .background:
+                        SystemRouter.shared.cancelAlert()
                         Task { await appState.handleBackground() }
                     default:
                         break

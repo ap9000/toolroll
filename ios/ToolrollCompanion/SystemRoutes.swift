@@ -13,6 +13,12 @@ extension View {
         modifier(RootSystemRoutes(app: app, chat: app.leadChat))
     }
 
+    func cancelAlertOnPresentation(_ showing: Bool) -> some View {
+        onChange(of: showing) { _, opened in
+            if opened { SystemRouter.shared.cancelAlert() }
+        }
+    }
+
     /// Selects the requested filter in For you.
     func systemInboxRoutes(filter: Binding<WorkFilter>, path: Binding<[Route]>) -> some View {
         modifier(InboxSystemRoutes(filter: filter, path: path))
@@ -89,57 +95,53 @@ private struct RootSystemRoutes: ViewModifier {
     }
 
     private struct AlertAttempt: Equatable {
-        let route: CompanionSystemRoute
-        let mac: String?
+        let action: CompanionRouteQueue.AlertAction
+        let generation: Int
         let connection: UInt64
         let refresh: Int
-        let opened: Int
     }
 
     private var alertAttempt: AlertAttempt? {
-        guard let route = router.pending.nextAlert(
-            active: scenePhase == .active && app.isActive,
-            unlocked: app.protectedDataAvailable && app.lockState == .open,
-            offlineDevice: app.canRunActions || app.isTerminal ? nil : app.pairedRecord?.deviceId
-        ), case .alert(let id, let scope) = route else { return nil }
-        let mac = app.macs.first { CompanionPushWithdrawal.scope(device: $0.record.deviceId, id: id) == scope }?.id
-        return AlertAttempt(route: route, mac: mac, connection: app.connectionGeneration, refresh: app.refreshTick, opened: router.alertsOpened)
+        guard case .alert = router.latest, let action = router.pending.alertAction(
+            active: scenePhase == .active && app.isActive, unlocked: app.lockState == .open,
+            protectedData: app.protectedData.available, connected: app.canRunActions || app.isTerminal,
+            demo: app.isDemoMode, macs: app.macs, activeMac: app.activeMacID
+        ) else { return nil }
+        return AlertAttempt(action: action, generation: router.generation, connection: app.connectionGeneration, refresh: app.refreshTick)
     }
 
     private func openAlert(_ attempt: AlertAttempt) async {
         func current() -> Bool {
             !Task.isCancelled && UIApplication.shared.isProtectedDataAvailable && alertAttempt == attempt
         }
-        guard current(), case .alert(let id, _) = attempt.route else { return }
-        if !app.isDemoMode {
-            guard let mac = attempt.mac else {
-                router.finishAlert(attempt.route)
-                router.route(.needsYou)
-                return
-            }
-            if mac != app.activeMacID {
-                app.switchMac(to: mac)
-                return
-            }
+        guard current() else { return }
+        let id: Int
+        switch attempt.action {
+        case .discard: router.cancelAlert(); return
+        case .unavailable: router.route(.needsYou); return
+        case .switchMac(let mac):
+            router.markAlertSwitched()
+            app.switchMac(to: mac, forAlert: true)
+            return
+        case .open(let alert): id = alert
         }
         do {
             let target = try await app.chatFetch { try await $0.alertTarget(id) }
             guard current() else { return }
             guard let target else {
-                router.finishAlert(attempt.route)
                 router.route(.needsYou)
                 return
             }
             dismissKeyboard()
-            chat.tab = .work
             switch target.place {
             case .workflow:
                 if let path = target.cardPath {
                     try await app.presentFlowDecision(href: path, current: current)
+                    guard current() else { return }
                 } else if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
                     workflows = true
                 } else { router.route(.needsYou) }
-            case .lead: router.route(.lead(draft: nil))
+            case .lead: router.route(.lead(draft: nil)); return
             case .projects, .project, .sync, .integrations: settings = SettingsLink(.projects)
             case .models:
                 settings = target.project.map { SettingsLink(.projects, project: $0) } ?? SettingsLink(.agents)
@@ -151,6 +153,7 @@ private struct RootSystemRoutes: ViewModifier {
                 else { settings = SettingsLink(.general) }
             case .system, .board: router.route(.needsYou)
             }
+            chat.tab = .work
         } catch {
             guard current() else { return }
             switch error {
@@ -161,7 +164,7 @@ private struct RootSystemRoutes: ViewModifier {
             router.route(.needsYou)
             if let rpc = error as? CompanionRPCError { app.notice = rpc.message }
         }
-        router.finishAlert(attempt.route)
+        router.cancelAlert()
     }
 
     private func handle() {

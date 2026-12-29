@@ -258,6 +258,10 @@ struct WorkInboxView: View {
                 showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
+            .onChange(of: path) { SystemRouter.shared.cancelAlert() }
+            .onChange(of: filter) { SystemRouter.shared.cancelAlert() }
+            .cancelAlertOnPresentation(showSettings || showDeck || showCanvas || showBrowser || showWorkflows ||
+                      showNewTask || showActivity || showScanner || showAllMacs)
             .onChange(of: appState.needsOrder) { _, _ in
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }

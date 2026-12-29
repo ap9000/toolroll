@@ -76,6 +76,8 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var held: (() -> Void)?
 
+    nonisolated(unsafe) private static var holdCard = false
+    static func holdCardRead() { lock.withLock { holdCard = true } }
     nonisolated(unsafe) private static var cardUnavailable = false
     static func interruptCardRead() { lock.withLock { cardUnavailable = true } }
 
@@ -118,12 +120,17 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
                 let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
                     .appendingPathComponent("ToolrollCoreTests/Fixtures/flow-view-demo.json")
                 reply = (try? String(contentsOf: fixture, encoding: .utf8)) ?? ""
-                return send(200)
+                if !Self.lock.withLock({ defer { Self.holdCard = false }; return Self.holdCard }) { return send(200) }
+                return Self.hold(send)
             }
         }
         guard url.query?.contains("view=queued") == true else {
             return send(url.path == "/work/rows" && request.value(forHTTPHeaderField: "Cookie") == "session=late" ? 200 : 404)
         }
+        Self.hold(send)
+    }
+
+    private static func hold(_ send: @escaping (Int) -> Void) {
         Self.lock.withLock { Self.held = { send(200) } }
         Self.asked.continuation.yield()
     }
@@ -150,8 +157,10 @@ func accountChangeForgetsWork() async throws {
     }
     func cleared() -> Bool { !store.isQueueOpen && store.forYouFolds == ForYouFolds() && store.stepCards?.task.id != "far" }
 
-    store.notifier = DesktopNotifier()
-    let scope = Data(SHA256.hash(data: Data("http://127.0.0.1:\(QueueConsole.port)\u{0}one".utf8))).base64EncodedString()
+    var now = ContinuousClock.now
+    store.notifier = DesktopNotifier(now: { now })
+    let install = ToolrollClient.installPath(root.appendingPathComponent("orders.db").path)
+    let scope = Data(SHA256.hash(data: Data("http://127.0.0.1:\(QueueConsole.port)\0one\0local\0\(install)".utf8))).base64EncodedString()
     await store.notifier.receive(["scope": scope, "alertId": 7])
     store.notifier.active = true
     await store.notifier.deliver()
@@ -161,17 +170,44 @@ func accountChangeForgetsWork() async throws {
     store.flowDecision = nil
     await store.notifier.deliver()
     #expect(!store.notifier.hasPendingTap && store.flowDecision == nil)
-    await store.openNotification(.task("offpage"))
+    await store.notifier.receive(["scope": scope, "taskId": "offpage"])
     #expect(store.stepCards?.task.id == "offpage")
-    await store.openNotification(.task("missing"))
+    await store.notifier.receive(["scope": scope, "taskId": "missing"])
     #expect(store.selectedTaskId == nil)
     let chat = String(repeating: "a", count: 32)
-    await store.openNotification(.chat(chat))
+    await store.notifier.receive(["scope": scope, "chatThreadId": chat])
     #expect(store.selectedChatThreadId == chat && store.chatThreads.contains { $0.id == chat })
-    await store.openNotification(.chat(String(repeating: "b", count: 32)))
+    await store.notifier.receive(["scope": scope, "chatThreadId": String(repeating: "b", count: 32)])
     #expect(store.selectedChatThreadId == nil)
     let alert: [AnyHashable: Any] = ["scope": store.bannerScope, "alertId": 7]
     store.notifier.active = false
+    await store.notifier.receive(alert)
+    await store.notifier.receive(["scope": scope, "requests": true])
+    store.notifier.active = true
+    await store.notifier.deliver()
+    #expect(store.flowDecision == nil && !store.notifier.hasPendingTap)
+    var asked = QueueConsole.asked.stream.makeAsyncIterator()
+    QueueConsole.holdCardRead()
+    let earlierTap = Task { await store.notifier.receive(alert) }
+    _ = await asked.next()
+    await store.notifier.receive(["scope": scope, "taskId": "offpage"])
+    QueueConsole.answer()
+    await earlierTap.value
+    #expect(store.flowDecision == nil && store.selectedTaskId == "offpage")
+    QueueConsole.interruptCardRead()
+    await store.notifier.receive(alert)
+    #expect(store.notifier.hasPendingTap)
+    now += .seconds(30)
+    await store.notifier.deliver()
+    #expect(store.flowDecision == nil && !store.notifier.hasPendingTap)
+    QueueConsole.interruptCardRead()
+    await store.notifier.receive(alert)
+    store.openWorkHome()
+    #expect(!store.notifier.hasPendingTap)
+    QueueConsole.interruptCardRead()
+    await store.notifier.receive(alert)
+    store.notifier.active = false
+    #expect(!store.notifier.hasPendingTap)
     await store.notifier.receive(alert)
     #expect(store.notifier.hasPendingTap && store.flowDecision == nil)
     QueueConsole.interruptCardRead()
@@ -188,7 +224,6 @@ func accountChangeForgetsWork() async throws {
     #expect(store.isQueueOpen && store.canGoBack && !store.isOpeningTask)
     let queue = QueuedTasks()
     let loading = Task { await queue.load(from: store) }
-    var asked = QueueConsole.asked.stream.makeAsyncIterator()
     _ = await asked.next()
 
     await join("two")
@@ -208,7 +243,10 @@ func accountChangeForgetsWork() async throws {
     #expect(cleared() && !store.workRowsResponse.rows.isEmpty)
 
     try fill()
+    let previous = store.bannerScope
     await join("two", install: "other/orders.db")
+    #expect(store.bannerScope != previous)
+    #expect(DesktopNotifier.Selection(["scope": previous, "alertId": 7], scope: store.bannerScope) == .home)
     #expect(cleared() && store.workRowsResponse.rows.isEmpty)
 
     try fill()
@@ -219,12 +257,17 @@ func accountChangeForgetsWork() async throws {
         try fill()
         var next = known
         next.workspaceId = id
+        let before = store.bannerScope
         await store.savePairedProfile(next)
+        #expect((store.bannerScope == before) == kept)
         #expect(cleared() && store.workRowsResponse.rows.isEmpty == !kept)
     }
 
     try fill()
+    store.notifier.active = false
+    await store.notifier.receive(["scope": store.bannerScope, "alertId": 7])
     await store.switchProfile(name: "demo")
+    #expect(!store.notifier.hasPendingTap)
     #expect(cleared() && !store.workRowsResponse.rows.contains { $0.id == "broken" } && !store.workRowsResponse.rows.isEmpty)
 }
 

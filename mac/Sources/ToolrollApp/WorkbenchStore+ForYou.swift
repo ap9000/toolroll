@@ -46,6 +46,7 @@ extension WorkbenchStore {
     var isOpeningTask: Bool { openingTaskId != nil && openingTaskId == selectedTaskId && stepCards == nil }
 
     func open(_ link: EngineLink) {
+        notifier.discardTap()
         switch link {
         case .task(let id): Task { await selectTask(id) }
         case .queued: isQueueOpen = true
@@ -67,9 +68,9 @@ extension WorkRow {
 extension WorkbenchStore {
     @discardableResult
     func openNotification(_ selection: DesktopNotifier.Selection) async -> Bool {
-        guard let client else { return false }
+        guard let client, let tap = notifier.currentTap else { return false }
         let owner = sender
-        func current() -> Bool { still(owner)?.client === client && notifier.active }
+        func current() -> Bool { still(owner)?.client === client && notifier.active && notifier.currentTap == tap }
         isNotificationBellOpen = false
         do {
             switch selection {
@@ -127,6 +128,7 @@ extension WorkbenchStore {
     }
 
     func openAsk(_ ask: NeedRow) {
+        notifier.discardTap()
         isNotificationBellOpen = false
         let href = ask.action?.href ?? ask.href
         if let ref = flowCardRef(href: href), ask.id == "flow:\(ref.card)" {

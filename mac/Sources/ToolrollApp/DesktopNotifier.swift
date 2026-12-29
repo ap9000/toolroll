@@ -20,32 +20,41 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         }
     }
 
-    private var pending: [[AnyHashable: Any]] = []
-    private var opening = false
-    var active = false
-    var hasPendingTap: Bool { !pending.isEmpty }
+    private let now: () -> ContinuousClock.Instant
+    private var pending: (id: UUID, info: [AnyHashable: Any], expires: ContinuousClock.Instant)?
+    private var opening: UUID?
+    var active = false {
+        didSet { if oldValue && !active { discardTap() } }
+    }
+    var currentTap: UUID? {
+        guard let pending else { return nil }
+        guard now() < pending.expires else { discardTap(); return nil }
+        return pending.id
+    }
+    var hasPendingTap: Bool { currentTap != nil }
     var onSelect: (@MainActor ([AnyHashable: Any]) async -> Bool)?
 
+    func discardTap() { pending = nil }
+
     func receive(_ info: [AnyHashable: Any]) async {
-        pending.append(info)
+        pending = (UUID(), info, now() + .seconds(30))
         await deliver()
     }
 
     func deliver() async {
-        guard !opening else { return }
-        opening = true
-        defer { opening = false }
-        while active, let info = pending.first, let onSelect {
-            guard await onSelect(info) else { return }
-            pending.removeFirst()
-        }
+        guard active, let id = currentTap, opening != id, let pending, let onSelect else { return }
+        opening = id
+        let opened = await onSelect(pending.info)
+        if opening == id { opening = nil }
+        if opened && currentTap == id { discardTap() }
     }
 
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
     }
 
-    override init() {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
         super.init()
     }
 
@@ -139,6 +148,7 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
     ) async {
         NSApp.activate(ignoringOtherApps: true)
         ToolrollWindowCoordinator.shared.showMainWindow()
+        guard ToolrollAppDelegate.activeStore?.activeProfile.isDemo != true else { return }
         await receive(response.notification.request.content.userInfo)
     }
 }

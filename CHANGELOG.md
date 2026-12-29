@@ -17,6 +17,8 @@ the older format.
 
 - **Open alerts directly.** Alert taps wait for iPhone or Mac to unlock and connect. On the web, sign in
   to continue to the alert’s destination.
+- **Alert taps expire.** On iPhone and Mac, only the latest tap waits, for up to 30 seconds.
+  Going elsewhere cancels it.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
 - **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,

@@ -209,6 +209,7 @@ public final class WorkbenchStore {
         didSet {
             if oldValue != activeProfile { savedLogin.clear() }
             if oldValue.isDemo != activeProfile.isDemo {
+                notifier.discardTap()
                 approvalSecuritySettings = activeProfile.isDemo ? .default : ApprovalSecuritySettingsStore.load()
                 if !activeProfile.isDemo { loadChatPreferences() }
             }
@@ -232,6 +233,7 @@ public final class WorkbenchStore {
 
     public var workspaceMode: WorkspaceMode = .workbench {
         didSet {
+            notifier.discardTap()
             if !activeProfile.isDemo { preferences.set(workspaceMode.rawValue, forKey: "toolroll.workspaceMode") }
             if workspaceMode != oldValue {
                 restartSSE()
@@ -243,7 +245,7 @@ public final class WorkbenchStore {
         }
     }
     public var selectedProject: String? = nil {
-        didSet { if selectedProject != oldValue { pickerProjectChanged() } }
+        didSet { if selectedProject != oldValue { notifier.discardTap(); pickerProjectChanged() } }
     }
     public var activeProject: String? = nil {
         didSet { if activeProject != oldValue { pickerProjectChanged() } }
@@ -289,7 +291,7 @@ public final class WorkbenchStore {
         }
     }
     public var isCommandPaletteOpen: Bool = false
-    public var isNotificationBellOpen: Bool = false
+    public var isNotificationBellOpen: Bool = false { didSet { if isNotificationBellOpen { notifier.discardTap() } } }
     var isActivityOpen = false
 
     var activityRows: [WorkActivity] {
@@ -299,9 +301,9 @@ public final class WorkbenchStore {
         }
     }
     public var isPairSheetOpen: Bool = false
-    public var isNewTaskSheetOpen: Bool = false
-    var isWorkflowListOpen = false
-    public var isAddProjectSheetOpen: Bool = false
+    public var isNewTaskSheetOpen: Bool = false { didSet { if isNewTaskSheetOpen { notifier.discardTap() } } }
+    var isWorkflowListOpen = false { didSet { if isWorkflowListOpen { notifier.discardTap() } } }
+    public var isAddProjectSheetOpen: Bool = false { didSet { if isAddProjectSheetOpen { notifier.discardTap() } } }
     public private(set) var isAutoConnectingLocal: Bool = false
     public private(set) var queuedChatSwitchByThread: [String: (provider: AgentChatProvider, modelId: String, effort: String)] = [:]
     private var localReconnectTask: Task<Void, Never>? = nil
@@ -948,6 +950,7 @@ public final class WorkbenchStore {
             self.client = nil
         }
         if client != nil {
+            rowsIdentity = workspaceIdentity
             resetPageDrafts(session: activeProfile.token)
             claimChats()
         }
@@ -1009,6 +1012,7 @@ public final class WorkbenchStore {
     }
 
     private func useSampleWorkspace() {
+        notifier.discardTap()
         sampleLeadEffort = nil
         preferredOrchestrationMode = "lead"
         cancelModelChange()
@@ -2597,7 +2601,9 @@ public final class WorkbenchStore {
     private var quietTasks = Set<String>()
 
     var bannerScope: String {
-        Data(SHA256.hash(data: Data((activeProfile.origin + "\0" + activeProfile.account).utf8))).base64EncodedString()
+        let scope = [activeProfile.origin, activeProfile.account, isLocalSession ? "local" : "remote",
+                     rowsIdentity?.install ?? accountMark.uuidString].joined(separator: "\0")
+        return Data(SHA256.hash(data: Data(scope.utf8))).base64EncodedString()
     }
 
     func quietDirectChats(_ ids: Set<String>, before cutoff: Date) {
@@ -4883,6 +4889,7 @@ public final class WorkbenchStore {
 
     private func forgetRowsOfAnotherWorkspace() {
         let identity = workspaceIdentity
+        if rowsIdentity != nil && rowsIdentity != identity { notifier.discardTap() }
         defer { rowsIdentity = identity }
         guard client != nil, identity == nil || identity != rowsIdentity else { return }
         workRowsResponse = WorkRowsResponse()
@@ -5064,6 +5071,7 @@ public final class WorkbenchStore {
     }
 
     public func switchProfile(name: String) async {
+        notifier.discardTap()
         cancelModelChange()
         savedLogin.clear()
         if name == "local" {
@@ -5107,6 +5115,7 @@ public final class WorkbenchStore {
     }
 
     public func savePairedProfile(_ profile: ConnectionProfile) async {
+        notifier.discardTap()
         do {
             try profileStore.save(profile: profile, makeActive: true)
             cancelModelChange()
@@ -7490,7 +7499,7 @@ public final class WorkbenchStore {
         _modify { yield &chats.pastLeadChat }
     }
     public internal(set) var teamLeads = TeamLeadsRead()
-    public var isNewLeadSheetOpen = false
+    public var isNewLeadSheetOpen = false { didSet { if isNewLeadSheetOpen { notifier.discardTap() } } }
     public private(set) var isStartingLeadConversation = false
     @ObservationIgnored private var pastReadGeneration = 0
 
@@ -7517,6 +7526,7 @@ public final class WorkbenchStore {
     }
 
     public func openPastConversation(_ id: Int) async {
+        notifier.discardTap()
         if !showLeadConversation { openLeadCanvas() }
         pastReadGeneration &+= 1
         if activeProfile.isDemo { pastLeadChat = DemoFixtures.pastLeadChat; return }
@@ -8153,6 +8163,7 @@ public final class WorkbenchStore {
     }
 
     public func openProjectSettings(projectName: String? = nil) {
+        notifier.discardTap()
         projectSettingsTargetName = projectName ?? selectedRow?.project ?? activeProject ?? selectedProject ?? allProjects.first
         isProjectSettingsOpen = true
     }

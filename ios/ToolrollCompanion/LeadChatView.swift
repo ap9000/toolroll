@@ -710,6 +710,8 @@ struct LeadChatView: View {
             guard appState.supportsPhoneTerminals else { return }
             if appState.phoneTerminals.activeSurface == nil { await appState.phoneTerminals.refresh() }
         }
+        .onChange(of: path) { SystemRouter.shared.cancelAlert() }
+        .cancelAlertOnPresentation(showConversations || showCardSettings || showWorkflows || showNewLead || showNewShell)
         .onChange(of: SystemRouter.shared.generation) { _, _ in
             if case .lead = SystemRouter.shared.latest {
                 path = []
