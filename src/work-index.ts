@@ -1,6 +1,7 @@
 /** Paginated, permission-bound summaries of saved task facts. These reads do
  * not verify artifacts or authorize task operations; a build Toolroll can't
  * yet confirm stopped is read through the store's own read-only probe. */
+import { plannerSourceProblemOf } from "./planner-source.js";
 import { fileOverlapOf } from './file-overlap.js';
 import { authorityStandsSql } from "./approval-authority.js";
 import { vanishedStopSentence, type RetryStop } from "./vanished-retry.js";
@@ -173,7 +174,7 @@ type StopFact = NonNullable<ReturnType<Store['stopQuiescenceFact']>>;
 const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earlier-active', 'process-needs-attention', 'invalid-scope', 'history-problem']
   .map(code => [code, CODE_READING[code]!.need!] as const));
 /** Every index code that can wait on a person. A wait (stopping, waiting its turn, a retry later) is never one. */
-const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'result-needs-attention',
+const PERSON_CODES = ['planner-source', 'finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'result-needs-attention',
   'process-needs-attention', 'failed', 'vanished-run', 'stopped', 'held', 'waiting-incident', 'plan-stopped', 'planning-stopped', 'terminal-dependency', 'needs-project',
   'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'project-detached', 'storage-blocked', 'launch-blocked'];
 const DETACHED = `EXISTS(SELECT 1 FROM dispatch_skip WHERE task_ref=f.ref_id AND reason='project-detached' AND ended_at IS NULL)`;
@@ -300,7 +301,7 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
 ), facts AS MATERIALIZED (
   SELECT c.*,fam.version_count,fam.family_updated,
     fam.active_count-(NOT c.member_archived AND (c.state IN ('queued','running') OR c.live_lease IS NOT NULL OR c.unfinished IS NOT NULL OR c.custody_unresolved)) earlier_active,
-    earlier.id earlier_id,fam.family_running,COALESCE(c.decision_id,fam.fam_question_id) question_id,
+    earlier.id earlier_id,earlier.plan earlier_plan,earlier.state earlier_state,earlier.hold_id earlier_hold,fam.family_running,COALESCE(c.decision_id,fam.fam_question_id) question_id,
     root.id root_id,root.title root_title,fam.fam_refs,fam.fam_ids,
     result.role result_role,result.outcome result_outcome,result.head_revision,result.scope_digest,result.finished_at,
     CASE WHEN c.live_lease IS NULL THEN NULL ELSE (SELECT id FROM run WHERE task_ref=c.ref_id AND lease_id=c.live_lease AND outcome IS NULL ORDER BY id DESC LIMIT 1) END live_run,
@@ -374,7 +375,7 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     ${REVIEW_PENDING} review_pending
   FROM families fam JOIN members c ON c.root_ref=fam.root_ref AND c.ref_id=fam.current_ref
   JOIN admitted root ON root.ref_id=c.root_ref
-  LEFT JOIN admitted earlier ON earlier.ref_id=CASE WHEN fam.first_active=fam.current_ref THEN fam.last_active ELSE fam.first_active END
+  LEFT JOIN members earlier ON earlier.ref_id=CASE WHEN fam.first_active=fam.current_ref THEN fam.last_active ELSE fam.first_active END
   LEFT JOIN run result INDEXED BY work_result ON result.task_ref=c.ref_id AND result.id=c.result_id
     AND result.finished_at IS NOT NULL AND result.role IN ('builder','scout') LEFT JOIN hold h ON h.id=c.hold_id
   LEFT JOIN task_scope sc ON sc.task_id=c.id
@@ -410,9 +411,11 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     family_running,question_id,fam_refs,fam_ids,result_role,head_revision,scope_digest,finished_at,live_run,hold_kind,hold_reason,
     hold_until,digest,proposed_at,machine_check,signed_out,approved,dependency_id,dependency_state,dependency_until_landed,
     no_agent,models_cleared,missing_agent,stop_run,stop_settled,held_findings,review_pending,reviewing,checked_id,CASE
-    WHEN broken THEN 'history-problem'
     WHEN state='cancelled' THEN 'cancelled'
-    WHEN earlier_active>0 AND state='done' THEN 'earlier-active'
+    WHEN broken THEN 'history-problem'
+    WHEN earlier_active>0 AND state='done' THEN CASE
+      WHEN earlier_hold IS NULL AND (earlier_plan='requested' OR earlier_state='running') THEN 'waiting-dependency'
+      ELSE 'earlier-active' END
     WHEN stop_run IS NOT NULL THEN CASE WHEN stop_settled IS NULL THEN 'stopping' ELSE 'stopped' END
     WHEN reviewing THEN 'reviewing'
     WHEN held_findings>0 AND state<>'failed' THEN 'finding-held'
@@ -454,6 +457,7 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN scope_id IS NOT NULL AND NOT scope_valid THEN 'invalid-scope'
     WHEN (plan IS NOT 'requested' OR COALESCE(approved AND dispatch_approval,0)) AND profile_state='unresolved' THEN 'needs-agent-profile'
     WHEN (plan IS NOT 'requested' OR COALESCE(approved AND dispatch_approval,0)) AND (NOT approved OR NOT dispatch_approval) THEN 'needs-approval'
+    WHEN plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) AND scope_id IS NOT NULL AND so_work_planner_problem(id) THEN 'planner-source'
     WHEN capability_gap THEN 'missing-requirement'
     WHEN question_id IS NOT NULL THEN 'waiting-decision'
     WHEN worker_level IS NULL THEN 'no-worker-registered'
@@ -530,6 +534,8 @@ function registerValidators(store: Store): string {
   const cached = registered.get(db);
   if (cached !== undefined) return cached;
   if (typeof db.function !== 'function') throw new Error('Work summaries require the native SQLite scalar-function API.');
+  const reader = baseStoreOf(store);
+  db.function('so_work_planner_problem', { deterministic: false }, id => Number(plannerSourceProblemOf(reader, String(id)) !== null));
   // The verdict is a pure function of the terms' JSON text (scopeTermsProblem reads nothing else), so it is remembered
   // per connection by that exact text: a scope whose terms change is a new text, validated again. Bounded.
   const verdicts = new Map<string, 0 | 1>();

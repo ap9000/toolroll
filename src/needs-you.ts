@@ -94,8 +94,7 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
   replan: { sentence: context => `The plan changed after ${build(context)}. Approve the new plan, then retry it.`, action: { code: "approve-scope", label: "Review plan" } },
   "earlier-version": { sentence: context => context.task == null ? "An earlier version of this task still needs you. Finish it first." : `An earlier version, ${context.task}, still needs you. Finish it first.`,
     action: { code: "inspect-task", label: "Open earlier version" } },
-  // An actionable need, never a quiet Waiting: a person opens it to retry or archive it.
-  history: { sentence: () => "Toolroll can't read this task's history. Open it to retry or archive it.", action: { code: "inspect-task", label: "Open the task" } },
+  history: { sentence: () => "Toolroll can't verify this version's history. Archive it to keep the result and clear the request.", action: { code: "inspect-task", label: "Open the task" } },
   // A finding the reviewer and the agent couldn't settle (findings.ts): only a person closes it.
   finding: { sentence: () => "A finding has used its rounds. Read both sides and decide.", action: { code: "inspect-findings", label: "Open finding" } },
   // A plan that stopped on its checks (a planning incident): the task's own page offers Plan again first.

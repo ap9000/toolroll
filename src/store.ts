@@ -12436,11 +12436,19 @@ export class Store {
     return this.transact(() => {
       const card = this.getFlowCard(id);
       if (card === null || card.state !== "active" || (move.expectEntry !== undefined && card.entry !== move.expectEntry)) return false;
+      this.resolveCardEntry(id, card.entry, now);
       const stamp = now.toISOString();
       this.runSql("UPDATE flow_card SET stage = ?, entry = entry + 1, task = ?, waiting = NULL, note = COALESCE(?, note), updated_at = ? WHERE id = ?", move.to, move.task ?? null, move.note ?? null, stamp, id);
       this.runSql("INSERT INTO flow_event (card, from_stage, to_stage, outcome, actor, note, at, authority) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, card.stage, move.to, move.outcome, move.actor, move.historyNote ?? move.note ?? null, stamp, move.authority ?? null);
       return true;
     });
+  }
+
+  private resolveCardEntry(id: number, entry: number, now: Date): void {
+    const key = "flow-decide:" + id + ":" + entry;
+    this.resolveEpisode(key, now);
+    for (const ask of this.mapAll("SELECT dedupe_key FROM notification WHERE dedupe_key GLOB ? AND resolved_at IS NULL",
+      row => String(row["dedupe_key"]), key + ":ask:*")) this.resolveEpisode(ask, now);
   }
 
   /** What a card's current zone is doing: its task, the card's main work, what it waits on, what zones reported. */
@@ -12451,6 +12459,7 @@ export class Store {
     this.transact(() => {
       const card = this.getFlowCard(id);
       if (card === null) return;
+      if (change.state) this.resolveCardEntry(id, card.entry, now);
       this.runSql("UPDATE flow_card SET task = ?, primary_task = ?, waiting = ?, state = ?, updated_at = ? WHERE id = ?", change.task === undefined ? card.task : change.task, change.primaryTask ?? card.primaryTask, change.waiting === undefined ? card.waiting : change.waiting, change.state ?? card.state, now.toISOString(), id);
       if (change.outputs === undefined && change.attached === undefined) return;
       const saved = this.getOne("SELECT outputs_json FROM flow_card WHERE id = ?", id);

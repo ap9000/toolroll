@@ -508,7 +508,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   function checkTaskResponse(account: string, { binding }: ReturnType<typeof taskResponse>, at: Date) {
     const { taskId, action, runId, target, sawDigest } = binding;
     const task = familyInView(runtime, account, taskId, true).current;
-    if (task.repo !== null && task.state !== "done" && task.state !== "cancelled") {
+    if (task.repo !== null && (action === "release-hold" || task.state !== "done") && task.state !== "cancelled") {
       if (action === "task-reply") {
         const ask = taskQuestion(store, task.refId, task.repo, runId);
         if (ask && !ask.closed && ask.id === target && ask.digest === sawDigest) return task;

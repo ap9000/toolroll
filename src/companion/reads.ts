@@ -190,11 +190,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   }
 
   /** The task's family, in view for the current actor, with its project proved again by name. */
-  function familyInView(params: Record<string, unknown>): TaskFamily {
+  function familyInView(params: Record<string, unknown>, allowIsolated = false): TaskFamily {
     const task = stringParam(params, "task");
     if (task === null || !TASK_ID.test(task)) refuse("invalid_params", "task is required");
     const family = runtime.familyOf(task);
-    if (family === null || family.problem !== null || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) {
+    if (family === null || (!allowIsolated && family.problem !== null) || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) {
       refuse("not_found", "No such task.");
     }
     return family;
@@ -507,9 +507,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     }),
 
     taskSteps: (principal, params) => asDevice(principal, () => {
-      const family = familyInView(params);
+      const family = familyInView(params, true);
       const now = runtime.clock();
       const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false, canSee: repo => runtime.visible(repo) });
+      if (family.problem !== null) return checkEngineResponse("stepCards", cards);
       Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
@@ -565,7 +566,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         id: closed.id, run: closed.run, agent: askingAgent(store, closed.run), text: phoneChatText(closed.question, 2000),
         closed: closedQuestionReason(closed.supersededReason), digest: "",
       } : null);
-      const releasable = cards.movedToRoadmap || ["done", "cancelled"].includes(family.current.state)
+      const releasable = cards.movedToRoadmap || family.current.state === "cancelled"
         ? null : phoneHold(store, ref, family.current.repo, now);
       familyInView(params);
       // `passkey`, `finish`, `question`, and `steer` are the phone's own additions (not the Engine API's).

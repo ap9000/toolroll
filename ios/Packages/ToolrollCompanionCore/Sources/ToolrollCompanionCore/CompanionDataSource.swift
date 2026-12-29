@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import Foundation
 import struct ToolrollShared.WorkflowList
 import struct ToolrollShared.WorkflowEdit
@@ -145,6 +146,7 @@ public protocol CompanionDataSource: Sendable {
     func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult
     /// `task.unhold`: lifts the exact hold the person saw.
     func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult
+    func recoverTask(_ request: TaskRecovery, key: String) async throws
     /// `task.requeue`: retries the exact build and plan the person saw.
     func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult
     /// `task.plan`: plans again after a planner stop.

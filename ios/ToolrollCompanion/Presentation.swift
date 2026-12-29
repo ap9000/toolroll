@@ -26,11 +26,15 @@ enum NextStep: Equatable {
             self = .answerQuestion
         } else if let run = steps?.liveRun {
             self = .watchLive(run: run)
+        } else if steps?.recovery != nil || steps?.phoneHold != nil || steps?.retry != nil {
+            self = .unblockTask
+        } else if steps?.planQueued == true {
+            self = .none
         } else if steps?.waitingTerms != nil || steps?.cards?.contains(where: { $0.key == .approve && $0.needsYou }) == true {
             self = .approvePlan
         } else if steps?.review != nil || steps?.cards?.contains(where: { $0.key == .ready && $0.needsYou }) == true {
             self = .reviewChanges
-        } else if steps?.stopped != nil || steps?.phoneHold != nil || steps?.planStopped != nil || steps?.retry != nil || steps?.failure != nil {
+        } else if steps?.stopped != nil || steps?.planStopped != nil || steps?.failure != nil {
             self = .unblockTask
         } else if kind == .decide, row?.need?.ask == .answer {
             self = steps?.agentQuestion == nil && steps?.waiting == nil ? .answerQuestion : .none

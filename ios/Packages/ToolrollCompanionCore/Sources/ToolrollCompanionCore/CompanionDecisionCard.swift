@@ -1,3 +1,4 @@
+import struct ToolrollShared.StepRecovery
 import Foundation
 import ToolrollShared
 
@@ -407,6 +408,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let failure: StepFailure?
     public let waiting: StepWaiting?
     public let held: StepHeld?
+    public private(set) var recovery: StepRecovery?
     public let retry: StepRetry?
     public let planStopped: StepPlanStopped?
     public let plan: PlanAsk?

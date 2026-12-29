@@ -347,7 +347,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
     ? olderStoreSafe(() => currentStallNotification(store, current.refId, now,
       current.repo ?? (access.repos !== null && access.repos.length === 1 ? access.repos[0]! : null)), null)
     : null;
-  if (family.problem !== null) state = "needs-decision";
+  if (family.problem !== null && current.state !== "cancelled") state = "needs-decision";
   else if (current.state === "cancelled") {
     state = "cancelled";
     const successor = olderStoreSafe(() => store.replacementOf(current.id) ?? store.replacementOf(family.root.id), null);
@@ -479,7 +479,13 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
       const earlier = earlierActive[0]!;
       // The earlier version's act replaces this one's, and with it this version's need (its rebuild or replan).
       need = null;
-      primaryAction = taskWorkSummaryOf(store, earlier.id, now, access)?.primaryAction ?? {
+      const source = taskWorkSummaryOf(store, earlier.id, now, access);
+      if (source && !source.status.views.includes("needs-you") && (earlier.state === "running" || store.lookupRef(earlier.id)?.plan === "requested")) {
+        state = "working";
+        need = { wait: "other-task", build: null };
+        detail = "Waiting for the earlier version.";
+        primaryAction = null;
+      } else primaryAction = source?.primaryAction ?? {
         code: "inspect-task", label: "Review active work", target: { taskId: earlier.id, runId: null, decisionId: null }, access: "read", retry: "read-again",
       };
     }

@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import Foundation
 import ToolrollShared
 
@@ -2205,7 +2206,7 @@ public actor ToolrollClient {
         do {
             return try await sendFormAct(path: "/t/\(enc)/approve",
                 fields: [("digest", digest), ("nonce", nonce), ("token", password)],
-                defaultDone: "Approved. Build queued next.")
+                defaultDone: "Plan approved.")
         } catch let error as ToolrollClientError where password.hasPrefix(SavedLogin.prefix)
                 && error.localizedDescription.localizedCaseInsensitiveContains("stale") {
             throw ToolrollClientError.passwordRequired("Confirm again to approve this plan.")
@@ -2268,6 +2269,36 @@ public actor ToolrollClient {
             fields: fields,
             defaultDone: "Planning started. You'll approve the plan in-app before it builds."
         )
+    }
+
+    public func recoverTask(_ edit: TaskRecovery) async throws -> String {
+        let request = edit.request
+        let enc = request.task.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.task
+        switch request.kind {
+        case "plan":
+            if let source = request.source { return try await planTask(taskId: request.task, source: source) }
+        case "archive":
+            if let version = request.version {
+                return try await sendFormAct(path: "/t/\(enc)/archive", fields: [("version", version)], defaultDone: "Archived.")
+            }
+        case "scope":
+            if let source = request.source, let requirements = edit.requirements, let budget = request.budget {
+                let fields = [("sawDigest", source), ("goal", edit.goal ?? ""), ("not", edit.exclusions ?? ""),
+                              ("touches", edit.paths ?? ""), ("budget-microusd", budget), ("requirement-new", "")]
+                return try await sendFormAct(path: "/t/\(enc)/scope", fields: fields + requirements.map { ("requirement", $0) },
+                                             defaultDone: "Request saved.")
+            }
+        case "finding":
+            if let finding = request.finding, let round = request.round, let note = edit.note {
+                var fields = [("act", "close"), ("finding", String(finding)), ("round", String(round)), ("note", note)]
+                if let run = request.run, let head = request.head, let digest = request.digest {
+                    fields += [("run", String(run)), ("head", head), ("scope_digest", digest)]
+                }
+                return try await sendFormAct(path: "/t/\(enc)/follow-through", fields: fields, defaultDone: "Finding closed.")
+            }
+        default: break
+        }
+        throw ToolrollClientError.refused("Refresh the task and try again.")
     }
 
     public func retryTask(taskId: String, runId: Int, digest: String) async throws -> String {

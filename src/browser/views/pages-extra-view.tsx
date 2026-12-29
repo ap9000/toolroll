@@ -2049,6 +2049,11 @@ export function TaskHistoryProblemView({ view, csrf, result }: { view: BrowserTa
       <h1>{view.title}</h1>
       <p>{view.state}</p>
       <p className="problem" data-history-problem="">{view.problem}</p>
+      {view.archive && <form method="post" action={view.archive.href}>
+        <input type="hidden" name="csrf" value={csrf} />
+        <input type="hidden" name="version" value={view.archive.version} />
+        <button type="submit">Archive this version</button>
+      </form>}
       {view.result !== null && result !== undefined && (
         <section className="task-result-tab" id="task-result" aria-label="Result" data-result-task={view.result.selected.taskId}>
           {result(view.result.selected, csrf, view.result.current)}

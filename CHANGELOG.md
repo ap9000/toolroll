@@ -22,6 +22,8 @@ the older format.
 
 ### Fixed
 
+- **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
+  Resolved requests and workflow decisions clear across devices.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a

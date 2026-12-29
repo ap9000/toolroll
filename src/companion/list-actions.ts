@@ -22,11 +22,12 @@ export function setListPreference(store: Store, account: string, item: string, s
 // Bind the action to the visible family and its archive state. No implicit unmove from Roadmap.
 export function familyStamp(store: Store, task: string, visible: (repo: string | null) => boolean): string | null {
   const family = store.taskFamilyOf(task, null, true);
-  if (!family || family.problem !== null) return null;
+  if (!family) return null;
+  if (family.problem !== null && (family.current.id !== task || family.versions.length !== 1)) return null;
   const versions = [];
   for (const version of family.versions) {
     if (!visible(version.repo) || movedToRoadmapOf(store, version.id)) return null;
     versions.push([version.refId, version.repo, version.updatedAt, version.state, archiveOf(store, version.id)?.at ?? null]);
   }
-  return sha256(JSON.stringify(versions));
+  return sha256(JSON.stringify(family.problem === null ? versions : ["isolated", versions]));
 }

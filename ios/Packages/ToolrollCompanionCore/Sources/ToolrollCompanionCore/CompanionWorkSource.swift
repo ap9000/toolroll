@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import Foundation
 import CryptoKit
 
@@ -68,6 +69,7 @@ public extension CompanionDataSource {
     // MARK: Wave 2 Task Controls (`work.v2`) & Lead Cards (`chat.cards.v1`)
     func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult { throw Self.workUnsupported }
     func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult { throw Self.workUnsupported }
+    func recoverTask(_ request: TaskRecovery, key: String) async throws { throw Self.workUnsupported }
     func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult { throw Self.workUnsupported }
     func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult { throw Self.workUnsupported }
     func steerTask(_ request: TaskSteerRequest) async throws -> TaskSteerResult { throw Self.workUnsupported }
@@ -141,6 +143,48 @@ extension LiveCompanionSource {
 
     public func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult {
         try await client.call("task.unhold", params: request)
+    }
+
+    public func recoverTask(_ edit: TaskRecovery, key: String) async throws {
+        let request = edit.request
+        struct Change: Encodable, Sendable {
+            let task, idempotencyKey: String
+            var stamp, source, goal, paths, exclusions, note, head, digest: String?
+            var finding, round, run: Int?
+            var requirements: [String]?
+        }
+        struct Reply: Decodable, Sendable { let ok, planned: Bool? }
+
+        var change = Change(task: request.task, idempotencyKey: key)
+        let method: String
+        switch request.kind {
+        case "archive":
+            method = "task.archive"
+            change.stamp = request.stamp
+        case "plan":
+            method = "task.plan"
+            change.source = request.source
+        case "scope":
+            method = "task.scope"
+            change.source = request.source
+            change.goal = edit.goal
+            change.paths = edit.paths
+            change.exclusions = edit.exclusions
+            change.requirements = edit.requirements
+        case "finding":
+            method = "finding.close"
+            change.finding = request.finding
+            change.round = request.round
+            change.run = request.run
+            change.head = request.head
+            change.digest = request.digest
+            change.note = edit.note
+        default: throw Self.workUnsupported
+        }
+        let reply: Reply = try await client.call(method, params: change)
+        guard (request.kind == "plan" ? reply.planned : reply.ok) == true else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Refresh to check whether the change was saved.")
+        }
     }
 
     public func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult {

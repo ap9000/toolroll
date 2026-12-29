@@ -416,6 +416,9 @@ struct TaskDetailView: View {
         } else if let ask = liveAsk, let cards = steps.value {
             liveQuestion(ask, cards)
             historySection(cards)
+        } else if let request = steps.value?.recovery, next == .unblockTask {
+            Text(request.summary).fixedSize(horizontal: false, vertical: true)
+            if let cards = steps.value, request.kind != "archive" { historySection(cards) }
         } else if next == .approvePlan, isRelease {
             releaseContent
         } else if next == .approvePlan, let cards = steps.value, let terms = cards.waitingTerms {
@@ -851,6 +854,7 @@ struct TaskDetailView: View {
                     UnlockedLine(until: until, appState: appState)
                 }
 
+                let approvalTitle = cards.task.state == "done" ? "Approve plan" : "Approve and build"
                 let approve = Button {
                     let note = decisionNote
                     Task {
@@ -865,11 +869,11 @@ struct TaskDetailView: View {
                         }
                     }
                 } label: {
-                    actionLabel("Approve and build", glyph: until == nil)
+                    actionLabel(approvalTitle, glyph: until == nil)
                 }
                 .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight && !changingPlan))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
-                .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
+                .accessibilityLabel(decision.recommended == .approve ? approvalTitle + ", Recommended" : approvalTitle)
                 .accessibilityIdentifier("task.approve")
                 .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
 
@@ -2049,6 +2053,7 @@ struct TaskDetailView: View {
 
     /// Only plan decisions advance automatically. A question leaves its receipt on this task.
     private func advanceAfterPlanDecision() async {
+        guard appState.steps(taskId).value?.retry == nil else { return }
         let nextId = await appState.nextWaiting(after: taskId)
         var transaction = Transaction(animation: reduceMotion ? nil : .spring())
         transaction.disablesAnimations = reduceMotion
@@ -2063,6 +2068,14 @@ struct TaskDetailView: View {
             EmptyView()
         } else if appState.isOffline {
             pausedBar
+        } else if let request = cards.recovery {
+            TaskRecoveryButton(request) { edited in
+                Task {
+                    if await appState.recoverTask(edited, on: taskId) { actionSuccessCount += 1 }
+                }
+            }
+            .id(request)
+            .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
         } else if let stopped = cards.stopped {
             // A stopped attempt: Resume lifts exactly that stop (Gate 2 `task.resume`), with the passkey or inside the
             // unlocked approvals window (ApprovalIntent.resume.alwaysLive is false).
@@ -2306,6 +2319,7 @@ struct TaskDetailView: View {
         if case .viewingOnly(let reason) = appState.approvalsAccess, reason == .macAsksEveryTime || reason == .alwaysAsk {
             return AppLockPolicy.viewingOnlyMessage(reason)
         }
+        if steps.value?.task.state == "done" { return "After approval, choose Retry build to start." }
         return "\(DeviceUnlockName.current) confirms it's you. The build starts right after."
     }
 

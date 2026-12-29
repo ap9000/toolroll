@@ -741,6 +741,7 @@ export type BrowserTaskLandView = {
 
 export type BrowserTaskHistoryProblemView = {
   kind: "task-history-problem";
+  archive?: { href: string; version: string };
   title: string;
   state: string;
   problem: string;

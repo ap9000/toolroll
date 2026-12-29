@@ -41,7 +41,14 @@ import { fileTaskProposal } from "../proposal.js";
 import { startPresetWorkflow } from "../flow-engine.js";
 import { workflowPresetOf } from "../workflow-presets.js";
 import { createResultRevision } from "../result-actions.js";
-import { approvalOf } from "../scope.js";
+import { planSourceOf } from "../local-owner-acts.js";
+import { requirementsFromEditor } from "../task-projection.js";
+import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
+import { plannerSourceProblemOf } from "../planner-source.js";
+import { familyInWebReach, familyRootOf, getFinding } from "../findings.js";
+import { closeFinding } from "../task-recovery.js";
+import { levelOfProfile } from "../policy.js";
+import { approvalOf, proposeGuarded } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
 import { dismissHarnessProblem } from "../harness-problems.js";
 import { moveRoadmapItem, previewRoadmapPromote, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "../roadmap.js";
@@ -593,7 +600,71 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         return { task, requeued: true, noteFiled };
       });
     },
+    "finding.close": (principal, params) => {
+      const finding = idOf(params, "finding", "Name the finding.");
+      const expectedRound = idOf(params, "round", "Name the round.");
+      const runId = params["run"] === undefined ? null : idOf(params, "run", "Name the build.");
+      const head = stringOf(params, "head", false), scopeDigest = stringOf(params, "digest", false);
+      const note = decisionNote(params);
+      return taskControl(principal, params, "finding.close", ["finding", "round", "run", "head", "digest", "note"],
+        () => ({ finding, expectedRound, runId, head, scopeDigest, note }), ({ who, task, ref, now }) => {
+          const one = getFinding(store, finding);
+          if (!one || one.state !== "with-person" || one.repo !== ref.repo || one.familyRoot !== familyRootOf(store, task)
+            || !familyInWebReach(store, who, task, repo => canSee(principal, repo))) refuse("not_found", NO_TASK);
+          unlockedOrRefuse(principal, who.name, ref.repo, now);
+          const result = closeFinding(store, { id: finding, expectedRound, runId, head, scopeDigest, note, by: who.name }, now);
+          if (!result.ok) refuse("refused", result.message);
+          return { ok: true };
+        });
+    },
+    "task.scope": (principal, params) => {
+      const source = stringOf(params, "source", true)!, goal = stringOf(params, "goal", true)!;
+      const paths = stringOf(params, "paths", false) ?? "", exclusions = stringOf(params, "exclusions", false) ?? "";
+      const requirements = params["requirements"];
+      if (!Array.isArray(requirements) || !requirements.every(line => typeof line === "string"))
+        refuse("invalid_params", "Review the requirements.");
+      noSecrets(goal, paths, exclusions);
+      return taskControl(principal, params, "task.scope", ["source", "goal", "paths", "exclusions", "requirements"],
+        () => ({ source, goal, paths, exclusions, requirements }), ({ who, task, ref, now }) => {
+          unlockedOrRefuse(principal, who.name, ref.repo, now);
+          unstartedTask(task, ref, now);
+          const before = store.getScope(task);
+          if (!before || before.digest !== source || ref.plan !== "requested" || !plannerSourceProblemOf(store, task))
+            refuse("stale_task", "The request changed. Review it again.");
+          if (requirements.length !== before.acceptance.length) refuse("stale_task", "Review the requirements again.");
+          const editor = new URLSearchParams();
+          for (const line of requirements) {
+            noSecrets(line);
+            editor.append("requirement", line);
+          }
+          const acceptance = requirementsFromEditor(readForm(editor, CONSOLE_FORMS.taskScope), before.acceptance);
+          const saved = proposeGuarded(store, { taskId: task, taskRef: ref.id, author: who.name, sawDigest: source, now,
+            goal, outOfScope: exclusions, touches: paths.split(/[\n,]/), acceptance,
+            ...(before.candidate ? { candidate: before.candidate } : {}),
+            ...(before.computerUse ? { computerUse: before.computerUse } : {}),
+            permissionMode: ref.permissionMode ?? store.permissionDefault().mode, qualityMode: before.qualityMode ?? store.qualityDefault().mode,
+            ...(before.budgetMicrousd == null ? {} : { budgetMicrousd: before.budgetMicrousd }) });
+          if (!saved.ok) refuse("refused", saved.message ?? "Check the request and try again.");
+          if (before.profile && saved.scope.profile && levelOfProfile(before.profile) !== levelOfProfile(saved.scope.profile))
+            refuse("refused", "This would change the agent’s permissions.");
+          const issue = plannerSourceProblemOf(store, task);
+          if (issue) refuse("refused", issue.detail);
+          return { ok: true };
+        });
+    },
     "task.plan": (principal, params) => {
+      if (params["source"] !== undefined) {
+        const source = stringOf(params, "source", true)!;
+        return taskControl(principal, params, "task.plan", ["source"], () => ({ source }), ({ task, ref, now }) => {
+          const family = store.taskFamilyOf(task, [ref.repo], false);
+          if (!family || family.problem || family.current.state !== "done" || !family.otherActive.some(v => v.id === task)
+            || ref.plan !== null || planSourceOf(store, task) !== source || store.coordinatorProvenanceOf(task))
+            refuse("stale_task", "The earlier version changed. Review it again.");
+          const asked = store.requestPlan(ref.id, now);
+          if (!asked.ok) refuse("refused", "This version can no longer be planned.");
+          return { task, planned: true };
+        });
+      }
       let incident = 0;
       return taskControl(principal, params, "task.plan", ["incident"], () => ({ incident: incident = idOf(params, "incident", "incident must be an incident id") }), ({ who, task, now }) => {
         const done = planAgain(store, { taskId: task, incident, by: who.name, actor: `operator:${who.name}`, action: PLAN_AGAIN_ACTIONS.person, detail: { via: "phone", deviceId: principal.deviceId }, now });

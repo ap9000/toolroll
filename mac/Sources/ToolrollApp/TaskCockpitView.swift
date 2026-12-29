@@ -29,7 +29,7 @@ private enum CockpitApproval {
     case setup(repoPath: String, command: String)
 
     var title: String { if case .plan = self { "Confirm approval" } else { "Approve package setup" } }
-    var confirmLabel: String { if case .plan = self { "Approve and build" } else { "Approve setup" } }
+    var confirmLabel: String { if case .plan = self { "Approve plan" } else { "Approve setup" } }
 }
 
 public struct TaskCockpitView: View {
@@ -279,7 +279,22 @@ public struct TaskCockpitView: View {
                             ReloadResultButton(store: store, task: row.id)
                         }
 
-                        if let card = store.approvalCard {
+                        if let request = store.stepCards?.recovery {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(request.summary).fixedSize(horizontal: false, vertical: true)
+                                TaskRecoveryButton(request) { edited in
+                                    Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
+                                }
+                                .id(request)
+                                .disabled(store.busyLabel != nil)
+                            }
+                        } else if store.stepCards?.retry != nil && store.stepCards?.failure == nil {
+                            Button("Retry build") {
+                                Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
+                            }
+                            .buttonStyle(KitButtonStyle(.primary, compact: true))
+                            .accessibilityIdentifier("task.retry")
+                        } else if let card = store.approvalCard {
                             inAppApprovalCard(row: row, card: card)
                                 .id("approval-card")
                                 .overlay(
@@ -295,7 +310,7 @@ public struct TaskCockpitView: View {
                                   question(of: row) == nil,
                                   store.stepCards?.review == nil, row.group != "review", row.need?.ask != "review",
                                   store.taskResult?.report == nil,
-                                  store.stepCards?.planStopped == nil {
+                                  store.stepCards?.held == nil, store.stepCards?.planStopped == nil {
                             fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
                                 .id("approval-card")
                         }
@@ -1233,7 +1248,7 @@ public struct TaskCockpitView: View {
                     Button {
                         triggerApproveFromCard(pressed)
                     } label: {
-                        Text("Approve and build")
+                        Text(store.stepCards?.task.state == "done" ? "Approve plan" : "Approve and build")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                     }
@@ -2166,7 +2181,7 @@ public struct TaskCockpitView: View {
             }
 
             HStack(spacing: 8) {
-                Button("Resume") {
+                Button("Release hold") {
                     Task { [sender = store.sender] in await store.holdOrResumeSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))

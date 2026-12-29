@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import Foundation
 import UserNotifications
 import LocalAuthentication
@@ -3384,6 +3385,14 @@ final class CompanionAppState {
     func unholdTask(taskId: String, holdId: Int?) async -> Bool {
         await runWorkControl(task: taskId, action: .unhold(task: taskId, hold: holdId), confirmMessage: "Hold released. Back in queue.") { source, key in
             _ = try await source.unholdTask(TaskUnholdRequest(task: taskId, hold: holdId, idempotencyKey: key))
+        }
+    }
+
+    @discardableResult
+    func recoverTask(_ edit: TaskRecovery, on page: String) async -> Bool {
+        guard steps(page).value?.recovery == edit.request else { return false }
+        return await runWorkControl(task: page, action: .recover(edit), confirmMessage: "Saved.") { source, key in
+            try await source.recoverTask(edit, key: key)
         }
     }
 

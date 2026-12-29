@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3"
+    public static let engineContractDigest = "8342daab986e3926929f9cff3521a94f92294fe4c98a708e26bcf8208a8cbc76"
     public static let engineAPIVersion = 1
 }
 
@@ -1214,6 +1214,44 @@ public struct WorkRows: Codable, Equatable, Sendable {
     }
 }
 
+public struct StepRecovery: Codable, Equatable, Sendable {
+    public let kind: String
+    public let task: String
+    public let summary: String
+    public let stamp: String?
+    public let version: String?
+    public let source: String?
+    public let goal: String?
+    public let exclusions: String?
+    public let paths: String?
+    public let requirements: [String]?
+    public let budget: String?
+    public let finding: Int?
+    public let round: Int?
+    public let run: Int?
+    public let head: String?
+    public let digest: String?
+
+    public init(kind: String, task: String, summary: String, stamp: String? = nil, version: String? = nil, source: String? = nil, goal: String? = nil, exclusions: String? = nil, paths: String? = nil, requirements: [String]? = nil, budget: String? = nil, finding: Int? = nil, round: Int? = nil, run: Int? = nil, head: String? = nil, digest: String? = nil) {
+        self.kind = kind
+        self.task = task
+        self.summary = summary
+        self.stamp = stamp
+        self.version = version
+        self.source = source
+        self.goal = goal
+        self.exclusions = exclusions
+        self.paths = paths
+        self.requirements = requirements
+        self.budget = budget
+        self.finding = finding
+        self.round = round
+        self.run = run
+        self.head = head
+        self.digest = digest
+    }
+}
+
 public struct StepTask: Codable, Equatable, Sendable {
     public let id: String
     public let root: String
@@ -1650,6 +1688,7 @@ public struct StepMovedToRoadmap: Codable, Equatable, Sendable {
 }
 
 public struct StepCards: Codable, Equatable, Sendable {
+    public let recovery: StepRecovery?
     public let opening: String?
     public let fileOverlap: String?
     public let version: Int
@@ -1688,7 +1727,8 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let question: StepQuestion?
     public let steer: StepSteer?
 
-    public init(opening: String? = nil, fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(recovery: StepRecovery? = nil, opening: String? = nil, fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+        self.recovery = recovery
         self.opening = opening
         self.fileOverlap = fileOverlap
         self.version = version
