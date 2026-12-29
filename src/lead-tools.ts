@@ -1003,7 +1003,8 @@ function visibleAppSource(body: string, view: LeadViewContext) {
   // Scrub the entire document before slicing so no path or secret can straddle two reads.
   if (scanForSecrets(body).length || view.repos.some(repo => repo && body.includes(repo))) return false;
   const masked = maskAppSlashes(body);
-  return leadView(masked, view) === masked;
+  // A folder can follow a tag directly, where prose never has one: "<p>/folder/project".
+  return !/>\s*\/[\w.~-]+\/[\w.~-]/.test(masked) && leadView(masked, view) === masked;
 }
 
 function appChunk(body: string, start: number, fits: (part: string) => boolean) {

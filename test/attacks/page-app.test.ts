@@ -135,6 +135,9 @@ test("only a current, project-scoped app read carries the hostile document", asy
       ["string-path", '<script>el.innerHTML = "<p>Total</p>"; const path = "/private/project";</script>'],
       ["template-path", '<script>el.innerHTML = `<div>${v}</div>`; const path = `</private/project>`;</script>'],
       ["same-literal", '<script>el.innerHTML = `<p>${v}</p> /foo/g`;</script>'],
+      ["tag-path", "<p>/private/project/settings</p>"],
+      ["string-tag-path", '<script>el.innerHTML = "<p>/private/project</p>";</script>'],
+      ["template-tag-path", '<script>el.innerHTML = `<b>x</b>/private/project`;</script>'],
       ["fake-image", '<img src="data:image/jpeg;base64,/private/project/settings">'],
       ["later", "x".repeat(18000) + '<script>const folder = "/private/project/settings"</script>'],
     ] as const) {
