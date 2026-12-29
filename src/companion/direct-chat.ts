@@ -34,6 +34,7 @@ export const SECRET_FEATURE = "chat.direct.secret.v1";
 /** `/secret`, and asking about a key in a message (`askSecrets`). */
 export const SECRET_ENTRY_FEATURE = "chat.direct.secret.entry.v1";
 /** Looking through 1Password changes nothing, so it leaves the write limits to the answer. */
+const START_ON_MAC = "Start this terminal on the Mac first. Then this phone can join it.";
 const LOOK_LIMITS = { device: { perMinute: 30, perHour: 300 }, account: { perMinute: 60, perHour: 600 } } as const;
 /** `secretRef`, and choosing it with `chat.direct.secret.choices`. */
 export const SECRET_ONEPASSWORD_FEATURE = "chat.direct.secret.onepassword.v1";
@@ -294,7 +295,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       return {
         ...base,
         views: ["chat"],
-        terminalUnavailableReason: "Start this terminal on Mac",
+        terminalUnavailableReason: grant.level !== "control"
+          ? "This phone can only watch. Allow typing in Settings → Terminals, then start this terminal on the Mac."
+          : START_ON_MAC,
       };
     }
     return base;
@@ -564,7 +567,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     try { grant = terminalAccess.read(p, route, projectId(target.repo)); }
     catch (err) { refuse(err instanceof TerminalRefusal ? err.code : "not_found", "Terminal unavailable."); }
     if (grant.level !== "control") refuse("not_found", "Terminal unavailable.");
-    if (!grant.mayStart) refuse("local_confirmation", "Start this terminal on Mac");
+    if (!grant.mayStart) refuse("local_confirmation", START_ON_MAC);
     const sv = sessionViews.describe(p.accountName, target.id);
     if (!sv || !sv.views.includes("terminal")) {
       refuse("refused", phoneChatText(sv?.terminalUnavailableReason ?? "Terminal view isn't available for this chat.", 240));

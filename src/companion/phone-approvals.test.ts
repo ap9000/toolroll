@@ -588,6 +588,30 @@ describe("one terminal approval per writer", () => {
     } finally { await f.stop(); }
   });
 
+  test("saving the choices already in force succeeds, writes nothing and still refuses an old review", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const rows = () => store.handle.prepare("SELECT (SELECT count(*) FROM terminal_grant) AS grants, (SELECT count(*) FROM terminal_audit) AS audits").get();
+      f.enable();
+      const first = access.options(f.p)[0]!;
+      const same = { ...first, device: f.p.deviceId, level: first.before as "watch", relay: first.previousRelay };
+      const asked: boolean[] = [];
+      access.change(f.p, same, wider => { asked.push(wider); return true; });
+      expect(asked).toEqual([false]);
+      expect(rows()).toEqual({ grants: 0, audits: 0 });
+      expect(() => access.change(f.p, same, () => false)).toThrow();
+      access.change(f.p, { ...same, level: "off" }, wider => !wider);
+      const saved = rows();
+      expect(() => access.change(f.p, same, () => true)).toThrow();
+      f.change(f.p, "off");
+      const settled = rows();
+      f.change(f.p, "off");
+      expect(rows()).toEqual(settled);
+      expect(saved).toMatchObject({ grants: 1 });
+    } finally { await f.stop(); }
+  });
+
   test("an exception follows the default relay, which needs proof even at the same level", async () => {
     const f = await fixture();
     try {

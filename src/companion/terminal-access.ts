@@ -138,14 +138,16 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
         }
         requireTerminal(!choices.size);
       } else requireTerminal(edit.exceptions === undefined);
-      requireTerminal(changes.length);
+      const unchanged = changes.length === 0;
       // The first exception must not turn an untouched phone into a legacy exceptions-only phone.
-      if (defaults.revision === 0 && defaults.before === "watch" && !changes.some(change => change.row === defaults)) {
+      if (defaults.revision === 0 && defaults.before === "watch" && !changes.some(change => change.row === defaults) && !unchanged) {
         changes.push({ row: defaults, next: { level: defaults.before, relay: defaults.previousRelay }, inherit: false });
       }
       // A failed password attempt must commit its lockout accounting.
       const proof = prove(widening);
       if (proof !== true) return proof;
+      // Saving the choices already in force succeeds and writes nothing.
+      if (unchanged) return true;
       for (const { row, next, inherit } of changes) {
         // Keep a deny-only tombstone on removal so no earlier revision can ever match again.
         const revision = row.revision - (row === defaults ? 0 : defaults.revision) + 1;
