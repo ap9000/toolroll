@@ -3246,6 +3246,13 @@ export class Store {
           });
         }
         if (taskId !== null) {
+          for (const kind of ["launch-blocked", "protected-storage"]) {
+            const prefix = kind + ":" + taskRef + ":";
+            const alerts = this.getAll(`SELECT dedupe_key FROM notification WHERE dedupe_key >= ? AND dedupe_key < ?
+              AND task_ref = ? AND recipient IS NULL AND kind = ? AND resolved_at IS NULL ORDER BY dedupe_key DESC LIMIT 32`,
+              prefix, prefix + "\uffff", taskRef, kind);
+            for (const row of alerts) this.resolveEpisode(String(row["dedupe_key"]), at);
+          }
           const others = this.activeHolds(taskRef, at).map(one => LIFECYCLE_HOLD_WORDS[one.ownerKind]);
           this.noteLifecycle(
             {

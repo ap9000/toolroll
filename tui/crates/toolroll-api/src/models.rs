@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "8342daab986e3926929f9cff3521a94f92294fe4c98a708e26bcf8208a8cbc76";
+    "21c4921010396387c3ef6f80cd0eb6d306dc0cd7ace81aba88df20e7b4cee769";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -655,8 +655,19 @@ pub struct WorkRows {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RecoveryChoice {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepRecovery {
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<RecoveryChoice>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
     pub task: String,
     pub summary: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

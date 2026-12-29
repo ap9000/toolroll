@@ -1,3 +1,5 @@
+import { placementOffer } from "../native-recovery.js";
+import { phoneHold, taskQuestion } from "../companion/task-question.js";
 import { leadOpening, openingFor } from "../thread-opening.js";
 import { sessionYesPossible } from "./send-back-build.js";
 /**
@@ -483,6 +485,19 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (family === null) return refusal(response, 404, "task");
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices,
       canRecover: who.via === "cookie" && who.role === "approver" });
+    if (!family.problem && who.via === "cookie" && who.role === "approver" && !payload.movedToRoadmap && family.current.state !== "cancelled") {
+      const { refId, repo, id: task } = family.current;
+      if (repo === null) {
+        const placement = placementOffer(store, task, who.name, ctx.now, runtime);
+        if (placement) payload.recovery = placement.offer;
+      }
+      const ask = taskQuestion(store, refId, repo, payload.liveRun);
+      if (ask && !ask.closed) payload.recovery = { kind: "reply", task, run: ask.run, target: String(ask.id), digest: ask.digest, summary: ask.text };
+      if (!payload.recovery && !payload.held) {
+        const hold = phoneHold(store, refId, repo, ctx.now);
+        if (hold) payload.recovery = { kind: "unhold", task, target: String(hold.id), digest: hold.digest, summary: hold.reason };
+      }
+    }
     if (family.problem === null) Object.assign(payload, openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, payload.latestRun));
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;

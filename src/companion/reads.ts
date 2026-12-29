@@ -39,6 +39,7 @@ import { beforeAfterOf, shotWire, type SavedShot, type SavedShots } from "./befo
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { wasInterrupted } from "../run-ending.js";
+import { placementOffer } from "../native-recovery.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
@@ -512,6 +513,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
         canRecover: store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
       if (family.problem !== null) return checkEngineResponse("stepCards", cards);
+      if (family.current.repo === null) {
+        const placement = placementOffer(store, family.current.id, principal.accountName, now, runtime);
+        if (placement) cards.recovery = placement.offer;
+      }
       Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });

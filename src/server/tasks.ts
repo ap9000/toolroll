@@ -127,6 +127,8 @@ import { runCostWords } from "../summary.js";
 import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
 import { TEXT_LIMITS } from "../text-limits.js";
+import { applyRecovery, changedRequest, placeUnassigned } from "../native-recovery.js";
+import { phoneHold, taskQuestion } from "../companion/task-question.js";
 import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,releaseOwnAgentView } from "../agent-board.js";
 import { archiveVersionOf,WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-index.js";
 
@@ -1369,7 +1371,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     return redirect(response, `${taskHref(act.taskId)}#merge`);
   }
 
-  type TaskVerb = "hold" | "unhold" | "requeue" | "cancel" | "scope" | "approve" | "plan" | "plan-edit" | "next" | "reopen" | "steer" | "reply" | "accept-proof" | "accept-revision" |
+  type TaskVerb = "place" | "hold" | "unhold" | "requeue" | "cancel" | "scope" | "approve" | "plan" | "plan-edit" | "next" | "reopen" | "steer" | "reply" | "accept-proof" | "accept-revision" |
     "reject-revision" | "route" | "retry-review" | "complete" | "stop" | "pause" | "resume-arm" | "resume" | "block" | "unblock" | "repair-dependency" | "follow-up" | "stop-carrying";
   /** A task act bound to its verb: taskMutation owns each verb's checks. */
   const taskAct = (verb: TaskVerb) => async (ctx: HandlerContext): Promise<void> => {
@@ -1974,9 +1976,20 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const id = Number(body.get("question") ?? "");
         const asked = Number.isSafeInteger(id) && id > 0 ? agentQuestion(store, id) : null;
         if (asked === null || asked.taskRef !== ref.id) return taskScreen(response, who, taskId, "that question is not on this task", 404);
-        const answered = answerAgentQuestion(store, { question: id, answer: body.get("answer") ?? "", author: who.name, at: now,
-          // Only the answer is the person's; the note around it names the agent's question, which is the agent's words.
-          file: (task, note) => typedSteer(store, who, () => store.fileSteerNote(task, verifiedAuthor(who.name), note, now), now, body.get("answer"), asked.question) });
+        const answered = store.transact(() => {
+          if (body.has("shown")) {
+            const open = taskQuestion(store, ref.id, ref.repo, asked.run);
+            if (!open || open.id !== id || open.closed || open.digest !== body.get("shown") || !store.accountCanAccess(who.name, ref.repo))
+              return { ok: false, reason: "stale" } as const;
+          }
+          return answerAgentQuestion(store, { question: id, answer: body.get("answer") ?? "", author: who.name, at: now,
+            // Only the answer is the person's; the note around it names the agent's question, which is the agent's words.
+            file: (task, note) => typedSteer(store, who, () => store.fileSteerNote(task, verifiedAuthor(who.name), note, now), now, body.get("answer"), asked.question) });
+        });
+        if (body.has("shown") && !answered.ok) return taskScreen(response, who, taskId,
+          answered.reason === "invalid-answer" ? "Shorten your answer and try again." : changedRequest, 409);
+        if (request?.headers.accept === "application/json" && body.has("shown"))
+          return respond(response, 200, "application/json", JSON.stringify({ ok: true }));
         const said = answered.ok ? "replied" : answered.reason === "invalid-answer" || answered.reason === "not-saved" ? "reply-invalid" : answered.reason === "closed" ? "reply-closed" : "reply-stale";
         return redirect(response, `/agents?run=${asked.run}&said=${said}`);
       }
@@ -2024,6 +2037,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         const body = readForm(posted, CONSOLE_FORMS.taskRepairDependency);
         const blocker = (body.get("blocker") ?? "").trim();
         const operation = (body.get("operation") ?? "").trim();
+        if (body.has("shown")) {
+          if (who.via !== "cookie" || who.authority === "local-owner" || store.isDemo() || operation !== "unlink" ||
+              !applyRecovery(store, taskId, who.name, now, "unlink", body.get("shown")!, visible, blocker))
+            return taskScreen(response, who, taskId, changedRequest, 409);
+          return redirect(response, taskHref(taskId));
+        }
         const blockerTask = blocker === "" || !store.blockers(taskId).includes(blocker) ? null : store.getTask(blocker);
         if (blockerTask === null || (blockerTask.state !== "failed" && blockerTask.state !== "cancelled")) {
           return taskScreen(response, who, taskId, "what this task waits for changed — refresh the page and choose again", 409);
@@ -2107,7 +2126,18 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       case "unhold": {
         // A terminal client's Resume names the hold it showed: released only while that exact hold stands (proved in
         // the release's own transaction). A browser's form names none and releases as before.
-        const shown = readForm(posted, CONSOLE_FORMS.taskUnhold).get("hold");
+        const body = readForm(posted, CONSOLE_FORMS.taskUnhold);
+        const shown = body.get("hold");
+        if (body.has("shown")) {
+          const released = store.transact(() => {
+            const hold = phoneHold(store, ref.id, ref.repo, now);
+            return who.via === "cookie" && who.role === "approver" && store.accountCanAccess(who.name, ref.repo) &&
+              store.getTask(taskId)?.state !== "cancelled" && hold && String(hold.id) === shown &&
+              hold.digest === body.get("shown") && store.unhold(ref.id, {}, now);
+          });
+          if (!released) return taskScreen(response, who, taskId, changedRequest, 409);
+          return redirect(response, taskHref(taskId));
+        }
         if (shown !== null && !/^[1-9][0-9]{0,15}$/.test(shown)) return taskScreen(response, who, taskId, "not resumed: name the hold that was shown", 400);
         const ended = store.getTask(taskId)?.state;
         if (ended === "cancelled") return taskScreen(response, who, taskId, "This task was cancelled, so there is nothing to resume.", 409);
@@ -2125,6 +2155,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       }
       case "requeue": {
         const body = readForm(posted, CONSOLE_FORMS.taskRequeue);
+        if (body.has("shown")) {
+          if (who.via === "cookie" && who.authority === "local-owner")
+            return taskScreen(response, who, taskId, "Sign in with your password to do this.", 403);
+          const retry = who.via === "cookie" && !store.isDemo()
+            ? applyRecovery(store, taskId, who.name, now, "retry", body.get("shown")!, visible) : null;
+          if (!retry || retry.problem) return taskScreen(response, who, taskId, retry?.problem ?? changedRequest, 409);
+          return redirect(response, taskHref(taskId));
+        }
         // Retry may carry a note for the next attempt: the same steering note, checked before anything changes. What the page
         // suggested (`context`) rides ahead of what the person typed (`note`); only the typed part is ever theirs to quote.
         const typedNote = (body.get("note") ?? "").trim();
@@ -2362,6 +2400,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
             : `not cancelled: ${cancelled.reason}`;
           return taskScreen(response, who, taskId, words, 409);
         }
+        return redirect(response, taskHref(taskId));
+      }
+      case "place": {
+        const body = readForm(posted, CONSOLE_FORMS.taskPlace);
+        if (who.via !== "cookie" || who.authority === "local-owner" || store.isDemo() ||
+            !placeUnassigned(store, taskId, who.name, now, runtime, body.get("shown") ?? "", body.get("project") ?? ""))
+          return taskScreen(response, who, taskId, changedRequest, 409);
         return redirect(response, taskHref(taskId));
       }
       case "route": {
@@ -3285,6 +3330,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     "decision.answer": answerDecision,
     "task.act.hold": taskAct("hold"),
     "task.act.unhold": taskAct("unhold"),
+    "task.act.place": taskAct("place"),
     "task.act.requeue": taskAct("requeue"),
     "task.act.cancel": taskAct("cancel"),
     "task.act.scope": taskAct("scope"),

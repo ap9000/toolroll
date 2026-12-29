@@ -301,7 +301,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "decision.answer",
   "list.preferences", "list.set", "task.archive", "task.delete", "task.restore",
   "task.unhold",
-  "task.requeue",
+  "task.requeue", "task.recover",
   "task.scope",
   "finding.close",
   "task.plan",

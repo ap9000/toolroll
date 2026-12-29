@@ -2273,8 +2273,44 @@ public actor ToolrollClient {
     public func recoverTask(_ edit: TaskRecovery) async throws -> String {
         let request = edit.request
         let enc = request.task.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.task
+        if let shown = request.digest {
+            let fields = [("shown", shown)]
+            switch request.kind {
+            case "place":
+                if let project = edit.selection {
+                    return try await sendFormAct(path: "/t/\(enc)/place", fields: fields + [("project", project)], defaultDone: request.confirmation)
+                }
+            case "route":
+                if let agent = edit.selection, let source = request.source {
+                    return try await sendFormAct(path: "/t/\(enc)/route", fields: [("phase", "build"), ("agent", agent), ("sawDigest", source)], defaultDone: request.confirmation)
+                }
+            case "retry":
+                return try await sendFormAct(path: "/t/\(enc)/requeue", fields: fields, defaultDone: request.confirmation)
+            case "recheck":
+                if let run = request.run {
+                    return try await sendFormAct(path: "/t/\(enc)/recheck-stopped", fields: [("run", String(run))], defaultDone: request.confirmation)
+                }
+            case "unlink":
+                if let target = request.target {
+                    return try await sendFormAct(path: "/t/\(enc)/repair-dependency", fields: fields + [("operation", "unlink"), ("blocker", target)], defaultDone: request.confirmation)
+                }
+            case "resume":
+                if let provider = request.target, provider.wholeMatch(of: /[a-z]+/) != nil {
+                    return try await sendFormAct(path: "/providers/\(provider)/resume", fields: fields + [("task", request.task)], defaultDone: request.confirmation)
+                }
+            case "reply":
+                if let question = request.target, let note = edit.note {
+                    return try await sendFormAct(path: "/t/\(enc)/reply", fields: fields + [("question", question), ("answer", note)], defaultDone: request.confirmation)
+                }
+            case "unhold":
+                if let hold = request.target {
+                    return try await sendFormAct(path: "/t/\(enc)/unhold", fields: fields + [("hold", hold)], defaultDone: request.confirmation)
+                }
+            default: break
+            }
+        }
         switch request.kind {
-        case "plan":
+        case "plan", "initial":
             if let source = request.source { return try await planTask(taskId: request.task, source: source) }
         case "archive":
             if let version = request.version {

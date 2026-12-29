@@ -23,6 +23,8 @@ the older format.
 
 ### Fixed
 
+- **Unblock a task.** On iPhone and Mac, choose a project or builder, remove a failed dependency, check that a build stopped or resume tasks after signing in.
+  On Mac, reply to a running agent and retry after a launch or storage issue.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.

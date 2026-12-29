@@ -48,6 +48,9 @@ test("every phone method has a policy and unknown routes fail closed", () => {
     ["task.unhold", {}, "unhold"], ["task.plan", { source: "earlier" }, "retry"],
     ["passkey.policy", { action: "fast" }, "policy.fast"], ["passkey.policy", { minutes: 60 }, "policy"],
     ["task.ship", { anyway: true }, "exception"], ["release.approve", {}, "release"],
+    ["task.recover", { action: "retry" }, "retry"], ["task.recover", { action: "recheck" }, "retry"],
+    ["task.recover", { action: "route" }, "policy.models"], ["task.recover", { action: "place" }, "policy"],
+    ["task.recover", { action: "resume" }, "policy"], ["task.recover", { action: "unlink" }, "policy"],
     ["chat.direct.send", { sendAnyway: true }, "policy.secret"], ["models.set.v1", {}, "policy.models"],
   ] as const) expect(phoneAct(method, params), method).toBe(expected);
   expect(cardAct("hold", undefined)).toBe("control");

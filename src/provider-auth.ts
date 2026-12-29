@@ -180,7 +180,7 @@ export function pauseForAuth(
       VALUES (?, ?, ?, ?, ?, ?)`).run(args.provider, ordinal, args.authMode ?? "subscription", args.now.toISOString(), args.runId, args.taskRef);
     const pause = readPause(db.prepare("SELECT * FROM provider_auth_pause WHERE id = ?").get(Number(inserted.lastInsertRowid))!);
     notifyOperators(store, `auth-expired:${pause.provider}:${pause.ordinal}`, {
-      kind: "auth-expired",
+      kind: "auth-expired", taskRef: args.taskRef,
       ...(!pauseCommand(pause) ? {
         subject: `${signInReason(pause)}.`,
         body: "Tasks resume automatically when Claude responds.",
@@ -199,14 +199,15 @@ export function pauseForAuth(
  * person on every channel they paired (Telegram, Slack, Discord, Teams) and in
  * the console, whichever projects those channels follow.
  */
-function notifyOperators(store: Store, key: string, message: { kind: string; subject: string; body: string }, now: Date): void {
+function notifyOperators(store: Store, key: string, message: { kind: string; subject: string; body: string; taskRef?: number | null }, now: Date): void {
   const operators = store.accountFacts().map(one => one.name).filter(name => store.isInstanceOperator(name));
   for (const recipient of operators) {
+    const task = message.taskRef ? store.refById(message.taskRef) : null;
     store.enqueueNotification({
       dedupeKey: `${SIGN_IN_KEY_PREFIX}${key}:${recipient}`,
       kind: message.kind,
       pushClass: "attention",
-      link: "/",
+      link: task?.repo && store.accountCanAccess(recipient, task.repo) ? "/n/" + task.id : "/",
       subject: message.subject,
       body: message.body,
       recipient,
@@ -239,6 +240,7 @@ export function liftAuthPause(
     store.handle.prepare("UPDATE provider_auth_pause SET lifted_at = ?, lifted_by = ?, lifted_how = ?, resumed = ? WHERE id = ? AND lifted_at IS NULL")
       .run(now.toISOString(), by.slice(0, 120), how, resumed, pause.id);
     const name = providerName(provider);
+    if (how === "person") store.resolveEpisode(`${SIGN_IN_KEY_PREFIX}auth-expired:${pause.provider}:${pause.ordinal}:${by}`, now);
     notifyOperators(store, `auth-restored:${pause.provider}:${pause.ordinal}`, {
       kind: "auth-restored",
       subject: `${name} is signed in again, ${resumed} ${resumed === 1 ? "task" : "tasks"} resumed`,

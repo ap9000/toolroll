@@ -16,6 +16,24 @@ public struct TaskRecoveryButton: View {
     public var body: some View {
         Group {
             switch request.kind {
+            case "route":
+                Button("Choose builder") { showing = true }.accessibilityIdentifier("task.route")
+            case "place":
+                Button("Choose project") { showing = true }.accessibilityIdentifier("task.place")
+            case "initial":
+                Button("Request plan") { submit(draft) }.accessibilityIdentifier("task.requestPlan")
+            case "retry":
+                Button("Retry build") { submit(draft) }.accessibilityIdentifier("task.retry")
+            case "recheck":
+                Button("Check again") { submit(draft) }.accessibilityIdentifier("task.recheck")
+            case "unlink":
+                Button("Stop waiting") { showing = true }.accessibilityIdentifier("task.unlink")
+            case "resume":
+                Button("Resume tasks") { showing = true }.accessibilityIdentifier("provider.resume")
+            case "unhold":
+                Button("Try again") { submit(draft) }.accessibilityIdentifier("task.unhold")
+            case "reply":
+                Button("Reply") { showing = true }.accessibilityIdentifier("question.submit")
             case "archive":
                 Button("Archive this version") { showing = true }.accessibilityIdentifier("task.archive")
             case "scope":
@@ -32,7 +50,24 @@ public struct TaskRecoveryButton: View {
             NavigationStack {
                 Form {
                     Text(request.summary).fixedSize(horizontal: false, vertical: true)
-                    if request.kind == "scope" {
+                    if let choices = request.choices {
+                        ForEach(choices, id: \.id) { choice in
+                            Button {
+                                draft.selection = choice.id
+                            } label: {
+                                HStack {
+                                    Text(choice.label).fixedSize(horizontal: false, vertical: true)
+                                    Spacer()
+                                    if draft.selection == choice.id { Image(systemName: "checkmark") }
+                                }
+                                .contentShape(Rectangle())
+                                .frame(minHeight: 44)
+                            }
+                            .accessibilityAddTraits(draft.selection == choice.id ? .isSelected : [])
+                        }
+                    } else if request.kind == "reply" {
+                        field("Your answer", \.note)
+                    } else if request.kind == "scope" {
                         field("Goal", \.goal)
                         field("Paths, one per line", \.paths)
                         field("Out of scope", \.exclusions)
@@ -81,6 +116,11 @@ public struct TaskRecoveryButton: View {
 
     private var title: String {
         switch request.kind {
+        case "route": "Use builder"
+        case "place": "Assign task"
+        case "reply": "Send reply"
+        case "unlink": "Stop waiting"
+        case "resume": "Resume tasks"
         case "scope": "Save request"
         case "finding": "Close finding"
         case "archive": "Archive"
@@ -93,7 +133,8 @@ public struct TaskRecoveryButton: View {
         case "scope":
             draft != TaskRecovery(request) && draft.goal?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false &&
                 draft.requirements?.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } == true
-        case "finding": draft.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        case "route", "place": request.choices?.contains(where: { $0.id == draft.selection }) == true
+        case "reply", "finding": draft.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
         default: true
         }
     }

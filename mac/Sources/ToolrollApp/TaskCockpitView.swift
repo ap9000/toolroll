@@ -282,11 +282,19 @@ public struct TaskCockpitView: View {
                         if let request = store.stepCards?.recovery {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text(request.summary).fixedSize(horizontal: false, vertical: true)
-                                TaskRecoveryButton(request) { edited in
-                                    Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
+                                if request.choices?.isEmpty == true {
+                                    Button(request.kind == "route" ? "Set up agents" : "Open projects") {
+                                        if request.kind == "route" { store.showSettings(.agents) }
+                                        else { store.openProjectSettings() }
+                                    }
+                                    .buttonStyle(KitButtonStyle(.primary, compact: true))
+                                } else {
+                                    TaskRecoveryButton(request) { edited in
+                                        Task { [sender = store.sender] in await store.recoverTask(edited, from: sender) }
+                                    }
+                                    .id(request)
+                                    .disabled(store.busyLabel != nil)
                                 }
-                                .id(request)
-                                .disabled(store.busyLabel != nil)
                             }
                         } else if store.stepCards?.retry != nil && store.stepCards?.failure == nil {
                             Button("Retry build") {
@@ -644,7 +652,7 @@ public struct TaskCockpitView: View {
                     store.showTaskDrawer(row.id)
                 }
                 Divider()
-                if store.stepCards?.planStopped?.again != nil || store.stepCards?.plan != nil {
+                if store.stepCards?.recovery == nil, store.stepCards?.planStopped?.again != nil || store.stepCards?.plan != nil {
                     Button("Plan Again") {
                         Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
@@ -1202,7 +1210,7 @@ public struct TaskCockpitView: View {
                         }
                         .buttonStyle(KitButtonStyle(.ghost, compact: true))
 
-                        if store.stepCards?.plan != nil || store.stepCards?.planStopped?.again != nil {
+                        if store.stepCards?.recovery == nil, store.stepCards?.plan != nil || store.stepCards?.planStopped?.again != nil {
                             Button("Replan") {
                                 Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                             }

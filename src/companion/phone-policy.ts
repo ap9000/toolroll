@@ -46,7 +46,7 @@ const routes = {
   "roadmap.promote.preview": "none", "roadmap.promote": "none",
   "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
   "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
-  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry",
+  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry", "task.recover": "policy",
   "task.plan": "retry", "task.replan": "send-back", "task.decline": "stop", "task.steer": "none",
   "task.stop": "stop", "task.pause": "none", "harness_problem.dismiss": "none",
   "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",
@@ -86,6 +86,8 @@ export function phoneAct(method: string, params: Params): Act {
   }
   if (method === "browser.open" && typeof params.url === "string" && params.url.trim() !== "") return "browser";
   if (method === "passkey.policy" && params.action === "fast") return "policy.fast";
+  if (method === "task.recover" && (params.action === "retry" || params.action === "recheck")) return "retry";
+  if (method === "task.recover" && params.action === "route") return "policy.models";
   if (method === "task.respond" && params.action === "release-hold") return "flow.release-hold";
   if (method === "task.archive" && params.challenge !== undefined) return "flow.task.archive";
   if (method === "task.pause" && params.mode === "resume") return "resume";

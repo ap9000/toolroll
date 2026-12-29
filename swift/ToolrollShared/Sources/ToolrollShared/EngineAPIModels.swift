@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8342daab986e3926929f9cff3521a94f92294fe4c98a708e26bcf8208a8cbc76"
+    public static let engineContractDigest = "21c4921010396387c3ef6f80cd0eb6d306dc0cd7ace81aba88df20e7b4cee769"
     public static let engineAPIVersion = 1
 }
 
@@ -1214,8 +1214,20 @@ public struct WorkRows: Codable, Equatable, Sendable {
     }
 }
 
+public struct RecoveryChoice: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
 public struct StepRecovery: Codable, Equatable, Sendable {
     public let kind: String
+    public let choices: [RecoveryChoice]?
+    public let target: String?
     public let task: String
     public let summary: String
     public let stamp: String?
@@ -1232,8 +1244,10 @@ public struct StepRecovery: Codable, Equatable, Sendable {
     public let head: String?
     public let digest: String?
 
-    public init(kind: String, task: String, summary: String, stamp: String? = nil, version: String? = nil, source: String? = nil, goal: String? = nil, exclusions: String? = nil, paths: String? = nil, requirements: [String]? = nil, budget: String? = nil, finding: Int? = nil, round: Int? = nil, run: Int? = nil, head: String? = nil, digest: String? = nil) {
+    public init(kind: String, choices: [RecoveryChoice]? = nil, target: String? = nil, task: String, summary: String, stamp: String? = nil, version: String? = nil, source: String? = nil, goal: String? = nil, exclusions: String? = nil, paths: String? = nil, requirements: [String]? = nil, budget: String? = nil, finding: Int? = nil, round: Int? = nil, run: Int? = nil, head: String? = nil, digest: String? = nil) {
         self.kind = kind
+        self.choices = choices
+        self.target = target
         self.task = task
         self.summary = summary
         self.stamp = stamp

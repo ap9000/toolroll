@@ -31,6 +31,7 @@ import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { approvalDecisionFor } from "./approval-decision.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { familyStamp } from "./companion/list-actions.js";
+import { recoveryOffer } from "./native-recovery.js";
 import { findingCandidate } from "./task-recovery.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
 import { archiveVersionOf, prefetchResultRuns } from "./work-index.js";
@@ -188,6 +189,8 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
   const findings = findingsOf(store, root.id, canSee);
   function recoveryOf(): StepCards["recovery"] {
     const task = current.id;
+    if (!movedMeta && canRecover && viewer && current.state === "running" && !store.currentLiveLease(current.refId, now))
+      return recoveryOffer(store, task, viewer, now, "retry", canSee);
     if (movedMeta || live || !recoveryAvailable()) return;
     const held = findings.find(one => one.state === "with-person");
     if (held) {
@@ -209,6 +212,14 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
         paths: scope.touches.join("\n"), exclusions: scope.outOfScope ?? "", requirements: scope.acceptance.map(c => c.statement),
         budget: String(scope.budgetMicrousd ?? "none") };
     }
+    if (viewer) {
+      const kind = assignment?.primaryAction?.code === "recheck-stopped" ? "recheck"
+        : item?.status.token === "terminal-dependency" ? "unlink"
+        : item?.status.token === "signed-out" ? "resume"
+        : item?.status.token === "needs-agent-profile" ? "route"
+        : item?.status.token === "needs-scope" ? "initial" : null;
+      if (kind) return recoveryOffer(store, task, viewer, now, kind, canSee);
+    }
     const prior = family.otherActive.find(version => version.id === assignment?.primaryAction?.target.taskId);
     if (prior && current.state === "done" && prior.repo === current.repo && canSee(prior.repo)) {
       const ask = planAskOf(store, prior.id, prior.state, store.lookupRef(prior.id), store.getScope(prior.id),
@@ -224,8 +235,8 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     chain: justCode ? "just-code" : "plan-first",
     // A moved or cancelled task keeps its own headline.
     headline: movedMeta !== null ? movedToRoadmapLabel(movedMeta.itemId) : current.state === "cancelled" ? "Cancelled" : card?.status.headline ?? null,
-    ...(live && !movedMeta ? fileOverlapOf(store, live.id) : {}),
-    liveRun: movedMeta !== null ? null : live?.id ?? null,
+    ...(live && !movedMeta && recovery?.kind !== "retry" ? fileOverlapOf(store, live.id) : {}),
+    liveRun: movedMeta !== null || recovery?.kind === "retry" ? null : live?.id ?? null,
     // The newest run of this task, live or finished: what a cancel names as the build it showed (store.cancelTask).
     latestRun: runs.reduce<number | null>((max, run) => max === null || run.id > max ? run.id : max, null),
     // The agent each step of THIS task runs (its approved, proposed or recommended route); null when it has no exact route.

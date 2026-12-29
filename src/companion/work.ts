@@ -46,6 +46,8 @@ import { requirementsFromEditor } from "../task-projection.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { plannerSourceProblemOf } from "../planner-source.js";
 import { familyInWebReach, familyRootOf, getFinding } from "../findings.js";
+import { applyRecovery, changedRequest, placeUnassigned } from "../native-recovery.js";
+import { proveRunStopped } from "../stop-proof.js";
 import { closeFinding } from "../task-recovery.js";
 import { levelOfProfile } from "../policy.js";
 import { approvalOf, proposeGuarded } from "../scope.js";
@@ -646,6 +648,14 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         });
     },
     "task.plan": (principal, params) => {
+      if (params["digest"] !== undefined) {
+        const digest = stringOf(params, "digest", true)!;
+        return taskControl(principal, params, "task.plan", ["digest"], () => ({ digest }), ({ who, task, now }) => {
+          if (!applyRecovery(store, task, who.name, now, "initial", digest, repo => canSee(principal, repo)))
+            refuse("stale_task", changedRequest);
+          return { task, planned: true };
+        });
+      }
       if (params["source"] !== undefined) {
         const source = stringOf(params, "source", true)!;
         return taskControl(principal, params, "task.plan", ["source"], () => ({ source }), ({ task, ref, now }) => {
@@ -821,6 +831,47 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
   };
 
   const methods: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown> = {
+    "task.recover": async (principal, params) => {
+      const action = stringOf(params, "action", true)!, digest = stringOf(params, "digest", true)!;
+      const target = stringOf(params, "target", false) ?? undefined;
+      if (action === "place") {
+        onlyKeys(params, ["task", "action", "digest", "target", "idempotencyKey"]);
+        const key = keyOf(params), task = stringOf(params, "task", true)!;
+        admit(principal);
+        const who = approverOf(principal);
+        if (!target || !TASK_ID.test(task) || store.isDemo() || !store.isInstanceOperator(who.name)) return refuse("not_found", NO_TASK);
+        const hash = sha256(JSON.stringify({ task, action, digest, target }));
+        const ref = store.lookupRef(task);
+        if (!ref || (ref.repo !== null && !canSee(principal, ref.repo))) return refuse("not_found", NO_TASK);
+        const replay = receiptOf(principal, key, "task.recover", hash);
+        if (replay) return replay;
+        take(writeLimits, principal);
+        return claimAndFile(principal, key, "task.recover", hash, defer => {
+          sameApprover(principal, who);
+          const placed = asAccount(principal, () => placeUnassigned(store, task, who.name, runtime.clock(), runtime, digest, target,
+            repo => authorize(principal, "task.recover", params, repo, task, defer)));
+          if (!placed) refuse("stale_task", changedRequest);
+          return { ok: true };
+        });
+      }
+      if (!["retry", "unlink", "resume", "recheck", "route"].includes(action)) refuse("invalid_params", changedRequest);
+      const receipt = taskControl(principal, params, "task.recover", ["action", "digest", "target"],
+        () => ({ action, digest, target }), ({ who, task, now }) => {
+          const offer = applyRecovery(store, task, who.name, now, action, digest, repo => canSee(principal, repo), target);
+          if (!offer) return refuse("stale_task", changedRequest);
+          return { ok: !offer.problem, run: offer.run, problem: offer.problem };
+        });
+      if (typeof receipt["problem"] === "string") refuse("refused", receipt["problem"]);
+      if (action === "recheck") {
+        const run = Number(receipt["run"]);
+        if (!receipt["replayed"]) await proveRunStopped(store, run, runtime.clock);
+        admit(principal);
+        const row = store.getRun(run);
+        if (!row || !asAccount(principal, () => runtime.runVisible(row))) refuse("not_found", NO_TASK);
+        if (store.stopQuiescenceFact(run)) refuse("refused", "The build may still be running. Close anything using its folder and check again.");
+      }
+      return receipt;
+    },
     "list.preferences": (principal, params) => {
       onlyKeys(params, []);
       admit(principal);
