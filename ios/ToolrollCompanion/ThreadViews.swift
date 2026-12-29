@@ -25,22 +25,21 @@ struct LiveThreadCard: View {
     var defaultHost: String? = nil
     var offline = false
     var stale = false
+    var selecting = false
     let open: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        Button(action: open) {
-            ThreadCardLabel(
-                card: card,
-                defaultHost: defaultHost,
-                offline: offline,
-                stale: stale,
-                dynamicTypeSize: dynamicTypeSize
-            ).equatable()
+        let label = ThreadCardLabel(card: card, defaultHost: defaultHost, offline: offline, stale: stale,
+                                    dynamicTypeSize: dynamicTypeSize, selecting: selecting).equatable()
+        if selecting {
+            label
+        } else {
+            Button(action: open) { label }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Open thread")
         }
-        .buttonStyle(.plain)
-        .accessibilityElement(children: .combine)
-        .accessibilityHint("Open thread")
     }
 }
 
@@ -50,13 +49,14 @@ private struct ThreadCardLabel: View, Equatable {
     let offline: Bool
     var stale = false
     let dynamicTypeSize: DynamicTypeSize
+    var selecting = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.card == rhs.card
             && lhs.defaultHost == rhs.defaultHost
             && lhs.offline == rhs.offline
             && lhs.stale == rhs.stale
-            && lhs.dynamicTypeSize == rhs.dynamicTypeSize
+            && lhs.dynamicTypeSize == rhs.dynamicTypeSize && lhs.selecting == rhs.selecting
     }
 
     private var workTone: WorkTone? {
@@ -117,10 +117,12 @@ private struct ThreadCardLabel: View, Equatable {
                     }
                 }
             }
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
+            if !selecting {
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
         }
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
@@ -203,6 +205,10 @@ struct ThreadsView: View {
     let chat: LeadChatModel
     var sidebar = false
     @Environment(\.scenePhase) private var phase
+    @State private var selection = ThreadPicker()
+    @State private var showArchived = false
+    @State private var restoreFailure: String?
+    private var phone: Bool { !sidebar && UIDevice.current.userInterfaceIdiom == .phone }
     @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running]
     private var page: Loadable<InboxPage> { app.inbox(.all) }
     private var groupedCards: [ThreadBucket: [ThreadCard]] {
@@ -212,9 +218,19 @@ struct ThreadsView: View {
             groups[bucket, default: []].append(card)
         }
         let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
-        for item in chat.directList ?? [] { add(ThreadCard(item, turboPending: asking.contains(item.id))) }
+        for item in chat.directList ?? [] {
+            let card = ThreadCard(item, turboPending: asking.contains(item.id))
+            if showArchived {
+                if app.lists["direct:" + item.id] == .archived { groups[.settled, default: []].append(card) }
+            } else if !phone || app.archiveVisibility.showsChat(item.id, status: card.status, lists: app.lists) {
+                add(card)
+            }
+        }
+        if showArchived { return groups }
         let legacy = app.macFeatures?.contains(DirectChat.liveFeature) != true
         for row in page.value?.rows ?? [] where legacy || row.threadAgent != nil || row.kind == .running || row.kind == .queued {
+            if phone && (app.archiveVisibility.pending.contains("task:" + row.id) ||
+                          (app.usesDemoData && app.lists["task:" + row.id].hidden)) { continue }
             add(ThreadCard(row, tile: app.liveTile(for: row.id)))
         }
         return groups
@@ -249,7 +265,11 @@ struct ThreadsView: View {
     var body: some View {
         NavigationStack(path: Binding(get: { chat.threadPath }, set: { chat.setThreadPath($0) })) {
             let items = groupedCards
-            List {
+            let tasks = Dictionary((page.value?.rows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+            let title = chat.threadPath.isEmpty ? (showArchived ? "Archived chats" : "Threads") : chat.returnTab.rawValue
+            let targets: [ThreadTarget] = selection.active ? ThreadBucket.allCases.filter { expandedBuckets.contains($0) }
+                .flatMap { items[$0] ?? [] }.compactMap { target($0, tasks: tasks) } : []
+            ThreadList(picker: selection) {
                 Group {
                     if app.isTerminal {
                         ContentUnavailableView {
@@ -266,7 +286,7 @@ struct ThreadsView: View {
                             Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
                         }
                     } else {
-                        if isStale && !items.isEmpty {
+                        if !selection.active && isStale && !items.isEmpty {
                             ThreadsStatusRow(
                                 offline: app.isOffline,
                                 connecting: app.connection == .connecting,
@@ -274,26 +294,32 @@ struct ThreadsView: View {
                                 onRetry: { Task { await reload() } }
                             )
                         }
-                        if !app.isOffline, let problem = chat.directFailure ?? page.failure ?? page.value?.moreFailure {
+                        if !selection.active, !app.isOffline, let problem = chat.directFailure ?? page.failure ?? page.value?.moreFailure {
                             VStack(alignment: .leading) {
                                 Text(problem)
                                 Button("Try again") { Task { await reload() } }.frame(minHeight: 44)
                             }
                         }
-                        if let project = app.workProject {
+                        if !showArchived, !selection.active, let project = app.workProject {
                             Button("Show tasks outside \(project.name)") { app.workProject = nil }.frame(minHeight: 44)
                         }
-                        if items.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
+                        if showArchived {
+                            if let archived = items[.settled] {
+                                ForEach(archived) { card in archivedRow(card) }
+                            } else if chat.directList != nil && chat.directFailure == nil {
+                                ContentUnavailableView("No archived chats", systemImage: "archivebox")
+                            }
+                        } else if items.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
                             if page.phase == .loaded && chat.directList != nil {
                                 ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
                             } else { ProgressView().frame(maxWidth: .infinity) }
                         }
-                        ForEach(ThreadBucket.allCases) { bucket in
+                        ForEach(showArchived ? [] : ThreadBucket.allCases) { bucket in
                             if let rows = items[bucket], !rows.isEmpty {
                                 Section {
                                     if expandedBuckets.contains(bucket) {
                                         ForEach(rows) { card in
-                                            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+                                            threadRow(card, target: target(card, tasks: tasks))
                                                 .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                                         }
                                     }
@@ -307,7 +333,7 @@ struct ThreadsView: View {
                                 }
                             }
                         }
-                        if !app.isOffline, page.value?.next != nil {
+                        if !selection.active, !showArchived, !app.isOffline, page.value?.next != nil {
                             Button("Load more") { Task { await app.loadMore(.all) } }.frame(minHeight: 44)
                         }
                     }
@@ -317,12 +343,29 @@ struct ThreadsView: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(16)
             .themedGroupedSurface()
-            .navigationTitle(chat.threadPath.isEmpty ? "Threads" : chat.returnTab.rawValue)
+            .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
+            .modifier(ThreadSelectionBars(app: app, picker: selection, title: title, targets: targets))
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    if !app.isTerminal { Button("Ask Lead", systemImage: "plus") { chat.open(.lead) } }
+                if !selection.active && !app.isTerminal {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if showArchived {
+                            Button("Done") { showArchived = false }
+                        } else {
+                            if phone && app.supportsLists {
+                                Menu("More", systemImage: "ellipsis") {
+                                    Button("Select", systemImage: "checkmark.circle") { selection.enter() }
+                                        .disabled(!app.canSelectThreads)
+                                    Button("Show archived", systemImage: "archivebox") { showArchived = true }
+                                }
+                            }
+                            Button("Ask Lead", systemImage: "plus") { chat.open(.lead) }
+                        }
+                    }
                 }
             }
+            .alert("Couldn’t restore this chat", isPresented: Binding(get: { restoreFailure != nil }, set: { if !$0 { restoreFailure = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: { Text(restoreFailure ?? "") }
             .runningUsage(app, visible: chat.tab == .threads && chat.threadPath.isEmpty && !isStale)
             .refreshable { await reload() }
             .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(chat.threadPath.isEmpty)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
@@ -351,7 +394,55 @@ struct ThreadsView: View {
         .discardingLinks()
     }
 
+    private func target(_ card: ThreadCard, tasks: [String: WorkRow]) -> ThreadTarget? {
+        switch card.id {
+        case .task(let id): tasks[id].map(ThreadTarget.task)
+        case .direct(let id): .direct(id, archivable: card.status.canArchiveChat)
+        }
+    }
+
+    @ViewBuilder private func threadRow(_ card: ThreadCard, target: ThreadTarget?) -> some View {
+        if phone, let target {
+            let eligible = target.item(demo: app.usesDemoData) != nil
+            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale, selecting: selection.active) { open(card) }
+                .accessibilityIdentifier(target.id)
+                .modifier(HoldToSelect(app: app, enabled: eligible && !selection.active) { selection.enter(target.id) })
+                .tag(target.id)
+                .selectionDisabled(!eligible)
+                .opacity(selection.active && !eligible ? 0.5 : 1)
+        } else {
+            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+        }
+    }
+
+    @ViewBuilder private func archivedRow(_ card: ThreadCard) -> some View {
+        if case .direct(let id) = card.id {
+            let key = "direct:" + id
+            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+                .accessibilityIdentifier(key)
+                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                .swipeActions(edge: .trailing) {
+                    if app.canRunActions && app.supportsLists {
+                        Button("Restore", systemImage: "arrow.uturn.backward") {
+                            let scope = app.canvasSession
+                            Task {
+                                guard scope == app.canvasSession else { return }
+                                do {
+                                    try await app.setListItem(key, to: .normal)
+                                    if scope == app.canvasSession { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+                                } catch {
+                                    if scope == app.canvasSession { restoreFailure = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error) }
+                                }
+                            }
+                        }
+                        .tint(.blue)
+                    }
+                }
+        }
+    }
+
     private func open(_ card: ThreadCard) {
+        guard !selection.active else { return }
         switch card.id {
         case .direct(let id): chat.openThread(.direct(id), from: .threads)
         case .task(let id): chat.openThread(.route(.task(id)), from: .threads)
@@ -364,6 +455,7 @@ struct ThreadsView: View {
             guard await app.reconnect(quiet: false) else { return }
         }
         chat.reloadThreads += 1
+        if phone { await app.loadLists() }
         await app.loadInbox(.all, quiet: page.value != nil)
         await app.loadLiveFleet(afterAction: true)
         await chat.readDirectList(pushed: true)

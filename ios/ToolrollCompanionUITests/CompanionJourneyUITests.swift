@@ -2202,6 +2202,51 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("65-waiting-task")
     }
 
+    /// Linked work is picked like any other: two groups' first tasks, archived together on the real Mac.
+    func test21bArchiveLinkedTasksTogether() throws {
+        launchLocked()
+        openLeadTab()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText("Plan the shop.")
+        tap("Send")
+        XCTAssertTrue(app.buttons["lead-unblock"].waitForExistence(timeout: 60))
+
+        app.tabBars.buttons["For you"].tap()
+        let elements = app.descendants(matching: .any)
+        let first = elements["for-you-listing-page"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 30))
+        first.press(forDuration: 0.8)
+        XCTAssertTrue(app.navigationBars["1 selected"].waitForExistence(timeout: 5))
+        let held = app.cells.containing(.any, identifier: "work.task.listing-page").firstMatch
+        let other = app.cells.containing(.any, identifier: "work.task.card-payments").firstMatch
+        XCTAssertTrue(held.isSelected, "the held task isn't checked")
+        for _ in 0 ..< 4 where !other.exists || !other.isHittable { app.swipeUp(velocity: .slow) }
+        XCTAssertFalse(other.isSelected, "one hold checked two groups")
+        other.tap()
+        XCTAssertTrue(app.navigationBars["2 selected"].waitForExistence(timeout: 5))
+        XCTAssertTrue(other.isSelected)
+        shot("66-linked-selected")
+        app.buttons["Archive (2)"].tap()
+        XCTAssertTrue(app.navigationBars["2 selected"].waitForNonExistence(timeout: 5))
+        let next = elements["for-you-card-payments"].firstMatch
+        XCTAssertTrue(first.waitForNonExistence(timeout: 20), "an archived plan still leads")
+        XCTAssertTrue(next.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 5), "archiving failed")
+        shot("67-linked-archived")
+
+        // The Mac filed them: a new launch reads them from Archived.
+        app.terminate()
+        launchLocked()
+        app.buttons["More"].firstMatch.tap()
+        tap("Archived")
+        for task in ["listing-page", "card-payments"] {
+            XCTAssertTrue(elements["work.task." + task].firstMatch.waitForExistence(timeout: 20), "\(task) isn't in Archived")
+        }
+        shot("68-linked-in-archived")
+    }
+
     // MARK: A day of real work, with real agents (E2E_REAL=1 and a real-agent Mac; skipped otherwise)
 
     /// Words on screen within `timeout`, any of them; how long they took goes to the run's timings file.

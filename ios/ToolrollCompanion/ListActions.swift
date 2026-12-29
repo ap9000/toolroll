@@ -12,6 +12,7 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     var canPin = true
     var canFile = true
     var canSwipe = true
+    var select: (() -> Void)?
     var deleteDetail = "You can restore it from Archived."
     var file: ((TaskFiling, Bool) async throws -> Void)?
     @ViewBuilder var extra: () -> Extra
@@ -23,7 +24,9 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     private var pinned: Bool { app.lists[id] == .pinned }
 
     @ViewBuilder private func context(_ content: Content) -> some View {
-        if Preview.self == EmptyView.self {
+        if let select, canFile, !archived, app.canSelectThreads {
+            content.modifier(HoldToSelect(app: app, enabled: canFile, select: select))
+        } else if Preview.self == EmptyView.self {
             content.contextMenu { menu }
         } else {
             content.contextMenu { menu } preview: { preview() }

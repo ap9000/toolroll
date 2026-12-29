@@ -125,14 +125,16 @@ public enum InboxMerge {
 public struct InboxTicket: Equatable, Sendable {
     public let view: WorkView
     public let epoch: Int
+    public let archiveRevision: Int
     public let demo: Bool
     public let order: NeedsOrder
     /// The one project shown (a `task.projects` id), nil for every project.
     public let project: String?
 
-    public init(view: WorkView, epoch: Int, demo: Bool, order: NeedsOrder, project: String? = nil) {
+    public init(view: WorkView, epoch: Int, demo: Bool, order: NeedsOrder, project: String? = nil, archiveRevision: Int = 0) {
         self.view = view
         self.epoch = epoch
+        self.archiveRevision = archiveRevision
         self.demo = demo
         self.order = Self.ordered(view) ? order : .newest
         self.project = project
@@ -162,6 +164,11 @@ public enum NeedsEntry: Identifiable, Equatable, Sendable {
         case .task(let row): return "task:\(row.id)"
         case .ask(let need): return "ask:\(need.id)"
         }
+    }
+
+    public var filingKey: String {
+        if case .ask(let need) = self { return need.listKey }
+        return id
     }
 
     /// When it began waiting (ISO 8601 from the Mac), or nil when the Mac didn't say.
