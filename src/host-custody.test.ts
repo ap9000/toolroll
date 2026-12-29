@@ -123,11 +123,11 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
 // left a witness nothing could settle, so its task kept its claim for good.
 describe("a launch that meets a busy database", () => {
   const now = new Date("2026-12-01T00:00:00.000Z"), at = now.toISOString();
-  let dir: string, store: Store, other: Store, timer: NodeJS.Timeout | undefined, runId: number, spawned: number, opened: number, witnessesAtAbort: unknown;
-  /** The lock, let go by a timer: only code that waits off the event loop sees it freed. */
+  let dir: string, store: Store, other: Store, freeing: NodeJS.Immediate | undefined, runId: number, spawned: number, opened: number, witnessesAtAbort: unknown;
+  /** The lock, let go on the event loop's next turn: only code that waits off the event loop sees it freed. */
   const hold = (free = true) => {
     other.raw().exec("BEGIN IMMEDIATE");
-    if (free) timer = setTimeout(() => other.raw().exec("ROLLBACK"), 0);
+    if (free) freeing = setImmediate(() => other.raw().exec("ROLLBACK"));
   };
   const open = () => store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE exited_at IS NULL").get()?.["n"];
   const reserved = () => store.serviceCursor(`host-reserved:${runId}`);
@@ -148,7 +148,7 @@ describe("a launch that meets a busy database", () => {
     store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('l-busy',?,1,'w',?,?,?)").run(task, at, at, new Date(now.getTime() + 60_000).toISOString());
     runId = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,branch,worktree,started_at) VALUES(?,'builder','l-busy','w','claude','task/busy','/busy',?)").run(task, at).lastInsertRowid);
   });
-  afterEach(() => { clearTimeout(timer); other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  afterEach(() => { clearImmediate(freeing); other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
 
   test("at the reservation: nothing is spawned, reserved or stamped as started", async () => {
     hold();
