@@ -71,7 +71,7 @@ export function lex(text, rust = false) {
     oversized.push(at + 1);
     return "";
   }).join("\n");
-  const tokens = [];
+  const tokens = [], comments = new Map();
   let i = 0, line = 1, braces = 0;
   const interpolations = [];
   const push = (value, kind = "code", at = line) => tokens.push({ value, kind, line: at });
@@ -97,7 +97,12 @@ export function lex(text, rust = false) {
     const c = safe[i], next = safe[i + 1];
     if (c === "\n") { line++; i++; continue; }
     if (/\s/.test(c)) { i++; continue; }
-    if (c === "/" && next === "/") { while (i < safe.length && safe[i] !== "\n") i++; continue; }
+    if (c === "/" && next === "/") {
+      const start = i;
+      while (i < safe.length && safe[i] !== "\n") i++;
+      comments.set(line, safe.slice(start, i));
+      continue;
+    }
     if (c === "/" && next === "*") {
       i += 2;
       while (i < safe.length && !(safe[i] === "*" && safe[i + 1] === "/")) { if (safe[i++] === "\n") line++; }
@@ -168,7 +173,7 @@ export function lex(text, rust = false) {
       push(c); i++;
     }
   }
-  return { tokens, oversized, lines };
+  return { tokens, oversized, lines, comments };
 }
 
 const isCode = token => token?.kind === "code";

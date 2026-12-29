@@ -29,11 +29,13 @@ export const APP_GROUPS = ["lead", "maya", "direct-chat"];
 /** Files rust.yml formats: tui/ and any Rust source. */
 export const RUST_FILES = [/^tui\//, /\.rs$/, /^Cargo\.(?:toml|lock)$/];
 
+export const rustFormat = { label: "Rust format", file: "cargo", args: ["fmt", "--all", "--check"], cwd: "tui" };
+
 const git = (cwd, ...argv) => execFileSync("git", argv, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
 const nul = text => text.split("\0").filter(Boolean);
 
 function commitOf(cwd, ref) {
-  try { return git(cwd, "rev-parse", "--verify", "--quiet", `${ref}^{commit}`).trim() || null; } catch { return null; }
+  try { return git(cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`).trim() || null; } catch { return null; }
 }
 
 /**
@@ -59,10 +61,17 @@ function mergeBase(cwd, sha) {
   try { return git(cwd, "merge-base", sha, "HEAD").trim() || null; } catch { return null; }
 }
 
+export function baseGates(cwd, ref) {
+  const base = commitOf(cwd, ref);
+  if (!base) throw Error("Cannot read the base commit.");
+  const path = "scripts/gate-files.json";
+  return git(cwd, "ls-tree", "-z", "--name-only", base, "--", path) ? git(cwd, "show", base + ":" + path) : null;
+}
+
 /** Paths changed from `sha` to the working tree, untracked ones included (the gate refuses a dirty tree anyway). */
 export function changedSince(cwd, sha) {
   return [...new Set([
-    ...nul(git(cwd, "diff", "--name-only", "-z", "--no-renames", sha, "--")),
+    ...nul(git(cwd, "diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames", sha, "--")),
     ...nul(git(cwd, "ls-files", "-z", "--others", "--exclude-standard")),
   ])].filter(file => file !== "node_modules").sort((a, b) => a.localeCompare(b));
 }
@@ -90,7 +99,7 @@ export function premergePlan({ base, head, rust, cargo }) {
     { label: "Wire budgets", file: npm, args: ["run", "test:perf:wire"] },
     { label: "Phone speed budget", file: process.execPath, args: ["scripts/speed-budget.mjs"] },
   ];
-  if (rust !== null) steps.push({ label: "Rust format", file: "cargo", args: ["fmt", "--all", "--check"], cwd: "tui", missing: !cargo });
+  if (rust !== null) steps.push({ ...rustFormat, missing: !cargo });
   return steps;
 }
 const cmd = ([file, args]) => ({ file, args });

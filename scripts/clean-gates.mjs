@@ -259,6 +259,16 @@ async function measure() {
 /** @param {Record<string, number>} counts */
 const sorted = counts => Object.fromEntries(Object.entries(counts).filter(([, n]) => n > 0).sort(([a], [b]) => a.localeCompare(b)));
 
+/** @param {Record<string, number>} counts @param {Record<string, number>} before */
+export function countChanges(counts, before) {
+  const changes = [];
+  for (const key of new Set([...Object.keys(counts), ...Object.keys(before)])) {
+    const was = before[key] ?? 0, is = counts[key] ?? 0;
+    if (was !== is) changes.push({ key, was, is });
+  }
+  return changes;
+}
+
 const isMain = process.argv[1] !== undefined && resolvePath(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   const now = await measure();
@@ -274,8 +284,7 @@ if (isMain) {
   const rose = [], fell = [];
   for (const [tool, counts] of Object.entries(now)) {
     const before = baseline[tool] ?? {};
-    for (const key of new Set([...Object.keys(counts), ...Object.keys(before)])) {
-      const was = before[key] ?? 0, is = counts[key] ?? 0;
+    for (const { key, was, is } of countChanges(counts, before)) {
       if (is > was) rose.push(`${tool} ${key}: ${was} -> ${is}`);
       else if (is < was) fell.push(`${tool} ${key}: ${was} -> ${is}`);
     }

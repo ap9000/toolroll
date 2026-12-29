@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { baseOf, RUST_FILES } from "./gate-premerge.mjs";
+import { baseOf, RUST_FILES, rustFormat } from "./gate-premerge.mjs";
 import { judge, parseGateList } from "./gate-changes.mjs";
 
 /** The guards a build's attacks go after: a change to one runs the whole attack suite. teardown-git.ts is the one
@@ -128,10 +128,7 @@ function gateDisclosure(base) {
     ...names("diff", "--name-only", "-z", "--no-renames", mergeBase, "--"),
     ...names("ls-files", "-z", "--others", "--exclude-standard"),
   ])];
-  const log = git("log", "-z", "--no-merges", "--no-notes", "--format=%B", `${mergeBase}..HEAD`);
-  const messages = log === "" ? [] : log.replace(/\0$/, "").split("\0");
-  const verdict = judge({ gates, changes: changed.map(path => ({ status: "M", path })), messages });
-  const missing = verdict.required.filter(one => !one.covered);
+  const missing = missingTrailers(gates, changed, mergeBase);
   if (missing.length === 0) return null;
   const uncommitted = new Set([
     ...names("diff", "--name-only", "-z", "--no-renames", "HEAD", "--"),
@@ -141,6 +138,13 @@ function gateDisclosure(base) {
     ...missing.map(one => `${one.path} (${one.why}) judges other changes; no Gate-change trailer discloses it${uncommitted.has(one.path) ? " (changed but not committed yet)" : ""}`),
     "Add `Gate-change: <file or glob> — <reason>` to the trailer block (the last paragraph) of a commit on this branch for each file above.",
   ].join("\n");
+}
+
+export function missingTrailers(gates, changed, mergeBase) {
+  const log = git("log", "-z", "--no-merges", "--no-notes", "--format=%B", `${mergeBase}..HEAD`);
+  const messages = log === "" ? [] : log.replace(/\0$/, "").split("\0");
+  const verdict = judge({ gates, changes: changed.map(path => ({ status: "M", path })), messages });
+  return verdict.required.filter(one => !one.covered);
 }
 
 function checkWorkspaceBundleCeiling(root) {
@@ -206,7 +210,7 @@ function main() {
   console.log("✓ Gate-change disclosure: every changed gate file is disclosed (or none changed)");
 
   const rustReady = plan.rust !== null && hasTool("cargo");
-  if (rustReady) step("Rust format", "cargo", ["fmt", "--all", "--check"], process.env, join(root, "tui"));
+  if (rustReady) step(rustFormat.label, rustFormat.file, rustFormat.args, process.env, join(root, rustFormat.cwd));
   if (feedback) {
     console.log("Local feedback: incremental typecheck, focused tests and relevant lanes only. Full Oxlint/Knip, design and test-type/unused/attack-type ratchets run in fresh check:quick, not here. Not final candidate evidence.");
     step("Diff whitespace check", "git", ["diff", "--check", base, "--"]);

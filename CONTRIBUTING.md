@@ -27,6 +27,26 @@ There is nothing else — no services to start, no env file to copy. Tests
 create their own temporary databases and repositories and clean up after
 themselves.
 
+## Before pushing
+
+Run `npm run check:pre-push` to check changes since the fork from
+`origin/main` (or `main`), including local edits and new files. Use
+`npm run check:pre-push -- --base <ref>` for another base. To run it on
+each push, opt in once per clone with `git config core.hooksPath .githooks`.
+This replaces any existing hooks path. Installation leaves it alone.
+
+The check reports missing `Gate-change:` trailers, including those needed
+when you commit local changes. Rust changes need Cargo for formatting.
+Browser and server changes run the full wire budgets, which can take minutes
+and need loopback access. For the complete local checks, run `npm run check:push`.
+
+`npm run check:clean` checks the same changelog and source rules across the
+tree. Keep `## Unreleased` first when editing the changelog. Inject a clock,
+keep work inside `transact` synchronous, and page unbounded reads. Explain
+unavoidable time reads on the same line with `// wall-clock: <reason>`.
+Lower the corresponding count in `scripts/review-baseline.json` when it
+falls, removing zero entries. New files start at zero.
+
 ## What makes a change land
 
 **Every promise is a test.** Security rules, migrations, data integrity and
