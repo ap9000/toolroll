@@ -9,6 +9,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { run as exec } from "./exec.js";
+import { failedTries, withTries } from "./flow-recovery.js";
+import { runFlowSteps } from "./flow-steps.js";
+import { HIDDEN_QUESTION } from "./helper-question.js";
 import { decideFlowCard } from "./flow-engine.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { readTurn, SUBAGENT_TEMPLATES } from "./subagents.js";
@@ -69,4 +73,29 @@ test("only the person asked answers a subagent's question, once", () => {
   expect(answerSubagentQuestion(store, id, { choice: "o2", text: null, by: "alex", via: "web" }, T0)).toMatchObject({ ok: true });
   expect(answerSubagentQuestion(store, id, { choice: "o1", text: null, by: "alex", via: "web" }, T0)).toMatchObject({ ok: false });
   expect(store.subagentQuestion(id)).toMatchObject({ state: "answered", choice: "o2", answeredBy: "alex" });
+});
+
+test("a helper failure hides its result without resetting its retries", async () => {
+  const id = store.createFlow({ repo: "/r", name: "Support", by: "alex", definitionJson: JSON.stringify({ version: 1, start: "maya",
+    stages: [{ id: "maya", title: "Maya", kind: "subagent", subagent: "maya", routes: [{ answer: "Done", to: "done" }], next: null, onFail: null },
+      { id: "done", title: "Done", kind: "done", next: null, onFail: null }] }) }, T0);
+  const card = store.addFlowCard({ flow: id, title: "Check refund", description: null, stage: "maya", by: "alex", byKind: "person" }, T0);
+  const failure = "Failed with ghp_" + "fixture42".repeat(4);
+  const run = (minute: number) => runFlowSteps(store, "/r", new Date(T0.getTime() + minute * 60_000), {
+    gh: exec, git: exec, shell: exec, fetch, dir, scratch: dir, base: "main", subagent: async () => { throw new Error(failure); },
+  });
+  const first = await run(0);
+  const saved = () => store.handle.prepare("SELECT result, log FROM flow_step_run WHERE card=? AND entry=1").get(card);
+  expect.soft(saved()).toEqual({ result: withTries(HIDDEN_QUESTION, 1), log: HIDDEN_QUESTION });
+  expect.soft(JSON.stringify(first)).not.toContain(failure);
+  store.handle.prepare("UPDATE flow_step_run SET result=? WHERE card=? AND entry=1").run(withTries(failure, 1), card);
+  expect.soft(store.flowStepRun(card, 1)?.result).toBe(withTries(HIDDEN_QUESTION, 1));
+  expect(failedTries(store.flowStepRun(card, 1))).toBe(1);
+  await run(2);
+  expect(failedTries(store.flowStepRun(card, 1))).toBe(2);
+  await run(8);
+  expect(store.flowStepRun(card, 1)?.state).toBe("failed");
+  expect(store.getFlowCard(card)?.waiting).toBe(HIDDEN_QUESTION);
+  expect(store.subagentEvents(store.subagentByHandle("/r", "maya")!.id, 1)[0]?.said).toBe(HIDDEN_QUESTION);
+  expect(JSON.stringify(saved())).not.toContain(failure);
 });

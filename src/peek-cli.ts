@@ -73,7 +73,7 @@ export function advanceTail(root: string, runId: number, previous: Tail, command
   }
   if (tail.gen !== undefined && tail.gen !== read.gen) return { ...REPLACED, gen: read.gen, commands };
   const keys = { inKey: tail.inKey === true, tail: validKeyTail(tail.keyTail ?? "") ? tail.keyTail ?? "" : "" };
-  const fresh = liveWindowLines(read, commands, keys);
+  const fresh = liveWindowLines(read, { commands }, keys);
   const lines = [...tail.lines, ...fresh].slice(-PEEK_TAIL_LINES);
   return { offset: read.nextOffset, lines, state: lines.length === 0 ? "not-yet" : "live", gen: read.gen, inKey: keys.inKey, keyTail: keys.tail, commands };
 }
@@ -96,7 +96,7 @@ export function snapshotLiveRuns(store: Store, root: string, now: Date, tails: M
   const panes: PeekPane[] = [];
   for (const run of store.liveRuns(now)) {
     const previous = tails.get(run.id) ?? { offset: 0, lines: [], state: "not-yet" as const };
-    const tail = advanceTail(root, run.id, previous, runLiveCommands(store, run.id));
+    const tail = advanceTail(root, run.id, previous, runLiveCommands(store, run.id, now));
     tails.set(run.id, tail);
     panes.push({
       runId: run.id,

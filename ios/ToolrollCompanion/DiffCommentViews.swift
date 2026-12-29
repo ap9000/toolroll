@@ -7,14 +7,16 @@ struct LineCommentComposer: View {
     let key: DiffLineKey
     let quote: String
     let initial: String
+    let atLimit: Bool
     let cancel: () -> Void
     let onSave: (String) -> Void
     @State private var note: String
 
-    init(key: DiffLineKey, quote: String, initial: String, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
+    init(key: DiffLineKey, quote: String, initial: String, atLimit: Bool, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
         self.key = key
         self.quote = quote
         self.initial = initial
+        self.atLimit = atLimit
         self.cancel = cancel
         self.onSave = onSave
         _note = State(initialValue: initial)
@@ -31,10 +33,14 @@ struct LineCommentComposer: View {
             }
             .font(.footnote.monospaced())
             .padding(.horizontal, 12)
+            if atLimit {
+                Text("Limit of \(WorkLimits.comments) comments. Remove one or send them back first.")
+                    .font(.footnote).foregroundStyle(ToolrollTheme.danger).padding(.horizontal, 12)
+            }
             FeedbackCount(feedback).padding(.horizontal, DesignTokens.spaceMd)
             InlineComposer(text: $note, prompt: "What should change here?",
                            action: initial.isEmpty || !trimmed.isEmpty ? "Save" : "Delete", label: "Comment",
-                           enabled: !feedback.tooLong && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
+                           enabled: !atLimit && !feedback.tooLong && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
                 onSave(trimmed)
             }
         }
@@ -59,9 +65,8 @@ struct SendBackComposer: View {
 
     var body: some View {
         if let draft = editing {
-            LineCommentComposer(key: draft.key, quote: draft.quote, initial: draft.note, cancel: { editing = nil }) { note in
-                review.setComment(note, for: draft.key, quote: draft.quote)
-                editing = nil
+            LineCommentComposer(key: draft.key, quote: draft.quote, initial: draft.note, atLimit: !review.canAddComment(for: draft.key), cancel: { editing = nil }) { note in
+                if review.setComment(note, for: draft.key, quote: draft.quote) { editing = nil }
             }
         } else {
             summary
@@ -160,7 +165,7 @@ struct DiffFilesView: View {
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text((entry.path as NSString).lastPathComponent)
-                            .font(.system(size: 15, weight: entry.file == current ? .semibold : .medium))
+                            .font(.subheadline.weight(entry.file == current ? .semibold : .medium))
                             .foregroundStyle(ToolrollTheme.ink)
                         let folder = (entry.path as NSString).deletingLastPathComponent
                         if !folder.isEmpty {

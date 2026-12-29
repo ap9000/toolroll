@@ -18,6 +18,7 @@ public struct PlanProgress: View {
     private let paused: Bool
     @State private var open: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollScrolling) private var scrolling
     @Environment(\.dynamicTypeSize) private var type
 
     public static func title(agent: String?) -> String {
@@ -59,16 +60,7 @@ public struct PlanProgress: View {
         case "active" where asking:
             StatusGlyph(.needs, animate: false, size: 18)
         case "active":
-            TimelineView(.animation(paused: reduceMotion || paused)) { time in
-                let turns = time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.2) / 1.2
-                Circle().stroke(DesignTokens.tint.opacity(0.25), lineWidth: 2)
-                    .overlay {
-                        Circle().trim(from: 0, to: 0.25)
-                            .stroke(DesignTokens.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                            .rotationEffect(.degrees(reduceMotion || paused ? -90 : turns * 360))
-                    }
-            }
-            .frame(width: 15, height: 15)
+            ActiveStepSpinner(paused: paused)
         case "blocked":
             Image(systemName: "exclamationmark.triangle")
         default:
@@ -82,7 +74,7 @@ public struct PlanProgress: View {
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
         VStack(alignment: .leading, spacing: 8) {
             Button {
-                withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { open.toggle() }
+                withAnimation(reduceMotion || scrolling ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1)) { open.toggle() }
             } label: {
                 VStack(spacing: 10) {
                     header {
@@ -130,5 +122,50 @@ public struct PlanProgress: View {
             }
         }
         .font(.callout)
+    }
+}
+
+private struct ActiveStepSpinner: View {
+    let paused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
+    @Environment(\.toolrollScrolling) private var scrolling
+
+    private var shouldSpin: Bool {
+        !paused && !reduceMotion && !scrolling && scenePhase == .active && visible
+    }
+
+    var body: some View {
+        Circle()
+            .stroke(DesignTokens.tint.opacity(0.25), lineWidth: 2)
+            .overlay {
+                if shouldSpin {
+                    SpinningArc()
+                } else {
+                    Self.arc.rotationEffect(.degrees(-90))
+                }
+            }
+            .frame(width: 15, height: 15)
+            .trackIndicatorVisibility($visible)
+    }
+
+    private static var arc: some View {
+        Circle().trim(from: 0, to: 0.25)
+            .stroke(DesignTokens.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+    }
+
+    private struct SpinningArc: View {
+        @State private var turn = false
+
+        var body: some View {
+            ActiveStepSpinner.arc
+                .rotationEffect(.degrees(turn ? 270 : -90))
+                .onAppear {
+                    withAnimation(.linear(duration: DesignTokens.motionWorking).repeatForever(autoreverses: false)) {
+                        turn = true
+                    }
+                }
+        }
     }
 }

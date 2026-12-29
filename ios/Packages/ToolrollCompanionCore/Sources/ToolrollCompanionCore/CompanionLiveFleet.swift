@@ -102,6 +102,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public private(set) var signalAt: String?
     public private(set) var activity: String?
     public let quietSince: String?
+    public private(set) var pause: Bool?
+    public private(set) var canSteer: Bool?
+    public private(set) var stopRun: Int?
     public let local: Bool?
     public let parentRun: Int?
     public let taskHref: String?
@@ -188,7 +191,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         case signalAt, activity, stepStates, fileOverlap
         case seen, rootId, activeStepAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
-        case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
+        case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref, pause, canSteer, stopRun
     }
 
     public init(from decoder: Decoder) throws {
@@ -234,6 +237,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         activity = try c.decodeIfPresent(String.self, forKey: .activity)
         signalAt = try c.decodeIfPresent(String.self, forKey: .signalAt)
         quietSince = try c.decodeIfPresent(String.self, forKey: .quietSince)
+        pause = try c.decodeIfPresent(Bool.self, forKey: .pause)
+        canSteer = try c.decodeIfPresent(Bool.self, forKey: .canSteer)
+        stopRun = try c.decodeIfPresent(Int.self, forKey: .stopRun)
         local = try c.decodeIfPresent(Bool.self, forKey: .local)
         parentRun = try c.decodeIfPresent(Int.self, forKey: .parentRun)
         taskHref = try c.decodeIfPresent(String.self, forKey: .taskHref)
@@ -269,6 +275,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(activity, forKey: .activity)
         try c.encodeIfPresent(signalAt, forKey: .signalAt)
         try c.encodeIfPresent(quietSince, forKey: .quietSince)
+        try c.encodeIfPresent(pause, forKey: .pause)
+        try c.encodeIfPresent(canSteer, forKey: .canSteer)
+        try c.encodeIfPresent(stopRun, forKey: .stopRun)
         try c.encodeIfPresent(local, forKey: .local)
         try c.encodeIfPresent(parentRun, forKey: .parentRun)
         try c.encodeIfPresent(taskHref, forKey: .taskHref)

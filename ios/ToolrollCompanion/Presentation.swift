@@ -1,6 +1,7 @@
 import LocalAuthentication
 import SwiftUI
 import ToolrollCompanionCore
+import UIKit
 
 /// The one next step a task screen offers.
 enum NextStep: Equatable {
@@ -28,7 +29,7 @@ enum NextStep: Equatable {
             self = .reviewChanges
         } else if let run = steps?.liveRun {
             self = .watchLive(run: run)
-        } else if steps?.recovery != nil || steps?.phoneHold != nil || steps?.retry != nil {
+        } else if steps?.recheck != nil || steps?.holdReason == "deleting" || steps?.recovery != nil || steps?.phoneHold != nil || steps?.retry != nil {
             self = .unblockTask
         } else if steps?.planQueued == true {
             self = .none
@@ -36,7 +37,7 @@ enum NextStep: Equatable {
             self = .approvePlan
         } else if steps?.review != nil || steps?.cards?.contains(where: { $0.key == .ready && $0.needsYou }) == true {
             self = .reviewChanges
-        } else if steps?.stopped != nil || steps?.planStopped != nil || steps?.failure != nil {
+        } else if steps?.holdReason != nil || steps?.stopped != nil || steps?.planStopped != nil || steps?.failure != nil {
             self = .unblockTask
         } else if kind == .decide, row?.need?.ask == .answer {
             self = steps?.agentQuestion == nil && steps?.waiting == nil ? .answerQuestion : .none
@@ -111,16 +112,34 @@ extension StepCards {
 }
 
 /// What confirms it's you, named for this iPhone ("Face ID", "Touch ID", or the passcode).
+/// Cached across redraws and invalidated when returning to the app so typing never invokes `LAContext` IPC.
+@MainActor
 enum DeviceUnlockName {
+    private static var cached: String?
+    private static var observer: NSObjectProtocol?
+
     static var current: String {
+        if observer == nil {
+            observer = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil,
+                queue: .main
+            ) { _ in
+                Task { @MainActor in cached = nil }
+            }
+        }
+        if let cached { return cached }
         let context = LAContext()
         _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil)
+        let name: String
         switch context.biometryType {
-        case .faceID: return "Face ID"
-        case .touchID: return "Touch ID"
-        case .opticID: return "Optic ID"
-        default: return "Your passcode"
+        case .faceID: name = "Face ID"
+        case .touchID: name = "Touch ID"
+        case .opticID: name = "Optic ID"
+        default: name = "Your passcode"
         }
+        cached = name
+        return name
     }
 }
 

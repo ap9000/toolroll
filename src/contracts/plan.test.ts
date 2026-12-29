@@ -32,11 +32,35 @@ describe("the plan contract", () => {
   it("is what the planner's --json-schema says, with limits from TEXT_LIMITS", () => {
     expect(PLAN_MODEL_SCHEMA).toEqual(toModelSchema(planSchema));
     const properties = PLAN_MODEL_SCHEMA["properties"] as Record<string, Record<string, unknown>>;
+    expect(properties["brief"]).toEqual({});
     expect(properties["goal"]?.["maxLength"]).toBe(TEXT_LIMITS.goal);
     expect(properties["plan"]?.["maxLength"]).toBe(TEXT_LIMITS.planDocumentBytes);
     expect(properties["amendment"]).toMatchObject({ anyOf: [{ maxLength: TEXT_LIMITS.planAmendment }, { type: "null" }] });
     expect(properties["waitsOn"]).toMatchObject({ type: "array", maxItems: PLAN_WAITS_ON, items: { type: "string", minLength: 1, maxLength: TEXT_LIMITS.taskRef } });
     expect(PLAN_MODEL_SCHEMA).toMatchObject({ additionalProperties: false, required: ["version", "goal", "acceptance", "plan"] });
+  });
+
+  it("accepts a bounded brief but drops unusable wording without sending the plan for repair", () => {
+    const body = { version: 1, goal: "Keep my place.", acceptance: [c1], plan: document };
+    const row = { title: "t".repeat(32), line: "l".repeat(80) };
+    const brief = { title: "t".repeat(60), lead: "l".repeat(120), gains: [row, row, row], keeps: [row],
+      checks: [{ id: "c1", name: "n".repeat(48) }], steps: ["s".repeat(40)] };
+    expect(planSchema.parse({ ...body, brief }).brief).toEqual(brief);
+    expect(plan({ ...body, brief })).toMatchObject({ ok: true, plan: { brief } });
+    for (const bad of [{ title: brief.title + "!" }, { lead: brief.lead + "!" }, { gains: [row, row] },
+      { gains: Array(6).fill(row) }, { keeps: Array(4).fill(row) }, { keeps: [{ ...row, title: row.title + "!" }] },
+      { keeps: [{ ...row, line: row.line + "!" }] }, { checks: [{ id: "other", name: "Check" }] },
+      { checks: [{ id: "c1", name: "n".repeat(49) }] }, { steps: ["s".repeat(41)] }, { steps: [] },
+      { title: "Read src/index.ts" }, { title: "Build #42" }, { title: "Use getToken" }, { icon: "lock" }]) {
+      expect(plan({ ...body, brief: { ...brief, ...bad } })).toEqual(plan(body));
+    }
+    const secret = ["sk-", "a1B2".repeat(10)].join("");
+    const masked = plan({ ...body, brief: { ...brief, lead: secret } });
+    expect(masked).toEqual(plan(body));
+    for (const title of ["GitHub", "TypeScript", "JavaScript", "VoiceOver", "MacBook", "SameSite"]) {
+      expect(plan({ ...body, brief: { ...brief, title } })).toMatchObject({ ok: true, plan: { brief: { title } } });
+    }
+    expect(JSON.stringify(masked)).not.toContain(secret);
   });
 
   it("reads an old plan exactly as before: empty text is none, the criteria are scope.ts's", () => {

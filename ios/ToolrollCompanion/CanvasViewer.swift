@@ -85,6 +85,12 @@ struct CanvasScreenViewer: View {
                             .frame(width: fitted.width, height: fitted.height)
                             .accessibilityLabel("\(screen.title), \(variant.variant.label.lowercased()) screenshot")
                             .accessibilityAddTraits(.isImage)
+                            .accessibilityActions {
+                                if canPin {
+                                    Button("Pin center of screenshot") { dropPin(x: 0.5, y: 0.5) }
+                                }
+                                Button(scale > 1 ? "Zoom out" : "Zoom in") { toggleZoom() }
+                            }
                     } else {
                         RoundedRectangle(cornerRadius: 12, style: .continuous)
                             .fill(ToolrollTheme.raised)
@@ -108,7 +114,6 @@ struct CanvasScreenViewer: View {
                             .foregroundStyle(appearance.onTint)
                             .frame(width: 28, height: 28)
                             .background(Circle().fill(appearance.tint))
-                            .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
                             .shadow(color: .black.opacity(0.24), radius: 4, y: 1)
                             .scaleEffect(1 / scale)
                             .position(x: fitted.width * draft.x, y: fitted.height * draft.y)
@@ -117,22 +122,25 @@ struct CanvasScreenViewer: View {
                 }
                 .frame(width: fitted.width, height: fitted.height)
                 .contentShape(Rectangle())
-                .overlay(RoundedRectangle(cornerRadius: 2).strokeBorder(droppingPin ? appearance.tint : ToolrollTheme.border, lineWidth: shown == nil ? 0 : (droppingPin ? 2 : 1)))
+                .overlay {
+                    if droppingPin, shown != nil {
+                        RoundedRectangle(cornerRadius: 2).strokeBorder(appearance.tint, lineWidth: 2)
+                    }
+                }
                 .highPriorityGesture(
                     SpatialTapGesture(coordinateSpace: .local).onEnded { value in
                         guard droppingPin, shown != nil, fitted.width > 1, fitted.height > 1 else { return }
                         let x = min(0.98, max(0.02, Double(value.location.x / fitted.width)))
                         let y = min(0.98, max(0.02, Double(value.location.y / fitted.height)))
-                        draftPinPoint = DraftPinPoint(capture: variant, x: x, y: y)
-                        droppingPin = false
-                        showPins = true
+                        dropPin(x: x, y: y)
                     },
                     including: droppingPin ? .all : .none
                 )
                 .scaleEffect(scale)
                 .offset(x: offset.width, y: offset.height + dismissDrag)
                 .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
-                .gesture(magnify.simultaneously(with: drag))
+                .onChange(of: proxy.size) { resetZoom() }
+                .gesture(magnify(fitted: fitted, in: proxy.size).simultaneously(with: drag(fitted: fitted, in: proxy.size)))
                 .onTapGesture(count: 2) { if !droppingPin { toggleZoom() } }
             }
             .padding(.top, 64)
@@ -141,7 +149,7 @@ struct CanvasScreenViewer: View {
             if loading && image == nil {
                 ProgressView()
                     .padding(14)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .modifier(FloatingChromeShape(shape: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)))
                     .accessibilityLabel("Loading the full screenshot")
             }
         }
@@ -160,12 +168,13 @@ struct CanvasScreenViewer: View {
                         Button("Cancel") { droppingPin = false }
                             .font(.footnote.weight(.semibold))
                             .foregroundStyle(appearance.onTint)
+                            .frame(minHeight: DesignTokens.targetTouch)
                     }
                     .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
+                    .padding(.vertical, 4)
                     .background(appearance.tint, in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal, 16)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
@@ -277,6 +286,7 @@ struct CanvasScreenViewer: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Retry") { Task { await load() } }
                         .font(.footnote.weight(.semibold))
+                        .frame(minHeight: DesignTokens.targetTouch)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 9)
@@ -297,9 +307,10 @@ struct CanvasScreenViewer: View {
                 Spacer(minLength: 0)
                 if canPin, shown != nil {
                     Button {
-                        withAnimation(reduceMotion ? nil : .spring()) { droppingPin.toggle() }
+                        withAnimation(reduceMotion ? nil : .spring(duration: DesignTokens.motionQuick, bounce: 0)) { droppingPin.toggle() }
                     } label: {
-                        Label(droppingPin ? "Tap screen" : "Pin", systemImage: "mappin.and.ellipse")
+                        Label("Pin", systemImage: droppingPin ? "mappin.circle.fill" : "mappin.and.ellipse").labelStyle(.iconOnly)
+                            .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                     }
                     .buttonStyle(.borderless)
                     .frame(minHeight: 44)
@@ -324,29 +335,40 @@ struct CanvasScreenViewer: View {
     // MARK: Loading
 
     private func load() async {
+        let requested = variant
+        failure = nil
         guard store.cachedImage(key: variant.key, kind: .full) == nil else {
+            loading = false
             image = store.cachedImage(key: variant.key, kind: .full)
             return
         }
         loading = true
-        failure = nil
-        defer { loading = false }
+        defer { if requested == variant { loading = false } }
         do {
-            let requested = variant
             let loaded = try await store.fullImage(project: project.id, screen: screen.id, variant: requested)
-            guard requested.key == variant.key else { return }
+            guard requested == variant, store.isCurrent, !Task.isCancelled else { return }
             image = loaded
         } catch is CancellationError {
             return
         } catch let error as CanvasImageError {
+            guard requested == variant, !Task.isCancelled else { return }
             failure = error == .changed ? "This screen was recaptured. Close it and open it again." : "The screenshot didn't arrive whole. Try again."
         } catch {
+            guard requested == variant, !Task.isCancelled else { return }
             failure = loadFailureMessage(error)
         }
     }
 
+    private func dropPin(x: Double, y: Double) {
+        guard canPin, draftPinPoint == nil else { return }
+        draftPinPoint = DraftPinPoint(capture: variant, x: x, y: y)
+        droppingPin = false
+        showPins = true
+    }
+
     private func switchTo(_ next: CanvasScreenVariant) {
         image = nil
+        resetZoom()
         variant = next
     }
 
@@ -358,37 +380,48 @@ struct CanvasScreenViewer: View {
         return CGSize(width: max(1, width), height: max(1, width / max(0.01, aspect)))
     }
 
-    private var magnify: some Gesture {
+    private func magnify(fitted: CGSize, in container: CGSize) -> some Gesture {
         MagnifyGesture()
-            .onChanged { value in scale = min(6, max(1, lastScale * value.magnification)) }
+            .onChanged { value in
+                let nextScale = min(6, max(1, lastScale * value.magnification))
+                scale = nextScale
+                offset = boundedImageOffset(offset, scale: nextScale, fitted: fitted, in: container)
+            }
             .onEnded { _ in
                 lastScale = scale
-                if scale <= 1.01 { resetZoom() }
+                if scale <= 1.01 {
+                    resetZoom()
+                } else {
+                    offset = boundedImageOffset(offset, scale: scale, fitted: fitted, in: container)
+                    lastOffset = offset
+                }
             }
     }
 
-    private var drag: some Gesture {
+    private func drag(fitted: CGSize, in container: CGSize) -> some Gesture {
         DragGesture(minimumDistance: 8)
             .onChanged { value in
                 if scale > 1 {
-                    offset = CGSize(width: lastOffset.width + value.translation.width, height: lastOffset.height + value.translation.height)
+                    let proposed = CGSize(width: lastOffset.width + value.translation.width, height: lastOffset.height + value.translation.height)
+                    offset = boundedImageOffset(proposed, scale: scale, fitted: fitted, in: container)
                 } else {
                     dismissDrag = max(0, value.translation.height)
                 }
             }
             .onEnded { value in
                 if scale > 1 {
+                    offset = boundedImageOffset(offset, scale: scale, fitted: fitted, in: container)
                     lastOffset = offset
                 } else if value.translation.height > 120 || value.predictedEndTranslation.height > 260 {
                     dismiss()
                 } else {
-                    withAnimation(reduceMotion ? nil : .spring()) { dismissDrag = 0 }
+                    withAnimation(reduceMotion ? nil : .spring(duration: DesignTokens.motionQuick, bounce: 0)) { dismissDrag = 0 }
                 }
             }
     }
 
     private func toggleZoom() {
-        withAnimation(reduceMotion ? nil : .spring()) {
+        withAnimation(reduceMotion ? nil : .spring(duration: DesignTokens.motionQuick, bounce: 0)) {
             if scale > 1 { resetZoom() } else { scale = 2.5; lastScale = 2.5 }
         }
     }
@@ -415,7 +448,6 @@ struct CanvasPinMarker: View {
             .foregroundStyle(isOpen ? appearance.onTint : Color.white)
             .frame(minWidth: 26, minHeight: 26)
             .background(Circle().fill(CanvasPinStyle.tone(pin.status, appearance: appearance)))
-            .overlay(Circle().strokeBorder(ToolrollTheme.surface, lineWidth: 2))
             .shadow(color: .black.opacity(0.18), radius: 3, y: 1)
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
@@ -441,6 +473,7 @@ struct CanvasPinView: View {
     let openTask: (String) -> Void
     @Environment(\.toolrollAppearance) private var appearance
     @State private var busy = false
+    @State private var confirmingDelete = false
     @State private var problem: String?
 
     private var isDraft: Bool { store.isDraft(pin, project: project.id) }
@@ -518,7 +551,7 @@ struct CanvasPinView: View {
                         }
                         .buttonStyle(InkButtonStyle(busy: busy))
                         .disabled(busy)
-                        Text("Files a planned task on your Mac. Nothing builds until you approve its plan.")
+                        Text("Nothing builds until you approve the plan.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                     } else if !store.appState.canWriteCanvas {
@@ -527,12 +560,37 @@ struct CanvasPinView: View {
                                 .font(DesignTokens.typeFootnote).foregroundStyle(ToolrollTheme.muted)
                         }
                     } else {
-                        Text("Connect to your Mac to create a task from this pin.")
+                        Text("Reconnect to create a task from this pin.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                     }
+                } else if pin.status == .open && pin.kind == .options {
+                    Text("Request options from Canvas on your Mac.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
                 }
-                if canWrite && !isDraft {
+                if canWrite && isDraft {
+                    Button("Delete draft", role: .destructive) {
+                        confirmingDelete = true
+                    }
+                    .frame(minHeight: DesignTokens.targetTouch)
+                    .disabled(busy)
+                    .confirmationDialog("Delete this draft from your Mac?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+                        Button("Delete draft", role: .destructive) {
+                            guard !busy, isDraft else { return }
+                            busy = true
+                            Task {
+                                defer { busy = false }
+                                do { try await store.deleteDraft(pin, project: project.id) }
+                                catch let error as CompanionRPCError where error.code == "invalid_params" {
+                                    problem = "Update Toolroll on your Mac to delete drafts."
+                                } catch let error as CompanionRPCError where ["not_found", "unavailable"].contains(error.code) {
+                                    problem = "Couldn’t confirm deletion. Check this pin on your Mac."
+                                } catch { problem = loadFailureMessage(error) }
+                            }
+                        }
+                    }
+                } else if canWrite {
                     Button {
                         Task { await toggleStatus() }
                     } label: {
@@ -551,6 +609,7 @@ struct CanvasPinView: View {
     }
 
     private func createTask() async {
+        guard !busy, canWrite else { return }
         busy = true
         problem = nil
         defer { busy = false }
@@ -562,6 +621,7 @@ struct CanvasPinView: View {
     }
 
     private func toggleStatus() async {
+        guard !busy, canWrite else { return }
         busy = true
         problem = nil
         defer { busy = false }
@@ -580,7 +640,6 @@ struct CanvasPinView: View {
     }
 }
 
-/// Drops a new pin on a Canvas screen (Change or Comment), optionally filing a planned task immediately.
 struct CanvasPinComposer: View {
     let store: CanvasStore
     let project: CanvasProject
@@ -603,15 +662,9 @@ struct CanvasPinComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Picker("Pin type", selection: $kind) {
-                    Text("Change").tag(CanvasPinKind.change)
-                    Text("Comment").tag(CanvasPinKind.comment)
-                }
-                .pickerStyle(.menu)
-                .onChange(of: kind) { _, next in createTask = next == .change }
-                Toggle("Create task", isOn: $createTask)
-                    .tint(appearance.toggleTint)
+            ViewThatFits(in: .horizontal) {
+                HStack { pinSettings }.fixedSize()
+                VStack(alignment: .leading) { pinSettings }
             }
             .disabled(saving)
             if let problem {
@@ -621,9 +674,10 @@ struct CanvasPinComposer: View {
                 Text(message).font(.footnote)
                     .foregroundStyle(CanvasNote.tooLong(note) ? ToolrollTheme.danger : ToolrollTheme.muted)
             }
-            Text(createTask ? "Nothing builds until you approve the plan." : "Drafts stay on your Mac.")
+            Text(kind == .options ? "Request options from this draft on your Mac." :
+                 createTask ? "Nothing builds until you approve the plan." : "Drafts stay on your Mac.")
                 .font(.footnote).foregroundStyle(.secondary)
-            InlineComposer(text: $note, prompt: kind == .change ? "What should change?" : "Add a comment",
+            InlineComposer(text: $note, prompt: kind == .change ? "What should change?" : kind == .options ? "What should we compare?" : "Add a comment",
                            action: createTask ? "Create task" : "Save draft", busy: saving,
                            enabled: !trimmedNote.isEmpty && !CanvasNote.tooLong(note), cancel: cancel) {
                 Task { await submit() }
@@ -632,8 +686,21 @@ struct CanvasPinComposer: View {
         .composerDock()
     }
 
+    @ViewBuilder private var pinSettings: some View {
+        Picker("Pin type", selection: $kind) {
+            Text("Change").tag(CanvasPinKind.change)
+            Text("Comment").tag(CanvasPinKind.comment)
+            Text("Options").tag(CanvasPinKind.options)
+        }
+        .pickerStyle(.menu)
+        .onChange(of: kind) { _, next in createTask = next == .change }
+        if kind != .options {
+            Toggle("Create task", isOn: $createTask).tint(appearance.toggleTint)
+        }
+    }
+
     private func submit() async {
-        guard !saving, !trimmedNote.isEmpty, !CanvasNote.tooLong(note) else { return }
+        guard !saving, store.isCurrent, !(kind == .options && createTask), !trimmedNote.isEmpty, !CanvasNote.tooLong(note) else { return }
         saving = true
         problem = nil
         defer { saving = false }
@@ -651,6 +718,8 @@ struct CanvasPinComposer: View {
                 createTask: createTask
             )
             onCreated(result)
+        } catch let error as CompanionRPCError where kind == .options && error.code == "invalid_params" {
+            problem = "Update Toolroll on your Mac to save options."
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.notFound {
             problem = "This screenshot is no longer available. Copy your note and reopen the screen."
         } catch {

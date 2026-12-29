@@ -5,8 +5,7 @@ import ToolrollSharedUI
 // Keep the route type consistent when a pin leads to a task and its changes.
 enum CanvasRoute: Hashable {
     case project(CanvasProject)
-    case task(String)
-    case diff(DiffRoute)
+    case route(Route)
 }
 
 /// Open a project from Work's Canvas to review screens and add pins.
@@ -28,19 +27,10 @@ struct CanvasHomeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(appState.canDropCanvasPin && (!appState.isOffline || appState.usesDemoData)
-                         ? "Review captured screens. Approvers can add pins."
-                         : "Review captured screens and pins.")
-                        .font(.subheadline)
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 4)
-                    content
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 28)
+                VStack(alignment: .leading, spacing: 12) { content }
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
+                    .padding(.bottom, 28)
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .navigationTitle("Canvas")
@@ -54,11 +44,9 @@ struct CanvasHomeView: View {
             .navigationDestination(for: CanvasRoute.self) { route in
                 switch route {
                 case .project(let project):
-                    CanvasProjectView(store: store, project: project, openScreen: openScreen) { task in path.append(.task(task)) }
-                case .task(let id):
-                    TaskDetailView(appState: appState, taskId: id)
-                case .diff(let diff):
-                    DiffFileView(appState: appState, route: diff)
+                    CanvasProjectView(store: store, project: project, openScreen: openScreen) { task in path.append(.route(.task(task))) }
+                case .route(let destination):
+                    RouteScreen(appState: appState, route: destination)
                 }
             }
             .task {
@@ -67,20 +55,19 @@ struct CanvasHomeView: View {
             }
         }
         .environment(\.openRoute, { route in
-            if case .diff = path.last { path.removeLast() }
-            switch route {
-            case .task(let id): path.append(.task(id))
-            case .diff(let diff): path.append(.diff(diff))
-            case .terminals, .taskTerminal, .terminalSession: break
-            }
+            if case .route(.diff) = path.last { path.removeLast() }
+            path.append(.route(route))
         })
         .environment(\.replaceTaskRoute, { id in
-            if case .task = path.last { path.removeLast() }
-            path.append(.task(id))
+            if case .route(.task) = path.last { path.removeLast() }
+            path.append(.route(.task(id)))
         })
         .discardingLinks()
         .onChange(of: appState.leadChat.tab) { _, tab in
-            if tab == .lead { dismiss() }
+            if tab == .lead || tab == .threads { dismiss() }
+        }
+        .onChange(of: appState.leadChat.threadPath) { _, path in
+            if appState.leadChat.tab == .threads && !path.isEmpty { dismiss() }
         }
         // Removed, refused, paired again, demo in or out: the old store is retired for good (nothing it read stays on
         // screen), a new one stands in for the new session, and the Canvas closes.
@@ -188,6 +175,7 @@ struct CanvasProjectView: View {
     let project: CanvasProject
     var openScreen: String?
     let openTask: (String) -> Void
+    @Environment(\.scenePhase) private var phase
     @State private var showingPages = false
     @State private var viewing: CanvasViewing?
     @State private var refreshed = 0
@@ -204,6 +192,10 @@ struct CanvasProjectView: View {
 
     private var capture: CanvasCaptureStatus? {
         store.captureStatus(project.id)
+    }
+
+    private var followCapture: Bool {
+        phase == .active && captureAccess && !showingPages && viewing == nil && isCapturing
     }
 
     private var isCapturing: Bool {
@@ -296,6 +288,11 @@ struct CanvasProjectView: View {
             #if DEBUG
             openDebugScreen()
             #endif
+        }
+        .task(id: followCapture) {
+            if followCapture {
+                await store.followCapture(project.id)
+            }
         }
         .sheet(isPresented: $showingPages) { CanvasProjectPages(app: store.appState, canvas: project.id) }
         .fullScreenCover(item: $viewing) { item in
@@ -430,7 +427,7 @@ struct CanvasTile: View {
                 .accessibilityHint("Opens it full size")
             } else {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(ToolrollTheme.controlLine, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                    .fill(ToolrollTheme.raised)
                     .aspectRatio(wide ? 1.6 : 0.46, contentMode: .fit)
                     .overlay {
                         Text("Not captured yet")
@@ -491,7 +488,6 @@ struct CanvasThumb: View {
         }
         .aspectRatio(variant.aspect ?? fallbackAspect, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
         .task(id: variant.key) {
             guard image == nil, store.cachedImage(key: variant.key, kind: .thumb) == nil else { return }
             do {
@@ -513,7 +509,7 @@ struct CanvasStaleBadge: View {
             .foregroundStyle(ToolrollTheme.muted)
             .padding(.horizontal, 7)
             .padding(.vertical, 3)
-            .overlay(Capsule().strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
+            .background(ToolrollTheme.raised, in: Capsule())
             .accessibilityLabel("Out of date: the code changed since this capture")
     }
 }
@@ -524,7 +520,7 @@ struct CanvasPinCount: View {
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: "mappin")
-                .font(.system(size: 9, weight: .bold))
+                .font(.caption2.weight(.bold))
             Text("\(count)")
                 .font(.caption2.weight(.bold))
                 .monospacedDigit()
@@ -612,6 +608,7 @@ struct CanvasInlineError: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Button("Retry", action: retry)
                 .font(.footnote.weight(.semibold))
+                .frame(minHeight: DesignTokens.targetTouch)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)

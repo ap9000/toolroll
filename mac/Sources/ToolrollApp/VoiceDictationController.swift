@@ -51,7 +51,8 @@ public final class VoiceDictationController {
     private var rightOptionInterfered: Bool = false
     private var holdActivationTask: Task<Void, Never>? = nil
 
-    private var speechRecognizer: SFSpeechRecognizer?
+    @ObservationIgnored private lazy var speechRecognizer = SFSpeechRecognizer(locale: Locale.current)
+        ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var audioEngine: AVAudioEngine?
@@ -66,9 +67,6 @@ public final class VoiceDictationController {
         } else {
             self.rightOptionEnabled = UserDefaults.standard.bool(forKey: Self.rightOptionEnabledKey)
         }
-        let recognizer = SFSpeechRecognizer(locale: Locale.current) ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
-        self.speechRecognizer = recognizer
-        self.isUsingOnDevice = recognizer?.supportsOnDeviceRecognition ?? false
     }
 
     public var supportsOnDeviceRecognition: Bool {

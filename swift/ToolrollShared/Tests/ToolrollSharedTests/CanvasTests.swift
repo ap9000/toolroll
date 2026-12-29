@@ -59,6 +59,18 @@ func canvasImageCacheBehavior() throws {
     cache.delete(scope: "s1")
     #expect(!cache.save(first, scope: "s1", project: "p1", kind: .thumb, ticket: staleTicket))
 
+    let restarted = CanvasImageCache(directory: dir, limitBytes: 40_000)
+    for n in 1...4 {
+        let image = CanvasImageData(key: "p\(n)", data: fakePNG(10_000))
+        #expect(restarted.save(image, scope: "s2", project: "p1", kind: .full, ticket: restarted.ticket()))
+        let file = restarted.url(scope: "s2", project: "p1", key: image.key, kind: .full)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: Double(n))], ofItemAtPath: file.path)
+    }
+    let reopened = CanvasImageCache(directory: dir, limitBytes: 40_000)
+    #expect(reopened.save(first, scope: "s1", project: "p1", kind: .full, ticket: reopened.ticket()))
+    let remaining = try FileManager.default.contentsOfDirectory(atPath: reopened.folder(scope: "s2").path)
+    #expect(remaining.count == 3)
+
     let gate = CanvasResultGate()
     let t = gate.begin()
     #expect(gate.isCurrent(t))

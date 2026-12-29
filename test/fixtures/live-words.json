@@ -1,0 +1,5 @@
+[
+  { "k": "say", "at": "2026-12-01T12:00:00.000Z", "t": ["Reading the tests"] },
+  { "k": "progress", "at": "2026-12-01T12:00:01.000Z", "t": ["Part 4 of 14"] },
+  { "k": "reviewer", "at": "2026-12-01T12:00:02.000Z", "t": ["Part 4 of 14", "Checking totals"] }
+]

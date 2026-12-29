@@ -1,4 +1,5 @@
-import { stepLine } from "../../../activity-line.js";
+import type { LiveActivityKind as Kind, LiveRecord as WireRecord } from "../../../live-records.js";
+import { liveWords, stepLine } from "../../../activity-line.js";
 /**
  * The work (docs/plans/task-page-steps.md "Watch the work"; docs/plans/live-conversation.md §7): one agent's work as a
  * chat. Rules: DESIGN.md "The work"; the frame is the same markup as src/server/kit.ts `work`.
@@ -21,15 +22,6 @@ import { KSeg } from "./k-seg.js";
 import { cn } from "./utils.js";
 import { clockWords, useBrowserState } from "../../render-env.js";
 
-type Kind = "session" | "message" | "edit" | "command" | "read" | "search" | "lookup" | "plan" | "delegate" | "tool";
-type WireRecord =
-  | { k: "open"; at: string; detail: "base" | "commands" }
-  | { k: "start"; at: string }
-  | { k: "say"; at: string; t: string[] }
-  | { k: "step"; at: string; id: string; kind: Kind; target?: string; webSearch?: true; once?: true }
-  | { k: "done"; at: string; id: string; ok: boolean | null; out?: string[] }
-  | { k: "cut"; at: string }
-  | { k: "cap"; at: string };
 export type ConversationNote = { id: number; author: string; mine: boolean; at: string; text: string; standing: string; readAt: string | null };
 export type WindowAnswer = {
   records?: WireRecord[]; nextOffset?: number; gen?: string | null; inKey?: boolean; keyTail?: string; final?: boolean;
@@ -83,7 +75,7 @@ export function applyWindow(previous: Conversation, answer: WindowAnswer): Conve
     switch (record.k) {
       case "open": next.detail = record.detail; break;
       case "start": next.items.push({ key: `m${next.seq++}`, kind: "marker", at: record.at, words: "The agent started" }); break;
-      case "say": next.items.push({ key: `t${next.seq++}`, kind: "say", at: record.at, lines: record.t }); break;
+      case "progress": case "reviewer": case "say": next.items.push({ key: `t${next.seq++}`, kind: "say", at: record.at, lines: liveWords(record) ?? [] }); break;
       case "step":
         index.set(record.id, next.items.length);
         next.items.push({ key: record.id, kind: "step", at: record.at, step: record.kind, target: record.target ?? null, ...(record.webSearch === true ? { webSearch: true as const } : {}), once: record.once === true, done: null });
@@ -477,10 +469,11 @@ export function applySubagentWindow(previous: Map<number, WorkSubagent>, answer:
     }
     const child = next.get(one.s);
     if (child === undefined) continue;
+    const text = liveWords(one);
     if (one.k === "end") {
       next.set(one.s, { ...child, open: [], ended: true, ok: one.ok ?? null });
-    } else if (one.k === "say") {
-      next.set(one.s, { ...child, lines: [...child.lines, ...(one.t ?? [])].slice(-SUB_KEEP_LINES) });
+    } else if (text) {
+      next.set(one.s, { ...child, lines: [...child.lines, ...text].slice(-SUB_KEEP_LINES) });
     } else if (one.k === "step") {
       const words = stepLine(one);
       const open: [string, string][] = one.once !== true && one.id !== undefined

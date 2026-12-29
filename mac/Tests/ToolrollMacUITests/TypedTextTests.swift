@@ -80,10 +80,18 @@ extension AccountSwitchTests {
     }
 
     @Test("Typed words go only to the account they were sent from",
-          arguments: ["canvas", "Lead", "note", "batch", "send back", "answer", "comment", "direction", "task", "fork"], ["alice", "sam"])
+          arguments: ["canvas", "Lead", "note", "batch", "send back", "answer", "comment", "direction", "task", "fork", "fork with password"], ["alice", "sam"])
     func wordsStayWithThePress(kind: String, account: String) async throws {
         let done: [String: Any] = ["ok": true, "outcome": "done", "words": "Saved.", "said": "Saved."]
-        let store = opened(Dictionary(uniqueKeysWithValues: ["/chat", "/t/tax/steer", "/r/7/comment", "/d/3/answer", "/engine/directions", "/tasks/add"].map { ($0, done) }))
+        var replies = Dictionary(uniqueKeysWithValues: ["/chat", "/t/tax/steer", "/r/7/comment", "/d/3/answer", "/engine/directions", "/tasks/add"].map { ($0, done) })
+        let requiresPassword = kind == "fork with password"
+        if requiresPassword {
+            replies["/settings/models/check"] = done
+            replies["/engine/models"] = ["version": 1, "canChange": true, "digest": "d", "roles": [[String: Any]](),
+                                         "presets": [["agent": "claude", "name": "Claude", "words": "All", "fields": ["build": "claude|opus"]]]]
+            replies["/settings/models/agent"] = ["status": 403, "error": "Enter your password."]
+        }
+        let store = opened(replies)
         func show() throws {
             store.leadChat = LeadChatResponse(leadName: "Lead", canSend: true)
             store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(#"{"rows":[{"id":"tax","title":"Tax","status":"needs","project":"Shop"}]}"#.utf8))
@@ -96,6 +104,18 @@ extension AccountSwitchTests {
         }
         try show()
         if kind == "batch" { store.chats.pendingTaskReviewComments = [InlineDiffComment(path: "a.swift", line: 1, text: typed)] }
+        if requiresPassword {
+            await store.refreshModelCatalog()
+            let preset = try #require(store.modelsRead.presets.first)
+            let sender = store.sender
+            if account != "alice" { connect(store, as: account) }
+            let problem = await store.forkSelectedTask(title: "Fork", twist: typed, planFirst: true, preset: preset, from: sender)
+            #expect(problem != nil)
+            #expect(sentBy("/settings/models/agent") == (account == "alice" ? ["alice"] : []))
+            #expect((store.modelPasswordPrompt != nil) == (account == "alice"))
+            #expect(sentBy("/tasks/add").isEmpty)
+            return
+        }
         let sender = store.sender
         let sending = Task {
             switch kind {
@@ -190,7 +210,7 @@ extension AccountSwitchTests {
             ("take back", { _ = await $0.takeBackLeadMessage(messageId: 1, from: $1) }),
             ("switch a rule", { _ = await $0.toggleStandingDirection(rule, from: $1) }),
             ("remove a rule", { _ = await $0.removeStandingDirection(rule, from: $1) }),
-            ("live commands", { _ = await $0.updateProjectLiveCommands(repoPath: "/tmp/shop", show: true, nonce: nil, password: "", from: $1) }),
+            ("live commands", { _ = await $0.updateProjectLiveCommands(repoPath: "/tmp/shop", show: true, inherit: false, nonce: nil, password: "", from: $1) }),
             ("network", { _ = await $0.updateProjectNetwork(repoPath: "/tmp/shop", open: true, localAny: false, hosts: "", password: "", from: $1) }),
             ("at once", { _ = await $0.updateProjectConcurrency(repoPath: "/tmp/shop", concurrency: 2, from: $1) }),
             ("pause a workflow", { await $0.toggleAutomation(daily, from: $1) }),

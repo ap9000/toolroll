@@ -1,9 +1,10 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import ToolrollCore
 
 @Test("PaneWorkspaceState supports split right/down, zoom, focus cycle, move, and close")
-func paneLayoutOperations() {
+func paneLayoutOperations() throws {
     var workspace = PaneWorkspaceState(initialContent: .activeWork)
     let firstId = workspace.focusedPaneId
     #expect(workspace.allLeaves.count == 1)
@@ -20,6 +21,21 @@ func paneLayoutOperations() {
     #expect(workspace.allLeaves.count == 3)
     #expect(workspace.focusedPaneId == bottomPane.id)
 
+    let size = CGSize(width: 1201, height: 801)
+    func layout(_ ratios: [UUID: CGFloat]) -> PaneLayout {
+        PaneLayout(root: workspace.root, size: size, gap: 1, ratios: ratios)
+    }
+    let initial = layout([:])
+    let column = try #require(initial.nearestDivider(to: bottomPane.id, axis: .horizontal))
+    let row = try #require(initial.nearestDivider(to: bottomPane.id, axis: .vertical))
+    #expect(initial.nearestDivider(to: firstId, axis: .vertical) == nil)
+    let resized = layout([column.id: column.ratio(moving: 32), row.id: row.ratio(moving: -900)])
+    #expect(resized.frames[firstId]?.width == 632)
+    #expect(resized.frames[rightPane.id]?.height == 160)
+    #expect(resized.frames[bottomPane.id]?.height == 640)
+    #expect(layout([column.id: 1]).frames[rightPane.id]?.width == 280)
+    #expect(layout([:]).frames == initial.frames)
+
     workspace.toggleZoom()
     #expect(workspace.zoomedPane?.id == bottomPane.id)
     workspace.toggleZoom()
@@ -34,11 +50,14 @@ func paneLayoutOperations() {
     #expect(moved)
     #expect(workspace.focusedPaneId == bottomPane.id)
     #expect(workspace.allLeaves.map(\.id) == [firstId, bottomPane.id, rightPane.id])
+    #expect(layout([:]).frames[bottomPane.id] == initial.frames[rightPane.id])
 
     let closedFirst = workspace.close()
     #expect(closedFirst)
     #expect(workspace.allLeaves.count == 2)
     #expect(workspace.allLeaves.contains(where: { $0.id == workspace.focusedPaneId }))
+    #expect(layout([column.id: 0.6]).frames[rightPane.id]?.minX == 721)
+    #expect(layout([:]).dividers.map(\.id) == [column.id])
 
     workspace.focus(paneId: firstId)
     #expect(!workspace.canClose(paneId: firstId))

@@ -817,7 +817,8 @@ export const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 const WATCHDOG_TICK_MS = 30_000;
 
 function createWatchdog(
-  clocks: { hardMs?: number; idleMs?: number },
+  /** `quietFromFirstTouch`: something else bounds the time before the first touch, so the quiet limit starts there. */
+  clocks: { hardMs?: number; idleMs?: number; quietFromFirstTouch?: boolean },
   onTimeout: () => void,
   onIdle?: () => boolean,
   /** The process whose silence is judged: a quiet one that is busy isn't stopped (quiet-check.ts). */
@@ -871,7 +872,7 @@ function createWatchdog(
     countDown("idle", idleMs, idle);
   };
   if (hardMs !== undefined) countDown("hard", hardMs, fire);
-  armIdle();
+  if (clocks.quietFromFirstTouch !== true) armIdle();
 
   return {
     touch: armIdle,
@@ -897,12 +898,13 @@ function streamWatchdog(
    * stdin), so the same limit runs again for the process to exit before it is killed. */
   onIdle?: () => boolean,
   pid?: () => number | undefined,
+  quietFromFirstTouch = false,
 ): { touch: () => void; stop: () => void } {
   // Streaming transports run long-lived agents, never short shell commands: when neither clock is supplied, arm an
   // activity-based idle watchdog rather than falling back to DEFAULT_TIMEOUT_MS (15 s hard wall-clock kill).
   const hardMs = options.timeoutMs;
   const idleMs = options.idleTimeoutMs ?? (options.timeoutMs === undefined ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : undefined);
-  return createWatchdog({ ...(hardMs === undefined ? {} : { hardMs }), ...(idleMs === undefined ? {} : { idleMs }) }, onTimeout, onIdle, pid);
+  return createWatchdog({ ...(hardMs === undefined ? {} : { hardMs }), ...(idleMs === undefined ? {} : { idleMs }), quietFromFirstTouch }, onTimeout, onIdle, pid);
 }
 
 const MAX_BUFFER_ERROR = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
@@ -2220,11 +2222,13 @@ export function runAcpSession(
       if (options.processGroup === true) killGroup(child);
       else child.kill("SIGKILL");
     };
-    /** Each handshake step has its own deadline, beside the run's clocks. */
+    /** Each handshake step has its own deadline, beside the run's hard clock. The quiet limit starts with the prompt:
+     * until then it would count how long this computer took to start the agent. */
     let handshakePhase: string | null = null;
+    const shakingHands = (): boolean => ["initialize", "authenticate", "session", "model", "effort"].includes(conversation.phase());
     const armHandshake = (): void => {
       const phase = conversation.phase();
-      if (phase === handshakePhase || (phase !== "initialize" && phase !== "authenticate" && phase !== "session" && phase !== "model" && phase !== "effort")) return;
+      if (phase === handshakePhase || !shakingHands()) return;
       handshakePhase = phase;
       const limit = acp.handshakeMs ?? ACP_HANDSHAKE_MS;
       later(limit, () => {
@@ -2293,15 +2297,17 @@ export function runAcpSession(
     const watchdog = streamWatchdog(options, () => {
       timedOut = true;
       forceKill();
-    }, undefined, () => child.pid);
+    }, undefined, () => child.pid, true);
+    const heard = (): void => { if (!shakingHands()) watchdog.touch(); };
 
     child.stdout?.on("data", (chunk: Buffer) => {
-      watchdog.touch();
+      // Read first: the answer that ends the handshake starts the quiet limit.
       framing.push(chunk);
+      heard();
     });
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
-      watchdog.touch();
+      heard();
       if (stderr.length < JSONL_STDERR_CAP) stderr += chunk.slice(0, JSONL_STDERR_CAP - stderr.length);
     });
     child.stdin?.on("error", () => { /* EPIPE: the agent's exit decides */ });

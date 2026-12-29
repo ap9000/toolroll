@@ -18,7 +18,7 @@ import {
   lstatSync,
   mkdtempSync,
   openSync,
-  readdirSync,
+  opendirSync,
   readSync,
   realpathSync,
   rmSync,
@@ -39,6 +39,8 @@ import type { ProviderId } from "./provider.js";
 const BODY_LIMIT = 512 * 1024;
 const MAX_READ_FILE_BYTES = 64 * 1024;
 const MAX_READ_LINES = 400;
+// Bound filesystem work even when a large file yields a single short line.
+const MAX_READ_CALLS = 256;
 const MAX_TOTAL_READ_BYTES = 2 * 1024 * 1024;
 const MAX_LIST_ENTRIES = 200;
 const MAX_SEARCH_MATCHES = 50;
@@ -59,7 +61,10 @@ export type ReviewBrokerToolDef = {
   call: (args: Record<string, unknown>) => Promise<ReviewBrokerToolResult> | ReviewBrokerToolResult;
 };
 
+export type ReviewLimit = "reads" | "checks";
+
 export type ReviewBrokerOptions = {
+  onLimit?: (kind: ReviewLimit) => void;
   /** The detached read-only candidate checkout root (must exist and be a real directory). */
   checkout: string;
   /** The candidate commit SHA bound to this review broker. */
@@ -203,10 +208,46 @@ function redactAndFence(text: string): string {
 const okText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }] });
 const errText = (text: string): ReviewBrokerToolResult => ({ content: [{ type: "text", text }], isError: true });
 
-export function builtInReadTools(realRoot: string, fullPatch?: string, contextItems?: ReadonlyMap<string, string>): ReviewBrokerToolDef[] {
-  let totalReadBytes = 0;
+type ReadTool = Omit<ReviewBrokerToolDef, "call"> & {
+  call: (args: Record<string, unknown>) => ReviewBrokerToolResult;
+};
 
-  const readRepoFile: ReviewBrokerToolDef = {
+function directoryNames(path: string, limit: number): string[] {
+  const dir = opendirSync(path);
+  const names: string[] = [];
+  try {
+    while (names.length < limit) {
+      const next = dir.readSync();
+      if (next === null) break;
+      names.push(next.name);
+    }
+  } finally {
+    dir.closeSync();
+  }
+  return names.sort();
+}
+
+function boundedReply(text: string, cap: number): string {
+  if (Buffer.byteLength(text) <= cap) return text;
+  const note = " [output truncated]";
+  const bytes = Buffer.from(text);
+  let end = cap - Buffer.byteLength(note);
+  while ((bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.toString("utf8", 0, end) + note;
+}
+
+export function builtInReadTools(
+  realRoot: string, fullPatch?: string, contextItems?: ReadonlyMap<string, string>, onLimit?: (kind: ReviewLimit) => void,
+): ReviewBrokerToolDef[] {
+  let remaining = MAX_TOTAL_READ_BYTES;
+  let calls = 0;
+  const exhausted = () => {
+    remaining = 0;
+    onLimit?.("reads");
+    return errText(`Toolroll limits each review part to ${MAX_READ_CALLS} reads and 2 MiB of returned text. This part has reached its limit.`);
+  };
+
+  const readRepoFile: ReadTool = {
     name: "read_repo_file",
     description: "Read a bounded slice of a regular file inside the read-only candidate checkout.",
     inputSchema: {
@@ -222,17 +263,15 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
     call: args => {
       const rel = repoPath(args["path"]);
       if (rel === null) return errText("Invalid path: supply a repo-relative path without .., symlinks, or .git.");
-      if (totalReadBytes >= MAX_TOTAL_READ_BYTES) return errText("Read budget exceeded for this review pass.");
       const resolved = resolveConfinedPath(realRoot, rel, "file");
       if (!resolved.ok) return errText(resolved.reason);
       const startLine = typeof args["startLine"] === "number" && Number.isInteger(args["startLine"]) && args["startLine"] >= 1
         ? args["startLine"] : 1;
       const maxLines = typeof args["maxLines"] === "number" && Number.isInteger(args["maxLines"]) && args["maxLines"] >= 1
         ? Math.min(args["maxLines"], MAX_READ_LINES) : 200;
-      const read = readRegularBounded(resolved.fullPath, realRoot, Math.min(MAX_READ_FILE_BYTES, MAX_TOTAL_READ_BYTES - totalReadBytes));
+      const read = readRegularBounded(resolved.fullPath, realRoot, MAX_READ_FILE_BYTES);
       if (!read.ok) return errText(read.reason);
       if (read.bytes.includes(0)) return errText(`"${rel}" appears to be a binary file.`);
-      totalReadBytes += read.bytes.length;
       const allLines = reviewText(read.bytes.toString("utf8")).split("\n");
       const slice = allLines.slice(startLine - 1, startLine - 1 + maxLines);
       const numbered = slice.map((line, idx) => `${startLine + idx}: ${line}`).join("\n");
@@ -243,7 +282,7 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
     },
   };
 
-  const listRepoFiles: ReviewBrokerToolDef = {
+  const listRepoFiles: ReadTool = {
     name: "list_repo_files",
     description: "List regular files and real directories inside a directory of the read-only candidate checkout (skips symlinks and .git).",
     inputSchema: {
@@ -263,7 +302,7 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
       if (!resolved.ok) return errText(resolved.reason);
       let rawEntries: string[];
       try {
-        rawEntries = readdirSync(resolved.fullPath).sort();
+        rawEntries = directoryNames(resolved.fullPath, MAX_SEARCH_FILES_SCANNED);
       } catch {
         return errText(`Directory "${rel}" could not be listed.`);
       }
@@ -285,7 +324,7 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
     },
   };
 
-  const searchRepo: ReviewBrokerToolDef = {
+  const searchRepo: ReadTool = {
     name: "search_repo",
     description: "Search plain-text regular files inside the read-only candidate checkout for a literal substring (skips symlinks, .git, and node_modules).",
     inputSchema: {
@@ -312,18 +351,20 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
 
       const matches: string[] = [];
       let outBytes = 0;
-      let filesScanned = 0;
+      let entriesLeft = MAX_SEARCH_FILES_SCANNED;
       const stack: string[] = [resolved.fullPath];
-      while (stack.length > 0 && matches.length < maxMatches && filesScanned < MAX_SEARCH_FILES_SCANNED && outBytes < MAX_SEARCH_OUTPUT_BYTES) {
+      while (stack.length > 0 && matches.length < maxMatches && outBytes < MAX_SEARCH_OUTPUT_BYTES) {
         const current = stack.pop()!;
         let entries: string[];
         try {
-          entries = readdirSync(current).sort();
+          if (entriesLeft === 0) break;
+          entries = directoryNames(current, entriesLeft);
+          entriesLeft -= entries.length;
         } catch {
           continue;
         }
         for (const name of entries) {
-          if (matches.length >= maxMatches || filesScanned >= MAX_SEARCH_FILES_SCANNED || outBytes >= MAX_SEARCH_OUTPUT_BYTES) break;
+          if (matches.length >= maxMatches || outBytes >= MAX_SEARCH_OUTPUT_BYTES) break;
           if (name === ".git" || name === "node_modules") continue;
           const child = join(current, name);
           let st;
@@ -338,7 +379,6 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
             continue;
           }
           if (!st.isFile() || st.nlink !== 1 || st.size > MAX_SEARCH_FILE_BYTES) continue;
-          filesScanned++;
           const read = readRegularBounded(child, realRoot, MAX_SEARCH_FILE_BYTES);
           if (!read.ok || read.bytes.includes(0)) continue;
           const text = read.bytes.toString("utf8");
@@ -358,11 +398,11 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
     },
   };
 
-  const tools: ReviewBrokerToolDef[] = [readRepoFile, listRepoFiles, searchRepo];
+  const tools: ReadTool[] = [readRepoFile, listRepoFiles, searchRepo];
   if (fullPatch !== undefined) {
     const patchSha256 = createHash("sha256").update(fullPatch, "utf8").digest("hex");
     const patchLines = fullPatch === "" ? [] : fullPatch.split("\n");
-    const readReviewPatch: ReviewBrokerToolDef = {
+    const readReviewPatch: ReadTool = {
       name: "read_review_patch",
       description: "Read a bounded slice of Toolroll's verified full candidate diff (including sections omitted from the inlined brief).",
       inputSchema: {
@@ -375,7 +415,6 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
         additionalProperties: false,
       },
       call: args => {
-        if (totalReadBytes >= MAX_TOTAL_READ_BYTES) return errText("Read budget exceeded for this review pass.");
         const startLine = typeof args["startLine"] === "number" && Number.isInteger(args["startLine"]) && args["startLine"] >= 1
           ? args["startLine"] : 1;
         const maxLines = typeof args["maxLines"] === "number" && Number.isInteger(args["maxLines"]) && args["maxLines"] >= 1
@@ -388,7 +427,7 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
         if (lines.length === 0) {
           return okText(redactAndFence(`(empty diff)\n[sha256=${patchSha256}]`));
         }
-        const budget = Math.min(MAX_READ_FILE_BYTES, MAX_TOTAL_READ_BYTES - totalReadBytes);
+        const budget = MAX_READ_FILE_BYTES;
         const slice = lines.slice(startLine - 1, startLine - 1 + maxLines);
         const outLines: string[] = [];
         let bytes = 0;
@@ -397,14 +436,13 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
           const line = `${startLine + idx}: ${slice[idx]!}`;
           const lineBytes = Buffer.byteLength(line, "utf8") + 1;
           if (bytes + lineBytes > budget) {
-            if (outLines.length === 0) return errText("Line exceeds the available read budget.");
+            if (outLines.length === 0) return errText("This line exceeds the 64 KiB limit for a single read.");
             truncated = true;
             break;
           }
           bytes += lineBytes;
           outLines.push(line);
         }
-        totalReadBytes += bytes;
         const endLine = outLines.length === 0 ? startLine - 1 : startLine + outLines.length - 1;
         const note = `\n[showing lines ${startLine}-${endLine} of ${lines.length}${truncated ? " (slice truncated at 64 KiB)" : ""}; sha256=${digest}]`;
         return okText(redactAndFence(`${outLines.join("\n")}${note}`));
@@ -412,7 +450,21 @@ export function builtInReadTools(realRoot: string, fullPatch?: string, contextIt
     };
     tools.push(readReviewPatch);
   }
-  return tools;
+  // Account synchronously after redaction, line numbering and fencing. Even a batch cannot overdraw the part.
+  return tools.map(tool => ({
+    ...tool,
+    call: args => {
+      if (calls >= MAX_READ_CALLS || remaining === 0) return exhausted();
+      calls++;
+      const result = tool.call(args);
+      if (result.isError) return result;
+      const text = boundedReply(result.content[0]!.text, tool === searchRepo ? MAX_SEARCH_OUTPUT_BYTES : MAX_READ_FILE_BYTES);
+      const size = Buffer.byteLength(text);
+      if (size > remaining) return exhausted();
+      remaining -= size;
+      return okText(text);
+    },
+  }));
 }
 
 const rpcError = (id: unknown, message: string, code = -32000) => ({ jsonrpc: "2.0", id: id ?? null, error: { code, message } });
@@ -425,7 +477,7 @@ export async function startReviewBroker(options: ReviewBrokerOptions): Promise<R
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
     throw new Error("Review broker checkout must be a real directory.");
   }
-  const allTools: ReviewBrokerToolDef[] = [...builtInReadTools(realRoot, options.fullPatch, options.contextItems), ...(options.extraTools ?? [])];
+  const allTools: ReviewBrokerToolDef[] = [...builtInReadTools(realRoot, options.fullPatch, options.contextItems, options.onLimit), ...(options.extraTools ?? [])];
   const byName = new Map(allTools.map(tool => [tool.name, tool]));
   const token = randomBytes(32).toString("base64url");
   const expected = Buffer.from(`Bearer ${token}`);
@@ -533,6 +585,7 @@ export async function startReviewBroker(options: ReviewBrokerOptions): Promise<R
       }
       const replies: Record<string, unknown>[] = [];
       for (const message of messages) {
+        if (revoked) return;
         const one = await dispatchOne(message);
         if (one !== null) replies.push(one);
       }

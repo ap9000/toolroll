@@ -13,7 +13,7 @@
  * - Executes ONLY through non-overridable `fencedReviewCheckRunner` (read-only checkout, private TMPDIR +
  *   isolated TOOLROLL_DB, offline, zero credentials/keychain/sign-ins/fastGh, refuses when OS fence unavailable).
  * - Broker alone writes `review_check_receipt` (completely separate from `verificationEvidence`), bounding
- *   calls (6), timeout (90 s), and redacted+fenced output (24 KiB). Unconfigured/revoked suites, timeouts,
+ *   calls (six shared or one per part for larger reviews), timeout (90 s), and redacted+fenced output (24 KiB). Unconfigured/revoked suites, timeouts,
  *   fence failures, or write-needing tests record `status: "inconclusive"`.
  */
 import { createHash } from "node:crypto";
@@ -26,7 +26,7 @@ import { neverRan, run as execRun } from "./exec.js";
 import { fencedReviewCheckRunner } from "./invoke.js";
 import { leadTokenEnvNames } from "./names.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
-import { repoPath, type ReviewBrokerToolDef } from "./review-broker.js";
+import { repoPath, type ReviewBrokerToolDef, type ReviewLimit } from "./review-broker.js";
 import type { Store } from "./store.js";
 import { hardenedGit } from "./teardown-git.js";
 
@@ -538,6 +538,8 @@ function insertReviewCheckReceipt(
 }
 
 export type RunReviewCheckToolContext = {
+  part?: { index: number; total: number };
+  onLimit?: (kind: ReviewLimit) => void;
   store: Store;
   repo: string;
   checkout: string;
@@ -554,16 +556,22 @@ export type RunReviewCheckToolContext = {
 
 /**
  * Create the broker-hosted `run_review_check` MCP tool for one detached read-only reviewer pass.
- * Enforces 6-call cap, per-call live approval & digest revalidation, checkout HEAD binding, target confinement,
+ * Enforces the part’s share of the review cap, per-call live approval & digest revalidation, checkout HEAD binding, target confinement,
  * non-overridable OS-fenced execution (`fencedReviewCheckRunner`), redacted+fenced output (24 KiB), and
  * broker-authored `review_check_receipt` persistence (never touching `verificationEvidence`).
  */
 export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): ReviewBrokerToolDef {
+  // Fixed shares depend only on the saved partition. Adoption needs no mutable count from a previous broker.
+  const { index, total } = ctx.part ?? { index: 0, total: 1 };
+  if (!Number.isSafeInteger(index) || !Number.isSafeInteger(total) || index < 0 || index >= total) throw Error("Invalid review part");
+  const reviewCap = Math.max(REVIEW_CHECK_MAX_CALLS, total);
+  const partCap = Math.floor(reviewCap / total) + (index < reviewCap % total ? 1 : 0);
+  const allowance = `${partCap} check ${partCap === 1 ? "call" : "calls"} for this part, ${reviewCap} for the whole review`;
   let calls = 0;
   const git = hardenedGit(execRun);
   return {
     name: "run_review_check",
-    description: "Run one approver-signed review check suite against the detached read-only review checkout (offline, zero credentials, max 6 calls, max 90s). Returns a broker-authored receipt ID.",
+    description: `Run one approver-signed review check suite against the detached read-only review checkout (offline, zero credentials, ${allowance}, max 90s). Returns a broker-authored receipt ID.`,
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -588,8 +596,9 @@ export function createRunReviewCheckTool(ctx: RunReviewCheckToolContext): Review
         ...(isError ? { isError: true } : {}),
       });
 
-      if (calls >= REVIEW_CHECK_MAX_CALLS) {
-        const reason = `Review check call limit reached (${REVIEW_CHECK_MAX_CALLS} per review pass).`;
+      if (calls >= partCap) {
+        ctx.onLimit?.("checks");
+        const reason = `Review check limit reached. Toolroll allows ${allowance}.`;
         const receiptId = insertReviewCheckReceipt(ctx.store, {
           reviewerRunId: ctx.reviewerRunId,
           sourceRunId: ctx.sourceRunId,

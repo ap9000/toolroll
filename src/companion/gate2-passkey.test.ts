@@ -14,11 +14,12 @@
  *   startup reconciliation (`in_flight -> unknown -> outcome_unknown`), and 24h / 1,000-row retention pruning.
  */
 
-import { approvalSummaryFor } from "../approval-summary.js";
+import { crashLanding } from "../../test/landing-crash.js";
+import { planApprovalFor } from "../plan-approval.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "../store.js";
@@ -244,7 +245,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     expect(fin.credentialId).toBe(key.credentialId);
   }
 
-  function createTaskWithScope(taskId: string, touches: string[] = ["src/auth.ts"]): { digest: string; taskRef: number } {
+  function createTaskWithScope(taskId: string, touches: string[] = ["src/auth.ts"]): { digest: string; scopeDigest: string; taskRef: number } {
     store.createTask({ id: taskId, title: `Task ${taskId}` }, now);
     const ref = store.refFor("built-in", taskId);
     store.placeTask(ref.id, REPO, {}, now);
@@ -255,7 +256,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["check"] }],
       now,
     });
-    return { digest: scope.digest, taskRef: ref.id };
+    return { digest: planApprovalFor(store, evidenceRoot, taskId, now)!.digest, scopeDigest: scope.digest, taskRef: ref.id };
   }
 
   function seedReviewableResult(taskId: string, opts: { refuted?: boolean; touches?: string[] } = {}): { runId: number; receiptDigest: string; headSha: string } {
@@ -269,7 +270,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     const patch = execFileSync("git", ["-C", REPO, "diff", BASE, HEAD]).toString("utf8");
     execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);
     store.setVerifyCommand({ repo: REPO, command: "true", timeoutMs: 30_000, approvedBy: "alex" }, now);
-    const { digest, taskRef } = createTaskWithScope(taskId, opts.touches);
+    const { scopeDigest: digest, taskRef } = createTaskWithScope(taskId, opts.touches);
     expect(store.sealScopeApproval(taskId, "alex", now)).toBe(true);
     const authority = store.routeAuthorityFor(taskRef, "builder");
     if (!authority?.ok) throw new Error("route authority unavailable");
@@ -531,9 +532,19 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     test("a plan approved from the phone's plan screen: the terms it showed are the plan it seals, and changed terms are refused", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
-      const { digest } = createTaskWithScope("t-approve-terms");
+      const { scopeDigest: digest, taskRef } = createTaskWithScope("t-approve-terms");
+      const route = store.routeAuthorityFor(taskRef, "planner");
+      if (!route?.ok) throw new Error("planner route unavailable");
+      const planner = store.startRun({ taskRef, role: "planner", runner: "fixture", leaseId: "plan", branch: "work", worktree: REPO, now,
+        route: route.stamp });
+      storeEvidence(store, evidenceRoot, planner, "plan", "plan.md", Buffer.from("First plan"), "planner", now);
+      store.finishRun(planner, { outcome: "built", now });
+      const fingerprint = () => planApprovalFor(store, evidenceRoot, "t-approve-terms", now)!.digest;
+      for (const key of ["stale", "rule-off"]) {
+        store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${key}:${taskRef}`, reason: "Approve the changed plan.", until: null }, now);
+      }
       const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
-      const shown = approvalSummaryFor(store, "t-approve-terms", now)!.key;
+      const shown = fingerprint();
       expect(shown).not.toBe(digest);
 
       await expect(actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: "0".repeat(32) })).rejects.toMatchObject({ code: "refused" });
@@ -542,16 +553,30 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const send = (seen: string) => actions.taskApprove(principal, {
         task: "t-approve-terms", digest: seen, challenge: asked.challenge, idempotencyKey: randomUUID(), assertion,
       });
+      storeEvidence(store, evidenceRoot, planner, "plan", "plan-edit.md", Buffer.from("Changed plan"), "operator", now);
+      await expect(actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: shown }))
+        .rejects.toMatchObject({ code: "refused", message: expect.stringContaining("plan changed") });
+      await expect(send(shown)).rejects.toMatchObject({ code: "refused", message: expect.stringContaining("plan changed") });
+      expect(approvalOf(store.getScope("t-approve-terms")).approved).toBe(false);
       await expect(send("0".repeat(32))).rejects.toBeTruthy();
       expect(approvalOf(store.getScope("t-approve-terms")).approved).toBe(false);
-      expect(await send(shown)).toMatchObject({ ok: true, approved: true, digest });
+      expect(store.activeHolds(taskRef, now)).toHaveLength(2);
+      const edited = fingerprint();
+      expect(edited).not.toBe(shown);
+      await expect(send(edited)).rejects.toMatchObject({ code: "refused" });
+      await expect(send(digest)).rejects.toMatchObject({ code: "refused" });
+      expect(store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ?").all("t-approve-terms", APPROVAL_PROOF)).toHaveLength(0);
+      const fresh = await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: edited }) as { challenge: string };
+      expect(await actions.taskApprove(principal, { task: "t-approve-terms", digest: edited, challenge: fresh.challenge,
+        idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, fresh.challenge, userHandle) })).toMatchObject({ ok: true, approved: true, digest });
+      expect(store.activeHolds(taskRef, now)).toEqual([]);
       expect(personApprovalOf(store, "t-approve-terms")).toMatchObject({ ok: true, by: "alex", method: "passkey" });
     });
 
     test("task.approve verifies passkey inside transaction, writes honest ADR 0005 APPROVAL_PROOF, blocks replay & revoked cred", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
-      const { digest } = createTaskWithScope("t-approve-1");
+      const { digest, scopeDigest } = createTaskWithScope("t-approve-1");
       const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
 
       const ch = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-1", digest })) as {
@@ -581,9 +606,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         .get("t-approve-1", APPROVAL_PROOF) as { outcome: string; detail: string } | undefined;
       expect(proofRow?.outcome).toBe("passkey");
       const detail = JSON.parse(proofRow!.detail) as { dev: string; verb: string; digest: string };
-      expect(detail).toMatchObject({ dev: principal.deviceId, verb: "approve", digest });
+      expect(detail).toMatchObject({ dev: principal.deviceId, verb: "approve", digest: scopeDigest });
       expect(proofRow!.detail.toLowerCase()).not.toContain("face id");
-      expect(proofDetailOf(proofRow!.detail)).toEqual({ at: now.toISOString(), digest });
+      expect(proofDetailOf(proofRow!.detail)).toEqual({ at: now.toISOString(), digest: scopeDigest });
 
       // A second, independently issued challenge can't repeat the first approval or attach another note.
       await expect(actions.taskApprove(principal, {
@@ -1042,7 +1067,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const freshDetail = JSON.parse(freshProof.detail) as { provedAt: string; dev: string };
       expect(freshDetail.provedAt).toBe(T0.toISOString());
       expect(freshDetail.dev).toBe(principal.deviceId);
-      expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: d2 });
+      expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: store.getScope("t-win-2")!.digest });
 
       // 3. Clean accept (publish: false) works under fresh session; publish: true refuses fresh session!
       const { runId: accRunId, receiptDigest: accDigest } = seedReviewableResult("t-win-accept");
@@ -1227,7 +1252,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       for (const [task, d] of [["t-c4-live", digest], ["t-c4-window", d2]] as const) {
         const row = store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(task, APPROVAL_PROOF) as { detail: string };
         expect(row.detail.length).toBeLessThan(300);
-        expect(proofDetailOf(row.detail)?.digest).toBe(d);
+        expect(proofDetailOf(row.detail)?.digest).toBe(store.getScope(task)!.digest);
+        expect(d).not.toBe(store.getScope(task)!.digest);
       }
       // The longest detail this build writes (window proof, 64-hex digest, long credential id), through recordAction.
       const detail = passkeyProofDetail({ at: now, provedAtMs: T0.getTime(), generation: 123456, digest: "f".repeat(64), verb: "approve", credentialId: "c".repeat(1024), pairedDeviceId: DEVICE_1, be: true, bs: true });
@@ -1543,12 +1569,12 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     test("a land challenge carries the console's landing lines with its binding; a plan that moved on is refused as changed and lands nothing", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
-      await accepted("t-fin-land", key);
+      const { headSha } = await accepted("t-fin-land", key);
       const ch = (await actions.approvalChallenge(principal, { verb: "land", task: "t-fin-land" })) as {
         challenge: string; binding: { planKey: string; into: string | null; undo: boolean }; freshApproved: boolean;
         terms: { kind: string; title: string; branch: string; commit: string | null; onto: string; checks: string; lines: string[] } };
       expect(ch.freshApproved).toBe(false);
-      expect(ch.terms).toMatchObject({ kind: "land", title: "Land on main", branch: "main", onto: mainHead(), checks: "passed", handoff: true });
+      expect(ch.terms).toMatchObject({ kind: "land", title: "Land on main", branch: "main", onto: mainHead(), checks: "passed", handoff: false });
       expect(ch.terms.commit).toMatch(/^[0-9a-f]{40}$/);
       expect(ch.terms.lines[0]).toMatch(/^Lands 1 commit on main: src\/auth\.ts/);
       // The project's checks change after the phone read the plan: its key no longer matches.
@@ -1561,10 +1587,135 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       // A new look binds the new plan, and that one lands.
       const again = (await actions.approvalChallenge(principal, { verb: "land", task: "t-fin-land" })) as { challenge: string; binding: { planKey: string } };
       expect(again.binding.planKey).not.toBe(ch.binding.planKey);
-      // The project folder has main checked out, so the landing commit is kept for the person to bring in (handoff).
-      expect(await actions.taskLand(principal, { task: "t-fin-land", key: again.binding.planKey, challenge: again.challenge, idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, again.challenge, userHandle()) })).toMatchObject({ ok: true, landed: true, branch: "main", mode: "handoff" });
+      const act = () => actions.taskLand(principal, { task: "t-fin-land", key: again.binding.planKey, challenge: again.challenge,
+        idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, again.challenge, userHandle()) });
+      const file = join(REPO, "src", "auth.ts");
+      writeFileSync(file, "mine\n");
+      await expect(act()).rejects.toThrow(/src\/auth\.ts/);
+      execFileSync("git", ["-C", REPO, "update-index", "--assume-unchanged", "src/auth.ts"]);
+      await expect(actions.approvalChallenge(principal, { verb: "land", task: "t-fin-land" })).rejects.toThrow(/src\/auth\.ts/);
+      execFileSync("git", ["-C", REPO, "update-index", "--no-assume-unchanged", "src/auth.ts"]);
+      expect(readFileSync(file, "utf8")).toBe("mine\n");
+      expect(mainHead()).toBe(before);
+      expect(getPasskeyChallenge(store.handle, again.challenge)?.consumedAt).toBeNull();
+      writeFileSync(file, "old\n");
+      const second = pairDevice(DEVICE_2, "alex");
+      const reviewed = (await actions.approvalChallenge(second, { verb: "land", task: "t-fin-land" })) as typeof ch;
+      expect(reviewed.binding.planKey).toBe(again.binding.planKey);
+      expect(await act()).toMatchObject({ ok: true, landed: true, branch: "main", mode: "files", commit: reviewed.terms.commit });
+      expect(mainHead()).toBe(reviewed.terms.commit);
+      expect(execFileSync("git", ["-C", REPO, "rev-parse", "main^"]).toString().trim()).toBe(before);
+      expect(execFileSync("git", ["-C", REPO, "diff", headSha, "main"]).length).toBe(0);
+      expect(readFileSync(file, "utf8")).toBe("new\n");
+      expect(await actions.taskLand(second, { task: "t-fin-land", key: reviewed.binding.planKey, challenge: reviewed.challenge,
+        idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, reviewed.challenge, userHandle()) }))
+        .toMatchObject({ replayed: true, commit: mainHead() });
+      await expect(actions.approvalChallenge(principal, { verb: "land", task: "t-fin-land" })).rejects.toThrow(/already landed/);
       expect(getPasskeyChallenge(store.handle, again.challenge)?.consumedAt).not.toBeNull();
+    });
+
+    test.each(["land", "undo"])("a crashed ref-only %s stays reviewable on the phone while Git is busy and after another checkout moved it", async kind => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const task = "t-crashed-ref";
+      await accepted(task, key);
+      const git = (...args: string[]) => execFileSync("git", ["-C", REPO, ...args], { encoding: "utf8" }).trim();
+      git("checkout", "-qb", "elsewhere");
+      const review = async (into?: string) => actions.approvalChallenge(principal, { task, verb: "land", into }) as Promise<{
+        challenge: string; binding: { planKey: string }; terms: { kind: string; recovery: Record<string, string> }
+      }>;
+      const confirm = async (ch: Awaited<ReturnType<typeof review>>, into?: string) => actions.taskLand(principal, {
+        task, into, key: ch.binding.planKey, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()),
+      });
+      if (kind === "undo") await confirm(await review("main"), "main");
+      await crashLanding(dir, task, now, "after ref", kind === "undo");
+      const offer = () => phoneFinishOf(store, store.taskFamilyOf(task, null, true)!, "alex",
+        { now, access: { principal: "operator", repos: [REPO] }, evidenceRoot, git: () => null });
+      const lock = join(REPO, ".git", "HEAD.lock");
+      writeFileSync(lock, "ref: refs/heads/elsewhere\n");
+      await expect(review()).rejects.toThrow(/Git is busy/);
+      expect(offer()).toEqual({ step: "recover", canAct: true });
+      expect(readFileSync(lock, "utf8")).toBe("ref: refs/heads/elsewhere\n");
+      rmSync(lock);
+      git("commit", "-q", "--allow-empty", "-m", "Separate work");
+      const other = git("rev-parse", "HEAD");
+      const committed = mainHead();
+      git("update-ref", "refs/heads/main", other, committed);
+      const ch = await review();
+      expect(offer()).toEqual({ step: "recover", canAct: true });
+      expect(ch.terms).toMatchObject({ kind: "dismiss", recovery: { dismiss: ch.binding.planKey } });
+      expect(Object.keys(ch.terms.recovery)).toEqual(["dismiss"]);
+      if (kind === "undo") {
+        git("update-ref", "refs/heads/main", committed, other);
+        const exact = await review();
+        expect(exact.terms.kind).toBe("complete");
+        await expect(confirm(exact)).resolves.toMatchObject({ ok: true, mode: "undo" });
+        expect(getPasskeyChallenge(store.handle, exact.challenge)?.consumedAt).not.toBeNull();
+        expect(landingOf(store, task)?.undone).toBe(true);
+        expect(mainHead()).toBe(committed);
+      } else {
+        await expect(confirm(ch)).resolves.toMatchObject({ ok: true, landed: false, mode: "dismiss" });
+        expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).not.toBeNull();
+        expect(mainHead()).toBe(other);
+      }
+      expect(offer()?.step).not.toBe("recover");
+    });
+
+    test.each(["complete", "rollback", "dismiss"] as const)("the paired phone can %s only the interrupted landing it reviewed", async choice => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const task = "t-interrupted";
+      await accepted(task, key);
+      const old = mainHead(), lock = join(REPO, ".git", "HEAD.lock");
+      let locked = false;
+      const interrupted = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", git: async (file, args, opts) => {
+        if (args.includes("read-tree")) locked = existsSync(lock);
+        if (args.includes("read-tree") || args.some(arg => arg.startsWith("toolroll: rollback land"))) {
+          throw Error("interrupted");
+        }
+        return execRun(file, args, opts);
+      } });
+      const review = async (plan?: string) => await actions.approvalChallenge(principal, { task, verb: "land", key: plan }) as {
+        challenge: string; binding: { planKey: string }; terms: { kind: string; commit: string; onto: string; recovery: Record<typeof choice, string> }
+      };
+      const submit = (ch: Awaited<ReturnType<typeof review>>, plan = ch.binding.planKey, server = actions) =>
+        server.taskLand(principal, { task, key: plan, challenge: ch.challenge, idempotencyKey: randomUUID(),
+          assertion: buildAssertionPayload(key, ch.challenge, userHandle()) });
+      const first = await review();
+      await expect(submit(first, first.binding.planKey, interrupted)).rejects.toThrow();
+      expect(locked).toBe(true);
+      expect(existsSync(lock)).toBe(false);
+      expect(mainHead()).toBe(first.terms.commit);
+      writeFileSync(lock, "toolroll-land 2147483647\n");
+      expect(phoneFinishOf(store, store.taskFamilyOf(task, null, true)!, "alex",
+        { now, access: { principal: "operator", repos: [REPO] }, evidenceRoot, git: () => null })).toEqual({ step: "recover", canAct: true });
+      const again = await review();
+      expect(existsSync(lock)).toBe(false);
+      expect(again.terms).toMatchObject({ kind: "complete", commit: first.terms.commit, onto: old });
+      const selected = await review(again.terms.recovery[choice]);
+      expect(selected.terms.kind).toBe(choice);
+      await expect(submit(selected, again.terms.recovery[choice === "dismiss" ? "complete" : "dismiss"])).rejects.toThrow();
+      expect(getPasskeyChallenge(store.handle, selected.challenge)?.consumedAt).toBeNull();
+      await expect(submit(selected)).resolves.toMatchObject({ ok: true, landed: choice === "complete", mode: choice });
+      expect(getPasskeyChallenge(store.handle, selected.challenge)?.consumedAt).not.toBeNull();
+      expect(mainHead()).toBe(choice === "rollback" ? old : first.terms.commit);
+      expect(readFileSync(join(REPO, "src/auth.ts"), "utf8")).toBe(choice === "complete" ? "new\n" : "old\n");
+      await expect(review(selected.binding.planKey)).rejects.toThrow();
+      execFileSync("git", ["-C", REPO, "checkout", "-q", "-b", "after-recovery"]);
+    });
+
+    test("a checked-out branch that diverged after review stays untouched", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const task = "t-diverged";
+      await accepted(task, key);
+      const ch = await actions.approvalChallenge(principal, { verb: "land", task }) as { challenge: string; binding: { planKey: string } };
+      execFileSync("git", ["-C", REPO, "commit", "-q", "--allow-empty", "-m", "other work"]);
+      const moved = mainHead();
+      await expect(actions.taskLand(principal, { task, key: ch.binding.planKey, challenge: ch.challenge,
+        idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) })).rejects.toThrow(/moved/);
+      expect(mainHead()).toBe(moved);
+      expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
     });
 
     test("a merge challenge carries the bound pull request, head and method; a method that changed is refused as changed and merges nothing", async () => {

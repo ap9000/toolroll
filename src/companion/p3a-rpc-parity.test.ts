@@ -3,6 +3,7 @@
  * `file: "sub"`, and `task.pause` / `task.resume` (live-pause vs Gate 2 stopped-run preservation).
  */
 import { unlockPhone } from "../../test/webauthn-test-support.js";
+import { grantFor, ruleById } from "../route-rules.js";
 import { execFileSync } from "node:child_process";
 import { leadModels } from "../../test/lead-effort.js";
 import { readFileSync, appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -220,8 +221,17 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     expect(live).toMatchObject({ live: true, run: visibleRun });
     expect(live.files.map(f => f.path)).toEqual(["src/item.ts"]);
 
-    const hunk = await reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0 }) as { live: boolean; part: number; file: { path: string } };
+    const hunk = await reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0 }) as { live: boolean; part: number; file: { path: string }; snapshot: string };
     expect(hunk).toMatchObject({ live: true, part: 0, file: { path: "src/item.ts" } });
+
+    expect(await reads.runDiff!(beaPrincipal, { run: visibleRun, cursor: "" })).toMatchObject({
+      run: visibleRun, text: expect.stringContaining("export const x = 2;"), next: null,
+    });
+    expect(hunk.snapshot).toMatch(/^[a-f0-9]{64}$/);
+    const context = () => reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0, from: 1, count: 1 });
+    expect(await context()).toMatchObject({ snapshot: hunk.snapshot, lines: [{ newLine: 1, text: "export const x = 2;" }] });
+    writeFileSync(join(worktreeA, "src/item.ts"), "export const x = 3;\n");
+    expect(await context()).toMatchObject({ snapshot: expect.not.stringMatching(hunk.snapshot), lines: [{ text: "export const x = 3;" }] });
 
     const sealed = await reads.runDiff!(beaPrincipal, { run: sealedRun }) as { live: boolean; run: number; files: { path: string }[] };
     expect(sealed).toMatchObject({ live: false, run: sealedRun });
@@ -235,6 +245,7 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     clockAt += 4_000;
     const hidden = await reads.runDiff!(beaPrincipal, { run: visibleRun, file: 0 });
     expect(JSON.stringify(hidden).includes("shortTail")).toBe(false);
+    expect(JSON.stringify(await reads.runDiff!(beaPrincipal, { run: visibleRun, cursor: "" }))).not.toContain("shortTail");
     expect(hidden).toMatchObject({ file: { hunks: [] } });
 
     // An untracked file larger than the read budget cannot be checked as a whole.
@@ -632,6 +643,27 @@ test("paired model settings use the console roles and exact single-use passkey, 
     expect(store.getChatConfig()?.effort).toBeNull();
     expect(await session.call("approval.challenge", { ...picked, digest: (await read("all")).digest, model: "gpt-6.2-astra",
       verb: "policy", action: "models" })).toMatchObject({ ok: false, code: "invalid_params" });
+    const paused = Number(store.handle.prepare(`INSERT INTO route_rule (repo, cohort_size, kind, provider, model, configured_provider,
+      configured_model, state, generation, grant_json, prices_json, depends_json, accepted_by, accepted_at)
+      VALUES (?, 'medium', 'rule', 'claude', ?, 'claude', ?, 'paused', 1, ?, '{}', '{}', 'alex', ?)`)
+      .run(repoA, model, model, JSON.stringify(grantFor(T0)), T0.toISOString()).lastInsertRowid);
+    const routed = await read(project) as unknown as { routing: { changes: { digest: string; terms: string }[] } };
+    const terms = routed.routing.changes[0]!;
+    const change = { action: "routing", role: "keep", model: String(paused), project, digest: terms.digest };
+    expect(() => actions.agents!.set(beaPrincipal, change)).toThrow(/operator/i);
+    expect(await session.call("models.set.v1", change)).toMatchObject({ ok: false });
+    const request = await session.call("approval.challenge", { ...change, verb: "policy" });
+    expect(request).toMatchObject({ ok: true, result: { binding: { ...change, terms: terms.terms }, userVerification: "required" } });
+    if (!request.ok) throw Error(request.code);
+    const ruleChallenge = (request.result as { challenge: string }).challenge;
+    const grant = { ...change, challenge: ruleChallenge, assertion: assertionPayload(key, ruleChallenge, handle) };
+    for (const tampered of [{ assertion: { useFreshSession: true } }, { role: "accept" }, { model: "1x" }, { project: hidden }, { digest: "different" }]) {
+      expect(await session.call("models.set.v1", { ...grant, ...tampered })).toMatchObject({ ok: false });
+      expect(ruleById(store, paused)?.state).toBe("paused");
+    }
+    expect(await session.call("models.set.v1", grant)).toMatchObject({ ok: true });
+    expect(ruleById(store, paused)?.state).toBe("active");
+    expect(await session.call("models.set.v1", grant)).toMatchObject({ ok: false });
     const pending = await signed({ ...plan, role: "build", project, digest: (await read(project)).digest });
     store.handle.prepare("UPDATE approver SET projects_json = ? WHERE name = 'alex'").run(JSON.stringify([repoA]));
     expect(await session.call("models.set.v1", pending)).toMatchObject({ ok: false, code: "not_operator" });

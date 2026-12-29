@@ -35,6 +35,30 @@ public enum TouchIDVault {
         return "\(name)|\(place)"
     }
 
+    public struct Capabilities: Sendable, Equatable {
+        public let isAvailable: Bool
+        public let label: String
+        public let systemImage: String
+    }
+
+    public static func readCapabilities() async -> Capabilities {
+        await Task.detached(priority: .userInitiated) { probeCapabilities() }.value
+    }
+
+    public static func probeCapabilities() -> Capabilities {
+        let context = LAContext()
+        var authError: NSError?
+        let available = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError)
+        var bioError: NSError?
+        let hasTouchID = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &bioError)
+            && context.biometryType == .touchID
+        return Capabilities(
+            isAvailable: available,
+            label: hasTouchID ? "Touch ID" : "your Mac password",
+            systemImage: hasTouchID ? "touchid" : "lock.shield"
+        )
+    }
+
     public static func isAuthenticationAvailable() -> Bool {
         let context = LAContext()
         var error: NSError?

@@ -12,6 +12,7 @@
  * that call with the same input, as the person who pressed it, and both calls
  * keep their receipts.
  */
+import { HIDDEN_QUESTION } from "./helper-question.js";
 import { flowCardHref } from "./flow-engine.js";
 import { notifyPeople } from "./flow-people.js";
 import type { Store, SubagentCallRow, SubagentRow } from "./store.js";
@@ -34,7 +35,7 @@ const money = (usd: number) => usd < 0.01 ? "under 1¢" : usd < 10 ? `$${usd.toF
 
 /** The undo action a call's rule names, when there is one and the call can still be undone. */
 export function undoFor(store: Store, call: SubagentCallRow): string | null {
-  if (call.state !== "done" || call.undoneBy !== null || call.undoOf !== null) return null;
+  if (call.why === HIDDEN_QUESTION || call.state !== "done" || call.undoneBy !== null || call.undoOf !== null) return null;
   const grant = store.subagentGrant(call.subagent, call.tool);
   const undo = grant?.rules[call.action]?.undo;
   return undo !== undefined && grant!.actions.some(one => one.name === undo) ? undo : null;

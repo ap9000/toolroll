@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 struct StepUpConfirmationSheet: View {
     @Bindable var store: WorkbenchStore
@@ -11,6 +12,7 @@ struct StepUpConfirmationSheet: View {
     let onSubmitPassword: (String) async -> String?
 
     @Environment(\.dismiss) private var dismiss
+    @FocusState private var passwordFocused: Bool
     @State private var passwordDraft: String = ""
     @State private var errorMessage: String? = nil
     @State private var isBusy: Bool = false
@@ -21,9 +23,11 @@ struct StepUpConfirmationSheet: View {
                 Image(systemName: "lock.shield")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.tint)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
             }
 
@@ -36,9 +40,11 @@ struct StepUpConfirmationSheet: View {
                 SecureField("Enter your Toolroll password…", text: $passwordDraft)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
+                    .focused($passwordFocused)
+                    .accessibilityLabel("Toolroll password")
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
                     .onSubmit {
                         guard !passwordDraft.isEmpty && !isBusy else { return }
                         submitPassword()
@@ -91,6 +97,7 @@ struct StepUpConfirmationSheet: View {
                     dismiss()
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .keyboardShortcut(.cancelAction)
                 .disabled(isBusy)
 
                 Button(isBusy ? "Confirming…" : confirmLabel) {
@@ -103,6 +110,9 @@ struct StepUpConfirmationSheet: View {
         .padding(18)
         .frame(minWidth: 460)
         .background(ToolrollPalette.paper)
+        .onAppear {
+            passwordFocused = true
+        }
         .onChange(of: store.isCurrent(pressed)) {
             passwordDraft = ""
             dismiss()
@@ -123,6 +133,7 @@ struct StepUpConfirmationSheet: View {
             isBusy = false
             if let err, !err.isEmpty {
                 errorMessage = err
+                passwordFocused = true
             } else {
                 dismiss()
             }

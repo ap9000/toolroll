@@ -92,11 +92,28 @@ func helloWithoutFeatures() throws {
     let legacy = #"{"id":1,"kind":"task","label":"Refunds","state":"confirmed","lines":[],"task":"t-1"}"#
     let card = try JSONDecoder().decode(PhoneChatCard.self, from: Data(legacy.utf8))
     #expect(card.receiptTaskHeadline == nil)
+    let json = #"{"id":1,"kind":"task","label":"Refunds","state":"confirmed","lines":[],"task":"t-1","taskHeadline":"Needs you","taskCurrent":"t-3","taskNeed":{"sentence":"Round each item?","action":"Answer the question","destination":"answer-decision","decision":77}}"#
+    let current = try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8))
+    let saved = try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(current))
+    #expect(saved.taskMention?.spokenLabel == "Needs you, Refunds, Round each item?")
+    #expect(saved.taskMention?.action == "Answer the question")
+    let pending = #"{"id":3,"kind":"control","label":"Refunds","state":"pending","task":"t-1","taskPath":"/t/t-1?run=5","taskHeadline":"Needs you","taskNeed":{"sentence":"Waiting for a builder.","action":"","destination":"waiting"}}"#
+    let waiting = try JSONDecoder().decode(PhoneChatCard.self, from: Data(pending.utf8))
+    #expect(waiting.taskMention?.showsAction == false)
+    #expect(waiting.taskMention?.destination == .waiting)
+    #expect(waiting.taskMention?.spokenLabel == "Needs you, Refunds, Waiting for a builder.")
+    let newer = PhoneChatCard(id: 2, kind: "control", label: "Refunds", state: "pending", task: "t-3", taskHeadline: "Needs you")
+    let mentions = [saved, newer].compactMap(\.taskMention)
+    #expect(mentions.first?.destination == .question(77))
+    #expect(LeadTaskMention.newest(mentions) == [2])
+    #expect(mentions.last?.action == "Review")
+    #expect(try CompanionDemoFixtures.steps(task: SharedDemoFixtures.questionTask).question?.text == SharedDemoFixtures.question.sentence)
     #expect(ChatReplyWords.cardState(card.state) == "Confirmed")
     for state in ["confirmed", "dismissed", "expired"] {
         for headline in ["Ready", "Needs you", "Done"] {
             let receipt = PhoneChatCard(id: 1, kind: "task", label: "Refunds", state: state, task: "t-1", taskHeadline: headline)
             #expect(receipt.receiptTaskHeadline == (state == "confirmed" ? headline : nil))
+            #expect((receipt.taskMention?.needsAttention(in: nil) == true) == (state == "confirmed" && headline == "Needs you"))
         }
     }
 }
@@ -517,10 +534,20 @@ func retryHorizon() {
     #expect(entry.withinRetryHorizon(now: start.addingTimeInterval(23 * 3_600)))
     #expect(!entry.withinRetryHorizon(now: start.addingTimeInterval(24 * 3_600)))
     var book = CompanionChatBook(machineId: "m", deviceId: "d")
+    #expect(book.nextRetry(excluding: []) == nil)
+    let emptyChanged = book.expireRetries(now: start)
+    #expect(!emptyChanged)
     book.outbox = [entry, ChatOutboxEntry(key: "S", threadKey: "lead", text: "x", createdAt: start, state: .notSent(reason: "no"))]
-    book.expireRetries(now: start.addingTimeInterval(23 * 3_600))
+    #expect(book.nextRetry(excluding: ["K"]) == nil)
+    #expect(book.nextRetry(excluding: [])?.key == "K")
+    let beforeDeadline = book.expireRetries(now: start.addingTimeInterval(23 * 3_600))
+    #expect(!beforeDeadline)
     #expect(book.outbox[0].state == .sending)
-    book.expireRetries(now: start.addingTimeInterval(25 * 3_600))
+    let atDeadline = book.expireRetries(now: start.addingTimeInterval(24 * 3_600))
+    #expect(atDeadline)
+    let afterDeadline = book.expireRetries(now: start.addingTimeInterval(25 * 3_600))
+    #expect(!afterDeadline)
+    #expect(book.nextRetry(excluding: []) == nil)
     #expect(book.outbox[0].state == .unconfirmed)
     #expect(book.outbox[1].state == .notSent(reason: "no"))
     #expect(ChatOutboxEntry.retryDelay(attempt: 1) == 2)

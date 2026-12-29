@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "fd1cc073e2ef05027404c75784579586986c64c32397a0a26e041605004be84a"
+    public static let engineContractDigest = "649bbed819557e0f7c3bda9da9d4325baf8ba8d3a7515d56220d5d356cbc4933"
     public static let engineAPIVersion = 1
 }
 
@@ -283,6 +283,8 @@ public enum DirectChatShipState: String, OpenWireEnum {
 public enum LiveRecordKind: String, OpenWireEnum {
     case `open`
     case start
+    case progress
+    case reviewer
     case say
     case you
     case step
@@ -444,16 +446,6 @@ public struct StepQuestion: Codable, Equatable, Sendable {
         self.recap = recap
         self.agent = agent
         self.options = options
-    }
-}
-
-public struct StepSteer: Codable, Equatable, Sendable {
-    public let canSteer: Bool
-    public let reason: String?
-
-    public init(canSteer: Bool, reason: String? = nil) {
-        self.canSteer = canSteer
-        self.reason = reason
     }
 }
 
@@ -1356,6 +1348,36 @@ public struct StepTask: Codable, Equatable, Sendable {
     }
 }
 
+public struct StepLiveProgress: Codable, Equatable, Sendable {
+    public let title: String
+    public let detail: String
+    public let startedAt: String?
+    public let changes: Bool
+
+    public init(title: String, detail: String, startedAt: String? = nil, changes: Bool) {
+        self.title = title
+        self.detail = detail
+        self.startedAt = startedAt
+        self.changes = changes
+    }
+}
+
+public struct StepSteer: Codable, Equatable, Sendable {
+    public let canSteer: Bool
+    public let reason: String?
+    public let pause: Bool?
+    public let stopRun: Int?
+    public let stopLabel: String?
+
+    public init(canSteer: Bool, reason: String? = nil, pause: Bool? = nil, stopRun: Int? = nil, stopLabel: String? = nil) {
+        self.canSteer = canSteer
+        self.reason = reason
+        self.pause = pause
+        self.stopRun = stopRun
+        self.stopLabel = stopLabel
+    }
+}
+
 public struct StepModel: Codable, Equatable, Sendable {
     public let phase: String
     public let provider: String
@@ -1379,6 +1401,94 @@ public struct StepAgent: Codable, Equatable, Sendable {
         self.provider = provider
         self.model = model
         self.modelChange = modelChange
+    }
+}
+
+public struct PlanBenefit: Codable, Equatable, Sendable {
+    public let title: String
+    public let line: String
+
+    public init(title: String, line: String) {
+        self.title = title
+        self.line = line
+    }
+}
+
+public struct PlanCheckName: Codable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+}
+
+public struct PlanBrief: Codable, Equatable, Sendable {
+    public let title: String
+    public let lead: String
+    public let gains: [PlanBenefit]
+    public let keeps: [PlanBenefit]
+    public let checks: [PlanCheckName]
+    public let steps: [String]
+
+    public init(title: String, lead: String, gains: [PlanBenefit] = [], keeps: [PlanBenefit] = [], checks: [PlanCheckName] = [], steps: [String] = []) {
+        self.title = title
+        self.lead = lead
+        self.gains = gains
+        self.keeps = keeps
+        self.checks = checks
+        self.steps = steps
+    }
+}
+
+public struct PlanCheck: Codable, Equatable, Sendable {
+    public let id: String
+    public let statement: String
+    public let evidence: [String]
+
+    public init(id: String, statement: String, evidence: [String] = []) {
+        self.id = id
+        self.statement = statement
+        self.evidence = evidence
+    }
+}
+
+public struct PlanReading: Codable, Equatable, Sendable {
+    public let broadFiles: Bool?
+    public let usualLabel: String?
+    public let risky: [String]?
+    public let differs: [String]?
+    public let plannedAt: String?
+    public let planner: String?
+    public let reviewer: String?
+    public let estimateMinutes: Int?
+    public let latestRun: Int?
+    public let brief: PlanBrief?
+    public let document: String?
+    public let milestones: [String]
+    public let risks: [String]
+    public let protectedPaths: [String]
+    public let changes: [String]
+    public let checks: [PlanCheck]
+
+    public init(broadFiles: Bool? = nil, usualLabel: String? = nil, risky: [String]? = nil, differs: [String]? = nil, plannedAt: String? = nil, planner: String? = nil, reviewer: String? = nil, estimateMinutes: Int? = nil, latestRun: Int? = nil, brief: PlanBrief? = nil, document: String? = nil, milestones: [String] = [], risks: [String] = [], protectedPaths: [String] = [], changes: [String] = [], checks: [PlanCheck] = []) {
+        self.broadFiles = broadFiles
+        self.usualLabel = usualLabel
+        self.risky = risky
+        self.differs = differs
+        self.plannedAt = plannedAt
+        self.planner = planner
+        self.reviewer = reviewer
+        self.estimateMinutes = estimateMinutes
+        self.latestRun = latestRun
+        self.brief = brief
+        self.document = document
+        self.milestones = milestones
+        self.risks = risks
+        self.protectedPaths = protectedPaths
+        self.changes = changes
+        self.checks = checks
     }
 }
 
@@ -1469,6 +1579,7 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
         }
     }
 
+    public let reading: PlanReading?
     public let key: String
     public let revision: String?
     public let rows: [ApprovalTerms.Row]
@@ -1477,7 +1588,8 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
     public let usualLabel: String
     public let usual: [ApprovalTerms.Usual]
 
-    public init(key: String, revision: String? = nil, rows: [ApprovalTerms.Row] = [], warnings: [String] = [], decision: ApprovalTerms.Decision? = nil, usualLabel: String, usual: [ApprovalTerms.Usual] = []) {
+    public init(reading: PlanReading? = nil, key: String, revision: String? = nil, rows: [ApprovalTerms.Row] = [], warnings: [String] = [], decision: ApprovalTerms.Decision? = nil, usualLabel: String, usual: [ApprovalTerms.Usual] = []) {
+        self.reading = reading
         self.key = key
         self.revision = revision
         self.rows = rows
@@ -1777,6 +1889,7 @@ public struct StepMovedToRoadmap: Codable, Equatable, Sendable {
 
 public struct StepCards: Codable, Equatable, Sendable {
     public let recovery: StepRecovery?
+    public let question: StepQuestion?
     public let opening: String?
     public let fileOverlap: String?
     public let version: Int
@@ -1784,6 +1897,8 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let chain: StepChain
     public let headline: String?
     public let liveRun: Int?
+    public let liveProgress: StepLiveProgress?
+    public let steer: StepSteer?
     public let latestRun: Int?
     public let familyBuilds: [Int]?
     public let models: [StepModel]?
@@ -1812,11 +1927,10 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let room: String?
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
-    public let question: StepQuestion?
-    public let steer: StepSteer?
 
-    public init(recovery: StepRecovery? = nil, opening: String? = nil, fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil, question: StepQuestion? = nil, steer: StepSteer? = nil) {
+    public init(recovery: StepRecovery? = nil, question: StepQuestion? = nil, opening: String? = nil, fileOverlap: String? = nil, version: Int = 1, task: StepTask, chain: StepChain, headline: String? = nil, liveRun: Int? = nil, liveProgress: StepLiveProgress? = nil, steer: StepSteer? = nil, latestRun: Int? = nil, familyBuilds: [Int]? = nil, models: [StepModel]? = nil, cards: [StepCard]? = nil, review: StepReview? = nil, shell: StepShell? = nil, failure: StepFailure? = nil, waiting: StepWaiting? = nil, held: StepHeld? = nil, retry: StepRetry? = nil, planStopped: StepPlanStopped? = nil, plan: PlanAsk? = nil, planQueued: Bool? = nil, waitsFor: [LinkedWords]? = nil, approval: StepApproval? = nil, scopeDigest: String? = nil, agentChoices: TaskAgentChoices? = nil, pendingAgentChange: PendingAgentChange? = nil, landing: StepLanding? = nil, check: WorkCheck? = nil, runChecks: RunChecksOffer? = nil, behindMain: BehindMain? = nil, findings: [StepFinding]? = nil, stopped: StepStopped? = nil, movedToRoadmap: StepMovedToRoadmap? = nil, room: String? = nil, passkey: StepPasskeyHints? = nil, finish: StepFinish? = nil) {
         self.recovery = recovery
+        self.question = question
         self.opening = opening
         self.fileOverlap = fileOverlap
         self.version = version
@@ -1824,6 +1938,8 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.chain = chain
         self.headline = headline
         self.liveRun = liveRun
+        self.liveProgress = liveProgress
+        self.steer = steer
         self.latestRun = latestRun
         self.familyBuilds = familyBuilds
         self.models = models
@@ -1852,8 +1968,6 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.room = room
         self.passkey = passkey
         self.finish = finish
-        self.question = question
-        self.steer = steer
     }
 
     public var waitingTerms: ApprovalTerms? {
@@ -1873,6 +1987,7 @@ public struct ApprovalTerm: Codable, Equatable, Sendable, Identifiable {
 }
 
 public struct ApprovalCard: Codable, Equatable, Sendable {
+    public let reading: PlanReading?
     public let version: Int
     public let task: String
     public let key: String?
@@ -1881,7 +1996,8 @@ public struct ApprovalCard: Codable, Equatable, Sendable {
     public let terms: [ApprovalTerm]
     public let problem: String?
 
-    public init(version: Int = 1, task: String, key: String? = nil, digest: String? = nil, nonce: String? = nil, terms: [ApprovalTerm] = [], problem: String? = nil) {
+    public init(reading: PlanReading? = nil, version: Int = 1, task: String, key: String? = nil, digest: String? = nil, nonce: String? = nil, terms: [ApprovalTerm] = [], problem: String? = nil) {
+        self.reading = reading
         self.version = version
         self.task = task
         self.key = key
@@ -2766,6 +2882,24 @@ public struct LeadWork: Codable, Equatable, Sendable {
     }
 }
 
+public struct LeadTaskNeed: Codable, Equatable, Sendable {
+    public let sentence: String
+    public let action: String
+    public let destination: String?
+    public let run: Int?
+    public let decision: Int?
+    public let finding: Int?
+
+    public init(sentence: String, action: String, destination: String? = nil, run: Int? = nil, decision: Int? = nil, finding: Int? = nil) {
+        self.sentence = sentence
+        self.action = action
+        self.destination = destination
+        self.run = run
+        self.decision = decision
+        self.finding = finding
+    }
+}
+
 public struct CardUnblock: Codable, Equatable, Sendable {
     public let line: String
     public let title: String
@@ -3026,6 +3160,8 @@ public struct LeadChatLink: Codable, Equatable, Sendable, Identifiable {
 public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let workflow: Bool?
     public let taskHeadline: String?
+    public let taskCurrent: String?
+    public let taskNeed: LeadTaskNeed?
     public let id: Int
     public let kind: String
     public let label: String
@@ -3039,9 +3175,11 @@ public struct LeadChatCard: Codable, Equatable, Sendable, Identifiable {
     public let dismissable: Bool
     public let links: [LeadChatLink]
 
-    public init(workflow: Bool? = nil, taskHeadline: String? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
+    public init(workflow: Bool? = nil, taskHeadline: String? = nil, taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, id: Int, kind: String, label: String, state: String, data: Bool, lines: [String] = [], card: ChatCard? = nil, said: String? = nil, note: String? = nil, primary: LeadCardPrimary? = nil, dismissable: Bool, links: [LeadChatLink] = []) {
         self.workflow = workflow
         self.taskHeadline = taskHeadline
+        self.taskCurrent = taskCurrent
+        self.taskNeed = taskNeed
         self.id = id
         self.kind = kind
         self.label = label

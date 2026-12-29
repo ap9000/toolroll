@@ -7,14 +7,13 @@ import { CLAUDE_EXACT } from "./model-catalog.js";
 import { providerName } from "./provider-auth.js";
 
 const CLAUDE_PROVIDERS = new Set(["claude", "claude-subscription", "anthropic-api"]);
-const LABELS: ReadonlyMap<string, string> = new Map(CLAUDE_EXACT.map(one => [one.value, one.label]));
 const FAMILY = /^(?:claude-)?(opus|sonnet|haiku|fable)(?:-(\d+(?:-\d+)*))?$/;
 
 /** The display name for a model id: "claude-opus-5-5" → "Claude Opus 5.5", "opus" → "Claude Opus"; an id it doesn't
  * know stays the id. `null`, empty or "default": the provider's own default. */
 export function modelName(provider: string | null, id: string | null): string {
   if (id === null || id.trim() === "" || id === "default") return "the default model";
-  const known = LABELS.get(id);
+  const known = CLAUDE_EXACT.find(one => one.value === id)?.label;
   if (known !== undefined) return known;
   if (provider === null || CLAUDE_PROVIDERS.has(provider)) {
     const family = FAMILY.exec(id);

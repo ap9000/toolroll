@@ -37,13 +37,21 @@ private struct OverlayIrreversibleConfirmation: Identifiable {
 }
 
 struct CardOverlayView: View {
+    private enum OverlayFocus {
+        case card
+        case composer
+    }
+
     @Bindable var store: WorkbenchStore
     @Bindable var controller: CardOverlayController
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
-    @FocusState private var composerFocused: Bool
+    @FocusState private var focusedArea: OverlayFocus?
     @State private var isDropTargeted: Bool = false
     @State private var showSendBackField: Bool = false
-    @State private var sendBackNote: String = ""
+    @State private var notes: [String: String] = [:]
+    @State private var editingReview: TaskReview?
     @State private var actionStatus: String? = nil
     @State private var actionBusy: Bool = false
     @State private var leadMemory = LeadThreadMemory()
@@ -52,7 +60,7 @@ struct CardOverlayView: View {
     @State private var deferredIds: [String] = []
     @State private var explicitProject: String? = nil
     @State private var attachCardContext: Bool = true
-    @State private var dragOffsetX: CGFloat = 0
+    @GestureState private var dragOffsetX: CGFloat = 0
     @State private var transitionForward: Bool = true
     @State private var showRequestDetails: Bool = false
     @State private var confirmIrreversible: OverlayIrreversibleConfirmation? = nil
@@ -86,13 +94,15 @@ struct CardOverlayView: View {
     }
 
     private var cardTransition: AnyTransition {
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            return .opacity
-        }
+        if deckAnimation == nil { return .identity }
         return .asymmetric(
             insertion: .opacity.combined(with: .move(edge: transitionForward ? .trailing : .leading)),
             removal: .opacity.combined(with: .move(edge: transitionForward ? .leading : .trailing))
         )
+    }
+
+    private var floatingShadowColor: Color {
+        Color.black.opacity(colorScheme == .dark ? 0.40 : 0.12)
     }
 
     var body: some View {
@@ -133,17 +143,18 @@ struct CardOverlayView: View {
         }
         .onChange(of: store.accountMark) {
             syncOpeningState()
+            notes.removeAll()
+            editingReview = nil
+            explicitProject = nil
+            actionBusy = false
             confirmIrreversible = nil
             stepUpPrompt = nil
         }
         .onChange(of: stack.map(\.id)) { _, ids in
             if let current = controller.currentItemId, !ids.contains(current) {
                 transitionForward = true
-                withAnimation(deckAnimation) {
-                    controller.currentItemId = ids.first
-                }
+                controller.currentItemId = ids.first
                 showSendBackField = false
-                sendBackNote = ""
                 attachCardContext = true
                 showRequestDetails = false
             }
@@ -186,30 +197,25 @@ struct CardOverlayView: View {
                     await store.readAndApproveAgentRequest(prompt.subject, typedPassword: pw, on: prompt.pressed).problem
                 }
             )
-            .dismissSheetOnOutsideClick()
         }
     }
 
-    private var deckAnimation: Animation {
-        NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-            ? .linear(duration: 0.01)
-            : .spring(response: 0.26, dampingFraction: 0.86)
+    private var deckAnimation: Animation? {
+        reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion
+            ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1)
     }
 
     private func syncOpeningState() {
         sentMessageBaselineId = store.leadChat.messages.last?.id ?? 0
         sentInThisOpening = false
         showSendBackField = false
-        sendBackNote = ""
         actionStatus = nil
         deferredIds = []
         attachCardContext = true
-        dragOffsetX = 0
         controller.currentItemId = stack.first?.id
-        if stack.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                composerFocused = true
-            }
+        let target: OverlayFocus = stack.isEmpty ? .composer : .card
+        Task { @MainActor in
+            focusedArea = target
         }
     }
 
@@ -221,7 +227,6 @@ struct CardOverlayView: View {
             controller.currentItemId = stack[next].id
         }
         showSendBackField = false
-        sendBackNote = ""
         actionStatus = nil
         attachCardContext = true
     }
@@ -233,7 +238,6 @@ struct CardOverlayView: View {
             controller.currentItemId = id
         }
         showSendBackField = false
-        sendBackNote = ""
         actionStatus = nil
         attachCardContext = true
     }
@@ -255,7 +259,6 @@ struct CardOverlayView: View {
             controller.currentItemId = nextStack.first?.id
         }
         showSendBackField = false
-        sendBackNote = ""
         actionStatus = nil
         attachCardContext = true
     }
@@ -286,46 +289,38 @@ struct CardOverlayView: View {
             if peekCount >= 2 {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(ToolrollPalette.raised.opacity(0.84))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                    )
                     .frame(height: 28)
                     .scaleEffect(x: 0.92, y: 1)
                     .offset(y: 12)
                     .onTapGesture { cycleCard(by: 1) }
+                    .accessibilityHidden(true)
             }
 
             if peekCount >= 1 {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(ToolrollPalette.raised.opacity(0.94))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                    )
                     .frame(height: 28)
                     .scaleEffect(x: 0.96, y: 1)
                     .offset(y: 6)
                     .onTapGesture { cycleCard(by: 1) }
+                    .accessibilityHidden(true)
             }
 
             cardSurface(for: item)
                 .id(item.id)
-                .offset(x: dragOffsetX)
-                .rotationEffect(.degrees(Double(dragOffsetX) * 0.012))
+                .focusable()
+                .focused($focusedArea, equals: .card)
+                .offset(x: deckAnimation == nil ? 0 : dragOffsetX)
                 .transition(cardTransition)
                 .gesture(
                     DragGesture(minimumDistance: 24)
-                        .onChanged { value in
-                            guard stack.count > 1, abs(value.translation.width) > abs(value.translation.height) else { return }
-                            dragOffsetX = value.translation.width * 0.45
+                        .updating($dragOffsetX) { value, offset, _ in
+                            guard deckAnimation != nil, stack.count > 1, abs(value.translation.width) > abs(value.translation.height) else { return }
+                            offset = value.translation.width * 0.45
                         }
                         .onEnded { value in
                             let dx = value.translation.width
-                            withAnimation(deckAnimation) {
-                                dragOffsetX = 0
-                            }
-                            if stack.count > 1, abs(dx) > 52 {
+                            if activeItem?.id == item.id, stack.count > 1, abs(dx) > 52, abs(dx) > abs(value.translation.height) {
                                 cycleCard(by: dx < 0 ? 1 : -1)
                             }
                         }
@@ -350,9 +345,8 @@ struct CardOverlayView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(ToolrollPalette.ground.opacity(0.96), in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-            .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+            .toolrollGlassCapsule(interactive: false)
+            .shadow(color: floatingShadowColor, radius: 24, y: 8)
 
             Spacer(minLength: 4)
 
@@ -363,16 +357,17 @@ struct CardOverlayView: View {
                     Text("Open")
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 9.5, weight: .bold))
+                        .accessibilityHidden(true)
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(ToolrollPalette.ground.opacity(0.96), in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                .toolrollGlassCapsule(interactive: true)
+                .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Open in Toolroll")
 
             Button {
                 controller.hide(restoreFocus: true)
@@ -384,14 +379,15 @@ struct CardOverlayView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .bold))
                         .foregroundStyle(ToolrollPalette.ink)
+                        .accessibilityHidden(true)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(ToolrollPalette.ground.opacity(0.96), in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                .toolrollGlassCapsule(interactive: true)
+                .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Close overlay")
         }
     }
 
@@ -416,12 +412,8 @@ struct CardOverlayView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollPalette.ground.opacity(0.98), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
+        .toolrollGlassPanel(cornerRadius: 16, interactive: false)
+        .shadow(color: floatingShadowColor, radius: 24, y: 8)
     }
 
     private func plainRequestTitle(_ req: AgentRequest) -> String {
@@ -655,27 +647,34 @@ struct CardOverlayView: View {
 
                 if action != .reviewPlan {
                     Button(showSendBackField ? "Cancel" : "Send back") {
-                        showSendBackField.toggle()
+                        if showSendBackField {
+                            showSendBackField = false
+                        } else {
+                            beginSendBack(row)
+                        }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(actionBusy)
                 }
             }
 
-            if showSendBackField {
-                let feedback = FeedbackNote(sendBackNote)
+            if showSendBackField, let review = editingReview {
+                let draft = Binding(get: { notes[row.id] ?? "" }, set: { notes[row.id] = $0 })
+                let feedback = FeedbackNote(draft.wrappedValue)
                 HStack(spacing: 6) {
-                    TextField("Tell the builder what to change…", text: $sendBackNote)
+                    TextField("Tell the builder what to change…", text: draft, axis: .vertical)
+                        .lineLimit(1...4)
+                        .disabled(actionBusy)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12.5))
                         .foregroundStyle(ToolrollPalette.ink)
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .onSubmit { submitSendBack(for: row) }
+                        .onSubmit { submitSendBack(for: row, review: review) }
 
                     Button("Send") {
-                        submitSendBack(for: row)
+                        submitSendBack(for: row, review: review)
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .disabled(!feedback.canSend)
@@ -686,20 +685,47 @@ struct CardOverlayView: View {
         }
     }
 
-    private func submitSendBack(for row: WorkRow) {
-        let note = sendBackNote
+    private func beginSendBack(_ row: WorkRow) {
+        actionBusy = true
+        actionStatus = nil
+        Task { [pressed = store.pressed, card = activeItem?.id] in
+            defer { actionBusy = false }
+            guard store.isCurrent(pressed) else { return }
+            if store.selectedTaskId != row.id || store.stepCards?.review == nil {
+                await store.reviewFromCard(row.id)
+            }
+            guard store.isCurrent(pressed), activeItem?.id == card else { return }
+            guard store.selectedTaskId == row.id, let steps = store.stepCards,
+                  steps.task.id == row.id || steps.task.root == row.id, let review = steps.review else {
+                actionStatus = "Couldn’t load this result. Open the task to try again."
+                return
+            }
+            editingReview = review
+            showSendBackField = true
+        }
+    }
+
+    private func submitSendBack(for row: WorkRow, review: TaskReview) {
+        let note = notes[row.id] ?? ""
         guard FeedbackNote(note).canSend, !actionBusy else { return }
+        guard store.selectedTaskId == row.id, store.stepCards?.review == review else {
+            showSendBackField = false
+            actionStatus = "The result changed. Review it before sending your note."
+            return
+        }
+        let card = activeItem?.id
         actionBusy = true
         actionStatus = "Sending back…"
-        let sending = store.sendBackFromCard(row.id, note: note) {
-            guard activeItem?.taskId == row.id, sendBackNote == note else { return }
-            sendBackNote = ""
-            showSendBackField = false
+        let sending = store.sendBackFromCard(row.id, review: review, note: note) {
+            if notes[row.id] == note { notes[row.id] = nil }
+            if activeItem?.id == card { showSendBackField = false }
         }
-        Task {
+        Task { [account = store.accountMark] in
             await sending.value
+            guard store.accountMark == account else { return }
             actionBusy = false
-            actionStatus = nil
+            guard activeItem?.id == card else { return }
+            actionStatus = notes[row.id] == nil ? nil : "Couldn’t send your note. Review the result and try again."
         }
     }
 
@@ -748,6 +774,7 @@ struct CardOverlayView: View {
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Previous card")
                 .help("Previous card (← or ⌘[)")
 
                 if stack.count <= 8 {
@@ -762,6 +789,8 @@ struct CardOverlayView: View {
                                     .frame(width: selected ? 16 : 6, height: 6)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Card \(idx + 1) of \(stack.count): \(entry.title)")
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                             .help(entry.title)
                         }
                     }
@@ -780,13 +809,13 @@ struct CardOverlayView: View {
                         .frame(width: 20, height: 20)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Next card")
                 .help("Next card (→ or ⌘])")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .background(ToolrollPalette.ground.opacity(0.96), in: Capsule())
-            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-            .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+            .toolrollGlassCapsule(interactive: true)
+            .shadow(color: floatingShadowColor, radius: 24, y: 8)
 
             Button {
                 deferActiveCard()
@@ -794,17 +823,18 @@ struct CardOverlayView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.uturn.right")
                         .font(.system(size: 9.5, weight: .semibold))
+                        .accessibilityHidden(true)
                     Text("Later")
                         .font(.system(size: 11, weight: .semibold))
                 }
                 .foregroundStyle(ToolrollPalette.muted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(ToolrollPalette.ground.opacity(0.96), in: Capsule())
-                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                .shadow(color: .black.opacity(0.22), radius: 10, y: 4)
+                .toolrollGlassCapsule(interactive: true)
+                .shadow(color: floatingShadowColor, radius: 24, y: 8)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Move card to back of deck")
             .help("Move this card to the back of the deck (⌘L)")
         }
         .frame(maxWidth: .infinity, alignment: .center)
@@ -879,7 +909,7 @@ struct CardOverlayView: View {
 
     private var leadComposerSurface: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !recentRoundMessages.isEmpty || store.leadIsWorking {
+            if controller.isVisible && (!recentRoundMessages.isEmpty || store.leadIsWorking) {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(recentRoundMessages) { msg in
                         let person = msg.role == "user" || msg.role == "operator"
@@ -898,12 +928,13 @@ struct CardOverlayView: View {
                         }
                     }
 
-                    if store.leadIsWorking {
+                    if controller.isVisible && store.leadIsWorking {
                         if let turn = store.liveLeadTurn, turn.work == nil {
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
                                     ProgressView()
                                         .controlSize(.mini)
+                                        .accessibilityLabel("\(store.leadChat.leadName) is working")
                                     TimelineView(.periodic(from: .now, by: 1)) { context in
                                         let base = store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is working…"
                                         let start = store.liveLeadTurn?.stepStartedAt ?? store.leadTurnStartedAt.map { $0.timeIntervalSince1970 * 1000 }
@@ -960,6 +991,7 @@ struct CardOverlayView: View {
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Detach card context")
                     .help("Send without linking to this card")
                 }
                 .padding(.horizontal, 8)
@@ -985,6 +1017,7 @@ struct CardOverlayView: View {
 
             VoiceListeningPill(controller: VoiceDictationController.shared)
 
+            LeadComposerControls(store: store)
             LeadSendRecovery(store: store)
             if store.leadChat.canSend || store.activeProfile.isDemo, let problem = store.workDraft.problem {
                 Text(verbatim: problem)
@@ -1005,12 +1038,13 @@ struct CardOverlayView: View {
                 text: $store.workDraftText,
                 axis: .vertical
             )
+            .accessibilityLabel("Message \(store.leadChat.leadName)")
             .textFieldStyle(.plain)
             .font(.system(size: 13.5))
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...5)
-            .focused($composerFocused)
-            .draftHistory(store: store, thread: "home", focused: composerFocused, draft: $store.workDraft)
+            .focused($focusedArea, equals: .composer)
+            .draftHistory(store: store, thread: "home", focused: focusedArea == .composer, draft: $store.workDraft)
             .onSubmit { sendOverlayMessage() }
 
             HStack(spacing: 8) {
@@ -1027,6 +1061,7 @@ struct CardOverlayView: View {
                         Text(store.workDraft.isSending ? "Sending…" : store.workDraft.problem == nil ? "Send" : "Retry")
                         Image(systemName: "arrow.up")
                             .font(.system(size: 10, weight: .bold))
+                            .accessibilityHidden(true)
                     }
                     .font(.system(size: 11.5, weight: .semibold))
                 }
@@ -1039,16 +1074,15 @@ struct CardOverlayView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollPalette.ground.opacity(0.98), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .strokeBorder(
-                    isDropTargeted ? ToolrollPalette.tint : (composerFocused ? ToolrollPalette.inputLine : ToolrollPalette.line),
-                    lineWidth: 1
-                )
-        )
-        .shadow(color: .black.opacity(0.32), radius: 22, y: 10)
-        .onComposerPaste(isActive: !store.activeProfile.isDemo && composerFocused) { incoming in
+        .toolrollGlassPanel(cornerRadius: 16, interactive: false)
+        .overlay {
+            if isDropTargeted {
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(ToolrollPalette.tint, lineWidth: 2)
+            }
+        }
+        .shadow(color: floatingShadowColor, radius: 24, y: 8)
+        .onComposerPaste(isActive: controller.isVisible && !store.activeProfile.isDemo && focusedArea == .composer) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
         }
         .onDrop(of: store.activeProfile.isDemo ? [] : ComposerDropHelper.acceptedTypes, isTargeted: $isDropTargeted) { providers in
@@ -1117,7 +1151,7 @@ struct CardOverlaySettingsSection: View {
             }
             if let error = controller.registrationError {
                 Label(error, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ToolrollPalette.danger)
             }
         }
         .onDisappear {

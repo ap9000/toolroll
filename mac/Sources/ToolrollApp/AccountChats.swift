@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import struct SwiftUI.Binding
 import ToolrollCore
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.LiveShelfModel
@@ -27,6 +28,7 @@ struct UnsentChat {
 @MainActor @Observable
 final class AccountChats {
     let owner: WorkspaceIdentity?
+    let newTask = NewTaskDraft()
     @ObservationIgnored private var positions: [String: Int] = [:]
     @ObservationIgnored private var updatingDetail = false
     private(set) var shelfChats: [String: LiveShelfModel.Lane] = [:]
@@ -62,6 +64,7 @@ final class AccountChats {
         let lane = indexedThread(id)?.shelfLane(busy: running.contains(id))
         if shelfChats[id] != lane { shelfChats[id] = lane }
     }
+    var diffNote = DiffNoteDraft()
     var home = ComposerDraft() { didSet { unshare(home, with: \.leadTab, was: \.home) } }
     var newWork = ComposerDraft()
     var leadTab = ComposerDraft() { didSet { unshare(leadTab, with: \.home, was: \.leadTab) } }
@@ -71,6 +74,18 @@ final class AccountChats {
     var pendingChatReviewComments: [String: [InlineDiffComment]] = [:]
     var pendingTaskReviewComments: [InlineDiffComment] = []
     var inlineDiffComments: [InlineDiffComment] = []
+    var pendingTaskReviewCommentsByTask: [String: [InlineDiffComment]] = [:]
+    var inlineDiffCommentsByTask: [String: [InlineDiffComment]] = [:]
+    private var reviewDrafts: [String: String] = [:]
+
+    func reviewDraft(scope: String, path: String, old: Bool, anchor: Int?) -> Binding<String> {
+        let key = "\(scope.utf8.count):\(scope):\(old):\(anchor ?? 0):\(path)"
+        return Binding(get: { self.reviewDrafts[key] ?? "" }, set: { self.reviewDrafts[key] = $0.isEmpty ? nil : $0 })
+    }
+
+    var taskSendBackNotes: [String: String] = [:]
+    var taskApprovalNotes: [String: String] = [:]
+    var taskQuestionNotes: [String: String] = [:]
     var queuedTerminalMessagesByThread: [String: String] = [:]
     var leadChat = LeadChatResponse()
     var pastLeadChat: LeadChatResponse?
@@ -122,6 +137,37 @@ final class AccountChats {
         drafts[tempId] = nil
         drafts[id] = draft
         unsent[tempId] = nil
+    }
+
+    func pendingTaskComments(for taskId: String) -> [InlineDiffComment] {
+        pendingTaskReviewCommentsByTask[taskId] ?? []
+    }
+
+    func savedTaskComments(for taskId: String) -> [InlineDiffComment] {
+        inlineDiffCommentsByTask[taskId] ?? []
+    }
+
+    func queueTaskComment(_ comment: InlineDiffComment, for taskId: String) {
+        pendingTaskReviewCommentsByTask[taskId, default: []].append(comment)
+    }
+
+    func removeTaskComment(id: UUID, for taskId: String) {
+        guard var list = pendingTaskReviewCommentsByTask[taskId] else { return }
+        list.removeAll { $0.id == id }
+        if list.isEmpty {
+            pendingTaskReviewCommentsByTask.removeValue(forKey: taskId)
+        } else {
+            pendingTaskReviewCommentsByTask[taskId] = list
+        }
+    }
+
+    func clearTaskComments(for taskId: String) {
+        pendingTaskReviewCommentsByTask.removeValue(forKey: taskId)
+    }
+
+    func addSavedTaskComments(_ comments: [InlineDiffComment], for taskId: String) {
+        guard !comments.isEmpty else { return }
+        inlineDiffCommentsByTask[taskId, default: []].append(contentsOf: comments)
     }
 }
 

@@ -15,7 +15,8 @@
  */
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { INTENT_MS, progressWords, shorten } from "./activity-line.js";
+import { normalizeStructuredJson } from "./structured-json.js";
+import { INTENT_MS, liveWords, progressWords, shorten } from "./activity-line.js";
 import { egressFetchRefusalNote, isEgressRefusalText } from "./egress.js";
 import { privateValue } from "./outbound-privacy.js";
 import { scanForSecrets } from "./evidence.js";
@@ -43,6 +44,8 @@ export type LiveRecord =
   /** The file's first record: what this run's project allowed when it started, kept with the run. */
   | { k: "open"; at: string; detail: LiveDetail }
   | { k: "start"; at: string }
+  | { k: "progress"; at: string; t: string[] }
+  | { k: "reviewer"; at: string; t: string[] }
   | { k: "say"; at: string; t: string[] }
   | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; webSearch?: true; once?: true; checklist?: LiveChecklistItem[]; why?: string; item?: number }
   | { k: "done"; at: string; id: string; ok: boolean | null; out?: string[] }
@@ -73,6 +76,7 @@ export const SOME_FILE = "a file";
  * credentials. Over-hiding is the accepted cost here — this is a display.
  */
 const LIVE_SECRET_SHAPES: readonly RegExp[] = [
+  /\bgh[pousr]_[A-Za-z0-9]{36,}/,
   /(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*?(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|auth|basic|bearer|\bkey|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)["']?\s*[:=]\s*\S/i,
   /\bauthorization\s*:/i,
   /\beyJ[\w-]*\.[\w-]+\.[\w-]+/,
@@ -308,7 +312,7 @@ function liveOutput(raw: string, keys: KeyState = { inKey: false }): string[] {
   let bytes = 0;
   for (let index = redacted.length - 1; index >= 0 && kept.length < OUT_LINES; index -= 1) {
     const one = redacted[index]!;
-    const size = Buffer.byteLength(one, "utf8") + 1;
+    const size = Buffer.byteLength(JSON.stringify(one), "utf8") - 2 + (kept.length ? 1 : 0);
     if (bytes + size > OUT_BYTES) break;
     kept.unshift(one);
     bytes += size;
@@ -531,6 +535,8 @@ function claudeTarget(name: string, input: Record<string, unknown>, base: string
 /* ---------- the recorder ---------- */
 
 export type LiveRecorderOptions = {
+  review?: boolean;
+  sequenceStart?: number;
   tasks?: { items: LiveChecklistItem[]; ids: Map<string, LiveChecklistItem>; intent?: { text: string; at: number; item?: number } };
   /** The run's own checkout; null when it has none (every path is "a file"). */
   base: string | null;
@@ -586,7 +592,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   const options: Readonly<LiveRecorderOptions> = Object.freeze({ base: given.base, commands: given.commands === true });
   const notifyStep = given.onStep;
   const clock = given.clock ?? (() => new Date());
-  let sequence = 0;
+  let sequence = given.sequenceStart ?? 0;
   /** A key block the agent began in one message stays hidden through the next, until it ends or a new session starts. */
   const keyState: KeyState = given.keyState ?? { inKey: false };
   /** Provider call id → our step, while it is open. */
@@ -672,27 +678,31 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     return [step];
   };
   const say = (at: string, text: string): LiveRecord[] => {
+    // Some providers send the findings envelope as ordinary assistant text.
+    if (given.review) {
+      const candidate = /^\s*["`]/.test(text) ? normalizeStructuredJson(text).text : text;
+      if (/\{\s*(?:\\?"|$)|"findings\\?"\s*:/i.test(candidate)) return [];
+    }
+    const k = given.review ? "reviewer" : "say";
     const records: LiveRecord[] = [];
     let chunk: string[] = [];
     let bytes = 0;
     for (const line of redactLiveLines(text.split(/\r?\n/).filter(raw => raw.trim() !== ""), keyState)) {
       const size = Buffer.byteLength(line, "utf8") + 4;
       if (chunk.length > 0 && (bytes + size > SAY_CHUNK || chunk.length >= SAY_LINES)) {
-        records.push({ k: "say", at, t: chunk });
+        records.push({ k, at, t: chunk });
         chunk = [];
         bytes = 0;
       }
       chunk.push(line);
       bytes += size;
     }
-    if (chunk.length > 0) records.push({ k: "say", at, t: chunk });
+    if (chunk.length > 0) records.push({ k, at, t: chunk });
     return records;
   };
 
   const claude = (event: Record<string, unknown>, at: string): LiveRecord[] => {
     const type = event["type"];
-    // A subagent's words, tools, turns and sessions are not this run's conversation — and never close its steps.
-    if (!topLevelEvent(event)) return [];
     if (type === "system") return event["subtype"] === "init" ? (keyState.inKey = false, [...closeAll(at), { k: "start", at }]) : [];
     if (type === "result") return closeAll(at);
     const content = object(event["message"])?.["content"];
@@ -836,6 +846,33 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     return records;
   };
 
+  const toolDone = (at: string, call: string | null, ok: boolean | null, rawText: string): LiveRecord[] => {
+    if (call === null) return [];
+    const step = open.get(call);
+    if (step === undefined) return [];
+    open.delete(call);
+    const out = options.commands && step.kind === "command"
+      ? liveOutput(rawText, keyState)
+      : ok === false && step.fetchHost !== undefined && isEgressRefusalText(rawText)
+        ? [egressFetchRefusalNote(step.fetchHost)] : [];
+    return [{ k: "done", at, id: step.id, ok, ...(out.length > 0 ? { out } : {}) }];
+  };
+
+  const pi = (event: Record<string, unknown>, at: string): LiveRecord[] => {
+    const name = event["toolName"] ?? event["name"];
+    const call = providerId(event["toolCallId"] ?? event["id"]);
+    if (event["type"] === "tool_execution_start") {
+      if (name !== "bash") return [];
+      const input = object(event["args"]) ?? object(event["input"]);
+      const target = options.commands ? liveCommand(input?.["command"]) : null;
+      return openStep(at, call, "command", target);
+    }
+    if (name !== undefined && name !== "bash") return [];
+    const result = event["result"];
+    const ok = typeof event["isError"] === "boolean" ? !event["isError"] : null;
+    return toolDone(at, call, ok, resultText(object(result)?.["content"] ?? result));
+  };
+
   /** Gemini CLI stream-json: messages, tool calls (including google_web_search and web_fetch), and tool results. */
   const gemini = (event: Record<string, unknown>, at: string): LiveRecord[] | null => {
     const type = event["type"];
@@ -857,14 +894,11 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     }
     if (type === "tool_result") {
       const call = providerId(event["tool_id"] ?? event["id"]);
-      const step = call === null ? undefined : open.get(call);
-      if (step === undefined) return [];
-      open.delete(call!);
       const status = typeof event["status"] === "string" ? event["status"].toLowerCase() : "";
       const ok = status === "success" ? true : status === "error" || event["is_error"] === true ? false : null;
-      const rawText = resultText(event["output"] ?? event["error"] ?? event["content"]);
-      const out = ok === false && step.fetchHost !== undefined && isEgressRefusalText(rawText) ? [egressFetchRefusalNote(step.fetchHost)] : [];
-      return [{ k: "done", at, id: step.id, ok, ...(out.length > 0 ? { out } : {}) }];
+      const rawText = [event["output"], object(event["error"])?.["message"], event["error"], event["content"]]
+        .map(resultText).find(text => text.trim() !== "") ?? "";
+      return toolDone(at, call, ok, rawText);
     }
     return null;
   };
@@ -1085,12 +1119,15 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   return {
     observe(event) {
       try {
+        if (!topLevelEvent(event)) return [];
         const at = stamp();
         const acpUpdate = object(event["acp"]);
         if (acpUpdate !== null) return acp(acpUpdate, at);
         const type = event["type"];
         if (type === "system" || type === "assistant" || type === "user" || type === "result") return claude(event, at);
         if (typeof type === "string" && (type.startsWith("thread.") || type.startsWith("turn.") || type.startsWith("item."))) return codex(event, at);
+        if (type === "tool_execution_start" || type === "tool_execution_end") return pi(event, at);
+        if (type === "agent_end") return closeAll(at);
         return gemini(event, at) ?? [];
       } catch {
         return [];
@@ -1142,10 +1179,16 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false },
       return { k: record["k"], at };
     case "open":
       return record["detail"] === "base" || record["detail"] === "commands" ? { k: "open", at, detail: record["detail"] } : null;
+    case "progress": {
+      const t = strings(record["t"], 1);
+      const line = t?.length === 1 && safeProgress(t[0]);
+      return line ? { k: "progress", at, t: [line] } : null;
+    }
+    case "reviewer":
     case "say": {
       const t = strings(record["t"], SAY_LINES);
       if (t === null || t.length === 0) return null;
-      return { k: "say", at, t: redactLiveLines(t, keys) };
+      return { k: record["k"], at, t: redactLiveLines(t, keys) };
     }
     case "step": {
       const id = record["id"], kind = record["kind"], target = record["target"];
@@ -1252,7 +1295,7 @@ export function projectLiveText(records: readonly LiveRecord[]): string[] {
     switch (record.k) {
       case "open": break;
       case "start": lines.push("the agent session started"); break;
-      case "say": lines.push(...record.t); break;
+      case "progress": case "reviewer": case "say": lines.push(...(liveWords(record) ?? [])); break;
       case "step": lines.push(stepWords(record)); break;
       case "done":
         if (record.ok === false) {

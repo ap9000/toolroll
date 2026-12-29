@@ -140,6 +140,116 @@ extension View {
     }
 }
 
+private struct OptionalSwipeActions<Actions: View>: ViewModifier {
+    let enabled: Bool
+    let edge: HorizontalEdge
+    let allowsFullSwipe: Bool
+    @ViewBuilder let actions: () -> Actions
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.swipeActions(edge: edge, allowsFullSwipe: allowsFullSwipe, content: actions)
+        } else {
+            content
+        }
+    }
+}
+
+/// Zero-`@State` row actions for lists that already hoist confirmations and error alerts into a
+/// shared `RowActionDialogs` host, avoiding per-row state boxes and dead swipe/modal modifiers.
+struct HostedListActions<Extra: View, Preview: View>: ViewModifier {
+    let app: CompanionAppState
+    let id: String
+    let title: String
+    var link: URL?
+    var archived = false
+    var pinnedOverride: Bool? = nil
+    var canPin = true
+    var canFile = true
+    var canSwipe = true
+    var select: (() -> Void)?
+    var deleteDetail = "You can restore it from Archived."
+    let dialogs: RowActionDialogs
+    var file: ((TaskFiling, Bool) async throws -> Void)?
+    @ViewBuilder var extra: () -> Extra
+    @ViewBuilder var preview: () -> Preview
+
+    private var pinned: Bool { pinnedOverride ?? (app.listState(for: id) == .pinned) }
+    private var showsLeadingSwipe: Bool { canPin && app.supportsLists && app.canRunActions && !archived }
+    private var showsTrailingSwipe: Bool { canFile && canSwipe && app.canRunActions }
+
+    @ViewBuilder private func context(_ content: Content) -> some View {
+        if let select, canFile, !archived, app.canSelectThreads {
+            content.modifier(HoldToSelect(app: app, enabled: canFile, select: select))
+        } else if Preview.self == EmptyView.self {
+            content.contextMenu { menu }
+        } else {
+            content.contextMenu { menu } preview: { preview() }
+        }
+    }
+
+    func body(content: Content) -> some View {
+        context(content)
+            .accessibilityActions { menu }
+            .modifier(OptionalSwipeActions(enabled: showsLeadingSwipe, edge: .leading, allowsFullSwipe: true) {
+                pinButton.tint(.orange)
+            })
+            .modifier(OptionalSwipeActions(enabled: showsTrailingSwipe, edge: .trailing, allowsFullSwipe: true) {
+                archiveButton(swipe: true).tint(.blue)
+                if !archived {
+                    Button("Delete", systemImage: "trash") { triggerDelete() }.tint(.red)
+                }
+            })
+    }
+
+    private func triggerDelete() {
+        dialogs.requestDelete(title: title, detail: deleteDetail) { apply(.delete) }
+    }
+
+    @ViewBuilder private var pinButton: some View {
+        if canPin && app.supportsLists && app.canRunActions && !archived {
+            Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
+                let state: ListState = pinned ? .normal : .pinned
+                dialogs.run(id: id, app: app) { try await app.setListItem(id, to: state) }
+            }
+        }
+    }
+
+    private func archiveButton(swipe: Bool) -> some View {
+        Button(archived ? "Restore" : "Archive", systemImage: archived ? "arrow.uturn.backward" : "archivebox") {
+            apply(archived ? .restore : .archive, swipe: swipe)
+        }
+    }
+
+    @ViewBuilder private var menu: some View {
+        extra()
+        pinButton
+        if let link {
+            Button("Copy link", systemImage: "link") { UIPasteboard.general.url = link }
+        }
+        if canFile && app.canRunActions {
+            archiveButton(swipe: false)
+            if !archived {
+                Divider()
+                Button("Delete", systemImage: "trash", role: .destructive) { triggerDelete() }
+                    .tint(.red)
+            }
+        }
+    }
+
+    private func apply(_ operation: TaskFiling, swipe: Bool = false) {
+        dialogs.run(id: id, app: app) {
+            if let file {
+                try await file(operation, swipe)
+            } else {
+                let state: ListState = operation == .restore ? .normal : operation == .delete ? .deleted : .archived
+                try await app.setListItem(id, to: state)
+            }
+        }
+    }
+}
+
 /// A shared menu for the three ways to invoke a row action. Only Archive (or Restore)
 /// leads the trailing edge. A destructive role on a swipe would animate removal before consent.
 struct ListActions<Extra: View, Preview: View>: ViewModifier {

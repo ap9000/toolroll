@@ -19,6 +19,7 @@ import { runActivityOf } from "../task-activity.js";
 import type { Notification, Store } from "../store.js";
 import { checkProgressState, isLifecycleNotification, readNotification } from "../notification-rows.js";
 import { releasePushOf, releasePromptAsked, releaseReadyObsolete } from "../release-approval.js";
+import { noticeQuestion, HIDDEN_QUESTION, hiddenText } from "../helper-question.js";
 import { alertLineOf } from "../push-line.js";
 import {
   ApnsSender,
@@ -433,13 +434,17 @@ export class ApnsPushCoordinator {
     const badge = phoneNeedsCount(this.store, live.accountName, now);
     const update = runAlertOf(this.store, notif, now);
     const lookup = notif.taskRef === null && alertPlace(notif.kind) !== null;
+    // A queued alert may contain only the start of a question. Check the full original at delivery.
+    const hidden = notif.kind === "flow-card" && (noticeQuestion(this.store, notif.dedupeKey) === null
+      || hiddenText(notif.subject, notif.body, item.detailedTitle ?? "", item.detailedBody ?? ""));
     const res = await this.sender.sendAlert(
       item.tokenHex,
       {
         notificationId: String(item.notificationId),
         body: update?.body ?? item.body,
         ...(lookup ? { alertScope: createHash("sha256").update(live.deviceId + ":" + notif.id).digest("hex").slice(0, 24) }
-          : { detailedTitle: item.detailedTitle, detailedBody: update?.detailedBody ?? item.detailedBody, taskId: item.taskId }),
+          : { detailedTitle: hidden ? "Question hidden" : item.detailedTitle,
+            detailedBody: hidden ? HIDDEN_QUESTION : update?.detailedBody ?? item.detailedBody, taskId: item.taskId }),
         timeSensitive: item.timeSensitive,
         badge,
         url: item.url,

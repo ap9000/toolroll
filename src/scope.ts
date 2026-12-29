@@ -1,3 +1,4 @@
+import { approvalFormDigest, type PlanBinding } from "./approval-fingerprint.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 // The rubric's vocabulary loads before anything that reaches the plan contract (see contracts/acceptance-terms.ts).
 export { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "./contracts/acceptance-terms.js";
@@ -1595,6 +1596,7 @@ export function approve(
   /** A person's own WebAuthn Passkey assertion from a paired device (ADR 0005): verified and consumed atomically inside
    * this transaction, sealed under basis "password", with structured outcome "passkey" in APPROVAL_PROOF. */
   passkey?: PasskeyActionProof,
+  binding?: PlanBinding,
 ): ApproveResult {
   // Read and write in one transaction, re-reading inside it — the credential
   // check included, so a token rotated between authentication and the write
@@ -1618,11 +1620,12 @@ export function approve(
     let passkeyChecked: PasskeyChecked | null = null;
     let passkeyApprovalWitness: ConsumedPasskeyApproval | undefined;
     let authenticated: { ok: true; method: AuthMethod | "chat" | "passkey" | "passkey-fresh"; at: number } | { ok: false; reason: "no-approvers" | "not-an-approver" };
+    const fingerprint = binding && approvalFormDigest(sawDigest, binding.documentHash, binding.termsKey);
     if (passkey !== undefined) {
       // A live assertion is checked here and consumed with the seal below; an approvals window is looked up by the gate.
       const checked = usesPasskeyLease(passkey)
         ? verifyPasskeyLease(store, { verb: "approve", accountName: by, repo: repoNow, proof: passkey, now })
-        : checkPasskeyAction(store, { accountName: by, repo: repoNow, verb: "approve", expectedBinding: { verb: "approve", taskId, sawDigest }, proof: passkey, now });
+        : checkPasskeyAction(store, { accountName: by, repo: repoNow, verb: "approve", expectedBinding: { verb: "approve", taskId, sawDigest: fingerprint ?? sawDigest }, proof: passkey, now });
       if (!checked.ok) {
         if (checked.code === "step_up_required") return { ok: false as const, reason: "password-now" as const };
         return checked.code === "not_an_approver"
@@ -1717,7 +1720,7 @@ export function approve(
     // Filed while CI still ran: nobody approves it before the plane read exact-head CI passing (round 1, finding 4).
     const ciHold = releaseCiHoldOf(store, taskId);
     if (ciHold !== null) return { ok: false as const, reason: "policy" as const, message: releaseCiHoldWords(ciHold) };
-    const gate = store.approvalGate(taskId, by, "person");
+    const gate = store.approvalGate(taskId, by, "person", fingerprint);
     if (gate.verdict === "refuse") return { ok: false as const, reason: gate.reason };
     // A remembered password (cockpit B2) or bounded Passkey session window (ADR 0005) approves only everyday work:
     // one approver, standard permissions, terms a person filed. Protected work, escalated terms, release scopes, and
@@ -1739,18 +1742,19 @@ export function approve(
     /** Consumes a live assertion with this yes (a routine seal may open the phone's approvals window once committed). */
     const consumePasskeyOrFail = (opensWindow: boolean): ApproveResult | null => {
       if (passkeyChecked === null) return null;
-      const consumed = consumePasskeyAction(store, passkeyChecked, { repo: repoNow, now, ...(opensWindow ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, passkeyChecked.deviceId) } } : {}) });
+      const consumed = consumePasskeyAction(store, passkeyChecked, { repo: repoNow, now, ...(binding && { binding }), ...(opensWindow ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, passkeyChecked.deviceId) } } : {}) });
       if (!consumed.ok) return { ok: false as const, reason: "policy" as const, message: consumed.message };
       passkeyVerified = consumed;
       passkeyApprovalWitness = consumed.approvalWitness;
       return null;
     };
     if (gate.verdict === "vote") {
+      if (!fingerprint) return { ok: false as const, reason: "changed" as const };
       // The same person again adds nothing: no new vote, no proof row (and the approval roads refund a re-check).
       if (gate.already) return { ok: false as const, reason: "second-approver" as const, have: gate.have, need: gate.need, already: true };
       const passkeyErr = consumePasskeyOrFail(false);
       if (passkeyErr !== null) return passkeyErr;
-      store.recordApprovalVote(taskId, scope.digest, by, now, authenticated.method);
+      store.recordApprovalVote(taskId, scope.digest, by, now, authenticated.method, fingerprint);
       proved();
       return { ok: false as const, reason: "second-approver" as const, have: gate.have, need: gate.need, already: gate.already };
     }
@@ -1761,13 +1765,13 @@ export function approve(
       return store.savepoint(() => {
         const passkeyErr = consumePasskeyOrFail(routine);
         if (passkeyErr !== null) { refused.result = passkeyErr; throw refused; }
-        if (gate.protectedWork) store.recordApprovalVote(taskId, scope.digest, by, now, authenticated.method);
+        if (gate.protectedWork) store.recordApprovalVote(taskId, scope.digest, by, now, authenticated.method, fingerprint);
         // SEAL, never re-resolve: the approval snapshots the stored working
         // profile — the exact bytes the digest the approver signed was bound
         // to. Routing saveScope here would re-run resolution and could sign a
         // profile nobody saw.
-        const sealed = chat === undefined ? store.sealScopeApproval(taskId, by, now, mutation, undefined, undefined, passkeyApprovalWitness)
-          : store.sealScopeApproval(taskId, by, now, mutation, { kind: "chat", modeDigest: chat.modeDigest, ...(shown === null ? {} : { card: "shown" as const, cardDigest: shown.expect, shownTerms: shown.terms }) }, "person");
+        const sealed = chat === undefined ? store.sealScopeApproval(taskId, by, now, mutation, undefined, undefined, passkeyApprovalWitness, fingerprint)
+          : store.sealScopeApproval(taskId, by, now, mutation, { kind: "chat", modeDigest: chat.modeDigest, ...(shown === null ? {} : { card: "shown" as const, cardDigest: shown.expect, shownTerms: shown.terms }) }, "person", undefined, fingerprint);
         const approved = sealed ? store.getScope(taskId) : null;
         if (!sealed || approved === null) { refused.result = { ok: false as const, reason: sealed ? "no-scope" as const : "changed" as const }; throw refused; }
         proved();

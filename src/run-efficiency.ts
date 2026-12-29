@@ -194,7 +194,7 @@ export function runEfficiencyOf(store: Store, evidenceRoot: string, runId: numbe
   if (run === null) return null;
   const usageJson = store.handle.prepare("SELECT usage_json FROM run WHERE id = ?").get(runId)?.["usage_json"];
   const full = { ...run, usageJson: typeof usageJson === "string" ? usageJson : null };
-  const commands = runLiveCommands(store, runId);
+  const commands = runLiveCommands(store, runId, now);
   if (run.finishedAt === null) return deriveRunEfficiency(full, evidenceRoot, now, commands);
   let saved: Record<string, unknown> | undefined;
   try { saved = store.handle.prepare("SELECT parser_version, payload_json FROM run_efficiency WHERE run = ?").get(runId); } catch { saved = undefined; }

@@ -2,7 +2,8 @@ import SwiftUI
 import ToolrollShared
 
 struct WorkflowEditor: View {
-    @State private var source: WorkflowEdit
+    @State private var outlines: WorkflowOutlineCache
+    private var source: WorkflowEdit { outlines.source }
     let offline: Bool
     let reload: WorkflowSheet.Open?
     let preview: WorkflowSheet.Preview
@@ -20,7 +21,8 @@ struct WorkflowEditor: View {
     @State private var word: WorkflowWord?
     @State private var showDetails = false
     @State private var replacing = false
-    let onMac: (() -> Void)?
+    @Environment(\.workflowEditorLabel) private var editorLabel
+    let openEditor: (() -> Void)?
     let start: (() -> Void)?
     let close: () -> Void
     let completed: (WorkflowResult) -> Void
@@ -30,7 +32,7 @@ struct WorkflowEditor: View {
     @State private var path: [String] = []
     @State private var review: WorkflowReview?
     @State private var busy = false
-    private enum Leaving { case close, reload, mac }
+    private enum Leaving { case close, reload }
     @State private var leaving: Leaving?
     @State private var stale = false
     /// An edit that makes something wrong, or saving with something wrong, said before it is done.
@@ -47,16 +49,16 @@ struct WorkflowEditor: View {
     #endif
 
     init(source: WorkflowEdit, offline: Bool, reload: WorkflowSheet.Open?, preview: @escaping WorkflowSheet.Preview,
-         confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, say: WorkflowSay? = nil, onMac: (() -> Void)?,
+         confirm: @escaping WorkflowSheet.Confirm, save: WorkflowSheet.Save?, say: WorkflowSay? = nil, openEditor: (() -> Void)?,
          start: (() -> Void)?, initialSelected: String? = nil, close: @escaping () -> Void, completed: @escaping (WorkflowResult) -> Void) {
-        _source = State(initialValue: source)
+        _outlines = State(initialValue: WorkflowOutlineCache(source))
         self.reload = reload
         self.offline = offline
         self.preview = preview
         self.confirm = confirm
         self.save = save
         self.say = say.flatMap { $0.available && source.readOnly == nil && !source.kinds.isEmpty ? $0 : nil }
-        self.onMac = onMac
+        self.openEditor = openEditor
         self.start = start
         self.close = close
         self.completed = completed
@@ -74,9 +76,24 @@ struct WorkflowEditor: View {
     private var unkept: Bool { changed || say?.holds == true }
     private var editable: Bool { source.readOnly == nil }
     private var ordered: [WorkflowValue] { draft.ordered }
+    private var currentOutline: WorkflowOutline {
+        outlines.snapshot(for: draft).outline
+    }
 
     var body: some View {
-        layout
+        Group {
+            if source.kinds.isEmpty && !editable {
+                NavigationStack {
+                    List {
+                        Text(restrictedStepsReason).accessibilityIdentifier("workflow.readOnly")
+                        ForEach(source.stages, id: \.id) { Text(verbatim: $0.title) }
+                        if let openEditor { Button(editorLabel, action: openEditor) }
+                    }
+                    .navigationTitle(source.name)
+                    .toolbar { Button("Done", action: close) }
+                }
+            } else { layout }
+        }
             .interactiveDismissDisabled(unkept || busy)
             .onDisappear { say?.reset() }
             .onChange(of: say?.stale?.said) { if let issue = say?.stale { problem = issue; stale = true } }
@@ -102,7 +119,6 @@ struct WorkflowEditor: View {
         switch way {
         case .close: close()
         case .reload: refresh()
-        case .mac: onMac?()
         }
     }
 
@@ -153,11 +169,11 @@ struct WorkflowEditor: View {
         let by = press.key == .upArrow ? -1 : 1
         if press.modifiers.isSuperset(of: [.command, .option]) {
             guard editable, let selected, source.canMove(draft.step(selected) ?? .null),
-                  let spot = WorkflowOutline(source, draft).place(moving: selected, by: by) else { return .ignored }
+                  let spot = currentOutline.place(moving: selected, by: by) else { return .ignored }
             move(selected, to: spot)
             return .handled
         }
-        let order = WorkflowOutline(source, draft).order
+        let order = currentOutline.order
         let index = (selected.flatMap { order.firstIndex(of: $0) } ?? -1) + by
         selected = index < 0 || order.isEmpty ? nil : order[min(index, order.count - 1)]
         return .handled
@@ -258,7 +274,7 @@ struct WorkflowEditor: View {
 
     private var submitButton: some View {
         Button {
-            let warnings = [say?.waits == true ? "The new step isn’t kept yet, so it won’t be saved." : nil, WorkflowOutline(source, draft).warning].compactMap { $0 }
+            let warnings = [say?.waits == true ? "The new step isn’t kept yet, so it won’t be saved." : nil, currentOutline.warning].compactMap { $0 }
             if warnings.isEmpty { submit(nil) }
             else { asked = Asked(title: "Save it like this?", said: warnings.joined(separator: "\n\n"), button: source.button) { submit(nil) } }
         } label: {
@@ -288,7 +304,7 @@ struct WorkflowEditor: View {
     }
 
     private var canvas: some View {
-        let outline = WorkflowOutline(source, draft)
+        let snapshot = outlines.snapshot(for: draft)
         return GeometryReader { space in
             ScrollViewReader { proxy in
                 ScrollView {
@@ -296,8 +312,8 @@ struct WorkflowEditor: View {
                         #if os(iOS)
                         notices
                         #endif
-                        WorkflowChain(edit: source, draft: draft, outline: outline, selected: selected, selectsStart: Self.onMacApp,
-                                      words: WorkflowWords(open: $word) { AnyView(wordPopover($0)) }, actions: chainActions,
+                        WorkflowChain(edit: source, draft: snapshot.draft, outline: snapshot.outline, selected: selected, selectsStart: Self.onMacApp,
+                                      words: WorkflowWords(open: $word) { AnyView(wordPopover($0)) }, actions: chainActions(snapshot),
                                       width: min(max(space.size.width - 32, 120), 760))
                     }
                     .padding(.horizontal, 16).padding(.top, Self.onMacApp ? 4 : 12).padding(.bottom, 40)
@@ -326,8 +342,7 @@ struct WorkflowEditor: View {
     private static let onMacApp = false
     #endif
 
-    private var chainActions: WorkflowChainActions {
-        let outline = WorkflowOutline(source, draft)
+    private func chainActions(_ snapshot: WorkflowOutlineCache.Snapshot) -> WorkflowChainActions {
         return WorkflowChainActions(editable: editable && !source.kinds.isEmpty, select: open, drop: { drag, spot in
             switch drag {
             case .kind(let id):
@@ -335,30 +350,32 @@ struct WorkflowEditor: View {
                 return add(kind, at: spot)
             case .step(let id): return move(id, to: spot)
             }
-        }, menu: { AnyView(menu($0, outline)) }, adding: $adding, library: { AnyView(library(at: $0)) },
-           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft), slot: slot, untried: untried,
-           canMoveUp: { stepId in outline.place(moving: stepId, by: -1) != nil },
-           canMoveDown: { stepId in outline.place(moving: stepId, by: 1) != nil },
+        }, menu: { AnyView(menu($0, currentOutline)) }, adding: $adding, library: { AnyView(library(at: $0)) },
+           next: Self.onMacApp ? nil : source.spot(after: selected, in: draft), slot: slot(snapshot.outline), untried: untried,
+           canMoveUp: { snapshot.canMove($0, by: -1) },
+           canMoveDown: { snapshot.canMove($0, by: 1) },
            moveUp: { stepId in
-               if let spot = WorkflowOutline(source, draft).place(moving: stepId, by: -1) { move(stepId, to: spot) }
+               if let spot = currentOutline.place(moving: stepId, by: -1) { move(stepId, to: spot) }
            },
            moveDown: { stepId in
-               if let spot = WorkflowOutline(source, draft).place(moving: stepId, by: 1) { move(stepId, to: spot) }
+               if let spot = currentOutline.place(moving: stepId, by: 1) { move(stepId, to: spot) }
            })
     }
 
     // MARK: Saying a step
 
     /// Where a said step goes: where it was asked for while that is there, else after the chosen block, or at the end.
-    private var sayingSpot: WorkflowEdit.Spot? {
-        let spots = WorkflowOutline(source, draft).spots
+    private func sayingSpot(in outline: WorkflowOutline) -> WorkflowEdit.Spot? {
+        let spots = outline.spots
         if let spot = say?.spot, spots.contains(spot) { return spot }
         let spot = source.spot(after: selected, in: draft)
         return spots.first { $0 == spot } ?? spots.last
     }
 
-    private var slot: WorkflowSaySlot? {
-        guard let say, say.shows, let spot = sayingSpot else { return nil }
+    private var sayingSpot: WorkflowEdit.Spot? { sayingSpot(in: currentOutline) }
+
+    private func slot(_ outline: WorkflowOutline) -> WorkflowSaySlot? {
+        guard let say, say.shows, let spot = sayingSpot(in: outline) else { return nil }
         let enabled = !busy && !offline && !stale
         return WorkflowSaySlot(spot: spot) { joins in
             AnyView(WorkflowSayCard(say: say, source: source, joins: joins, enabled: enabled,
@@ -390,7 +407,7 @@ struct WorkflowEditor: View {
         var stage = kind.defaults
         let id = newID()
         for (key, value) in ["id": id, "kind": kind.kind, "title": kind.name, "instructions": say.said] { stage[key] = .string(value) }
-        switch WorkflowOutline(source, draft).placing([stage], at: spot) {
+        switch currentOutline.placing([stage], at: spot) {
         case .fits(let new): insert(new, [id])
         case .refused(let why): problem = WorkflowEditError(said: why)
         }
@@ -421,7 +438,7 @@ struct WorkflowEditor: View {
     @ViewBuilder private var notices: some View {
         if let reason = source.readOnly {
             Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
-            if source.kinds.isEmpty, let onMac { Button("Open on your Mac", action: onMac).workflowAction() }
+            if source.kinds.isEmpty, let openEditor { Button(editorLabel, action: openEditor).workflowAction() }
         }
         feedback
     }
@@ -456,8 +473,13 @@ struct WorkflowEditor: View {
     @ViewBuilder private var feedback: some View {
         if offline { Text("Reconnect to continue.").foregroundStyle(.secondary) }
         else if needsMac {
-            Text(verbatim: problem?.said ?? "This workflow needs a full review on your Mac.").fixedSize(horizontal: false, vertical: true)
-            if onMac != nil { Button("Open on your Mac") { leave(.mac) }.workflowAction().accessibilityIdentifier("workflow.mac") }
+            Text(verbatim: problem?.said ?? "This workflow needs a full review.").fixedSize(horizontal: false, vertical: true)
+            if let openEditor {
+                Text("Your draft stays here. Review the saved workflow separately.").font(DesignTokens.typeFootnote)
+                Button(editorLabel, action: openEditor).workflowAction().accessibilityIdentifier("workflow.fullEditor")
+            } else {
+                Text("The full editor isn’t available on this connection. Your draft stays here.")
+            }
         } else if let problem, problem.step.flatMap({ draft.step($0) }) == nil {
             Text(verbatim: problem.said).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if stale {
@@ -481,7 +503,7 @@ struct WorkflowEditor: View {
                 stale = false
                 say?.reset()
                 untried = []
-                source = latest
+                outlines = WorkflowOutlineCache(latest)
                 draft = latest.draft
                 selected = ordered.first?.id
             } catch {
@@ -545,7 +567,7 @@ struct WorkflowEditor: View {
     private func change(to new: WorkflowEdit.Draft, _ title: String, _ button: String, destructive: Bool = false,
                         copying: (step: String, to: String)? = nil, _ then: @escaping () -> Void = {}) {
         let make = { draft = new; then() }
-        guard let said = WorkflowOutline(source, draft).consequence(of: new, copying: copying) else { return make() }
+        guard let said = currentOutline.consequence(of: new, copying: copying) else { return make() }
         asked = Asked(title: title, said: said, button: button, destructive: destructive, go: make)
     }
 
@@ -642,13 +664,13 @@ struct WorkflowEditor: View {
                             if step["kind"] != .string("done") {
                                 Button("Copy") { copy(step.id) }.accessibilityIdentifier("workflow.copy")
                             }
-                            moveMenu(step, WorkflowOutline(source, draft)).fixedSize()
+                            moveMenu(step, currentOutline).fixedSize()
                             Spacer()
                             Button("Delete", role: .destructive) { remove(step.id) }.accessibilityIdentifier("workflow.delete")
                         }
                         .padding(.top, 8)
                         #else
-                        actions(step, WorkflowOutline(source, draft))
+                        actions(step, currentOutline)
                         #endif
                         if refused, let said { warning(said.said).id(Self.deleting) }
                     }
@@ -709,7 +731,7 @@ struct WorkflowEditor: View {
             .accessibilityValue(Text(verbatim: kind.name))
             .accessibilityIdentifier("workflow.kind")
             .workflowLibrary(isPresented: $replacing) {
-                let outline = WorkflowOutline(source, draft)
+                let outline = currentOutline
                 WorkflowStepLibrary(source: source, offers: { outline.offers($0, for: step) }, close: { replacing = false }) { kind, _ in
                     guard kind.kind != step["kind"]?.text else { return }
                     var new = draft
@@ -771,7 +793,7 @@ struct WorkflowEditor: View {
     }
 
     private func library(at spot: WorkflowEdit.Spot, close: (() -> Void)? = nil) -> some View {
-        let outline = WorkflowOutline(source, draft), spots = outline.spots
+        let outline = currentOutline, spots = outline.spots
         return WorkflowStepLibrary(source: source, spots: spots, spot: spots.first { $0.id == spot.id } ?? spot,
                                    fits: { outline.fits($0, at: $1) }, close: close ?? { adding = nil }) { kind, spot in
             say?.dismiss()
@@ -781,7 +803,7 @@ struct WorkflowEditor: View {
 
     /// Without a place of its own, a block goes after the selected one.
     @discardableResult private func add(_ kind: WorkflowEdit.Kind, at place: WorkflowEdit.Spot?) -> Bool {
-        guard let spot = place ?? source.place(for: kind, after: selected, in: draft), WorkflowOutline(source, draft).fits(kind, at: spot) else {
+        guard let spot = place ?? source.place(for: kind, after: selected, in: draft), currentOutline.fits(kind, at: spot) else {
             problem = WorkflowEditError(said: "Every way through already ends, so there is nowhere to add \(kind.name).")
             return false
         }
@@ -793,7 +815,7 @@ struct WorkflowEditor: View {
     }
 
     @discardableResult private func move(_ id: String, to spot: WorkflowEdit.Spot) -> Bool {
-        guard let moved = WorkflowOutline(source, draft).moving(id, to: spot) else { return false }
+        guard let moved = currentOutline.moving(id, to: spot) else { return false }
         let before = draft
         draft = moved
         selected = id
@@ -882,6 +904,41 @@ struct WorkflowEditor: View {
                     problem = WorkflowEditError(said: "Couldn’t verify this workflow. Check your connection and try again.")
                 }
             }
+        }
+    }
+}
+
+// Reloading replaces the entire cache, even when the server returned the
+// same revision with different available actions.
+@MainActor final class WorkflowOutlineCache {
+    let source: WorkflowEdit
+    private var cached: Snapshot?
+
+    init(_ source: WorkflowEdit) { self.source = source }
+
+    func snapshot(for draft: WorkflowEdit.Draft) -> Snapshot {
+        if let cached, cached.draft == draft { return cached }
+        let next = Snapshot(source, draft)
+        cached = next
+        return next
+    }
+
+    @MainActor final class Snapshot {
+        let draft: WorkflowEdit.Draft
+        let outline: WorkflowOutline
+        private var moves: [String: (up: Bool, down: Bool)] = [:]
+
+        init(_ source: WorkflowEdit, _ draft: WorkflowEdit.Draft) {
+            self.draft = draft
+            outline = WorkflowOutline(source, draft)
+        }
+
+        func canMove(_ id: String, by offset: Int) -> Bool {
+            if let pair = moves[id] { return offset < 0 ? pair.up : pair.down }
+            let up = outline.place(moving: id, by: -1) != nil
+            let down = outline.place(moving: id, by: 1) != nil
+            moves[id] = (up, down)
+            return offset < 0 ? up : down
         }
     }
 }

@@ -886,7 +886,7 @@ export function leadChatVersion(rows: LeadThreadRows): string {
     rows.messages.map(one => [one.id, one.role, one.turn, one.pageRefs]),
     rows.queue === undefined ? null : [...rows.queue.values()].map(one => [one.message, one.status, one.revision, one.error]),
     rows.previous == null ? null : rows.previous.messages.map(one => one.id),
-    rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.outcome === null ? null : JSON.stringify(one.outcome)]),
+    rows.proposals.map(one => [one.id, one.state, one.taskHeadline, one.taskNeed, one.taskNeedTitle, one.taskCurrent, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     rows.coordinatorProposals.map(one => [one.id, one.state, one.outcome === null ? null : JSON.stringify(one.outcome)]),
     [...rows.decisions.values()].map(one => [one.id, one.state, one.choice ?? null]),
     rows.pending === null ? null : [rows.pending.id, rows.pending.steps],

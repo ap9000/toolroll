@@ -44,7 +44,7 @@ struct MacUpdateTests {
         return (model, driver)
     }
 
-    @Test func aCopyThatCannotVerifyUpdatesHasNoUpdater() throws {
+    @Test func aCopyThatCannotVerifyUpdatesHasNoUpdater() async throws {
         let model = AutoUpdater(installed: "1.2.0")
         model.start(nil)
         model.check()
@@ -66,7 +66,8 @@ struct MacUpdateTests {
                 .write(to: contents.appending(path: "Info.plist"))
             let bundle = try #require(Bundle(url: contents.deletingLastPathComponent()))
             #expect(bundle.bundleIdentifier == "com.toolroll.mac")
-            #expect(SparkleDriver.forThisCopy(bundle) == nil)
+            let driver = await SparkleDriver.forThisCopy(bundle)
+            #expect(driver == nil)
         }
     }
 

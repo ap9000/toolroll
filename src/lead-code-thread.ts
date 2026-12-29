@@ -109,7 +109,10 @@ async function executeJob(id: number, job: LeadCodeWorkerJob): Promise<void> {
 
 port.on("message", (msg: LeadCodeParentMessage) => {
   if (msg.type === "cancel") {
-    controllers.get(msg.id)?.abort();
+    const running = controllers.get(msg.id);
+    // Already over, or never begun: nothing of it is left to wait for.
+    if (running === undefined) channel.postMessage({ type: "cancelled", id: msg.id } satisfies LeadCodeWorkerMessage);
+    else running.abort();
     return;
   }
   if (msg.type === "run") {

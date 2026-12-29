@@ -16,6 +16,10 @@ import { spawn } from "node:child_process";
 import { join } from "node:path";
 // With no FAKE_ACP, it does what the prompt asks, as an agent would: "sleep 120" is the slow mode, else ok.
 let mode = process.env.FAKE_ACP ?? "auto";
+const modelChoices = mode === "gemini"
+  ? [{ value: "fake/default", name: "Default" }, { value: "gemini-4-neon-low", name: "Gemini (Low)" }]
+  : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
+if (mode === "effort-variant") modelChoices.push({ value: "fake/model-high", name: "Fake (High)" });
 const log = line => { if (process.env.FAKE_ACP_LOG) appendFileSync(process.env.FAKE_ACP_LOG, `${line}\n`); };
 if (process.env.FAKE_ACP_RAN) writeFileSync(process.env.FAKE_ACP_RAN, String(process.pid));
 const send = message => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
@@ -49,9 +53,6 @@ process.stdin.on("data", chunk => {
       cwd = message.params.cwd;
       loaded = false;
       if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
-      const modelChoices = mode === "effort-variant"
-        ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
-        : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: modelChoices }] } });
     } else if (message.method === "session/load") {
       cwd = message.params.cwd;
@@ -65,9 +66,6 @@ process.stdin.on("data", chunk => {
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;
       if (mode === "effort-variant" && process.env.FAKE_ACP_HANDOFF === "1") log(`model:${current}`);
-      const modelChoices = mode === "effort-variant"
-        ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
-        : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
       send({ id: message.id, result: { configOptions: [{ id: "model", name: "Model", type: "select", currentValue: current, options: modelChoices }] } });
     } else if (message.method === "session/prompt") {
       prompt = message.id;

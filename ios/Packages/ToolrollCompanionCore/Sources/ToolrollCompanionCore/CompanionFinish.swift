@@ -51,7 +51,7 @@ public struct PreparedFinish: Equatable, Sendable {
 
     /// Checks the Mac's answer matches what was tapped before anything is shown: a live challenge (never the window), the
     /// same verb and task, and a binding this build can act on. Anything else is refused here, never guessed.
-    public static func make(_ request: FinishRequest, challenge: ApprovalChallengeResponse) throws -> PreparedFinish {
+    public static func make(_ request: FinishRequest, challenge: ApprovalChallengeResponse, recoveryKey: String? = nil) throws -> PreparedFinish {
         let unreadable = ApprovalLocalRefusal("Your Mac sent something this \(CompanionDeviceName.current) can't read. Update Toolroll on both, or finish on your Mac.")
         guard !challenge.challenge.isEmpty, challenge.freshApproved != true else {
             throw ApprovalLocalRefusal("The review details are missing. Refresh the task and try again.")
@@ -66,8 +66,14 @@ public struct PreparedFinish: Equatable, Sendable {
                   let destination = binding.destination, terms.target == destination.target else { throw unreadable }
             intent = .accept(task: task, runId: runId, receiptDigest: receipt, note: nil, publish: true)
         case .land(let task, let undo):
-            guard binding.verb == "land", binding.taskId == task, let key = binding.planKey, (binding.undo ?? false) == undo,
-                  terms.kind == (undo ? "undo" : "land") else { throw unreadable }
+            guard binding.verb == "land", binding.taskId == task, let key = binding.planKey, (binding.undo ?? false) == undo else { throw unreadable }
+            if let options = terms.recovery {
+                guard !undo, binding.into == nil, let branch = terms.branch, !branch.isEmpty, terms.onto != nil, terms.commit != nil,
+                      ["complete", "rollback", "dismiss"].contains(terms.kind), key.hasPrefix(terms.kind + "-"),
+                      options[terms.kind] == key, (recoveryKey ?? options["complete"] ?? options["dismiss"]) == key else { throw unreadable }
+            } else {
+                guard recoveryKey == nil, !key.contains("-"), terms.kind == (undo ? "undo" : "land") else { throw unreadable }
+            }
             intent = .land(task: task, key: key, into: binding.into, undo: undo)
         case .ship(let task, let runId, let anyway):
             // The pull request, head, method, repository and base the sheet shows are the ones the passkey signs.
@@ -122,8 +128,7 @@ public enum FinishOffer: Equatable, Sendable {
     case act(label: String, request: FinishRequest, title: String, detail: String?)
     /// Where it stands, with no act here (checks running, merged, landed, waiting for the full check on a viewer's phone).
     case status(title: String, detail: String?)
-    /// A landing commit the Mac kept because the project folder has the branch checked out: brought in on the Mac.
-    case handoff(title: String, detail: String, command: String?)
+    case pullRequest(title: String, detail: String?, url: URL?)
     /// The branch moved on, so landing would be refused: send the work back to be rebuilt and checked with it.
     case update(BehindMain)
 
@@ -149,19 +154,19 @@ public enum FinishOffer: Equatable, Sendable {
             }
             if finish.canMerge == true {
                 let why = finish.anyway ?? finish.detail
-                return .handoff(title: title, detail: [why, "Merge it on your Mac."].compactMap { $0 }.joined(separator: " "), command: nil)
+                let url = finish.url.flatMap(URL.init(string:))
+                let safe = url?.scheme == "https" && url?.host == "github.com" && url?.user == nil && url?.password == nil
+                return .pullRequest(title: title, detail: why, url: safe ? url : nil)
             }
             return .status(title: title, detail: finish.detail)
+        case "recover" where finish.canAct:
+            return .act(label: "Review landing", request: .land(task: task, undo: false), title: "Landing interrupted", detail: nil)
         case "land":
-            if let kept = finish.kept {
-                return .handoff(title: "Landing commit \(kept.commit.prefix(7)) is ready",
-                                detail: "Your project folder has \(kept.branch) checked out, so Toolroll didn't touch it. Bring it in on your Mac.",
-                                command: kept.command)
-            }
-            if finish.canLand == true, let behind { return .update(behind) }
-            if finish.canLand == true {
-                return .act(label: finish.branch.map { "Land on \($0)" } ?? "Land it", request: .land(task: task, undo: false),
-                            title: "Not on your branch yet", detail: "You see where it lands before anything moves.")
+            if finish.canAct && (finish.canLand == true || finish.kept != nil) {
+                if let behind { return .update(behind) }
+                let branch = finish.kept?.branch ?? finish.branch
+                return .act(label: branch.map { "Land on \($0)" } ?? "Land it", request: .land(task: task, undo: false),
+                            title: "Not on your branch yet", detail: nil)
             }
             if finish.canUndo == true {
                 // The page already says where it landed: the dock says only what Undo does.

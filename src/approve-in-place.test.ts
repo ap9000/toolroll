@@ -4,6 +4,7 @@
  * what was kept in the store and the status, and checks each outcome's JSON. What the dispatcher answers before the
  * route (a refused form token, a signed-out caller) is answered as today. Isolated stores and fixture sessions only.
  */
+import { stagePlanEdit } from "../test/approval-terms.js";
 import { listenLocal } from "../test/test-world.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -251,7 +252,7 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
   if (!planRoute?.ok) throw new Error("plan route");
   const planRun = store.startRun({ taskRef: ref, leaseId: "l-plan-1", runner: "w-1", role: "planner", branch: "so/p", worktree: "/tmp/p", route: planRoute.stamp, now: new Date() });
   const artifactId = storeEvidence(store, join(dir, "evidence"), planRun, "plan", "plan.md", Buffer.from(planDoc), "planner", new Date());
-  const planSha = store.getArtifact(artifactId)!.sha256;
+  const documentHash = store.getArtifact(artifactId)!.sha256;
   store.finishRun(planRun, { outcome: "built", reason: "plan-drafted", now: new Date() });
   store.setPlanState(ref, "drafted");
 
@@ -276,7 +277,7 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
   };
   expect(decideJson.view.decide).not.toBeNull();
   const scope = store.getScope(id)!;
-  const expectedDigest = approvalFormDigest(scope.digest, planSha, approvalSummaryOf(scope, summaryContextOf(store, id, scope, new Date(), null)).key);
+  const expectedDigest = approvalFormDigest(scope.digest, documentHash, approvalSummaryOf(scope, summaryContextOf(store, id, scope, new Date(), null)).key);
   expect(decideJson.view.decide!.approve.fields["digest"]).toBe(expectedDigest);
   expect(decideJson.view.decide!.planAction).toBe(`/t/${id}/plan`);
   expect(decideJson.view.decide!.cancel?.fields).toMatchObject({ state: "queued" });
@@ -297,8 +298,16 @@ test("decision card (?decide=1): approves with exact approvalFormDigest, refuses
   expect(store.refForId(ref)!.planningGeneration).toBe(beforeGen + 1);
   expect(store.listSteerNotes(ref).some(one => one.note === "Split into two smaller steps.")).toBe(true);
 
-  // Re-draft and approve using the exact digest from ?decide=1.
+  const apply = stagePlanEdit(store, join(dir, "evidence"), id, new Date(scope.proposedAt));
   store.setPlanState(ref, "drafted");
+  const original = await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } });
+  const { view } = await original.json() as { view: { decide: { approve: { fields: Record<string, string> } } } };
+  apply();
+  const refused = await alex.post(`/t/${id}/approve`, { ...view.decide.approve.fields, note: "Old plan" }, IN_PLACE);
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ outcome: "refused", words: expect.stringContaining("changed") });
+  expect(store.getScope(id)?.approvedDigest).toBeNull();
+  expect(store.listSteerNotes(ref).some(one => one.note === "Old plan")).toBe(false);
   const freshRes = await fetch(`${base}/t/${id}?decide=1&format=workspace`, { headers: { cookie: alex.cookie, accept: "application/json" } });
   const freshJson = await freshRes.json() as { view: { decide: { approve: { fields: Record<string, string> } } | null } };
   const exactDigest = freshJson.view.decide!.approve.fields["digest"]!;

@@ -4,29 +4,21 @@
  * model from the other way's list is refused, chats of both kinds keep their id and keep working, both are named Gemini,
  * and the lead's set_model takes the same way.
  */
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { fakePid } from "../../test/fake-pid.js";
-import { launchOf } from "../acp-attest.js";
-import { NO_GRANTS } from "../agent-fence.js";
-import { NETWORK_POLICY_VERSION } from "../egress.js";
+import { geminiWorld, OFFERED } from "../../test/gemini-world.js";
 import { executeLeadTool, type LeadToolContext } from "../lead-tools.js";
 import { verifyApproverStanding } from "../principal.js";
-import { register } from "../runner.js";
 import { recordAgyCatalog } from "../model-catalog.js";
 import { openStore } from "../store.js";
-import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
-import { acpChatModels, acpTurnSpecFrom, type AcpTurnSpec } from "./acp-chat.js";
-import { DirectChatHost, directChatPostureOf, directChatProviderLabel } from "./direct-host.js";
-import type { DirectChatAcpFenceFn } from "./fence.js";
+import { cleanTempDirs } from "./_test-kit.js";
+import { acpChatModels } from "./acp-chat.js";
+import { directChatPostureOf, directChatProviderLabel } from "./direct-host.js";
 import { directChatPickerProvider, directChatTargetOf, geminiChatAllowed, oneGeminiModels } from "./gemini-chat.js";
 import { geminiAgyModels, listDirectChatSubscriptionModels, resolveAgyModelForEffort } from "./providers.js";
 
 const T0 = new Date("2026-12-02T10:00:00.000Z");
-const FIXTURE = join(import.meta.dirname, "..", "..", "test", "fixtures", "fake-acp-agent.mjs");
-const OFFERED = ["gemini-4-neon", "gemini-4-preview"];
 
 describe("one Gemini in Direct Chat", () => {
   const dirs: string[] = [];
@@ -70,44 +62,33 @@ describe("one Gemini in Direct Chat", () => {
     } finally { store.close(); }
   });
 
-  function world() {
-    const root = mkTempDir(dirs, "dc-gemini-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), stateRoot = join(root, "state");
-    store.setProjectNetwork(repo, { mode: "allowlist", hosts: [], loopback: "any" }, "test", T0);
-    register(store, { name: "laptop", host: hostname(), capacity: 1, repos: [repo], now: T0, newToken: () => "tok-laptop" });
-    mkdirSync(join(root, "agent"));
-    const agent = join(root, "agent", "fake-agy");
-    copyFileSync(FIXTURE, agent); chmodSync(agent, 0o755);
-    const custody = new FakeCustody(), specs: AcpTurnSpec[] = [], cli: string[][] = [], fenced: string[] = [];
-    let next = 900;
-    const acpFence: DirectChatAcpFenceFn = async input => {
-      fenced.push(input.provider);
-      const temp = realpathSync(mkdtempSync(join(tmpdir(), "so-net-")));
-      dirs.push(temp);
-      return { plan: { launch: { kind: "build", fence: ["/denied"], fenceGrants: NO_GRANTS, confinement: "required" }, temp, policy: { version: NETWORK_POLICY_VERSION, mode: "allowlist", hosts: ["example.com"], loopback: "proxy-only" }, socketRoots: [input.clone, temp] } };
-    };
-    const host = new DirectChatHost(store, { testOnlyInProcessLaunch: true,
-      stateRoot, custody, bootId: () => "boot-1", locateBinary: () => "/fake/agy", acpFence,
-      spawnTurn: i => {
-        const at = i.args.indexOf("--spec");
-        if (at >= 0) { const spec = acpTurnSpecFrom(JSON.parse(readFileSync(i.args[at + 1]!, "utf8"))); if (spec === null) throw new Error("unreadable spec"); specs.push(spec); }
-        else cli.push([i.binary, ...i.args]);
-        const pid = fakePid(next++); custody.add(pid, pid, `start-${pid}`); return { pid, pgid: pid, startIdentity: `start-${pid}` };
-      },
-    });
-    const checkGemini = () => {
-      const launch = launchOf(realpathSync(agent), process.env["PATH"] ?? "");
-      if ("problem" in launch) throw new Error(launch.problem);
-      return store.recordAcpAttestation({ provider: "antigravity", runner: "laptop", launch, agent: { name: "FakeAgy", version: "1.0.0" }, cliVersion: "1.0.0", models: OFFERED, checks: ["test"], recordedBy: "test" }, T0);
-    };
-    /** Ends the running turn: its process is gone. */
-    const finish = () => { for (const pid of [...custody.rows.keys()]) custody.kill(pid); host.reconcileRunningTurns(); };
-    let request = 0;
-    const start = (modelId = "") => host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: (++request).toString(16).padStart(32, "0"), repo, provider: "gemini", modelId, prompt: "Hello" });
-    const send = (threadId: string) => host.sendMessage({ owner: "alex", threadId, requestId: (++request).toString(16).padStart(32, "0"), prompt: "Again" });
-    const geminiModels = () => oneGeminiModels(listDirectChatSubscriptionModels(store), acpChatModels(store));
-    const threads = () => store.handle.prepare("SELECT COUNT(*) AS n FROM direct_chat_thread").get();
-    return { root, repo, store, host, specs, cli, fenced, checkGemini, finish, start, send, geminiModels, threads };
-  }
+  const world = () => geminiWorld(dirs, T0);
+
+  test("a chat handed to Antigravity while its reply is being read keeps the reply", async () => {
+    const w = world();
+    try {
+      const made = await w.start();
+      if (!made.ok) throw new Error(made.error);
+      expect(made.thread.provider).toBe("gemini");
+      // The turn's own process commits the change and answers after the host read the chat, before it reads the log.
+      const table = w.custody.table.bind(w.custody);
+      let handed = false;
+      w.custody.table = () => {
+        if (!handed) {
+          handed = true;
+          w.store.handle.prepare("UPDATE direct_chat_thread SET provider = 'antigravity' WHERE id = ?").run(made.thread.id);
+          mkdirSync(dirname(made.turn.logPath), { recursive: true });
+          writeFileSync(made.turn.logPath, [{ kind: "session", id: "ses_1" }, { kind: "text", delta: "The answer" }, { kind: "done" }]
+            .map(one => `${JSON.stringify({ acpTurn: 1, ...one })}\n`).join(""));
+          w.custody.rows.clear();
+        }
+        return table();
+      };
+      w.host.reconcileRunningTurns();
+      expect(handed).toBe(true);
+      expect(w.host.getThread("alex", made.thread.id)!.turns.at(-1)).toMatchObject({ status: "completed", assistantText: "The answer" });
+    } finally { w.host.close(); w.store.close(); }
+  });
 
   test("a checked Gemini keeps agy -p when local services are blocked, with that route's models", () => {
     const w = world();

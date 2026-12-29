@@ -243,24 +243,7 @@ export function approveRefusalWords(reason: string): string {
   return `not approved: ${reason}`;
 }
 
-/** The browser's one-click approval binds not only the signed scope but the
- * exact advisory plan revision shown beside it, and the approval summary as it
- * was shown (approval-summary.ts `key`: the project's usual settings it names,
- * a revision's sentence, the rules it says). The scope digest remains the
- * durable authority; this composite makes a stale open tab fail when somebody
- * edits the plan, or changes what the summary says, before approval. The middle
- * slot once held other terms and now holds the summary's key. */
-export function approvalFormDigest(scopeDigest: string, planSha: string | null, termsKey: string | null = null): string {
-  if (planSha === null && termsKey === null) return scopeDigest;
-  return createHash("sha256")
-    .update("standing-orders/browser-approval/v1\0", "utf8")
-    .update(scopeDigest, "utf8")
-    .update("\0", "utf8")
-    .update(termsKey ?? "", "utf8")
-    .update("\0", "utf8")
-    .update(planSha ?? "", "utf8")
-    .digest("hex");
-}
+export { approvalFormDigest } from "./approval-fingerprint.js";
 
 /** The one task-level road from a truthful dispatch diagnosis to its nearest
  * existing repair. This is navigation, never authority: every destination

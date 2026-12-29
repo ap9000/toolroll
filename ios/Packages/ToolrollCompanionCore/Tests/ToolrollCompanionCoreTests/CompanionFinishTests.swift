@@ -146,6 +146,19 @@ func preparedFinishValidation() throws {
     let land = try preparedLand()
     #expect(land.intent == .land(task: "t-1", key: "0f1e2d3c4b5a6978", into: nil, undo: false))
     #expect(land.intent.alwaysLive)
+    var terms = FinishTerms(kind: "rollback", title: "Restore branch", lines: [], branch: "main", commit: head, onto: "old")
+    terms.recovery = ["complete": "complete-1", "rollback": "rollback-1"]
+    let restore = challenge(verb: "land", binding: ChallengeBinding(verb: "land", taskId: "t-1", planKey: "rollback-1"), terms: terms)
+    let request = FinishRequest.land(task: "t-1", undo: false)
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(request, challenge: restore) }
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(request, challenge: restore, recoveryKey: "rollback-2") }
+    #expect(try PreparedFinish.make(request, challenge: restore, recoveryKey: "rollback-1").terms.kind == "rollback")
+
+    var clear = FinishTerms(kind: "dismiss", title: "Clear notice", lines: [], branch: "main", commit: head, onto: "old")
+    clear.recovery = ["dismiss": "dismiss-1"]
+    let onlyClear = challenge(verb: "land", binding: ChallengeBinding(verb: "land", taskId: "t-1", planKey: "dismiss-1"), terms: clear)
+    #expect(try PreparedFinish.make(request, challenge: onlyClear).terms.kind == "dismiss")
+    #expect(throws: ApprovalLocalRefusal.self) { try PreparedFinish.make(request, challenge: onlyClear, recoveryKey: "complete-1") }
 
     let shipBinding = ChallengeBinding(verb: "ship", taskId: "t-1", runId: 9, prNumber: 42, headSha: head, method: "squash", anyway: false, githubRepo: "acme/api", base: "main")
     let ship = try PreparedFinish.make(.ship(task: "t-1", runId: 9, anyway: false), challenge: challenge(verb: "ship", binding: shipBinding, terms: mergeTerms))
@@ -245,21 +258,20 @@ func finishWords() {
     #expect(ApprovalCopy.confirmation(.landed(TaskLandResponse(ok: true, landed: true, branch: "main", commit: head, mode: "ref"), undo: false)) == "Landed on main · 3f2a1c9")
     #expect(ApprovalCopy.confirmation(.landed(TaskLandResponse(ok: true, landed: true, branch: "main", commit: head, mode: "ref"), undo: true)) == "Undone on main · 3f2a1c9")
     #expect(ApprovalCopy.confirmation(.landed(TaskLandResponse(ok: true, landed: true, branch: "main", commit: head, mode: "handoff"), undo: false))
-            == "Landing commit 3f2a1c9 is ready · bring it in on your Mac")
+            == "Landing commit 3f2a1c9 is ready but hasn’t landed")
     #expect(ApprovalCopy.confirmation(.shipped(TaskShipResponse(ok: true, shipped: true, commit: "b1c2d3e4f5a6"), prNumber: 42)) == "Merged PR #42 · b1c2d3e")
     #expect(ApprovalCopy.confirmation(.accepted(TaskAcceptResponse(ok: true, accepted: true, published: true), usedPasskey: true)) == "Accepted · opening the pull request")
 }
 
-@Test("the task page's finishing offer: Merge on your Mac, Accept and open pull request, Land, Undo, a kept commit")
+@Test("the task page's finishing offer: View pull request, Accept and open pull request, Land, Undo, a kept commit")
 func finishOffers() {
     let ready = StepFinish(step: "merge", canAct: true, run: 9, pr: 42, state: "ready", label: "Ready to merge", detail: "CI passed on GitHub.", canMerge: true)
-    // Merge from the phone is off: the step points to the Mac, never a passkey button.
     #expect(FinishOffer.from(ready, task: "t-1", review: nil)
-            == .handoff(title: "PR #42 · Ready to merge", detail: "CI passed on GitHub. Merge it on your Mac.", command: nil))
+            == .pullRequest(title: "PR #42 · Ready to merge", detail: "CI passed on GitHub.", url: nil))
     let waiting = StepFinish(step: "merge", canAct: true, run: 9, pr: 42, state: "waiting", label: "Waiting for full checks", detail: "CI passed.", canMerge: true,
                              anyway: "Built with Quick checks.")
     #expect(FinishOffer.from(waiting, task: "t-1", review: nil)
-            == .handoff(title: "PR #42 · Waiting for full checks", detail: "Built with Quick checks. Merge it on your Mac.", command: nil))
+            == .pullRequest(title: "PR #42 · Waiting for full checks", detail: "Built with Quick checks.", url: nil))
     let viewer = StepFinish(step: "merge", canAct: false, run: 9, pr: 42, state: "ready", label: "Ready to merge", detail: "CI passed on GitHub.", canMerge: false)
     #expect(FinishOffer.from(viewer, task: "t-1", review: nil) == .status(title: "PR #42 · Ready to merge", detail: "CI passed on GitHub."))
 
@@ -270,18 +282,16 @@ func finishOffers() {
     #expect(FinishOffer.from(publish, task: "t-1", review: owed) == nil)
 
     #expect(FinishOffer.from(StepFinish(step: "land", canAct: true, branch: "main", canLand: true, canUndo: false), task: "t-1", review: nil)
-            == .act(label: "Land on main", request: .land(task: "t-1", undo: false), title: "Not on your branch yet", detail: "You see where it lands before anything moves."))
+            == .act(label: "Land on main", request: .land(task: "t-1", undo: false), title: "Not on your branch yet", detail: nil))
     let behind = BehindMain(run: 8, receipt: "r-1", source: "s", main: "main", behind: 2, note: "main moved on.")
+    #expect(FinishOffer.from(StepFinish(step: "recover", canAct: true), task: "t-1", review: nil, behind: behind)
+            == .act(label: "Review landing", request: .land(task: "t-1", undo: false), title: "Landing interrupted", detail: nil))
     #expect(FinishOffer.from(StepFinish(step: "land", canAct: true, branch: "main", canLand: true, canUndo: false), task: "t-1", review: nil, behind: behind) == .update(behind))
     #expect(FinishOffer.from(StepFinish(step: "land", canAct: true, branch: "main", landed: "Landed on main (3f2a1c9)", canLand: false, canUndo: true), task: "t-1", review: nil)
             == .act(label: "Undo landing", request: .land(task: "t-1", undo: true), title: "", detail: "A new commit reverts exactly what it changed."))
-    if case .handoff(let title, _, let command) = FinishOffer.from(StepFinish(step: "land", canAct: true, canLand: false, canUndo: false,
-                                                                               kept: .init(commit: head, branch: "main", command: "git merge --ff-only 3f2a1c9")), task: "t-1", review: nil) {
-        #expect(title == "Landing commit 3f2a1c9 is ready")
-        #expect(command == "git merge --ff-only 3f2a1c9")
-    } else {
-        Issue.record("a kept landing commit is brought in on the Mac")
-    }
+    let kept = StepFinish(step: "land", canAct: true, canLand: false, canUndo: false, kept: .init(commit: head, branch: "main"))
+    #expect(FinishOffer.from(kept, task: "t-1", review: nil)
+            == .act(label: "Land on main", request: .land(task: "t-1", undo: false), title: "Not on your branch yet", detail: nil))
 }
 
 @Test("the Mac's challenge, steps and land shapes decode; a replayed refusal stays a refusal")

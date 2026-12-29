@@ -38,6 +38,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { planBriefSchema } from "./plan-brief.js";
 import { z } from "zod";
 import { versionPattern, type NoteText, type WhatsNew } from "../whats-new.js";
 import { chatCardSchema } from "./chat-card.js";
@@ -87,6 +88,8 @@ const iso = z.string();
 const liveRecordSchema = z.union([
   z.object({ k: z.literal("open"), at: iso, detail: z.enum(["base", "commands"]), s: z.number().int().optional() }),
   z.object({ k: z.literal("start"), at: iso, s: z.number().int().optional() }),
+  z.object({ k: z.literal("progress"), at: iso, t: z.array(z.string()), s: z.number().int().optional() }),
+  z.object({ k: z.literal("reviewer"), at: iso, t: z.array(z.string()), s: z.number().int().optional() }),
   z.object({ k: z.literal("say"), at: iso, t: z.array(z.string()), s: z.number().int().optional() }),
   /** A thread's only: what the person said (their own message, cleaned), never the agent's words. */
   z.object({ k: z.literal("you"), at: iso, t: z.array(z.string()) }),
@@ -383,6 +386,25 @@ export const workRowsSchema = z.object({
 
 // ---- Step cards ---------------------------------------------------------------------------------------------------
 
+const planReading = z.object({
+  broadFiles: z.boolean().optional(),
+  usualLabel: z.string().optional(),
+  risky: z.array(z.string()).optional(),
+  differs: z.array(z.string()).optional(),
+  plannedAt: z.string().optional(),
+  planner: z.string().optional(),
+  reviewer: z.string().optional(),
+  estimateMinutes: z.number().int().optional(),
+  latestRun: z.number().int().optional(),
+  brief: planBriefSchema.optional(),
+  document: z.string().optional(),
+  milestones: z.array(z.string()),
+  risks: z.array(z.string()),
+  protectedPaths: z.array(z.string()),
+  changes: z.array(z.string()),
+  checks: z.array(z.object({ id: z.string(), statement: z.string(), evidence: z.array(z.string()) })),
+});
+
 export const stepCardSchema = z.object({
   key: z.enum(["plan", "approve", "build", "checks", "review", "ready"]),
   label: z.string(),
@@ -408,6 +430,7 @@ export const stepCardSchema = z.object({
    * decisions and differences as rows, risks never folded, the usual project settings by name, and `key`, which a yes
    * pins (`task approve --terms <key>`) so a change to what was shown refuses. Absent on every other card. */
   terms: z.object({
+    reading: planReading.optional(),
     key: z.string(),
     revision: z.string().nullable(),
     rows: z.array(z.object({ label: z.string(), words: z.string(), lines: z.array(z.string()) })),
@@ -444,6 +467,11 @@ export const stepCardsSchema = z.object({
     finding: z.number().int().optional(), round: z.number().int().optional(),
     run: z.number().int().optional(), head: z.string().optional(), digest: z.string().optional(),
   }).optional(),
+  question: z.object({
+    id: z.number().int(), text: z.string(), recap: z.string(), agent: z.string().nullable(),
+    options: z.array(z.object({ id: z.string(), label: z.string(), consequence: z.string(),
+      recommended: z.boolean(), reversible: z.boolean() })),
+  }).optional(),
   opening: z.string().optional(),
   fileOverlap: z.string().optional(),
   version,
@@ -451,6 +479,11 @@ export const stepCardsSchema = z.object({
   chain: z.enum(["plan-first", "just-code"]),
   headline: z.string().nullable(),
   liveRun: z.number().int().nullable(),
+  liveProgress: z.object({ title: z.string(), detail: z.string(), startedAt: iso.nullable(), changes: z.boolean() }).optional(),
+  steer: z.object({
+    canSteer: z.boolean(), reason: z.string().nullable(), pause: z.boolean().optional(),
+    stopRun: z.number().int().nullable().optional(), stopLabel: z.string().nullable().optional(),
+  }).optional(),
   /** The task's newest run, live or finished (null: none yet): the `run` a cancel names as the build it showed. */
   latestRun: z.number().int().nullable(),
   /** Every build of the task's versions (its revisions included), newest first: "attempt N" is the Nth of them, the count
@@ -572,6 +605,7 @@ export const stepCardsSchema = z.object({
  * the browser's own route, which proves everything again. `problem` (with no digest and no nonce) when nothing here can
  * take this person's yes: nothing waits, or this approval needs their password (the browser asks for it). */
 export const approvalCardSchema = z.object({
+  reading: planReading.optional(),
   version,
   task: z.string(),
   /** The summary's key (the step card's `terms.key`): the terms this card shows, which the digest binds. A client
@@ -802,6 +836,11 @@ const leadCardPrimarySchema = z.discriminatedUnion("kind", [
 export const leadChatCardSchema = z.object({
   workflow: z.boolean().optional(),
   taskHeadline: z.string().optional(),
+  taskCurrent: z.string().optional(),
+  taskNeed: z.object({
+    sentence: z.string().max(300), action: z.string().max(60), destination: z.string().max(40).optional(),
+    run: z.number().int().positive().optional(), decision: z.number().int().positive().optional(), finding: z.number().int().positive().optional(),
+  }).optional(),
   id: z.number().int(),
   kind: z.string(),
   label: z.string(),

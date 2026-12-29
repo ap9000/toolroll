@@ -136,8 +136,8 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       },
     });
     try {
-      // 1. Active agent pulsing past a short idle limit completes (no wall-clock cap). The limit also covers starting
-      // the fenced agent, so it leaves room for that; the pulses together still outlast it.
+      // 1. Active agent pulsing past a short idle limit completes (no wall-clock cap): the limit starts with the
+      // prompt, not with starting the fenced agent, and the pulses together outlast it.
       const active = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "5".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "pulse 5 1500" });
       if (!active.ok) throw new Error(active.error);
       const activeLines: Record<string, unknown>[] = [];

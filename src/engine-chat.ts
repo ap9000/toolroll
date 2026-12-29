@@ -418,7 +418,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
 
   if (proposal.kind === "control") {
     const control = payload["control"];
-    if (isChatControl(control) && proposal.state === "pending" && !inert) {
+    if (isChatControl(control) && proposal.state === "pending") {
       const title = text("taskTitle");
       const label = CHAT_CONTROLS[control].label;
       const href = chatControlHref(control, task, payload["run"], payload["project"]);
@@ -426,8 +426,9 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
       return {
         id: proposal.id,
         kind: proposal.kind,
-        label: title === "" ? label : title,
-        ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline } : {}),
+        label: proposal.taskNeedTitle || title || label,
+        ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline, taskCurrent: proposal.taskCurrent } : {}),
+        ...(proposal.taskNeed ? { taskNeed: proposal.taskNeed } : {}),
         state: "pending",
         data: false,
         lines: [],
@@ -487,8 +488,9 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
 
   const links: LeadChatLink[] = [];
   if (proposal.state === "confirmed") {
-    if (filedTask !== null) {
-      links.push(parseLeadLink(proposal.kind === "task" ? "Open the new task" : "Open the task", taskHref(filedTask)));
+    const receiptTask = filedTask ?? proposal.taskCurrent;
+    if (receiptTask) {
+      links.push(parseLeadLink(proposal.kind === "task" ? "Open the new task" : "Open the task", taskHref(receiptTask)));
     }
     if (flowHref !== null) {
       links.push(parseLeadLink("Open workflow", flowHref));
@@ -510,8 +512,9 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
   return {
     id: proposal.id,
     kind: proposal.kind,
-    label,
-    ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline } : {}),
+    label: proposal.state === "confirmed" && proposal.taskNeedTitle ? proposal.taskNeedTitle : label,
+    ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline, taskCurrent: proposal.taskCurrent } : {}),
+    ...(proposal.taskNeed ? { taskNeed: proposal.taskNeed } : {}),
     state: proposal.state as LeadChatCard["state"],
     data: false,
     lines,

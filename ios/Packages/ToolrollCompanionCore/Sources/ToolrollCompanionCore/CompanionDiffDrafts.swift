@@ -2,6 +2,23 @@ import CryptoKit
 import Foundation
 import ToolrollShared
 
+public struct AnswerDraftID: Codable, Hashable, Sendable {
+    public enum Kind: String, Codable, Sendable { case live, decision }
+    public let task: String
+    public let run: Int
+    public let kind: Kind
+    public let id: Int
+    public let digest: String
+
+    public init(task: String, run: Int, kind: Kind, id: Int, digest: String = "") {
+        self.task = task
+        self.run = run
+        self.kind = kind
+        self.id = id
+        self.digest = digest
+    }
+}
+
 /// One line comment drafted on a result's diff.
 public struct DiffDraftComment: Codable, Equatable, Sendable {
     public let key: DiffLineKey
@@ -44,6 +61,7 @@ public struct CompanionDiffDraftBook: Codable, Equatable, Sendable {
     public var machineId: String
     public var deviceId: String
     public var entries: [String: DiffDraftEntry]
+    public var answers: [AnswerDraftID: String]?
 
     public init(machineId: String, deviceId: String) {
         v = Self.version
@@ -98,8 +116,9 @@ public struct CompanionDiffDraftStore: Sendable {
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
         try tombstones.ifLive(key) {
             let target = url(machineId: book.machineId, deviceId: book.deviceId)
-            if book.entries.isEmpty {
-                try? FileManager.default.removeItem(at: target)
+            if book.entries.isEmpty, book.answers?.isEmpty != false {
+                do { try FileManager.default.removeItem(at: target) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { return }
                 return
             }
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -120,13 +139,22 @@ public struct CompanionDiffDraftStore: Sendable {
 
     /// The pairing's drafts, or an empty book (none, unreadable, another pairing's, another version).
     public func load(machineId: String, deviceId: String) -> CompanionDiffDraftBook {
-        let empty = CompanionDiffDraftBook(machineId: machineId, deviceId: deviceId)
-        guard let data = try? Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) else { return empty }
+        (try? read(machineId: machineId, deviceId: deviceId))
+            ?? CompanionDiffDraftBook(machineId: machineId, deviceId: deviceId)
+    }
+
+    // A locked or unreadable book must never be treated as an empty starting point for a write.
+    fileprivate func read(machineId: String, deviceId: String) throws -> CompanionDiffDraftBook {
+        let data: Data
+        do { data = try Data(contentsOf: url(machineId: machineId, deviceId: deviceId)) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return CompanionDiffDraftBook(machineId: machineId, deviceId: deviceId)
+        }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
-        guard let book = try? decoder.decode(CompanionDiffDraftBook.self, from: data),
-              book.v == CompanionDiffDraftBook.version, book.machineId == machineId, book.deviceId == deviceId
-        else { return empty }
+        let book = try decoder.decode(CompanionDiffDraftBook.self, from: data)
+        guard book.v == CompanionDiffDraftBook.version, book.machineId == machineId, book.deviceId == deviceId
+        else { throw CocoaError(.fileReadCorruptFile) }
         return book
     }
 
@@ -137,7 +165,7 @@ public struct CompanionDiffDraftStore: Sendable {
 
     /// Keeps one result's drafts (an empty entry removes them), reading the book fresh so other results' stay.
     public func update(machineId: String, deviceId: String, task: String, run: Int, entry: DiffDraftEntry) throws {
-        var book = load(machineId: machineId, deviceId: deviceId)
+        var book = try read(machineId: machineId, deviceId: deviceId)
         book.set(entry, task: task, run: run)
         try save(book)
     }
@@ -155,5 +183,71 @@ public struct CompanionDiffDraftStore: Sendable {
         for name in names where name.hasPrefix("review-") {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
+    }
+}
+
+/// All open reviews for a pairing share one book. Neither composer guarantees a close callback,
+/// so edits write through immediately and only failed writes need a lifecycle retry.
+@MainActor
+public final class CompanionDiffDraftWriter {
+    private let store: CompanionDiffDraftStore
+    private var books: [String: CompanionDiffDraftBook] = [:]
+    private var dirty: Set<String> = []
+
+    public init(store: CompanionDiffDraftStore) { self.store = store }
+
+    private func book(machineId: String, deviceId: String) throws -> CompanionDiffDraftBook {
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        guard !store.tombstones.isBuried(scope) else { throw CompanionMacRoutingError.notActive }
+        if let cached = books[scope] { return cached }
+        let loaded = try store.read(machineId: machineId, deviceId: deviceId)
+        books[scope] = loaded
+        return loaded
+    }
+
+    public func entry(machineId: String, deviceId: String, task: String, run: Int) throws -> DiffDraftEntry? {
+        try book(machineId: machineId, deviceId: deviceId).entry(task: task, run: run)
+    }
+
+    public func update(machineId: String, deviceId: String, task: String, run: Int, entry: DiffDraftEntry) throws {
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        _ = try book(machineId: machineId, deviceId: deviceId)
+        books[scope]?.set(entry, task: task, run: run)
+        dirty.insert(scope)
+        try flush(scope)
+    }
+
+    public func answers(machineId: String, deviceId: String) throws -> [AnswerDraftID: String] {
+        try book(machineId: machineId, deviceId: deviceId).answers ?? [:]
+    }
+
+    public func saveAnswer(_ text: String, for id: AnswerDraftID, machineId: String, deviceId: String) throws {
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        var answers = try self.answers(machineId: machineId, deviceId: deviceId)
+        answers[id] = text.isEmpty ? nil : text
+        books[scope]?.answers = answers
+        dirty.insert(scope)
+        try flush(scope)
+    }
+
+    private func flush(_ scope: String) throws {
+        guard let book = books[scope] else { return }
+        try store.save(book)
+        dirty.remove(scope)
+    }
+
+    public func flushAll() {
+        for scope in dirty { try? flush(scope) }
+    }
+
+    public func forget(machineId: String, deviceId: String) {
+        let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        dirty.remove(scope)
+        books[scope] = nil
+        store.delete(machineId: machineId, deviceId: deviceId)
+    }
+
+    public func releaseSavedBooks() {
+        books = books.filter { dirty.contains($0.key) }
     }
 }

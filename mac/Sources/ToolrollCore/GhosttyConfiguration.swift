@@ -53,48 +53,59 @@ extension TerminalSurfaceTheme {
             cursor: rgb(DesignTokens.terminalCursor),
             selection: rgb(DesignTokens.terminalSelection),
             ansiPalette: DesignTokens.terminalAnsi.map(rgb),
-            fontSize: 12
+            fontSize: 12, dark: dark
         )
     }
 
-    static let ghosttyPaddingX = 10
-    static let ghosttyPaddingY = 8
-
-    var ghosttyConfig: String {
-        ghosttyConfig(blinkCursor: true)
+    @MainActor
+    func ghosttyConfig(blinkCursor: Bool, settings: TerminalSettings = TerminalSettings()) -> String {
+        let options = settings.validated()
+        return options.resolvedTheme(self).renderConfig(options, blink: blinkCursor && options.blink)
     }
 
-    func ghosttyConfig(blinkCursor: Bool) -> String {
+    private func renderConfig(_ options: TerminalSettings, blink: Bool) -> String {
         func hex(_ rgb: TerminalSurfaceRGB) -> String {
             [rgb.r, rgb.g, rgb.b].map { value in
                 String(format: "%02x", Int((min(1, max(0, value)) * 255).rounded()))
             }.joined()
         }
         let cursorColor = Self.accessibleCursorColor(cursor, on: background)
+        let size = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), options.fontSize)
         var lines = [
-            "font-family = \(GhosttyFontRegistrar.preferredFamily)",
-            "font-size = \(min(24, max(10, fontSize)))",
-            "adjust-cell-height = 10%",
+            "font-family = \(options.fontFamily)",
+            "font-size = \(size)",
+            "adjust-cell-height = \(options.lineHeightPercent)%",
             "foreground = \(hex(foreground))",
             "background = \(hex(background))",
             "background-opacity = 1",
             "cursor-color = \(hex(cursorColor))",
             "cursor-text = \(hex(background))",
-            "cursor-style = block",
-            "cursor-style-blink = \(blinkCursor ? "true" : "false")",
+            "cursor-style = \(options.cursor.rawValue)",
+            "cursor-style-blink = \(blink)",
             "selection-background = \(hex(selection))",
-            "selection-foreground = \(hex(foreground))",
+            "selection-foreground = \(hex(selectionText ?? foreground))",
             "minimum-contrast = 4.5",
-            "window-padding-x = \(Self.ghosttyPaddingX)",
-            "window-padding-y = \(Self.ghosttyPaddingY)",
+            "window-padding-x = \(options.paddingX)",
+            "window-padding-y = \(options.paddingY)",
             "window-padding-balance = true",
-            "scrollback-limit = 33554432",
+            "window-padding-color = extend",
+            "scrollback-limit = \(options.scrollbackBytes)",
+            "unfocused-split-opacity = 0.85",
+            "mouse-reporting = true",
+            "mouse-hide-while-typing = true",
+            "mouse-shift-capture = false",
+            "link-url = true",
+            "link-previews = true",
             "bell-features = no-audio",
             "clipboard-read = deny",
             "clipboard-write = deny",
-            "copy-on-select = false",
+            "clipboard-trim-trailing-spaces = true",
+            "copy-on-select = \(options.copyOnSelect ? "clipboard" : "false")",
             "keybind = clear",
         ]
+        if !options.ligatures {
+            lines += ["font-feature = -calt", "font-feature = -liga", "font-feature = -dlig"]
+        }
         for (index, color) in ansiPalette.prefix(16).enumerated() {
             lines.append("palette = \(index)=#\(hex(color))")
         }
@@ -120,7 +131,7 @@ extension TerminalSurfaceTheme {
         on background: TerminalSurfaceRGB
     ) -> TerminalSurfaceRGB {
         if contrastRatio(cursor, background) >= 4.6 { return cursor }
-        let target: Double = relativeLuminance(background) > 0.5 ? 0 : 1
+        let target: Double = relativeLuminance(background) > 0.179 ? 0 : 1
         var low = 0.0
         var high = 1.0
         for _ in 0..<12 {

@@ -412,6 +412,7 @@ final class ScrollPerformanceTests: XCTestCase {
         // Shelf expands, shrinking the viewport to 500 pt (gap below becomes 250 pt).
         let shrunk = ShelfScrollViewport(offsetY: 650, contentHeight: 1400, viewportHeight: 500)
         XCTAssertTrue(ShelfScrollResizePolicy.shouldKeepBottom(from: atBottom, to: shrunk))
+        XCTAssertFalse(ShelfScrollResizePolicy.shouldKeepBottom(from: atBottom, to: shrunk, scrolling: true))
 
         // Mid-page scroll (not at bottom) stays anchored where the user was reading.
         let midPage = ShelfScrollViewport(offsetY: 300, contentHeight: 1400, viewportHeight: 750)

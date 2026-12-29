@@ -17,17 +17,29 @@ final class CompanionPushCoordinator {
     static let decisionCategoryIdentifier = "TOOLROLL_DECISION"
     private static let openActionIdentifier = "TOOLROLL_OPEN_DECISION"
 
+    let badgeWriter = CompanionBadgeWriter { count, finish in
+        Task.detached(priority: .utility) {
+            do {
+                try await UNUserNotificationCenter.current().setBadgeCount(count)
+                await finish(true)
+            } catch {
+                await finish(false)
+            }
+        }
+    }
+
     private weak var appState: CompanionAppState?
     private var alertTokenHex: String?
-    private var liveActivityTokens: [String: String] = [:]
-    private(set) var isSandboxEnvironment: Bool
-
-    private init() {
-        isSandboxEnvironment = Self.detectSandboxEnvironment()
+    private var liveActivityTokens: [String: (scope: String, hex: String)] = [:]
+    private lazy var environment = Task.detached(priority: .utility) {
+        CompanionPushCoordinator.detectSandboxEnvironment()
     }
+
+    private init() {}
 
     func attach(_ appState: CompanionAppState) {
         self.appState = appState
+        guard alertTokenHex != nil || !liveActivityTokens.isEmpty else { return }
         Task { await appState.syncPushTokens() }
     }
 
@@ -73,66 +85,70 @@ final class CompanionPushCoordinator {
         let hex = CompanionPushHex.hexString(from: deviceToken)
         guard !hex.isEmpty else { return }
         alertTokenHex = hex
-        isSandboxEnvironment = Self.detectSandboxEnvironment()
-        let sandbox = isSandboxEnvironment
-        Task { [weak self] in
-            await self?.appState?.sendPushRegistration(
-                PushRegisterRequest(action: .register, kind: .alert, tokenHex: hex, activityId: nil, sandbox: sandbox)
-            )
-        }
+        register(kind: .alert, hex: hex, activityId: nil)
     }
 
-    /// Called by `CompanionLiveActivityPushRegistrar` when ActivityKit emits a push token. Never logs the token.
     func registerLiveActivityToken(_ activityToken: Data, activityId: String) {
         let hex = CompanionPushHex.hexString(from: activityToken)
-        guard !hex.isEmpty, !activityId.isEmpty else { return }
-        liveActivityTokens[activityId] = hex
-        let sandbox = isSandboxEnvironment
-        Task { [weak self] in
-            await self?.appState?.sendPushRegistration(
-                PushRegisterRequest(action: .register, kind: .liveactivity, tokenHex: hex, activityId: activityId, sandbox: sandbox)
-            )
+        guard !hex.isEmpty, !activityId.isEmpty, let appState, !appState.usesDemoData,
+              !appState.isTerminal, appState.macs.count == 1, let scope = appState.chatScope else { return }
+        liveActivityTokens[activityId] = (scope, hex)
+        register(kind: .liveactivity, hex: hex, activityId: activityId)
+    }
+
+    private func register(kind: CompanionPushTokenKind, hex: String, activityId: String?) {
+        guard let appState, let ticket = appState.sessionTicket() else { return }
+        Task { [weak appState, weak self] in
+            guard let self else { return }
+            let sandbox = await self.environment.value
+            let request = PushRegisterRequest(kind: kind, tokenHex: hex, activityId: activityId, sandbox: sandbox)
+            guard let appState, appState.isCurrent(ticket), self.isCurrent(request) else { return }
+            await appState.sendPushRegistration(request)
         }
     }
 
-    /// Called when a Live Activity ends so the paired Mac removes its stale token.
+    func isCurrent(_ request: PushRegisterRequest) -> Bool {
+        guard let id = request.activityId else { return request.tokenHex == alertTokenHex }
+        guard let registration = liveActivityTokens[id] else { return false }
+        return registration.scope == appState?.chatScope && registration.hex == request.tokenHex
+    }
+
+    func forgetActivities(scope: String) {
+        liveActivityTokens = liveActivityTokens.filter { $0.value.scope != scope }
+    }
+
     func unregisterLiveActivity(activityId: String) {
-        guard !activityId.isEmpty else { return }
-        liveActivityTokens.removeValue(forKey: activityId)
-        Task { [weak self] in
-            await self?.appState?.sendPushRegistration(
+        guard let old = liveActivityTokens.removeValue(forKey: activityId),
+              let appState, old.scope == appState.chatScope, let ticket = appState.sessionTicket() else { return }
+        Task { [weak appState, weak self] in
+            guard let appState, appState.isCurrent(ticket), self?.liveActivityTokens[activityId] == nil else { return }
+            await appState.sendPushRegistration(
                 PushRegisterRequest(action: .unregister, kind: .liveactivity, tokenHex: nil, activityId: activityId, sandbox: nil)
             )
         }
     }
 
-    /// Snapshot of currently held in-memory push registrations to flush whenever a Mac session connects.
-    func pendingRegistrations() -> [PushRegisterRequest] {
-        let sandbox = isSandboxEnvironment
+    func pendingRegistrations() async -> [PushRegisterRequest] {
+        guard alertTokenHex != nil || !liveActivityTokens.isEmpty else { return [] }
+        let sandbox = await environment.value
         var requests: [PushRegisterRequest] = []
         if let alertTokenHex {
-            requests.append(PushRegisterRequest(
-                action: .register,
-                kind: .alert,
-                tokenHex: alertTokenHex,
-                activityId: nil,
-                sandbox: sandbox
-            ))
+            requests.append(PushRegisterRequest(kind: .alert, tokenHex: alertTokenHex, sandbox: sandbox))
         }
-        for (activityId, tokenHex) in liveActivityTokens {
-            requests.append(PushRegisterRequest(
-                action: .register,
-                kind: .liveactivity,
-                tokenHex: tokenHex,
-                activityId: activityId,
-                sandbox: sandbox
-            ))
+        for (id, token) in liveActivityTokens where token.scope == appState?.chatScope {
+            requests.append(PushRegisterRequest(kind: .liveactivity, tokenHex: token.hex, activityId: id, sandbox: sandbox))
         }
         return requests
     }
 
+    func badgeChangedByPush(_ count: Int? = nil) {
+        if let appState { appState.invalidateAppBadge() } else { badgeWriter.reset() }
+        if let count { badgeWriter.submit(count) }
+    }
+
     /// Removes any delivered Lock Screen notification matching `withdrawId` (by identifier or `notificationId` payload).
     nonisolated static func withdrawDeliveredNotification(withdrawId: String, badge: Int?) async {
+        if let badge { await shared.badgeChangedByPush(badge) }
         let center = UNUserNotificationCenter.current()
         var idsToRemove = Set(CompanionPushWithdrawal.candidateIdentifiers(for: withdrawId))
         let delivered = await center.deliveredNotifications()
@@ -148,13 +164,19 @@ final class CompanionPushCoordinator {
             }
         }
         center.removeDeliveredNotifications(withIdentifiers: Array(idsToRemove))
-        if let badge {
-            try? await center.setBadgeCount(max(0, badge))
-        }
+        if badge != nil { await shared.badgeWriter.waitForWrites() }
+    }
+
+    private nonisolated static var defaultSandboxEnvironment: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
     }
 
     /// Detects whether this build uses APNs sandbox (`development`) or production (`TestFlight` / `App Store`).
-    private static func detectSandboxEnvironment() -> Bool {
+    private nonisolated static func detectSandboxEnvironment() -> Bool {
         if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
            let data = try? Data(contentsOf: url),
            let raw = String(data: data, encoding: .isoLatin1) {
@@ -167,11 +189,7 @@ final class CompanionPushCoordinator {
                 }
             }
         }
-        #if DEBUG
-        return true
-        #else
-        return false
-        #endif
+        return defaultSandboxEnvironment
     }
 }
 
@@ -222,6 +240,7 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
             return []
         }
         // The same in the foreground as in the background, where iOS shows the push as the Mac sent it.
+        await CompanionPushCoordinator.shared.badgeChangedByPush()
         return [.banner, .sound, .badge]
     }
 

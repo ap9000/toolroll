@@ -1,0 +1,28 @@
+name: iPhone screen tests
+on:
+  push:
+    branches: ["flake-proof/ui**"]
+permissions:
+  contents: read
+concurrency: { group: ui-proof, cancel-in-progress: true }
+jobs:
+  screens:
+    name: iPhone screen tests · Mac mini
+    runs-on: toolroll-mac
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with: { persist-credentials: false }
+      - name: Simulator
+        run: |
+          xcodebuild -version; sw_vers -productVersion; sysctl -n hw.ncpu
+          id=$(xcrun simctl list devices available -j | /usr/bin/python3 -c "import json,sys; print([d['udid'] for r in sorted(json.load(sys.stdin)['devices'].items()) for d in r[1] if d['name'].startswith('iPhone')][-1])")
+          echo "SIM=$id" >> "$GITHUB_ENV"; xcrun simctl boot "$id"; xcrun simctl bootstatus "$id"; xcrun simctl list devices booted
+      - name: Screen tests
+        run: |
+          set +e
+          xcodebuild test -project ios/ToolrollCompanion.xcodeproj -scheme ToolrollCompanion -destination "id=$SIM" \
+            -derivedDataPath "$RUNNER_TEMP/dd" -only-testing:ToolrollCompanionUITests/SmokeUITests > "$RUNNER_TEMP/ui.log" 2>&1
+          code=$?
+          grep -aE "error:|Test Case.*(passed|failed)|\*\* TEST" "$RUNNER_TEMP/ui.log" | sort -u | tail -150
+          exit $code

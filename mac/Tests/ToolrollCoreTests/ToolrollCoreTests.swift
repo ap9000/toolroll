@@ -743,7 +743,7 @@ struct ToolrollCoreTests {
     }
 
     @Test("LiveActivityTimeline collapses consecutive redacted commands and pairs step status")
-    func testLiveActivityTimelineGrouping() {
+    func testLiveActivityTimelineGrouping() throws {
         let records: [LiveAgentRecord] = [
             LiveAgentRecord(k: "open", detail: "base"),
             LiveAgentRecord(k: "say", textLines: ["I'll inspect the repo."]),
@@ -778,7 +778,7 @@ struct ToolrollCoreTests {
             #expect(runningCount == 0)
             #expect(
                 LiveActivityItem.hiddenStepLabel(kind: kind, count: count, failedCount: failedCount, runningCount: runningCount)
-                == "Ran 3 shell commands · 1 failed"
+                == "Ran 3 commands · 1 failed"
             )
         } else {
             Issue.record("Expected collapsed hiddenSteps second")
@@ -800,6 +800,32 @@ struct ToolrollCoreTests {
         } else {
             Issue.record("Expected visible command step fifth")
         }
+
+        let json = """
+        [
+          {"k":"say","at":"2026-12-28T10:00:00Z","t":["Checking files."]},
+          {"k":"step","at":"2026-12-28T10:00:01Z","id":"s1","kind":"read","target":"src/app.ts"},
+          {"k":"done","at":"2026-12-28T10:00:02Z","id":"s1","ok":true,"out":["ok"]},
+          {"k":"step","at":"2026-12-28T10:00:03Z","id":"s2","kind":"command"},
+          {"k":"done","at":"2026-12-28T10:00:04Z","id":"s2","ok":true}
+        ]
+        """
+        let firstDecode = try JSONDecoder().decode([LiveAgentRecord].self, from: Data(json.utf8))
+        let secondDecode = try JSONDecoder().decode([LiveAgentRecord].self, from: Data(json.utf8))
+        let firstTimeline = LiveActivityTimeline.build(from: firstDecode, isLive: false)
+        let secondTimeline = LiveActivityTimeline.build(from: secondDecode, isLive: false)
+        #expect(firstTimeline.items.count == 3)
+        #expect(firstTimeline == secondTimeline)
+        #expect(firstTimeline.items.map(\.id) == secondTimeline.items.map(\.id))
+
+        let subRecords = [
+            LiveAgentRecord(k: "step", at: "2026-12-28T10:00:01Z", stepId: "u1", kind: "read", target: "README.md", subIndex: 2)
+        ]
+        let subagents = LiveSubagentGroup.build(from: subRecords, isLive: false).helpers
+        #expect(subagents.first?.title == "Helper agent 2")
+        #expect(subagents.first?.status == .stopped)
+        let finished = LiveSubagentGroup.build(from: subRecords + [LiveAgentRecord(k: "end", ok: true, subIndex: 2)], isLive: false)
+        #expect(finished.helpers.first?.status == .finished)
     }
 
     @Test("ComposerAttachmentStore saves pasted images, detects folders, and formats context submissions")
@@ -968,6 +994,41 @@ struct ToolrollCoreTests {
         #expect(noneSummary.readinessSummary.contains("npm install -g @anthropic-ai/claude-code"))
     }
 
+    @Test("Command settings accept older servers and send proof only when showing commands")
+    func commandSettings() async throws {
+        let server = StubServer { request, index in
+            if request.method == "POST" { return .done("Saved.") }
+            if index == 0 { return StubReply(status: 200, body: Data("<html>Settings</html>".utf8), headers: ["Content-Type": "text/html"]) }
+            if index > 3 { return .json(200, #"{"commands":{"on":false,"nonce":"","canEnable":false,"notice":"17"}}"#) }
+            return .json(200, index == 1 ? #"{"commands":{"on":false,"nonce":"first"}}"# :
+                         #"{"commands":{"on":true,"nonce":"second","canEnable":true}}"#)
+        }
+        let client = ToolrollClient(localSession: .stub(port: StubRegistry.register(server), csrf: "form"), session: StubURLProtocol.session())
+        let legacy = try await client.commandDefault()
+        #expect(legacy == nil)
+        let off = try await client.commandDefault()
+        try await client.changeCommandDefault(try #require(off), password: "fixture")
+        let on = try await client.commandDefault()
+        try await client.changeCommandDefault(try #require(on), password: "unused")
+        _ = try await client.setProjectLiveCommands(repo: "/site", show: true, inherit: true, nonce: "reset", password: "fixture")
+        _ = try await client.setProjectLiveCommands(repo: "/site", show: false, inherit: true, nonce: nil, password: "unused")
+        let shared = try await client.commandDefault()
+        #expect(shared?.canEnable == false && shared?.on == false)
+        let notice = try #require(shared?.notice)
+        try await client.dismissCommandNotice(notice)
+        let reads = server.requests.filter { $0.method == "GET" }
+        #expect(reads.count == 4 && reads.allSatisfy { $0.path == "/settings/general" && $0.query == "commands=1" })
+        let writes = server.requests.filter { $0.method == "POST" }
+        #expect(writes.allSatisfy { $0.path == "/settings/project/live-view" })
+        #expect(writes.map(\.form) == [
+            ["csrf": "form", "repo": "", "act": "all-on", "nonce": "first", "password": "fixture"],
+            ["csrf": "form", "repo": "", "act": "all-off"],
+            ["csrf": "form", "repo": "/site", "act": "inherit-on", "nonce": "reset", "password": "fixture"],
+            ["csrf": "form", "repo": "/site", "act": "inherit-off"],
+            ["csrf": "form", "repo": "", "act": "dismiss", "nonce": "17"]
+        ])
+    }
+
     @Test("ToolrollClient.parseProjectSettingsHTML extracts live-view nonce, network switches, and concurrency")
     func testParseProjectSettingsHTML() {
         let html = """
@@ -989,6 +1050,15 @@ struct ToolrollCoreTests {
         #expect(snap.liveCommandsShown == false)
         #expect(snap.liveViewNonce == "nonce-abc-999")
         #expect(snap.canEditNetwork)
+        #expect(snap.commandChoice == nil)
+        let current = ToolrollClient.parseProjectSettingsHTML("""
+        <span data-command-choice="off" data-command-default="on"></span>
+        <form id="live-reset-form"><input name="nonce" value="reset"></form>
+        \(html)
+        """, repo: "/tmp/site")
+        #expect(current.commandChoice == .off && current.commandDefaultOn)
+        #expect(current.commandResetNonce == "reset")
+        #expect(current.liveViewNonce == "nonce-abc-999")
         #expect(snap.networkLocalAny == true)
         #expect(snap.networkOpen == false)
         #expect(snap.networkHosts == "api.stripe.com\n*.github.com")

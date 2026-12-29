@@ -55,6 +55,21 @@ func handoffAndWrittenSummaryRules() throws {
     #expect(handoffOnly.screenshots[0].caption == "Before and after")
     #expect(handoffOnly.hasWrittenResult)
 
+    let note = "Check the garden sign."
+    let notesOnly = try build(#"{"conclusion":"","changes":[],"verification":[],"followUps":["\#(note)"],"decisions":[],"assumptions":[],"notDone":[],"risks":[]}"#)
+    #expect(notesOnly.hasWrittenResult)
+    #expect(notesOnly.handoffLists.map(\.lines) == [[note]])
+    #expect(notesOnly.handoffLists.first?.secondary == true)
+
+    for (risks, title) in [
+        ("[]", "More from the agent"),
+        (#"["  ","\n\t"]"#, "More from the agent"),
+        (#"["  ","Limits may apply."]"#, "Risks and notes"),
+    ] {
+        let value = try build(#"{"conclusion":"","changes":[],"verification":[],"followUps":["Check the sign."],"decisions":[],"assumptions":[],"notDone":["Translation"],"risks":\#(risks)}"#)
+        #expect(PhoneTaskResult.handoffDisclosureTitle(for: value.handoffLists.filter(\.secondary)) == title)
+    }
+
     let copied = try build(full, summary: "Limits apply\nper account.")
     #expect(copied.writtenSummary == "Limits apply\nper account.")
     #expect(copied.handoffConclusionShown == nil)
@@ -65,4 +80,25 @@ func handoffAndWrittenSummaryRules() throws {
 
     let empty = try build("null", summary: "  ")
     #expect(!empty.hasWrittenResult)
+}
+
+@Test("Offline task snapshots neither store private result text nor present a partial handoff as loaded")
+@MainActor
+func offlineTaskOmitsResult() throws {
+    let handoff = try build("null", summary: "Private customer notes")
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    let live = CompanionObservedStore()
+    live.noteOpened(handoff.task, at: now)
+    _ = live.taskBox(handoff.task).setResult(Loadable(value: handoff, phase: .loaded))
+    let snapshot = live.exportSnapshot(
+        machineId: "mac", deviceId: "phone", savedAt: now, workspaceLabel: "Studio",
+        consoleUrl: nil, update: nil, updateSeenAt: nil
+    )
+    let data = try JSONEncoder().encode(snapshot)
+    #expect(!String(decoding: data, as: UTF8.self).contains("Private customer notes"))
+    let restored = CompanionObservedStore()
+    restored.restore(from: try JSONDecoder().decode(CompanionSnapshot.self, from: data))
+    #expect(snapshot.tasks[handoff.task]?.openedAt == now)
+    #expect(restored.taskBox(handoff.task).result.value == nil)
+    #expect(restored.taskBox(handoff.task).result.phase != .loaded)
 }

@@ -9,6 +9,14 @@ the older format.
 
 ### New
 
+- **Lead model and effort.** Pick either in the Lead composer on iPhone or Mac. Changes apply to the next reply.
+- **Start a workflow.** Choose a workflow directly in New task on Mac or iPhone.
+- **Land from iPhone.** Review and land a result in a clean project folder. If interrupted, finish the update, restore the branch or clear the notice.
+- **Review on iPhone.** Read long changes and view restricted workflow steps over your paired connection.
+- **Earlier messages and checks.** Load older Lead messages and check output on iPhone.
+- **Mac terminal settings.** Choose fonts, themes and Option key behavior in Settings → Terminal.
+  Preview changes before importing a Ghostty configuration under Advanced.
+- **Resizable terminal panes.** Drag a divider to resize panes or double-click it to balance them.
 - **New task workflows.** In Settings → General on iPhone and Mac, choose which workflows to offer and which comes first for all projects or one project.
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
@@ -16,21 +24,44 @@ the older format.
 - **Result evidence.** Result and decision reads now include check outcomes, screenshots and a short diff.
 - **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
   Remote requests omit folders and process details.
+- **Session info on Mac.** Press ⌥⌘I in a run or direct chat to see elapsed time, model, usage and access.
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
 - **Sign in agents from your iPhone.** Sign Claude or Codex in again from Settings → Agents & Models, with your passkey.
   The login stays on your Mac.
 - **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
   GPT-6.3 Astra offers Persistent when Codex lists it.
+- **Follow helpers in Live output.** On iPhone and Mac, open the shelf above the text box to see each helper’s steps.
+  Background helpers now show when they finish, fail or stop.
+- **Archive several threads.** On iPhone, hold a row in For you or Threads, select more, then tap Archive.
+  The old hold menu moved to More when one row is selected. Find archived chats in Threads → More → Show archived.
+- **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
+  see how long the current step has been running or open a thread that needs you.
+- **Show agents' commands.** Turn on commands and output for new runs in Settings on iPhone, Mac or web.
+  Sharing hides past and future commands unless the project allows them. Commands and output can include secrets.
 
 ### Changed
 
+- **Shared findings on iPhone.** See teammates’ findings in a task result without being asked to decide them.
+- **Needs you in Lead chat.** On iPhone and Mac, tap a task card to answer a question, review a plan or open a result.
+- **Review plans on iPhone and Mac.** See warnings, steps and checks before approving.
+  Changes need a new approval. If the saved plan can’t be verified, request a new one.
+- **Review files on iPhone.** Read long live diffs, reveal hidden lines and quote a selection in a message.
+- **Pages and pictures on iPhone.** Filter recent pages by project or status and retry an image when only its preview loads.
+- **Review changes on Mac.** Compare edits side by side, search the diff and send feedback on the result you reviewed.
+- **Mac project settings.** Switch projects without losing unfinished edits. Review changed settings before saving.
+- **Mac decisions.** Use the keyboard or trackpad to browse cards. Unsent feedback stays with its decision.
 - **Send back feedback.** On iPhone and Mac, see the character limit before sending. On iPhone, edit line comments from the summary.
 - **Automatic reviews.** Ask the Lead to change the reviewer before review is queued. If a change is too large to review, the result explains how to split it.
 - **One passkey per session.** On iPhone, unlock changes, merging and landing for up to an hour.
   Releases and secrets still ask. Stop never does. End a session in Settings → Phone on your Mac.
 - **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
-  If the build finished first, open the result and send it back with your answer.
+  If the question closes first, copy your saved answer or send it back with the result.
 - **Waiting has its own group.** Threads and the Mac sidebar no longer count tasks that are only waiting as Running.
+- **Terminals on iPhone.** Paired operator phones can watch by default. Saved choices still apply.
+  In Settings → Terminals, turn access off or use a passkey to allow typing.
+- **Simpler Mac settings.** Find Touch ID approvals and the background service in Settings → General.
+  Project settings now hide unsupported network controls and no longer change agent defaults for all projects.
+- **Build rules on iPhone.** In Settings → Projects → Build rules, review a rule and turn it on with your passkey.
 
 ### Fixed
 
@@ -47,6 +78,7 @@ the older format.
 - **Open alerts directly.** Alert taps wait for iPhone or Mac to unlock and connect. On the web, sign in
   to continue to the alert’s destination.
 - **Alert taps expire.** On iPhone and Mac, only the latest tap waits, for up to 30 seconds. Going elsewhere cancels it.
+- **New replies stay visible.** Opening a chat from a Mac alert no longer replaces a newer reply with an older one.
 - **Running stays Running.** A review finding that needs you no longer hides a running build. It asks after.
 - **The right words on iPhone.** Decisions other than a plan say what they are, such as Open finding, not Approve plan.
 - **Builds without screenshots.** On Windows and other systems where Toolroll cannot safely read screenshots,
@@ -61,6 +93,34 @@ the older format.
 - **Clearer results on iPhone.** Compare both sides of a finding and retry a blocked review after choosing a second model.
 - **Faster screenshot previews.** Results load two pictures at a time and resume interrupted transfers.
   Open the full screenshot even when the preview fails.
+- **Fast approvals on Mac.** The Lead’s review link opens Settings → Approvals.
+- **Retry with a note.** On iPhone, retry the attempt you reviewed. If it changes, your note stays in the editor.
+- **Paused runs on Mac.** Unfinished steps stay open while the run is paused.
+- **Terminal access on iPhone.** Chat explains when you can watch a terminal and where to allow typing.
+- **Follow checks and reviews.** On iPhone and Mac, open Live output to see which files are under review.
+  The task page shows check results separately and only offers controls that work.
+- **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
+- **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
+- **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
+  drag at the end of a chat.
+- **Paused tasks.** They keep their label on the web and no longer count as live.
+- **Badly written answers.** A question, a stop or a review an agent words badly still reaches you.
+- **Stopped reviews.** Stopping a review stops it: nothing it found is added, and nothing is sent back.
+- **Kept results.** A repair that stops because of a problem on the computer keeps the result it already had.
+- **Screenshots as proof.** They count only when the build's own agent took them for that result.
+- **Large reviews read more reliably.** Each part gets its own reading allowance. Toolroll marks parts that run out as unreviewed.
+- **Finished builds stay saved.** A mistake in an optional handoff detail no longer restarts the build.
+  Replies without a finding number appear in the run notes and leave the finding open.
+- **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
+- **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
+- **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
+  and a question stays with its answer.
+- **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages, tries a slow project folder
+  again and carries on after a bad tool call.
+- **Claude can plan tasks again.** Read-only tasks on Mac use the current sign-in. If setup fails, another task
+  can check the sign-in right away. Setup errors show the last error instead of an npm warning.
+- **Agent sign-in and tools.** Tasks resume after sign-in. Gemini chats pick up project tools after the agent check.
+  With live commands on, Gemini and Pi show command output in the task log.
 
 ## 0.9.263 — 2026-12-28
 
@@ -74,6 +134,7 @@ Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead 
 
 ### Fixed
 
+- **No mid-scroll pause on For you.** Scrolling For you on iPhone no longer freezes while loading upcoming rows.
 - **Smoother iPhone scrolling.** Progress can wait while you scroll. Replies, decisions and failures appear right away.
   Task results open at the top, and reopened tasks show saved content right away.
 - **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
@@ -110,6 +171,8 @@ several threads at once.
 
 ### Fixed
 
+- **Follow checks and reviews.** On iPhone and Mac, open Live output to see which files are under review.
+  The task page shows check results separately and only offers controls that work.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a

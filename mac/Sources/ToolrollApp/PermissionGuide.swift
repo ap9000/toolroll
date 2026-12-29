@@ -79,7 +79,7 @@ enum MacPermission: String, CaseIterable, Identifiable {
             guard let name else {
                 return self == .disk
                     ? ["Connect to Toolroll on this Mac.", "Return here to see which app to add."]
-                    : ["Open the installed Toolroll app.", "Choose Settings → Notifications → Manage permissions…"]
+                    : ["Open the installed Toolroll app.", "Choose Settings → Computers → Manage permissions…"]
             }
             return [
                 "In \(rawValue), click + below the list if \(name) isn’t there.",
@@ -191,6 +191,7 @@ final class PermissionGuide {
     func check() async {
         if permissions.contains(.disk) || permissions.contains(.network) {
             let current = await probes.service()
+            guard !Task.isCancelled else { return }
             if selected == .disk && selectedDiskItem == nil { selectedDiskItem = current?.item }
             if service != current { service = current }
         }
@@ -203,6 +204,7 @@ final class PermissionGuide {
             case .accessibility: allowed = probes.accessibility()
             case .notifications:
                 let status = await probes.notifications()
+                guard !Task.isCancelled else { return }
                 allowed = status == .authorized || status == .provisional
             case .network: allowed = service?.phoneReached == true
             }

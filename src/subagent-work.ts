@@ -18,6 +18,7 @@
  * (subagent-tools.ts), made at once or put to its person first, and kept as
  * a receipt; the turn goes on with what the tool answered.
  */
+import { approvalWords, HIDDEN_QUESTION, SHORTER_INPUT, flaggedQuestion, hiddenText } from "./helper-question.js";
 import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import type { FlowDefinition, FlowStage } from "./flows.js";
 import { decideFlowCard, draftFor, flowCardHref } from "./flow-engine.js";
@@ -26,7 +27,7 @@ import { notifyPeople } from "./flow-people.js";
 import { claudeTurnRunner, parseSoul, readTurn, subagentActor, subagentLabel, TURN_TIMEOUT_MS, turnOverruns, turnPrompt, type TurnAnswer, type TurnContext, type TurnRunner } from "./subagents.js";
 import { passOn, shortenAsk, TEXT_LIMITS } from "./text-limits.js";
 import { LIMITS } from "./decision.js";
-import { callName, callOutcome, callWords, inputProblem, makeCall, offeredTools, refreshGrants, ruleOnCard, type OfferedTool, type ToolIo } from "./subagent-tools.js";
+import { callName, callOutcome, inputProblem, makeCall, offeredTools, refreshGrants, ruleOnCard, type OfferedTool, type ToolIo } from "./subagent-tools.js";
 import { ACCEPT, answerSuggestion, considerSuggestion, memoriesFor, remember } from "./subagent-memory.js";
 import { replyToAsker } from "./subagent-desk.js";
 import { subagentAttemptWithBackup } from "./subagent-backup.js";
@@ -134,10 +135,17 @@ export async function subagentTurn(store: Store, flow: FlowRow, definition: Flow
     const reply = attempt?.reply ?? await (io.turn ?? claudeTurnRunner())({ model, prompt: turnPrompt(context), timeoutMs: TURN_TIMEOUT_MS });
     // Reserved provider attempts were already recorded separately, including the failed primary.
     if (attempt === null) store.addSubagentTurn({ subagent: mate.id, card: card.id, model, ok: reply.ok, ms: reply.ok ? reply.ms : Date.now() - asked, costUsd: reply.costUsd ?? null, tokensIn: reply.tokensIn ?? null, tokensOut: reply.tokensOut ?? null }, now);
-    if (!reply.ok) return { state: "retry", said: reply.said, ...(log.length === 0 ? {} : { log: log.join("\n\n") }) };
+    if (!reply.ok) return { state: "retry", said: hiddenText(reply.said) ? HIDDEN_QUESTION : reply.said, ...(log.length === 0 ? {} : { log: log.join("\n\n") }) };
+    const sensitive = hiddenText(reply.value, JSON.stringify(reply.value));
     const read = readTurn(reply.value, context);
+    if (!read.ok && sensitive) return { state: "retry", said: HIDDEN_QUESTION, log: HIDDEN_QUESTION };
     if (!read.ok) return { state: "retry", said: `${context.name}'s answer wasn't one this zone allows.`, log: [...log, read.issues.map(issue => issue.line).join("\n"), JSON.stringify(reply.value).slice(0, 4000)].join("\n\n") };
-    const answer = read.value;
+    // Inspect before shortening, logging, scheduling a tool or sending the turn back to a model.
+    const request = read.value.action === "use_tool" ? toolRequest(read.value) : null;
+    const flagged = sensitive || hiddenText(read.value) || request?.words === HIDDEN_QUESTION;
+    if (flagged && read.value.action !== "ask") return { state: "failed", said: HIDDEN_QUESTION, log: HIDDEN_QUESTION };
+    const answer = flagged ? { ...read.value, question: HIDDEN_QUESTION, options: [], reason: HIDDEN_QUESTION,
+      text: "", note: "", input: "", tool: "", remember: "", answer: "" } : read.value;
     const header = `${context.name} (${attempt?.backup ? `Codex backup · ${attempt.model}` : model}) · ${(reply.ms / 1000).toFixed(1)} s`;
     const over = turnOverruns(answer);
     if (over.length > 0 && !shortened) {
@@ -160,9 +168,20 @@ export async function subagentTurn(store: Store, flow: FlowRow, definition: Flow
       return log.length === 0 ? outcome : { ...outcome, log: `${log.join("\n\n")}\n\n${outcome.log ?? ""}`.trim() };
     }
     log.push(`${header}\n\n${JSON.stringify(answer)}`);
-    const waiting = await useTool(store, flow, stage, card, mate, context, answer, io, now, attempt?.authorize);
+    const waiting = await useTool(store, flow, stage, card, mate, context, answer, request!, io, now, attempt?.authorize);
     if (waiting !== null) return { ...waiting, log: log.join("\n\n") };
   }
+}
+
+function toolRequest(answer: TurnAnswer) {
+  const split = answer.tool.indexOf(".");
+  const tool = split < 0 ? answer.tool : answer.tool.slice(0, split), action = split < 0 ? "" : answer.tool.slice(split + 1);
+  let input: Record<string, unknown> | null = null;
+  try {
+    const parsed: unknown = JSON.parse(answer.input || "{}");
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) input = parsed as Record<string, unknown>;
+  } catch { /* Keep the refusal on the card. */ }
+  return { tool, action, input, words: input === null ? null : approvalWords(tool, action, input) };
 }
 
 /**
@@ -170,38 +189,31 @@ export async function subagentTurn(store: Store, flow: FlowRow, definition: Flow
  * turn goes on: null), refused with the reason (the turn goes on and reads
  * it), or put to its person — the turn waits for the answer.
  */
-async function useTool(store: Store, flow: FlowRow, stage: FlowStage, card: FlowCardRow, mate: SubagentRow, context: TurnContext, answer: TurnAnswer, io: ToolIo, now: Date, authorize?: () => string | null): Promise<SubagentOutcome | null> {
+async function useTool(store: Store, flow: FlowRow, stage: FlowStage, card: FlowCardRow, mate: SubagentRow, context: TurnContext, answer: TurnAnswer, request: ReturnType<typeof toolRequest>, io: ToolIo, now: Date, authorize?: () => string | null): Promise<SubagentOutcome | null> {
   const prepared = store.transact((): { outcome: SubagentOutcome | null } | { call: number } => {
     const authorityProblem = authorize?.();
     if (authorityProblem != null) return { outcome: { state: "retry", said: authorityProblem } };
-    const split = answer.tool.indexOf(".");
-    const tool = split < 0 ? answer.tool : answer.tool.slice(0, split), action = split < 0 ? "" : answer.tool.slice(split + 1);
+    const { tool, action, input, words } = request;
     const receipt = { subagent: mate.id, card: card.id, entry: card.entry, tool: tool.slice(0, 40), action: action.slice(0, 64) || "(none)", why: answer.reason };
     const refuse = (input: Record<string, unknown>, said: string) => { store.addSubagentCall({ ...receipt, input, rule: "never", state: "refused", result: said }, now); return { outcome: null }; };
     if (!(context.tools ?? []).some(one => one.name === answer.tool)) return refuse({}, `There's no ${answer.tool} among the tools you may use.`);
-    let input: Record<string, unknown>;
-    try {
-      const parsed = JSON.parse(answer.input === "" ? "{}" : answer.input) as unknown;
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return refuse({}, "Its input wasn't a JSON object.");
-      input = parsed as Record<string, unknown>;
-    } catch {
-      return refuse({}, "Its input wasn't a JSON object.");
-    }
+    if (input === null) return refuse({}, "Its input wasn't a JSON object.");
     const grant = store.subagentGrant(mate.id, tool);
     const info = grant?.actions.find(one => one.name === action);
     if (grant === null || info === undefined) return refuse(input, "This tool action is no longer available.");
     const problem = inputProblem(info, input);
     if (problem !== null) return refuse(input, problem);
     const rule = ruleOnCard(grant, info, input, store.subagentCallsOn(card.id));
+    if (hiddenText(rule.why)) return { outcome: { state: "failed", said: HIDDEN_QUESTION } };
     if (rule.use === "never") return refuse(input, rule.why);
     if (rule.use === "free") {
       const id = store.addSubagentCall({ ...receipt, input, rule: "free", state: "running" }, now);
       return { call: id };
     }
+    if (words === null) return refuse(input, SHORTER_INPUT);
     // Ask first: its person approves this exact call, in their chat app or on the card.
     const soul = { name: context.name, role: context.role };
     const id = store.addSubagentCall({ ...receipt, input, rule: "ask", state: "asked", result: rule.why }, now);
-    const words = callWords(tool, action, input, 480);
     const question = store.openSubagentQuestion({ subagent: mate.id, card: card.id, entry: card.entry, question: `Use ${words}?`, options: [{ id: APPROVE, label: "Approve" }, { id: DENY, label: "Deny" }], askedOf: context.person, toolCall: id }, now);
     if (question === null) return { outcome: { state: "failed", said: "It asked to make the same call twice." } };
     notifyPeople(store, card, [context.person], null, { key: `teammate-q:${question}`, attention: true, subject: `${subagentLabel(soul)} asks to use ${action} on “${card.title}”`,
@@ -293,6 +305,7 @@ export function answerSubagentQuestion(store: Store, id: number, answer: { choic
   return store.transact(() => {
     const question = store.subagentQuestion(id);
     if (question === null || question.state !== "open") return { ok: false as const, said: "That question was already answered." };
+    if (flaggedQuestion(question)) return { ok: false as const, said: HIDDEN_QUESTION };
     if (question.askedOf !== answer.by) return { ok: false as const, said: `Only ${question.askedOf} can answer this one.` };
     const choice = answer.choice === null ? null : question.options.find(one => one.id === answer.choice) ?? null;
     const text = answer.text?.trim().slice(0, 2000) || null;

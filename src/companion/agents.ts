@@ -1,3 +1,4 @@
+import { acceptSuggestion, grantWords, keepRule, rulesOf, ruleWords, suggestionsFor, suggestionWords } from "../route-rules.js";
 import { INSTALLATION_SCOPE, resolvePhaseAgent } from "../agentconfig.js";
 import { effortProblem, leadCatalog, type LeadEffort } from "../lead-effort.js";
 import { isSubscriptionChatProvider } from "../converse.js";
@@ -13,7 +14,7 @@ import type { createAgentSignIn } from "./agent-sign-in.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { verifyBoundPhoneAction, renewPasskeyLease, sessionRequested, type PasskeyActionProof } from "./passkey-gate.js";
 import { phoneProjects } from "./projects.js";
-import { canonicalJson, passkeyProofDetail, type RepairPreview } from "./webauthn.js";
+import { canonicalJson, passkeyProofDetail, type RepairPreview, type RuleBinding } from "./webauthn.js";
 
 type Params = Record<string, unknown>;
 type Catalog = { provider: string; label: string; logo: string; roles: string[]; options: { value: string; label: string; efforts?: readonly string[] }[] };
@@ -63,6 +64,32 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     });
   }
 
+  function routing(repo: string, now: Date) {
+    const rules = rulesOf(store, repo, now);
+    const paused = rules.flatMap(rule => {
+      if (rule.state !== "paused" || !rule.grant || Date.parse(rule.grant.expires) <= now.getTime()) return [];
+      const terms = [ruleWords(store, rule), ...grantWords(rule.grant)].join(" ");
+      return [{ role: "keep" as const, model: String(rule.id), terms, digest: sha256(canonicalJson([rule, terms, stateDigest(store, repo)])) }];
+    });
+    // An ended rule cannot be resumed. Only offer a fresh rule if it still qualifies.
+    const offers = suggestionsFor(store, repo, now).map(offer => {
+      const terms = [suggestionWords(offer), ...grantWords(offer.grant)].join(" ");
+      const grant = { ...offer.grant, cutoff: offer.grant.cutoff.slice(0, 10), expires: offer.grant.expires.slice(0, 10) };
+      return { role: "accept" as const, model: offer.id, terms, digest: sha256(canonicalJson([{ ...offer, grant }, terms])) };
+    });
+    return { changes: [...paused, ...offers], status: rules.filter(rule => rule.state !== "paused").slice(0, 6).map(rule => ruleWords(store, rule)) };
+  }
+
+  function ruleChange(p: Phone, params: Params, now: Date) {
+    access(p, true);
+    const { project, repo, projects } = scopeOf(p, params);
+    if (!repo) return refuse("not_found", "Choose a project.");
+    const change = routing(repo, now).changes.find(c => c.role === params["role"] && c.model === params["model"] && c.digest === params["digest"]);
+    if (!change) return refuse("stale", "This rule changed. Review it again.");
+    const binding: RuleBinding = { verb: "policy", action: "routing", project, title: projects.find(row => row.id === project)!.name, ...change };
+    return { repo, binding };
+  }
+
   function read(p: Phone, params: Params) {
     const canChange = access(p, false);
     onlyKeys(params, ["project"]);
@@ -80,6 +107,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const offer = canChange ? reviewSuggestion(runtime, p.accountName, repo, runtime.clock()) : undefined;
     const reports = gate.as(p, () => toolDiagnostics(store, p.accountName, path => path === null ? runtime.visible(null) : gate.canSee(p, path), repo, runtime.clock()));
     return { version: 1, project, projects, canChange, digest, ...(reports.length ? { toolDiagnostics: reports } : {}),
+      ...(canChange && repo ? { routing: routing(repo, runtime.clock()) } : {}),
       agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state,
         ...(signIn.offered(p, id, state) ? { signIn: id === "codex" ? "code" : "link" } : {}) })), checkedAt: inventory.checkedAt,
       roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null,
@@ -142,14 +170,30 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       return read(p, params);
     },
     challenge: (p: Phone, params: Params) => {
+      if (params["action"] === "routing") {
+        onlyKeys(params, ["verb", "action", "project", "role", "model", "digest"]);
+        return store.transact(() => ruleChange(p, params, runtime.clock()).binding);
+      }
       onlyKeys(params, [...fields, "verb", "action"]);
       const prepared = prepare(params);
       return store.transact(() => derive(p, params, prepared).binding);
     },
     set: (p: Phone, params: Params) => {
       let sessionId: string | undefined;
-      const prepared = prepare(params);
+      const prepared = params["action"] === "routing" ? null : prepare(params);
       const result = store.transact(() => {
+        if (prepared === null) {
+          onlyKeys(params, ["action", "project", "role", "model", "digest", "challenge", "assertion"]);
+          const now = runtime.clock();
+          const { binding, repo } = ruleChange(p, params, now);
+          const proof = proofOf(p, params);
+          if (proof.kind === "lease") return refuse("passkey_required", "Confirm this rule with your passkey.");
+          const door = { kind: "phone" as const, actor: p.accountName, repo, binding, proof, live: () => gate.stands(p) };
+          const saved = binding.role === "keep" ? keepRule(store, Number(binding.model), door, now)
+            : acceptSuggestion(store, { repo, id: binding.model }, door, now);
+          if (!saved.ok) return refuse("refused", saved.problem);
+          return { project: binding.project };
+        }
         const { binding, repo, scope, state, slot } = derive(p, params, prepared);
         if ((!params["assertion"] && !sessionRequested(params)) || !params["challenge"]) refuse("passkey_required", "Confirm this change with your passkey.");
         onlyKeys(params, [...fields, "useFreshSession", "assertion", "challenge", "repairFollowed"]);

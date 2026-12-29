@@ -43,6 +43,7 @@ const child = spawn(process.execPath, ["-e", "setInterval(() => { try { require(
 child.unref();
 writeFileSync(dir + "/pids.json", JSON.stringify({ root: process.pid, escaped: child.pid }));
 if (process.env.SO_MODE === "exit") { setTimeout(() => process.exit(0), 300); }
+else if (process.env.SO_MODE === "crash") { setTimeout(() => process.exit(0xC0000005 | 0), 300); }
 else { setInterval(() => {}, 1000); }
 `;
 
@@ -100,6 +101,16 @@ describe("native containment (Windows Job Object)", { timeout: 40_000 }, () => {
     const pids = JSON.parse(readFileSync(pidsFile, "utf8")) as { root: number; escaped: number };
     expect(await waitFor(() => !alive(pids.escaped), 5_000)).toBe(true);
     expect(await stableAfterSettlement(join(dir, "ticks.log"))).toBe(true);
+  });
+
+  test.skipIf(!native)("a program that crashes gives its exit code, and what it left behind is still ended and proven gone", async () => {
+    const result = await run(process.execPath, [join(dir, "root.mjs")], { processGroup: true, timeoutMs: 30_000, env: { SO_DIR: dir, SO_MODE: "crash" } });
+    // 0xC0000005, an access violation: past what a signed 32-bit number holds.
+    expect(result.code).toBe(0xC0000005);
+    expect(result.timedOut).toBe(false);
+    expect(result.containment).toMatchObject({ backend: "job-object", empty: true });
+    const pids = JSON.parse(readFileSync(join(dir, "pids.json"), "utf8")) as { root: number; escaped: number };
+    expect(await waitFor(() => !alive(pids.escaped), 5_000)).toBe(true);
   });
 
   test.skipIf(!native)("c2: an exact-run stop terminates the whole job while an independent sibling keeps running", async () => {

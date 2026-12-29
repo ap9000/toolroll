@@ -84,6 +84,7 @@ public struct TaskWorkflowField: View {
     let customize: ((WorkflowPresetSummary) -> Void)?
     @State private var settings = false
     @State private var more = false
+    @Environment(\.toolrollThemeColors) private var colors
 
     public init(_ selection: TaskWorkflowSelection, project: String, source: TaskWorkflowSource,
                 customize: ((WorkflowPresetSummary) -> Void)?) {
@@ -110,36 +111,62 @@ public struct TaskWorkflowField: View {
                 } else if let issue = offered.first(where: { $0.problem != nil })?.problem {
                     Label(issue, systemImage: "exclamationmark.triangle").font(DesignTokens.typeCallout)
                 }
-                Menu {
-                    ForEach(alternatives ? options.choices.filter { $0.start != nil } : available) { item in
-                        Button { selection.unavailable = false; selection.selected = item.id } label: {
-                            if item.id == selection.selected { Label(item.label, systemImage: "checkmark") }
-                            else { Text(verbatim: item.label) }
+                let choices = alternatives ? options.choices.filter { $0.start != nil } : available
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: DesignTokens.spaceSm) {
+                        ForEach(choices) { item in
+                            let selected = item.id == selection.selected
+                            Button {
+                                selection.unavailable = false
+                                selection.selected = item.id
+                            } label: {
+                                HStack(spacing: DesignTokens.spaceXs) {
+                                    if selected { Image(systemName: "checkmark") }
+                                    Text(verbatim: item.label).lineLimit(1)
+                                }
+                                .font(DesignTokens.typeCallout)
+                                .padding(.horizontal, DesignTokens.spaceMd)
+                                .frame(minHeight: rowHeight)
+                                .background(selected ? colors.surfaceRaised : colors.surfaceField,
+                                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("workflow.pick." + item.id)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                         }
                     }
-                    if alternatives, options.next != nil { Button("More workflows…") { more = true } }
-                    if let preset = selection.preset, let customize {
-                        Divider()
-                        Button("Customize steps…") { customize(preset) }
-                    }
-                    if options.canChange {
-                        Divider()
-                        Button("Choose what’s offered…") { settings = true }
-                    }
-                } label: {
-                    HStack {
-                        Text(verbatim: active?.line ?? "Choose a workflow").multilineTextAlignment(.leading)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: DesignTokens.spaceSm)
-                        Image(systemName: "chevron.up.chevron.down").font(DesignTokens.typeCaption)
-                    }
-                    .foregroundStyle(DesignTokens.textPrimary).frame(minHeight: rowHeight)
                 }
-                #if os(macOS)
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                #endif
-                .accessibilityIdentifier("newTask.workflow")
+                let summary = active.flatMap { $0.warning == nil ? $0.summary : $0.line } ?? ""
+                let hasOptions = options.canChange || (alternatives && options.next != nil) || (selection.preset != nil && customize != nil)
+                if !hasOptions {
+                    if !summary.isEmpty { Text(verbatim: summary).font(DesignTokens.typeFootnote) }
+                } else {
+                    Menu {
+                        if alternatives, options.next != nil { Button("More workflows…") { more = true } }
+                        if let preset = selection.preset, let customize {
+                            Divider()
+                            Button("Customize steps…") { customize(preset) }
+                        }
+                        if options.canChange {
+                            Divider()
+                            Button("Choose what’s offered…") { settings = true }
+                        }
+                    } label: {
+                        HStack {
+                            Text(verbatim: summary.isEmpty ? "Workflow options" : summary).multilineTextAlignment(.leading)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: DesignTokens.spaceSm)
+                            Image(systemName: "chevron.up.chevron.down").font(DesignTokens.typeCaption)
+                        }
+                        .foregroundStyle(DesignTokens.textPrimary).frame(minHeight: rowHeight)
+                    }
+                    #if os(macOS)
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    #endif
+                    .accessibilityIdentifier("newTask.workflow")
+                }
             } else if !selection.legacy.isEmpty {
                 WorkflowPresetPicker(presets: selection.legacy, selectedPresetId: $selection.selected, onCustomize: customize)
             }

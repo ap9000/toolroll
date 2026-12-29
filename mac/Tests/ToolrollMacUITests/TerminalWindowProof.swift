@@ -84,6 +84,19 @@ func terminalPresentationTaskDrawer() async throws {
 
 @Test("Agent output is bounded literal text, preserving hidden commands and completion order")
 func terminalWatchOutput() async throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("../../../test/fixtures/live-words.json").standardizedFileURL
+    let updates = try JSONDecoder().decode([LiveAgentRecord].self, from: Data(contentsOf: url))
+    let transcript = await AgentOutputView.transcript(updates)
+    #expect(transcript == "Reading the tests\nToolroll › Part 4 of 14\nReviewer › Part 4 of 14\nReviewer › Checking totals")
+    let items = LiveActivityTimeline.build(from: updates).items
+    #expect(items.count == updates.count)
+    let notes = items.compactMap { item -> String? in
+        if case let .reviewNote(_, author, text) = item { return author + " · " + text }
+        return nil
+    }
+    #expect(notes == ["Toolroll · Part 4 of 14", "Reviewer · Part 4 of 14\nChecking totals"])
+
     let records = [
         LiveAgentRecord(k: "step", kind: "command"),
         LiveAgentRecord(k: "done", ok: false, out: ["\u{1b}]52;c;data\u{7}", "last line"]),
@@ -214,7 +227,16 @@ private func runWindowProof(out: String, interactive: Bool) async throws {
         })
         var firstHost = try #require(first.hostView)
         try await waitForWindow { firstHost.window === window && firstHost.bounds.width > 100 }
-        if interactive { try await waitForWindow { window.firstResponder === firstHost } }
+        if interactive {
+            try await waitForWindow { window.firstResponder === firstHost && TerminalMenuFocus.shared.active }
+            #expect(TerminalContainerNSView.keyboardTarget === firstHost)
+            if let swiftTerm = firstHost as? ToolrollTerminalNSView {
+                let original = swiftTerm.currentFontSize
+                swiftTerm.adjustFontSize(delta: original > 12 ? -1 : 1)
+                TerminalMenuAction.reset.perform()
+                #expect(swiftTerm.currentFontSize == original)
+            }
+        }
         first.feedBytes(Data("\r\n$ ls --color=always\r\n\u{1b}[34mSources  Tests\u{1b}[0m  README.md  café  ✓\r\n$ ".utf8))
         try await capture("01-colour", [first])
         first.feedBytes(Data("\u{1b}[?1049h\u{1b}[2J\u{1b}[H  1  import SwiftUI\r\n  2  struct SearchView: View {\r\n  3      var body: some View {\r\n  4          Text(\"Search\")\r\n  5      }\r\n  6  }\r\n\u{1b}[18;1H-- INSERT --".utf8))
@@ -229,6 +251,7 @@ private func runWindowProof(out: String, interactive: Bool) async throws {
         try await waitForWindow { firstHost.window === window && firstHost.bounds.width > 100 }
         first.feedBytes(Data(" pwd\r\n/work/Website\r\n$ ".utf8))
         try await capture("05-reattach", [first])
+        let originalContainer = try #require(firstHost.superview)
         let fullWidth = firstHost.bounds.width
         store.splitPane(axis: .horizontal, content: .terminal(program: "shell", project: project))
         let pane = try #require(store.paneWorkspace.focusedPane)
@@ -237,7 +260,21 @@ private func runWindowProof(out: String, interactive: Bool) async throws {
         let secondHost = try #require(second.hostView)
         try #require(first !== second && first.terminalId != second.terminalId)
         try await waitForWindow { secondHost.window === window && secondHost.bounds.width > 100 && firstHost.window === window }
-        try #require(firstHost.bounds.width < fullWidth)
+        try await waitForWindow { firstHost.bounds.width < fullWidth * 0.55 }
+        try #require(firstHost.superview === originalContainer)
+        guard case .split(let divider, _, _, _) = store.paneWorkspace.root else {
+            Issue.record("Expected a divider")
+            return
+        }
+        store.paneRatios[divider] = 0.65
+        try await waitForWindow { firstHost.bounds.width > fullWidth * 0.6 && secondHost.bounds.width < fullWidth * 0.4 }
+        #expect(firstHost.superview === originalContainer && second.hostView === secondHost)
+        if let ghostty = first.currentSurface as? GhosttySurface {
+            ghostty.terminalDidChangeWorkingDirectory("/work/Website/Sources")
+            ghostty.terminalDidFinishCommand(exitCode: 2, durationNanos: 1)
+            ghostty.terminalDidRingBell()
+            ghostty.terminalDidUpdateHoverLink("https://docs.example.org/guide/" + String(repeating: "section/", count: 30))
+        }
         second.feedBytes(Data(" git status --short\r\n M Sources/SearchView.swift\r\n$ ".utf8))
         if interactive {
             try await waitForWindow { window.firstResponder === secondHost && firstHost.window === window }
@@ -250,15 +287,21 @@ private func runWindowProof(out: String, interactive: Bool) async throws {
             #expect(first.plainText() == before)
         }
         try await capture("06-independent-panes", [first, second])
+        (first.currentSurface as? GhosttySurface)?.terminalDidUpdateHoverLink(nil)
         store.focusPreviousPane()
         if interactive { try await waitForWindow { window.firstResponder === firstHost } }
         first.showFindBar()
-        if interactive { try await waitForWindow { window.firstResponder is NSTextView } }
+        if interactive {
+            try await waitForWindow { window.firstResponder is NSTextView && !TerminalMenuFocus.shared.active }
+            #expect(TerminalContainerNSView.keyboardTarget == nil)
+        }
         try await capture("07-find", [first, second])
         let hideFind = NSMenuItem()
         hideFind.tag = NSTextFinder.Action.hideFindInterface.rawValue
         firstHost.performTextFinderAction(hideFind)
         store.closePane(id: pane.id)
+        try await waitForWindow { firstHost.bounds.width == fullWidth }
+        #expect(firstHost.superview === originalContainer)
         first.feedBytes(Data("exit 17\r\n".utf8))
         first.markExited(code: 17, signal: nil)
         try await waitForWindow { firstHost.window === window && secondHost.window == nil }

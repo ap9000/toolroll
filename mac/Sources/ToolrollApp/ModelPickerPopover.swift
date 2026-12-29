@@ -214,6 +214,9 @@ struct ModelChangeFeedback: View {
                     }
                     Button("Confirm", action: confirm).disabled(password.isEmpty)
                 }
+                .disabled(store.busyLabel != nil)
+                .onChange(of: store.pendingModelID) { password = "" }
+                .onDisappear { password = "" }
             }
         }
     }
@@ -222,9 +225,9 @@ struct ModelChangeFeedback: View {
         guard !password.isEmpty else { return }
         let input = password
         password = ""
-        Task {
-            await store.retryPendingModelChange(password: input)
-            if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onSuccess() }
+        Task { [request = store.pendingModelID] in
+            guard let request, request == store.pendingModelID, store.busyLabel == nil else { return }
+            if await store.retryPendingModelChange(password: input) { onSuccess() }
         }
     }
 }
@@ -265,11 +268,7 @@ public struct ModelPickerPopover: View {
         return store.modelsRead.roles.first(where: { $0.key == targetRoleKey }) ?? store.modelsRead.roles.first
     }
 
-    private var providers: [ModelChoice] {
-        store.modelChoices(for: targetRoleKey, taskId: taskId)
-    }
-
-    private var allEntries: [FlatModelEntry] {
+    private func allEntries(_ providers: [ModelChoice]) -> [FlatModelEntry] {
         var list: [FlatModelEntry] = []
         for choice in providers {
             if let filter = selectedProvider, choice.provider != filter { continue }
@@ -286,16 +285,16 @@ public struct ModelPickerPopover: View {
         }
     }
 
-    private var displayedEntries: [FlatModelEntry] {
+    private func displayedEntries(_ providers: [ModelChoice]) -> [FlatModelEntry] {
         let cur = currentValueForScope
         if selectedProvider == nil && query.isEmpty && !cur.isEmpty {
             let currentProvider = cur.split(separator: "|").first.map(String.init) ?? ""
-            let entries = allEntries
+            let entries = allEntries(providers)
             let prioritized = entries.filter { $0.provider == currentProvider }
             let others = entries.filter { $0.provider != currentProvider }
             return prioritized + others
         }
-        return allEntries
+        return allEntries(providers)
     }
 
     private var currentValueForScope: String {
@@ -311,6 +310,8 @@ public struct ModelPickerPopover: View {
     }
 
     public var body: some View {
+        let providers = store.modelChoices(for: targetRoleKey, taskId: taskId)
+        let entries = displayedEntries(providers)
         VStack(alignment: .leading, spacing: 12) {
             if taskId != nil { Text("Models for this task only").font(.headline) }
             ForEach(roles.filter(\.isPrimaryRole)) { role in
@@ -348,7 +349,6 @@ public struct ModelPickerPopover: View {
                     .disabled(store.isCheckingModelCatalog)
                 }
             }
-            let entries = displayedEntries
             ScrollViewReader { proxy in
                 List {
                     if !store.activeProfile.isDemo {
@@ -441,34 +441,34 @@ public struct ModelPickerPopover: View {
             highlightedIndex = next.isEmpty ? nil : 0
         }
         .onKeyPress(.downArrow) {
-            guard !displayedEntries.isEmpty else { return .ignored }
+            guard !entries.isEmpty else { return .ignored }
             if let cur = highlightedIndex {
-                highlightedIndex = min(displayedEntries.count - 1, cur + 1)
+                highlightedIndex = min(entries.count - 1, cur + 1)
             } else {
                 highlightedIndex = 0
             }
             return .handled
         }
         .onKeyPress(.upArrow) {
-            guard !displayedEntries.isEmpty else { return .ignored }
+            guard !entries.isEmpty else { return .ignored }
             if let cur = highlightedIndex {
                 highlightedIndex = max(0, cur - 1)
             } else {
-                highlightedIndex = displayedEntries.count - 1
+                highlightedIndex = entries.count - 1
             }
             return .handled
         }
         .onKeyPress(.return) {
             guard store.modelPasswordPrompt == nil else { return .ignored }
-            selectHighlightedModel()
+            selectHighlightedModel(entries)
             return .handled
         }
         .onKeyPress(characters: CharacterSet(charactersIn: "123456")) { press in
             guard press.modifiers.contains(.command),
                   let num = Int(press.characters),
-                  num >= 1 && num <= displayedEntries.count
+                  num >= 1 && num <= entries.count
             else { return .ignored }
-            let entry = displayedEntries[num - 1]
+            let entry = entries[num - 1]
             applyModelEntry(entry)
             return .handled
         }
@@ -492,9 +492,9 @@ public struct ModelPickerPopover: View {
         }
     }
 
-    private func selectHighlightedModel() {
+    private func selectHighlightedModel(_ entries: [FlatModelEntry]) {
         let idx = highlightedIndex ?? 0
-        guard idx >= 0 && idx < displayedEntries.count else { return }
-        applyModelEntry(displayedEntries[idx])
+        guard idx >= 0 && idx < entries.count else { return }
+        applyModelEntry(entries[idx])
     }
 }

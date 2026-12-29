@@ -23,13 +23,36 @@ const say = (text: string) => ({ type: "assistant", message: { content: [{ type:
 
 describe("the records file", () => {
   test("its first record keeps what the run's project allowed; a name that already exists is refused, not appended to", () => {
-    const log = openLiveLog(root, 7, { base: "/pool/wt", commands: true })!;
+    const generations = new Map<string, number>();
+    const review = { adopting: false, cursor: (gen: string) => generations.get(gen) ?? 0,
+      remember: (gen: string, offset: number) => { generations.set(gen, offset); } };
+    const log = openLiveLog(root, 7, { base: "/pool/wt", commands: true, keyState: { inKey: false } }, undefined, review)!;
     log.observe(say("hello"));
+    const answer = JSON.stringify({ version: 1, findings: [{ severity: "LOW", file: "a.ts", line: 1, scenario: "private finding" }] });
+    for (const text of [answer, JSON.stringify(answer), JSON.stringify(answer).replaceAll('\\"', "\\u0022")]) {
+      log.observe({ type: "item.completed", item: { type: "agent_message", text } });
+    }
     log.close();
+    expect(readFileSync(liveLogPath(root, 7), "utf8")).not.toContain("private finding");
     expect(parseLiveRecords(readFileSync(liveLogPath(root, 7), "utf8"))).toEqual([
-      expect.objectContaining({ k: "open", detail: "commands" }), expect.objectContaining({ k: "say", t: ["hello"] }),
+      expect.objectContaining({ k: "open", detail: "commands" }), expect.objectContaining({ k: "reviewer", t: ["hello"] }),
     ]);
     expect(openLiveLog(root, 7)).toBeNull();
+    review.adopting = true;
+    const resumed = openLiveLog(root, 7, { commands: true, keyState: { inKey: true } }, undefined, review)!;
+    resumed.observe(say("next part"));
+    resumed.close();
+    expect(parseLiveRecords(readFileSync(liveLogPath(root, 7), "utf8")).map(record => record.k)).toEqual(["open", "reviewer", "reviewer"]);
+    expect(readFileSync(liveLogPath(root, 7), "utf8")).toContain("next part");
+    expect(openLiveLog(root, 7, {}, undefined, { ...review, cursor: () => 0 })).toBeNull();
+    const adopted = openLiveLog(root, 9, { keyState: { inKey: true } }, undefined, review)!;
+    adopted.observe({ type: "item.completed", item: { type: "agent_message", text: "Reading the test" } });
+    adopted.close();
+    expect(readFileSync(liveLogPath(root, 9), "utf8")).toContain("Reading the test");
+    const again = openLiveLog(root, 9, { keyState: { inKey: true } }, undefined, review)!;
+    again.observe(say("Reading the next file"));
+    again.close();
+    expect(readFileSync(liveLogPath(root, 9), "utf8")).toContain("Reading the next file");
     // Off unless the run says otherwise.
     openLiveLog(root, 8)!.close();
     expect(parseLiveRecords(readFileSync(liveLogPath(root, 8), "utf8"))[0]).toMatchObject({ k: "open", detail: "base" });

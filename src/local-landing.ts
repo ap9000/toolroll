@@ -39,8 +39,10 @@
  * another git out, so the checkout is read again right before the swap, and the swap itself refuses a moved branch.
  */
 import { cleanupTemporaryCheckout } from "./checkout-hold.js";
-import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { processIdentity } from "./process-identity.js";
+import { createHash, randomUUID } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, linkSync, readSync, unlinkSync, lstatSync, openSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { Runner } from "./backend.js";
@@ -116,6 +118,8 @@ function checkBindingsOf(store: Store, repo: string): CheckBindings {
     setup: store.liveWorktreeSetup(repo)?.digest ?? null, access: String(store.projectCheckAccess(repo)) };
 }
 export type UnresolvedLanding = {
+  kind: Intent["kind"];
+  mode: Intent["mode"];
   intentId: number;
   taskId: string;
   runId: number;
@@ -318,24 +322,86 @@ type InPlaceGitState = {
   inProgressOps: string[] | null;
 };
 
-/** What Toolroll writes into a HEAD.lock it holds, so crash recovery removes only its own (git never reads a lock's text). */
-const HEAD_LOCK_MARK = "toolroll-land ";
+const gitBusy = { ok: false, reason: "busy", message: "Git is busy in this project folder. Try again in a moment." } as const;
+const activeLocks = new Set<string>();
 
-/** Take git's HEAD.lock for this checkout exclusively (refused when any git command holds it), or say it couldn't. */
-async function holdHeadLock(git: Git): Promise<{ ok: true; release: () => void } | { ok: false }> {
-  const dir = await git(["rev-parse", "--absolute-git-dir"]);
-  if (dir.code !== 0 || dir.stdout.trim() === "") return { ok: false };
-  const path = join(dir.stdout.trim(), "HEAD.lock");
-  try { writeFileSync(path, `${HEAD_LOCK_MARK}${process.pid}\n`, { flag: "wx", mode: 0o644 }); } catch { return { ok: false }; }
-  return { ok: true, release: () => { try { rmSync(path, { force: true }); } catch { /* recovery removes a marked leftover */ } } };
+// flock follows the open file description inherited by Perl. Node keeps it until close or process death,
+// even when another process immediately takes the same PID. No checkout path or command goes to Perl.
+function tryLock(fd: number): boolean {
+  return spawnSync("/usr/bin/perl", ["-T", "-e", "flock(STDIN, 6) or exit 1"], {
+    cwd: "/", env: {}, stdio: [fd, "ignore", "ignore"],
+  }).status === 0;
 }
 
-/** After a crash mid-landing: remove a HEAD.lock only when Toolroll's own mark says it left it (never a git command's). */
+function headBusy(common: string): boolean {
+  try { return lstatSync(join(common, "HEAD.lock"), { throwIfNoEntry: false }) !== undefined; }
+  catch { return true; }
+}
+
+function sameFile(path: string, held: { dev: bigint; ino: bigint }): boolean {
+  const file = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return file?.dev === held.dev && file.ino === held.ino;
+}
+
+function lockMark(fd: number): string {
+  const bytes = Buffer.alloc(81);
+  return bytes.toString("utf8", 0, readSync(fd, bytes, 0, bytes.length, 0));
+}
+
+// Publish an already marked and locked inode exclusively. A crash can never leave an empty HEAD.lock.
+// Keep a second name as proof of ownership: a copied marker on a different file is not ours.
+export async function withHeadLock<T>(gitDir: string, action: () => Promise<T>): Promise<T | null> {
+  const path = join(gitDir, "HEAD.lock"), owner = randomUUID(), witness = join(gitDir, "toolroll-land-" + owner);
+  let fd: number;
+  try { fd = openSync(witness, "wx+", 0o600); } catch { return null; }
+  const mark = "toolroll-land " + process.pid + " " + owner + "\n";
+  activeLocks.add(owner);
+  try {
+    const held = fstatSync(fd, { bigint: true });
+    try {
+      if (!tryLock(fd)) return null;
+      writeFileSync(fd, mark);
+      try { linkSync(witness, path); } catch { return null; }
+      if (!sameFile(path, held) || lockMark(fd) !== mark) return null;
+      return await action();
+    } finally {
+      if (lockMark(fd) === mark && sameFile(path, held)) unlinkSync(path);
+      if (sameFile(witness, held)) unlinkSync(witness);
+    }
+  } finally { activeLocks.delete(owner); closeSync(fd); }
+}
+
 export function releaseLeftoverHeadLock(gitDir: string): void {
   const path = join(gitDir, "HEAD.lock");
+  let fd: number | undefined;
   try {
-    if (readFileSync(path, "utf8").startsWith(HEAD_LOCK_MARK)) rmSync(path, { force: true });
-  } catch { /* none, or not ours to read */ }
+    if (!lstatSync(path, { throwIfNoEntry: false })?.isFile()) return;
+    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const held = fstatSync(fd, { bigint: true });
+    if (!held.isFile() || held.size > 80n) return;
+    const mark = lockMark(fd);
+    const match = /^toolroll-land ([1-9]\d{0,9})(?: ([a-f0-9-]{36}))?\n$/.exec(mark);
+    if (!match || Number(match[1]) > 2147483647) return;
+    const owner = match[2], witness = owner && join(gitDir, "toolroll-land-" + owner);
+    if (owner && witness) {
+      if (activeLocks.has(owner) || !tryLock(fd) || !sameFile(witness, held)) return;
+    } else {
+      // Legacy markers predate flock. A newer process start proves reuse even if this PID is now privileged.
+      const pid = Number(match[1]);
+      let absent = false;
+      try { process.kill(pid, 0); }
+      catch (error) { absent = (error as NodeJS.ErrnoException).code === "ESRCH"; }
+      if (!absent) {
+        const start = /^darwin:[0-9a-f-]{36}:(\d+):(\d+)$/.exec(processIdentity(pid) ?? "");
+        if (!start || held.ctimeNs >= BigInt(start[1]!) * 1_000_000_000n + BigInt(start[2]!) * 1_000n) return;
+      }
+      if (!tryLock(fd)) return;
+    }
+    if (lockMark(fd) !== mark || !sameFile(path, held)) return;
+    unlinkSync(path);
+    if (witness && sameFile(witness, held)) unlinkSync(witness);
+  } catch { /* An unreadable or replaced lock stays put. */ }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 /** Reconcile exact ref, HEAD, checkouts, index and working tree for in-place landing & crash recovery. */
@@ -408,6 +474,8 @@ function toUnresolved(intent: Intent, settled: { outcome: string; at: string; de
     : `An earlier landing on ${intent.ref.replace(/^refs\/heads\//, "")} stopped partway through. Choose how to resolve it below.`;
   return {
     intentId: intent.id,
+    kind: intent.kind,
+    mode: intent.mode,
     taskId: intent.task,
     runId: intent.run,
     repo: intent.repo,
@@ -430,6 +498,22 @@ function unresolvedLandingForRepo(store: Store, repo: string): UnresolvedLanding
   return null;
 }
 
+function unfinished(store: Store, repo: string, root?: string): boolean {
+  // A later settled intent must not hide an earlier unfinished one. The repo and task ledgers are indexed.
+  const row = store.handle.prepare(`SELECT 1 FROM action_ledger i
+    WHERE i.repo = ? AND i.action = ? ${root === undefined ? "" : "AND i.task_id = ?"}
+      AND COALESCE((SELECT s.outcome FROM action_ledger s
+        WHERE s.task_id = i.task_id AND s.repo = i.repo AND s.action = ? AND s.id > i.id
+          AND s.outcome LIKE i.id || ':%' ORDER BY s.id DESC LIMIT 1), '')
+        ${root === undefined ? "= ''" : "IN ('', i.id || ':unresolved')"}
+    LIMIT 1`).get(repo, LAND_INTENT, ...(root === undefined ? [] : [root]), LAND_SETTLED);
+  return row !== undefined;
+}
+
+export function needsLandingReview(store: Store, repo: string, root: string): boolean {
+  return unfinished(store, repo, root);
+}
+
 /** The newest unresolved landing intent for `rootId`, or null. */
 export function unresolvedLandingOf(store: Store, rootId: string): UnresolvedLanding | null {
   for (const intent of intents(store, "task_id = ?", [rootId])) {
@@ -439,13 +523,77 @@ export function unresolvedLandingOf(store: Store, rootId: string): UnresolvedLan
   return null;
 }
 
-function dirtyRefuse(branch: string, files: string[]): { ok: false; reason: "dirty"; message: string; dirtyFiles: string[] } {
+// Status can omit local edits under assume-unchanged and skip-worktree entries.
+async function uncheckedFiles(git: Git) {
+  const tracked = await git(["ls-files", "-v", "-z"]);
+  if (tracked.code !== 0) return refuse("git", "Couldn’t check the files in your project folder.");
+  const hidden = tracked.stdout.split("\0").filter(row => /^[a-zS] /.test(row)).map(row => shownName(row.slice(2)));
+  return hidden.length ? refuse("dirty", "Git skips checking " + hidden.slice(0, 5).join(", ") + ". Check those files before trying again.") : null;
+}
+
+/** Files Git doesn't track where the update would write: Git replaces an ignored one without asking, so they are named
+ * and nothing is written. A tracked file the update itself moves or removes is not in the way. */
+export async function untrackedInTheWay(git: Git, repo: string, from: string, to: string) {
+  const names = async (filter: string) => {
+    const read = await git(["diff", "--name-only", "--no-renames", `--diff-filter=${filter}`, "-z", from, to]);
+    // A name that isn't plain text can't be looked up exactly, so nothing is written.
+    return read.code === 0 && !read.stdout.includes("\uFFFD") ? read.stdout.split("\0").filter(name => name !== "") : null;
+  };
+  const added = await names("A"), removed = await names("D");
+  const failed = () => refuse("git", "Couldn’t check the files in your project folder.");
+  if (added === null || removed === null) return failed();
+  const at = (path: string) => {
+    try { return lstatSync(join(repo, path)); }
+    catch (error) { const code = (error as NodeJS.ErrnoException).code; if (code === "ENOENT" || code === "ENOTDIR") return null; throw error; }
+  };
+  const fold = (path: string) => path.normalize("NFC").toLowerCase();
+  const leaving = new Map<string, string[]>();
+  for (const path of removed) leaving.set(fold(path), [...(leaving.get(fold(path)) ?? []), path]);
+  // The same file by another spelling (a case-only rename) is still the tracked one.
+  const isLeaving = (path: string, there: { dev: number; ino: number }) =>
+    (leaving.get(fold(path)) ?? []).some(name => { const was = at(name); return was !== null && was.dev === there.dev && was.ino === there.ino; });
+  /** The first file under a folder the update replaces that would go with it, read from the disk itself. */
+  const lost = (folder: string): string | null => {
+    for (const entry of readdirSync(join(repo, folder), { encoding: "utf8" })) {
+      const path = `${folder}/${entry}`, there = at(path);
+      if (there === null) return path;
+      const inside = there.isDirectory() ? lost(path) : isLeaving(path, there) ? null : path;
+      if (inside !== null) return inside;
+    }
+    return null;
+  };
+  const found = new Set<string>(), seen = new Set<string>();
+  try {
+    for (const path of added) {
+      const parts = path.split("/");
+      for (let depth = 1; depth <= parts.length; depth += 1) {
+        const one = parts.slice(0, depth).join("/");
+        if (seen.has(one)) continue;
+        seen.add(one);
+        const there = at(one);
+        if (there === null) break;
+        if (there.isDirectory()) {
+          if (depth < parts.length) continue;
+          const first = lost(one);
+          if (first !== null) found.add(first);
+          continue;
+        }
+        if (!isLeaving(one, there)) found.add(one);
+      }
+    }
+  } catch { return failed(); }
+  if (found.size === 0) return null;
+  const files = [...found], more = files.length > 5 ? ` and ${files.length - 5} more` : "";
+  return { ...refuse("dirty", `This work adds ${files.slice(0, 5).map(shownName).join(", ")}${more}, but your project folder already has that outside Git. Move or rename it, then try again.`), dirtyFiles: files };
+}
+
+function dirtyRefuse(branch: string, files: string[], phone = false): { ok: false; reason: "dirty"; message: string; dirtyFiles: string[] } {
   const shown = files.slice(0, 5).map(shownName).join(", ");
   const extra = files.length > 5 ? ` and ${files.length - 5} more` : "";
   return {
     ok: false,
     reason: "dirty",
-    message: `${branch} is checked out with uncommitted changes in ${shown}${extra}. Choose "Land when clean" or "Open PR".`,
+    message: phone ? "Your project folder has changes in " + shown + extra + ". Try again when the folder is clean." : `${branch} is checked out with uncommitted changes in ${shown}${extra}. Choose "Land when clean" or "Open PR".`,
     dirtyFiles: files,
   };
 }
@@ -526,12 +674,27 @@ export function landingBranchOf<T extends string | null>(store: Store, repo: str
  * What landing this task's accepted result would do, read now; nothing is written. `into` names another branch than
  * the recorded (or proposed) one; the yes then records it.
  */
-export async function readLanding(store: Store, taskId: string, access: { repos: readonly string[] | null }, now: Date, options: Options & { into?: string; undo?: boolean }): Promise<LandingRead> {
+export async function readLanding(store: Store, taskId: string, access: { repos: readonly string[] | null }, now: Date, options: Options & { into?: string; undo?: boolean; phoneReview?: boolean }): Promise<LandingRead> {
   const assignment = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos, includeUnplaced: false }, options.root);
   if (assignment === null) return refuse("not-found", `No task \`${taskId}\` in your projects.`);
   if (assignment.repo !== null && publishesThroughPullRequests(store, assignment.repo)) return refuse("pull-requests", PULL_REQUESTS_INSTEAD);
   const project = projectOf(store, assignment.repo);
   if (project === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
+  if (headBusy(project.common)) return gitBusy;
+  const preview = () => previewLanding(store, assignment, project, now, options);
+  if (!unfinished(store, project.repo)) return preview();
+  // A read cannot settle a crash. It can still preview the same untouched branch before an authorized retry.
+  return locked(project.repo, async () => {
+    const pending = intents(store, "repo = ?", [project.repo]).filter(one => settledOf(store, one.id) === null);
+    if (!pending.length || pending.some(one => one.mode !== "ref" || one.task !== assignment.rootId)) return gitBusy;
+    const read = await preview();
+    if (!read.ok || !("plan" in read) || headBusy(project.common)) return gitBusy;
+    return pending.every(one => one.ref === read.plan.ref && one.old === read.plan.old) ? read : gitBusy;
+  });
+}
+
+async function previewLanding(store: Store, assignment: NonNullable<ReturnType<typeof assignmentOf>>,
+  project: { repo: string; common: string }, now: Date, options: Options & { into?: string; undo?: boolean; phoneReview?: boolean }): Promise<LandingRead> {
   const unresolved = unresolvedLandingForRepo(store, project.repo);
   if (unresolved !== null) return { ok: false, reason: "unresolved", message: unresolved.words, unresolved };
   const git = gitFor(project.repo, options.git);
@@ -568,7 +731,11 @@ export async function readLanding(store: Store, taskId: string, access: { repos:
     bindings: checkBindingsOf(store, project.repo) }, { base, message: squashMessage(store.getTask(receipt.taskId)?.title ?? null, receipt.taskId),
     // The commit's time is the completion's own (recorded, so the same inputs always make the same commit).
     time: Math.max(0, Math.floor(Date.parse(assignment.completion.at) / 1000) || 0),
-    handedOff: handoffsOf(store, project.repo, assignment.rootId).filter(one => one.candidate === candidate).map(one => one.commit) }, ownerMode(store, now) === "fast");
+    handedOff: handoffsOf(store, project.repo, assignment.rootId).filter(one => one.candidate === candidate).map(one => one.commit) }, options.phoneReview === true ? "phone" : ownerMode(store, now) === "fast");
+  if (options.phoneReview && read.ok && "plan" in read && read.plan.mode === "files") {
+    const problem = await uncheckedFiles(git);
+    if (problem) return problem;
+  }
   // Already there, and a later commit exactly reverted it: said as the task page says it (everyday-9 E1). Display only:
   // it stays a refusal, and recognising the revert never makes the work landable again.
   if (!read.ok && read.reason === "nothing") {
@@ -639,7 +806,7 @@ async function changesOf(git: Git, old: string, candidate: string): Promise<Pick
 async function planFor(git: Git, project: { repo: string; common: string }, destination: { ref: string; recorded: boolean },
   fixed: Pick<LandingPlan, "kind" | "taskId" | "rootId" | "runId" | "receipt" | "completion" | "candidate" | "checks" | "reverts" | "bindings">,
   squashing: { base: string | null; message: string; time: number; handedOff: readonly string[] } | null = null,
-  inPlace = false): Promise<LandingRead> {
+  inPlace: boolean | "phone" = false): Promise<LandingRead> {
   const { ref } = destination;
   const branch = ref.slice("refs/heads/".length);
   const read = await git(["rev-parse", "--verify", "-q", `${ref}^{commit}`]);
@@ -681,13 +848,13 @@ async function planFor(git: Git, project: { repo: string; common: string }, dest
     const command = gitCommand(project.repo, ["revert", "--no-edit", `${oidOrThrow(fixed.reverts!.old)}..${oidOrThrow(fixed.reverts!.landed)}`]);
     return refuse("occupied", `${branch} is checked out in your project folder, so Toolroll won't touch its files. ${command === null ? UNSAFE_FOLDER(`git revert --no-edit ${fixed.reverts!.old}..${fixed.reverts!.landed}`) : `To do it yourself there: ${command}`}`);
   }
-  // Plan-v2 §Slice B #5 (Codex round-2 corrected): in fast mode, when the destination is checked out in the main
-  // folder, a clean checkout fast-forwards in place (no terminal handoff); a dirty checkout (or in-progress git op)
-  // names what is blocking and offers "Land when clean" or "Open PR". Non-FF branches are refused above and routed
-  // through revision catch-up (never an unchecked merge). Secure mode keeps everyday-9 A1 handoff (never touches
-  // checked-out main).
+  // A phone confirms this exact file update in its landing terms. Other secure-mode callers still get a handoff.
   if (place.kind === "folder" && fixed.kind === "land" && inPlace && place.dirty.length > 0) {
-    return dirtyRefuse(branch, place.dirty);
+    return dirtyRefuse(branch, place.dirty, inPlace === "phone");
+  }
+  if (place.kind === "folder" && fixed.kind === "land" && inPlace && fixed.candidate !== null) {
+    const inTheWay = await untrackedInTheWay(git, project.repo, old, fixed.candidate);
+    if (inTheWay !== null) return inTheWay;
   }
   const mode = place.kind === "free" ? "ref" as const : inPlace ? "files" as const : "handoff" as const;
   const plan: Omit<LandingPlan, "key"> = { ...fixed, squash, repo: project.repo, ref, branch, old, mode, recorded: destination.recorded };
@@ -766,13 +933,16 @@ export function landingWords(plan: LandingPlan): string[] {
  * and checkout show now: only recorded, never repaired here (no checkout's files are touched during passive recovery).
  * Proven completed landings recover as `landed:recovered`; anything partial or ambiguous records `unresolved` (plain
  * English, no terminal commands) so the console can resolve it explicitly. */
-async function settleUnfinished(store: Store, repo: string, now: Date, options: Options): Promise<void> {
+async function settleUnfinished(store: Store, repo: string, now: Date, options: Options): Promise<typeof gitBusy | null> {
   const project = projectOf(store, repo);
-  if (project === null) return;
+  if (project === null) return gitBusy;
+  releaseLeftoverHeadLock(project.common);
+  if (headBusy(project.common)) return gitBusy;
   const git = gitFor(repo, options.git);
   for (const intent of intents(store, "repo = ?", [repo]).filter(one => settledOf(store, one.id) === null)) {
     const branch = intent.ref.replace(/^refs\/heads\//, "");
     const state = await inspectInPlaceState(git, project, intent.ref, intent.old, intent.commit);
+    if (headBusy(project.common)) return gitBusy;
     let outcome: string, words: string;
     let extra: Record<string, unknown> = {};
     if (!state.refReadable || state.refAt === null) {
@@ -809,9 +979,59 @@ async function settleUnfinished(store: Store, repo: string, now: Date, options: 
     }
     recordActionWhole(store.handle, { at: now.toISOString(), actor: "toolroll", repo, taskId: intent.task, runId: intent.run, action: LAND_SETTLED, outcome: `${intent.id}:${outcome}`, source: "work" }, { v: 1, words, ...extra });
   }
+  return headBusy(project.common) || unfinished(store, repo) ? gitBusy : null;
 }
 
 export type UnresolvedResolveAction = "complete" | "rollback" | "dismiss";
+export function recoveryKeys(one: UnresolvedLanding) {
+  const identity = keyOf({ intent: one.intentId, task: one.taskId, run: one.runId, repo: one.repo, ref: one.ref,
+    old: one.old, commit: one.commit, candidate: one.candidate });
+  return { complete: "complete-" + identity, rollback: "rollback-" + identity, dismiss: "dismiss-" + identity };
+}
+
+function confirmed(state: InPlaceGitState, one: UnresolvedLanding): boolean {
+  return one.mode === "files" ? isProvenInPlaceLanded(state, one.ref, one.commit)
+    : state.refReadable && !state.refSymbolic && state.refAt === one.commit;
+}
+
+function canFinishFiles(state: InPlaceGitState, one: UnresolvedLanding): boolean {
+  return one.mode === "files" && !state.refSymbolic && state.refReadable && state.refAt === one.commit
+    && state.headSym === one.ref && state.headAt === one.commit
+    && state.checkouts?.length === 1 && state.checkouts[0] === state.repoReal
+    && state.indexMatchesOld && state.inProgressOps?.length === 0;
+}
+
+// Only ask for a signature on an available action. Resolve checks again under the project lock.
+export async function recoveryChoices(store: Store, one: UnresolvedLanding, runner?: Runner) {
+  const project = projectOf(store, one.repo);
+  if (!project || headBusy(project.common)) return gitBusy;
+  const git = gitFor(one.repo, runner);
+  const state = await inspectInPlaceState(git, project, one.ref, one.old, one.commit);
+  const keys = recoveryKeys(one);
+  const recovery: { complete?: string; rollback?: string; dismiss: string } = { dismiss: keys.dismiss };
+  const done = confirmed(state, one);
+  let reason: string | undefined;
+  const safeFiles = async (from: string, to: string) => {
+    const problem = await uncheckedFiles(git) ?? await untrackedInTheWay(git, one.repo, from, to);
+    if (problem) { reason = problem.message; return false; }
+    if ((await git(["diff", "--quiet", "--ignore-submodules=all"])).code === 0) return true;
+    reason = "Local changes prevent updating the project files.";
+    return false;
+  };
+  if (done || (canFinishFiles(state, one) && await safeFiles(one.old, one.commit))) recovery.complete = keys.complete;
+  if (!state.refSymbolic && state.refReadable) {
+    if (state.refAt === one.old && (state.headSym !== one.ref || state.indexMatchesOld)) recovery.rollback = keys.rollback;
+    if (state.refAt === one.commit) {
+      const free = state.checkouts?.length === 0 && state.headSym !== one.ref;
+      const here = one.mode === "files" && state.checkouts?.length === 1 && state.checkouts[0] === state.repoReal && state.headSym === one.ref;
+      if (free || (here && (state.indexMatchesOld || (done && await safeFiles(one.commit, one.old))))) recovery.rollback = keys.rollback;
+    }
+  }
+  if (headBusy(project.common) || unfinished(store, one.repo)) return gitBusy;
+  const status = reason ?? (state.refReadable && state.refAt ? one.branch + " is at " + short(state.refAt) + "." : "Git can’t read " + one.branch + ".");
+  return { ok: true as const, recovery, status };
+}
+
 export type ResolveUnresolvedResult =
   | { ok: true; outcome: "landed" | "rolled-back" | "dismissed" | "already-clear"; message: string }
   | { ok: false; reason: LandRefusal; message: string; unresolved?: UnresolvedLanding };
@@ -828,16 +1048,10 @@ export async function reconcileUnfinishedLandings(
   access: { repos: readonly string[] | null },
   now: Date,
   options: Options,
-): Promise<boolean> {
+): Promise<boolean | typeof gitBusy> {
   if (access.repos !== null && !access.repos.includes(repo)) return false;
   if (!standing(store, authority, repo).ok) return false;
-  await locked(repo, async () => {
-    // A landing that crashed while holding HEAD.lock left it behind: only Toolroll's own, marked lock is removed.
-    const project = projectOf(store, repo);
-    if (project !== null) releaseLeftoverHeadLock(project.common);
-    return settleUnfinished(store, repo, now, options);
-  });
-  return true;
+  return (await locked(repo, () => settleUnfinished(store, repo, now, options))) ?? true;
 }
 
 /**
@@ -868,16 +1082,52 @@ export async function resolveUnresolvedLanding(
   if (project === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
   const rootId = store.taskFamilyOf(taskId, null, true)?.root.id ?? taskId;
   return locked(repo, async (): Promise<ResolveUnresolvedResult> => {
-    await settleUnfinished(store, repo, now, options);
+    const busy = await settleUnfinished(store, repo, now, options);
+    if (busy) return busy;
     const unresolved = unresolvedLandingOf(store, rootId) ?? unresolvedLandingForRepo(store, repo);
     if (unresolved === null) return { ok: true, outcome: "already-clear", message: "No unfinished landing needs attention." };
     if (shown === null || shown.intentId !== unresolved.intentId || shown.commit !== unresolved.commit || shown.old !== unresolved.old) {
       return { ok: false, reason: "unresolved", message: "This page showed a different unfinished landing than the one there now; nothing changed. Look again, then choose.", unresolved };
     }
     const git = gitFor(repo, options.git);
+    let proved = false;
+    const authorize = () => {
+      const who = standing(store, authority, repo);
+      if (!who.ok) return who;
+      if (settledOf(store, unresolved.intentId)?.outcome !== "unresolved") return refuse("stale", "This landing changed. Review it again.");
+      if (authority.kind !== "passkey" || proved) return who;
+      if (unresolved.repo !== repo || unresolved.taskId !== rootId || !needsLandingReview(store, repo, rootId) || publishesThroughPullRequests(store, repo)) return refuse("stale", "Review the task again.");
+      if (usesPasskeyLease(authority.proof) && !resultSessionAllowed(store, unresolved.taskId, unresolved.runId, options.root))
+        return refuse("authority", "Confirm this change with your passkey.");
+      const at = authority.clock(), planKey = recoveryKeys(unresolved)[action];
+      const proof = verifyBoundPhoneAction(store, { accountName: authority.who.name, repo, verb: "land", now: at, proof: authority.proof,
+        expectedBinding: { verb: "land", taskId, planKey, into: null, undo: false } });
+      if (!proof.ok) return refuse("authority", proof.message);
+      store.recordAction({ at: at.toISOString(), actor: authority.who.name, repo, taskId: rootId, runId: unresolved.runId,
+        action: LAND_PROVED_ACTION, outcome: usesPasskeyLease(authority.proof) ? "passkey-fresh" : "passkey", source: "request",
+        detail: passkeyProofDetail({ ...proof, at, generation: proof.accountGeneration, digest: planKey, verb: "land", pairedDeviceId: proof.deviceId }) });
+      proved = true;
+      return who;
+    };
+    const updateFiles = async (from: string, to: string) => {
+      return await withHeadLock(project.common, async () => {
+        const state = await inspectInPlaceState(git, project, unresolved.ref, from, unresolved.commit);
+        if (state.refSymbolic || !state.refReadable || state.headSym !== unresolved.ref || state.headAt !== unresolved.commit ||
+            state.refAt !== unresolved.commit || !state.indexMatchesOld || state.checkouts?.length !== 1 || state.checkouts[0] !== state.repoReal ||
+            state.inProgressOps?.length !== 0 || (await git(["diff", "--quiet", "--ignore-submodules=all"])).code !== 0)
+          return refuse("unresolved", "The branch or files changed. Check your project folder and try again.");
+        const problem = await uncheckedFiles(git) ?? await untrackedInTheWay(git, repo, from, to);
+        if (problem) return { ...problem, reason: "unresolved" as const, unresolved };
+        const auth = store.transact(authorize);
+        if (!auth.ok) return auth;
+        const result = await git(["read-tree", "-m", "-u", from, to]);
+        return { ok: true as const, code: result.code };
+      }) ?? gitBusy;
+    };
     const settleNew = (outcome: string, words: string, extra: Record<string, unknown> = {}) => {
+      if (headBusy(project.common)) return gitBusy;
       const check = store.transact(() => {
-        const who = standing(store, authority, repo);
+        const who = authorize();
         if (!who.ok) return who;
         recordActionWhole(store.handle, {
           at: now.toISOString(),
@@ -899,19 +1149,16 @@ export async function resolveUnresolvedLanding(
       return { ok: true, outcome: "dismissed", message: "Cleared the unfinished landing notice. The task is not marked as landed." };
     }
     const state = await inspectInPlaceState(git, project, unresolved.ref, unresolved.old, unresolved.commit);
+    if (headBusy(project.common)) return gitBusy;
     if (action === "complete") {
-      if (isProvenInPlaceLanded(state, unresolved.ref, unresolved.commit)) {
+      if (confirmed(state, unresolved)) {
         const wrote = settleNew("landed:recovered", "Confirmed completed landing in place.");
         if (!wrote.ok) return wrote;
         return { ok: true, outcome: "landed", message: `Confirmed landing on ${unresolved.branch} (${short(unresolved.commit)}).` };
       }
-      if (!state.refSymbolic && state.refReadable && state.refAt === unresolved.commit
-        && state.headSym === unresolved.ref && state.headAt === unresolved.commit
-        && state.checkouts !== null && state.checkouts.length === 1 && state.checkouts[0] === state.repoReal
-        && state.indexMatchesOld && state.inProgressOps !== null && state.inProgressOps.length === 0) {
-        const checkBefore = standing(store, authority, repo);
-        if (!checkBefore.ok) return checkBefore;
-        const updated = await git(["read-tree", "-m", "-u", unresolved.old, unresolved.commit]);
+      if (canFinishFiles(state, unresolved)) {
+        const updated = await updateFiles(unresolved.old, unresolved.commit);
+        if (!updated.ok) return updated;
         const after = await inspectInPlaceState(git, project, unresolved.ref, unresolved.old, unresolved.commit);
         if (updated.code === 0 && isProvenInPlaceLanded(after, unresolved.ref, unresolved.commit)) {
           const wrote = settleNew("landed:recovered", "Finished updating files in place and recorded the landing.");
@@ -930,17 +1177,23 @@ export async function resolveUnresolvedLanding(
       return { ok: true, outcome: "rolled-back", message: `${unresolved.branch} is back at ${short(unresolved.old)}.` };
     }
     if (!state.refSymbolic && state.refReadable && state.refAt === unresolved.commit) {
+      if ((unresolved.mode === "ref" && (state.checkouts?.length !== 0 || state.headSym === unresolved.ref)) ||
+          (authority.kind === "passkey" && (!state.checkouts || state.checkouts.some(path => path !== state.repoReal))))
+        return refuse("occupied", "The branch may be open in another folder. Check it before restoring.");
       const checkBefore = standing(store, authority, repo);
       if (!checkBefore.ok) return checkBefore;
       if (state.headSym === unresolved.ref && state.indexMatchesCommit && state.worktreeMatchesCommit
         && state.inProgressOps !== null && state.inProgressOps.length === 0) {
-        const restoredFiles = await git(["read-tree", "-m", "-u", unresolved.commit, unresolved.old]);
+        const restoredFiles = await updateFiles(unresolved.commit, unresolved.old);
+        if (!restoredFiles.ok) return restoredFiles;
         if (restoredFiles.code !== 0) {
           return { ok: false, reason: "unresolved", message: "Couldn't restore the project folder's files cleanly. Choose Clear notice if you want to handle it manually.", unresolved };
         }
       } else if (state.headSym === unresolved.ref && !state.indexMatchesOld) {
         return { ok: false, reason: "unresolved", message: "Your project folder has staged or modified files, so Toolroll won't overwrite them during rollback. Choose Clear notice after checking them.", unresolved };
       }
+      const auth = store.transact(authorize);
+      if (!auth.ok) return auth;
       const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${unresolved.taskId}`, unresolved.ref, unresolved.old, unresolved.commit]);
       const after = await inspectInPlaceState(git, project, unresolved.ref, unresolved.old, unresolved.commit);
       if (rolled.code === 0 && after.refAt === unresolved.old && (after.headSym !== unresolved.ref || after.indexMatchesOld)) {
@@ -975,16 +1228,19 @@ function standing(store: Store, authority: LandAuthority, repo: string): { ok: t
   return { ok: true, actor: `operator:${authority.who.name}` };
 }
 
-const projectLocks = new Map<string, Promise<unknown>>();
-/** One landing at a time per project in this process (the durable lock is the unsettled intent). */
-async function locked<T>(repo: string, body: () => Promise<T>): Promise<T> {
-  const before = projectLocks.get(repo) ?? Promise.resolve();
-  let release!: () => void;
-  const mine = new Promise<void>(resolve => { release = resolve; });
-  const chained = before.then(() => mine);
-  projectLocks.set(repo, chained);
-  await before.catch(() => undefined);
-  try { return await body(); } finally { release(); if (projectLocks.get(repo) === chained) projectLocks.delete(repo); }
+// Serialize the whole intent, including the windows before and after HEAD.lock when Git needs to take it itself.
+const projectLocks = new Set<string>();
+async function locked<T>(repo: string, body: () => Promise<T>): Promise<T | typeof gitBusy> {
+  const common = commonDirOf(repo);
+  if (!common || projectLocks.has(common)) return gitBusy;
+  let fd: number;
+  try { fd = openSync(common, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+  catch { return gitBusy; }
+  projectLocks.add(common);
+  try {
+    if (!tryLock(fd)) return gitBusy;
+    return await body();
+  } finally { projectLocks.delete(common); closeSync(fd); }
 }
 
 /**
@@ -1002,13 +1258,15 @@ export async function land(store: Store, taskId: string, input: { key: string; i
   const first = standing(store, authority, repo);
   if (!first.ok) return first;
   if (publishesThroughPullRequests(store, repo)) return refuse("pull-requests", PULL_REQUESTS_INSTEAD);
-  // A symbolic destination, refused before the lock too (and at the look, and right before the write).
+  if (projectOf(store, repo) === null) return refuse("destination", "This task's project isn't a local Git folder Toolroll can land in.");
   const named = input.into !== undefined && landableBranch(input.into) ? `refs/heads/${input.into}` : recordedDestination(store, repo)?.ref ?? null;
-  if (named !== null && projectOf(store, repo) !== null) {
+  if (named !== null) {
     const symbolic = await gitFor(repo, options.git)(["symbolic-ref", "-q", named]);
     if (symbolic.code === 0) return refuse("destination", `${named.replace(/^refs\/heads\//, "")} points at another branch, so Toolroll won't move it. Land it with git yourself.`);
   }
   return locked(repo, async (): Promise<LandResult> => {
+    const busy = await settleUnfinished(store, repo, now, options);
+    if (busy) return busy;
     // The same yes again: recognised from its record, re-proved, writing nothing.
     const done = intents(store, "repo = ? AND task_id IS NOT NULL", [repo]).find(one => one.key === input.key);
     if (done !== undefined) {
@@ -1034,8 +1292,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       return { ok: true, replayed: handedOff.settled, kind: "land", ref: handedOff.ref, branch: handedOff.ref.slice("refs/heads/".length), commit: handedOff.commit, old: handedOff.old, mode: "handoff",
         warning: null, handoff: { ref: handedOff.keep, command: handoffCommand(repo, handedOff.commit) } };
     }
-    await settleUnfinished(store, repo, now, options);
-    const read = await readLanding(store, taskId, access, now, { ...options, ...(input.into === undefined ? {} : { into: input.into }), ...(input.undo === true ? { undo: true } : {}) });
+    const read = await readLanding(store, taskId, access, now, { ...options, phoneReview: authority.kind === "passkey", ...(input.into === undefined ? {} : { into: input.into }), ...(input.undo === true ? { undo: true } : {}) });
     if (!read.ok) return read;
     if (!("plan" in read)) return refuse("nothing", read.landed.reverted === true ? landedLine(read.landed) : ALREADY_MSG(read.landed.ref, read.landed.commit));
     const plan = read.plan;
@@ -1187,11 +1444,11 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         return refuse(place.kind === "problem" ? place.reason : "stale", words);
       }
       if (place.dirty.length > 0) {
-        const dirty = dirtyRefuse(plan.branch, place.dirty);
+        const dirty = dirtyRefuse(plan.branch, place.dirty, authority.kind === "passkey");
         settle("refused", dirty.message);
         return dirty;
       }
-      if (ownerMode(store, now) !== "fast") {
+      if (authority.kind !== "passkey" && ownerMode(store, now) !== "fast") {
         const words = "Fast mode was turned off before landing in place; nothing landed. Look again, then land it.";
         settle("refused", words);
         return refuse("stale", words);
@@ -1210,6 +1467,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       // Conditional CAS on ONLY the exact destination ref from `plan.old` to `commit` (never touches another checked-out branch).
       const swapped = await git(["update-ref", "--no-deref", "-m", `toolroll: land ${plan.taskId}`, plan.ref, commit, plan.old]);
       if (swapped.code !== 0) {
+        if (headBusy(project.common)) return gitBusy;
         const words = `${plan.branch} moved while landing, so nothing changed. Look again, then land it.`;
         settle("refused", words);
         return refuse("moved", words);
@@ -1217,27 +1475,35 @@ export async function land(store: Store, taskId: string, input: { key: string; i
       // From here to the file write, hold git's own HEAD.lock: no git checkout or switch can move HEAD to another branch
       // meanwhile, so the guarded read-tree below can only write the branch it re-checks. (The branch update above needs
       // HEAD.lock itself for HEAD's reflog, so the lock is taken after it and let go before any rollback.)
-      const headLock = await holdHeadLock(git);
-      // Re-verify HEAD still points at `plan.ref` and the index is still `plan.old` before touching index or worktree.
-      const headSymMid = await git(["symbolic-ref", "-q", "HEAD"]);
-      const idxMid = await git(["diff-index", "--cached", "--quiet", plan.old]);
-      if (!headLock.ok || headSymMid.code !== 0 || headSymMid.stdout.trim() !== plan.ref || idxMid.code !== 0) {
-        if (headLock.ok) headLock.release();
+      const updated = await withHeadLock(project.common, async () => {
+        // Re-verify HEAD still points at `plan.ref` and the index is still `plan.old` before touching index or worktree.
+        const headSymMid = await git(["symbolic-ref", "-q", "HEAD"]);
+        const idxMid = await git(["diff-index", "--cached", "--quiet", plan.old]);
+        const headMid = await git(["rev-parse", "--verify", "-q", "HEAD^{commit}"]);
+        const unchecked = authority.kind === "passkey" ? await uncheckedFiles(git) : null;
+        const workMid = await git(["diff", "--quiet", "--ignore-submodules=all"]);
+        const untracked = await git(["ls-files", "--others", "--exclude-standard", "-z"]);
+        const inTheWay = await untrackedInTheWay(git, project.repo, plan.old, commit);
+        if (inTheWay !== null) return { problem: inTheWay };
+        if (unchecked || headSymMid.code !== 0 || headSymMid.stdout.trim() !== plan.ref || idxMid.code !== 0 ||
+            headMid.code !== 0 || headMid.stdout.trim() !== commit || workMid.code !== 0 || untracked.code !== 0 || untracked.stdout !== "") return null;
+        return await git(["read-tree", "-m", "-u", plan.old, commit]);
+      });
+      if (updated === null && headBusy(project.common)) return gitBusy;
+      if (updated === null || "problem" in updated) {
+        const inTheWay = updated?.problem;
         const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${plan.taskId}`, plan.ref, plan.old, commit]);
         const midState = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
         if (rolled.code === 0 && midState.refAt === plan.old) {
-          const words = `Your project folder switched branches or staged changes while landing, so nothing landed. Look again, then land it.`;
+          const words = inTheWay?.message ?? `Your project folder changed while landing, so nothing landed. Look again, then land it.`;
           settle("refused", words);
-          return refuse("stale", words);
+          return inTheWay ?? refuse("stale", words);
         }
         const words = `Landing on ${plan.branch} stopped after updating the branch because your project folder switched branches or staged changes. Resolve it below.`;
         settle("unresolved", words, { state: stateSummaryOf(midState) });
         const unresolved = unresolvedLandingForRepo(store, plan.repo) ?? undefined;
         return { ok: false, reason: "unresolved", message: words, ...(unresolved === undefined ? {} : { unresolved }) };
       }
-      // Guarded 2-way index + working-tree update from exact `plan.old` to `commit`: refuses dirty/untracked collisions without clobbering.
-      const updated = await git(["read-tree", "-m", "-u", plan.old, commit]);
-      headLock.release();
       if (updated.code !== 0) {
         const rolled = await git(["update-ref", "--no-deref", "-m", `toolroll: rollback land ${plan.taskId}`, plan.ref, plan.old, commit]);
         const failState = await inspectInPlaceState(git, project, plan.ref, plan.old, commit);
@@ -1271,6 +1537,7 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     if (!last.ok) { settle("refused", last.message); return last; }
     const swapped = await git(["update-ref", "--no-deref", "-m", `toolroll: land ${plan.taskId}`, plan.ref, commit, plan.old]);
     if (swapped.code !== 0) {
+      if (headBusy(project.common)) return gitBusy;
       const words = `${plan.branch} moved while landing, so nothing changed. Look again, then land it.`;
       settle("refused", words);
       return refuse("moved", words);
@@ -1605,6 +1872,7 @@ export async function queueLandWhenClean(
   if (assignment.state !== "complete" || assignment.completion === null || receipt === null) return refuse("not-complete", "Accept it first: only accepted work lands.");
   const candidate = receipt.head;
   if (candidate === null || !OID.test(candidate) || receipt.completionKind === "research-report") return refuse("nothing", "This result has no commit to land.");
+  if (headBusy(project.common) || unfinished(store, repo)) return gitBusy;
   const checksOk = receipt.checks.status === "passed" || (!projectCheckSet(store, project.repo) && receipt.checks.status === "not-run");
   if (!checksOk) return refuse("checks", "Only work whose checks passed on its exact commit lands.");
   const git = gitFor(project.repo, options.git);
@@ -1750,17 +2018,17 @@ export async function runPendingLocalLands(
     }
     // Reconcile any crashed unfinished landing before reading the plan (Codex finding 6): a proven completed in-place
     // landing recovers as landed instead of looking like a moved branch; partial states stay explicitly unresolved.
-    await locked(row.repo, () => settleUnfinished(store, row.repo, now, options));
-    const unresolved = unresolvedLandingForRepo(store, row.repo);
-    if (unresolved !== null) {
-      store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(unresolved.words, now.toISOString(), row.taskId);
+    const busy = await locked(row.repo, () => settleUnfinished(store, row.repo, now, options));
+    const blocked = busy?.message ?? unresolvedLandingForRepo(store, row.repo)?.words;
+    if (blocked) {
+      store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(blocked, now.toISOString(), row.taskId);
       waiting.push(row.taskId);
       continue;
     }
     const branch = row.ref.startsWith("refs/heads/") ? row.ref.slice("refs/heads/".length) : row.ref;
     const read = await readLanding(store, row.taskId, { repos: [row.repo] }, now, { ...options, into: branch });
     if (!read.ok) {
-      if (read.reason === "dirty" || read.reason === "unresolved") {
+      if (read.reason === "busy" || read.reason === "dirty" || read.reason === "unresolved") {
         store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(read.message, now.toISOString(), row.taskId);
         waiting.push(row.taskId);
         continue;
@@ -1808,7 +2076,7 @@ export async function runPendingLocalLands(
         store.handle.prepare("DELETE FROM pending_local_land WHERE task_id = ?").run(row.taskId);
         landed.push(row.taskId);
       }
-    } else if (done.reason === "dirty" || done.reason === "unresolved") {
+    } else if (done.reason === "busy" || done.reason === "dirty" || done.reason === "unresolved") {
       store.handle.prepare("UPDATE pending_local_land SET last_error = ?, last_try_at = ? WHERE task_id = ?").run(done.message, now.toISOString(), row.taskId);
       waiting.push(row.taskId);
     } else {

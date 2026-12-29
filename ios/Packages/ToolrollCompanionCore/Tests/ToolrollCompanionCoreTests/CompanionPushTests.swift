@@ -5,6 +5,42 @@ import struct ToolrollShared.AlertTarget
 
 @Suite("CompanionPush")
 struct CompanionPushTests {
+    @Test("A late badge write cannot displace the latest count, suppress a retry or cross sessions")
+    @MainActor
+    func badgeWrites() async {
+        var counts: [Int] = []
+        var finish: CompanionBadgeWriter.Completion?
+        let badge = CompanionBadgeWriter { count, done in
+            counts.append(count)
+            finish = done
+        }
+        badge.submit(2)
+        finish?(true)
+        badge.submit(2)
+        badge.submit(5)
+        badge.submit(3)
+        badge.submit(2)
+        #expect(counts == [2, 5])
+        finish?(true)
+        #expect(counts == [2, 5, 2])
+        badge.submit(7)
+        badge.reset()
+        badge.submit(2)
+        finish?(true)
+        #expect(counts == [2, 5, 2, 2])
+        finish?(false)
+        badge.submit(2)
+        #expect(counts == [2, 5, 2, 2, 2])
+        finish?(true)
+        badge.reset()
+        badge.submit(0)
+        badge.submit(3)
+        finish?(true)
+        finish?(true)
+        await badge.waitForWrites()
+        #expect(counts.suffix(2) == [0, 3])
+    }
+
     @Test("both apps cover the server's destinations and reject unknown places and unchecked links")
     func alertPlaces() async throws {
         let places = try JSONDecoder().decode([String: [String]].self, from: repoFixture("alert-places.json"))

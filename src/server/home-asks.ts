@@ -10,6 +10,7 @@ import { openHarnessProblems } from "../harness-problems.js";
 import { flowCardHref, flowDefinitionOf } from "../flow-engine.js";
 import { browserViewOf } from "../flow-browser.js";
 import type { FirstRunStep } from "../first-run.js";
+import { HIDDEN_QUESTION, flaggedQuestion } from "../helper-question.js";
 import { flowCardWaitsOn } from "../flow-view-data.js";
 import { projectName } from "../project.js";
 import { releaseAskOf, releaseTaskOf } from "../release-approval.js";
@@ -109,13 +110,15 @@ export function flowAsks(store: Store, repos: readonly string[], viewer: { name:
       if (stage?.kind === "check" && stage.browser === true && browser === undefined) browser = browserViewOf(store, flow);
       const waits = flowCardWaitsOn(store, flow, card, viewer, { stage, ...(browser === undefined ? {} : { browser }) });
       if (!waits.decide && !waits.choose && !waits.answer && !waits.browser && !waits.reply && !waits.skill) continue;
-      const asked = waits.answer ? store.openSubagentQuestionOn(card.id, card.entry)?.question ?? null : null;
+      const question = store.openSubagentQuestionOn(card.id, card.entry);
+      const hidden = question !== null && flaggedQuestion(question);
+      const asked = waits.answer ? question?.question.slice(0, 2000) : null;
       // The card's own waiting words (a browser wait without the command the page offers as a button).
       const waiting = card.waiting?.replace(/ Approve it with: toolroll flows browser \d+ on$/, "") ?? null;
-      const said = waiting ?? asked ?? (waits.choose ? "Waits for your choice." : "Waits for your decision.");
+      const said = hidden ? HIDDEN_QUESTION : waiting ?? asked ?? (waits.choose ? "Waits for your choice." : "Waits for your decision.");
       const href = flowCardHref(flow.id, card.id);
-      rows.push({ id: `flow:${card.id}`, title: card.title, href, repo: flow.repo, at: store.flowCardEnteredAt(card.id) ?? card.updatedAt,
-        line: `${flow.name}: ${said}`, action: { label: "Open the card", href } });
+      rows.push({ id: `flow:${card.id}`, title: hidden ? "Question hidden" : card.title, href, repo: flow.repo, at: store.flowCardEnteredAt(card.id) ?? card.updatedAt,
+        line: `${flow.name}: ${said}`.slice(0, 2000), action: { label: "Open the card", href } });
     }
   }
   return rows.sort((a, b) => (b.at ?? "").localeCompare(a.at ?? ""));

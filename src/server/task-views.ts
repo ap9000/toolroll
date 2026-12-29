@@ -47,6 +47,7 @@ import { runActivityOf } from "../task-activity.js";
 import { taskFingerprint } from "../task-live.js";
 import { pullRequestFactOf } from '../task-status.js';
 import { openWorkDecisionOf } from "../work-summary.js";
+import { checkDisplay } from "../check-display.js";
 import { stepRowsOf } from "../workspace-projection.js";
 
 import { lastIncludedWords } from "../memory-use.js";
@@ -71,7 +72,7 @@ import {
 isRevisionFeedback
 } from "../result-review.js";
 import { buildReviewOf } from "../review-switch.js";
-import { isAlive as runnerAlive } from "../runner.js";
+import { isAlive as runnerAlive, reviewerOffline } from "../runner.js";
 import {
 approvalOf,
 type Scope
@@ -86,7 +87,9 @@ import { type ProjectPeek,type WorkRow } from "../task-projection.js";
 import { completionReceiptView,diffFileAnchor,evidenceLinksFor,followUpsFor,orderChangedFiles,parseReviewDiff,proofBundleView,receiptStatusOf,withinSignedTouches,type CompletionReceiptView,type ResultDetail,type TaskPullRequest } from "../result-projection.js";
 import { approvalSummaryOf, summaryContextOf } from "../approval-summary.js";
 import { approvalDecisionWithNext } from "../approval-decision.js";
-import { approvalFormDigest,consentDoorOf,nonceHashOf,publicationFactsOf,resumeDigestOf,type MilestoneProgressView,type PlanContractView,type PlanRevisionLedgerView,type RevisionDocView,type RevisionView,type RouteView,type LocalApprovalView } from "../task-projection.js";
+import { approvalFormDigest } from "../approval-fingerprint.js";
+import { currentDocument } from "../plan-approval.js";
+import { consentDoorOf,nonceHashOf,publicationFactsOf,resumeDigestOf,type MilestoneProgressView,type PlanContractView,type PlanRevisionLedgerView,type RevisionDocView,type RevisionView,type RouteView,type LocalApprovalView } from "../task-projection.js";
 import { buildTaskView, followThroughData, type TaskViewInput } from "./task-view-data.js";
 import { type Who } from "./session.js";
 import { mergeReadyViewOf } from "./merge-ready-view.js";
@@ -373,7 +376,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
    * "running" label, poller, and watch link derives from this; nothing
    * ever infers liveness from a null outcome alone.
    */
-  function runIsLive(run: Pick<Run, "outcome" | "leaseId" | "taskRef">): boolean {
+  function runIsLive(run: Pick<Run, "outcome" | "leaseId" | "taskRef"> & Partial<Pick<Run, "role" | "finishedAt" | "runner">>): boolean {
+    if (run.role === "reviewer") return run.outcome === null && run.finishedAt === null && !reviewerOffline(runtime.store, run, runtime.clock());
     return run.outcome === null && runtime.store.currentLiveLease(run.taskRef, runtime.clock()) === run.leaseId;
   }
 
@@ -437,7 +441,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     // A broken revision brief blocks the whole approval surface (audit
     // IV-3): no nonce is minted over a batch nobody can verify.
     const revisionBroken = revision !== null && "problem" in revision;
-    const planView = ref === null ? null : planViewOf(ref.id);
+    const saved = ref && currentDocument(runtime.store, runtime.evidenceRoot, ref.id);
     // The nonce is minted at render, per viewer, bound to the digest being
     // shown — the browser approval flow starts here and nowhere else.
     // …and only through an OPEN consent door (v48): an unreadable route,
@@ -448,7 +452,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     // and its key is part of the digest the form posts, so a change to what it says refuses a stale press.
     const approvalSummary = scope === null ? null : approvalSummaryOf(scope, summaryContextOf(runtime.store, taskId, scope, now, routeView?.evidence ?? null));
     const approvalDigest =
-      scope === null ? null : approvalFormDigest(scope.digest, planView?.sha256 ?? null, approvalSummary?.key ?? null);
+      scope === null || !approvalSummary || saved?.missing ? null : approvalFormDigest(scope.digest, saved?.current?.sha256 ?? null, approvalSummary.key);
     // The deck asks only for the session's approval terms. A task page additionally reads the
     // family, attempts and result, and may mint a nonce. Keep one approval rule for both.
     const reviewable = scope !== null && approvalDigest !== null && !approvalOf(scope).approved
@@ -520,7 +524,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         : approvalDecisionWithNext(runtime.store, taskId, scope, now, {
             evidenceRoot: runtime.evidenceRoot, access: runtime.workAccess(), viewer: who.name, canSee: repo => runtime.visible(repo),
           });
-      const planBundle = ref === null || planView === null ? null : runtime.store.latestPlanContractBundle(ref.id);
+      const planBundle = ref === null || !saved?.document ? null : runtime.store.latestPlanContractBundle(ref.id);
       return {
           guide: guided(family?.root.id ?? taskId, now),
           assignment,
@@ -558,7 +562,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
             const rules = runtime.store.approvalRules(repo);
             if (!rules.notRequester && !rules.protectProject && rules.protectedPaths.length === 0) return null;
             const gate = runtime.store.approvalGate(taskId, "\u0000nobody", "person");
-            return { words: rulesSummary(rules), votes: runtime.store.approvalVotes(taskId).map(one => one.approver), needsTwo: gate.verdict === "vote" || (gate.verdict === "seal" && gate.protectedWork) };
+            return { words: rulesSummary(rules), votes: runtime.store.approvalVotes(taskId, approvalOf(scope).approved ? undefined : approvalDigest ?? "").map(one => one.approver), needsTwo: gate.verdict === "vote" || (gate.verdict === "seal" && gate.protectedWork) };
           })(),
           plan: ref?.plan ?? null,
           planAuto: planAutoPending(runtime.store, taskId, now),
@@ -568,8 +572,9 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
           planStopped: planStoppedFor(runtime.store, taskId),
           // A planner's own backoff: the last attempt's reason and what its agent said, while it waits to plan again.
           planBackoff: planBackoffFor(runtime.store, taskId, now),
-          planDocument: planView?.document ?? null,
-          planSha: planView?.sha256 ?? null,
+          planDocument: saved?.document ?? null,
+          documentHash: saved?.current?.sha256 ?? null,
+          planUnavailable: saved?.missing ?? false,
           planContract: ref === null || planBundle === null ? null : planContractViewOf(ref.id, scope, planBundle.contract),
           planCommittee: ref === null || planBundle === null ? null : planCommitteeRecordOf(runtime.store, runtime.evidenceRoot, ref.id, planBundle.committee),
           deliverable: ref?.deliverable ?? "branch",
@@ -814,12 +819,12 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       control: view?.control ?? taskControlOf(runtime.store, ref.id, now),
       route: view?.route ?? null,
       approval:
-        view === null || who?.role !== "approver" || scope === null || approval.approved
+        view === null || view.approvalDigest == null || who?.role !== "approver" || scope === null || approval.approved
           ? null
           : {
               scope,
               nonce: view.nonce,
-              digest: view.approvalDigest ?? scope.digest,
+              digest: view.approvalDigest,
               summary: view.approvalSummary ?? null,
               planDocument: view.planDocument,
               planContract: view.planContract ?? null,
@@ -1111,6 +1116,15 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       if (taskView.release != null) taskView.journey = null;
     }
     taskView.steps = stepRowsOf(taskView);
+    const checkRow = taskView.steps?.find(row => row.key === "checks");
+    if (checkRow && (checkRow.state === "done" || checkRow.state === "current" || checkRow.mark === "stuck")) {
+      const checking = data.runs.find(run => run.id === data.liveRunId && run.phase === "verifying-proof");
+      const receipt = data.assignment?.receipt;
+      const source = checking ?? data.runs.find(run => run.id === receipt?.runId);
+      const check = source && checkDisplay(runtime.store, source.id, checking ? "running" : taskView.status?.status.check ?? null,
+        checking ? null : receipt?.checks.running ?? receipt?.checks.level, runtime.clock(), page.localOwner && source.runner === runtime.options.localRunner);
+      if (check) checkRow.sentence = check.sentence;
+    }
     if (extras.result != null && !extras.result.current) {
       const build = extras.result.selected.build;
       const historical = { label: build === null ? "The task has moved on since." : `Build #${build}. The task has moved on since.`, href: taskHref(rootId) };

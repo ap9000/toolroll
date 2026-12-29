@@ -95,17 +95,18 @@ export type ReviewFacts = {
   automaticPending?: boolean;
   /** Display name of the configured reviewer (e.g. "Codex"), when known. */
   reviewer?: string | null;
+  reviewPart?: string | undefined;
 };
 
 /** The review facts from the store's bounded retry projection — the same
  * reading `diagnoseTaskDispatch` makes, so every surface starts from one
  * record. `reviewerAlive` answers for the live attempt's runner. */
-export function reviewFactsOf(retry: ReviewRetryState | null, reviewerAlive: (runner: string) => boolean, automaticPending = false, reviewer: string | null = null): ReviewFacts | null {
+export function reviewFactsOf(retry: ReviewRetryState | null, reviewerAlive: (runner: string) => boolean, automaticPending = false, reviewer: string | null = null, reviewPart?: string): ReviewFacts | null {
   if (retry === null || retry.state === "unrequested") {
     if (!automaticPending) return null;
     return {
       state: "queued", attempt: 1, cap: 1, attempts: 0, retriesRemaining: 0, latestReason: null, interrupted: false,
-      queuedBy: null, queuedOrigin: "automatic", reviewerAlive: false, automaticPending: true, reviewer,
+      queuedBy: null, queuedOrigin: "automatic", reviewerAlive: false, automaticPending: true, reviewer, reviewPart,
     };
   }
   const current = retry.live ?? (retry.state === "queued" ? null : retry.latest);
@@ -121,8 +122,13 @@ export function reviewFactsOf(retry: ReviewRetryState | null, reviewerAlive: (ru
     queuedOrigin: retry.openRequest?.origin ?? null,
     reviewerAlive: retry.live !== null && reviewerAlive(retry.live.runner),
     automaticPending,
-    reviewer,
+    reviewer, reviewPart,
   };
+}
+
+function reviewContext(review?: ReviewFacts | null) {
+  return { reviewer: review?.reviewer ?? null, reviewPart: review?.reviewPart,
+    reviewOffline: review?.state === "running" && !review.reviewerAlive };
 }
 
 /** The tokens a review in flight wears — the dispatch codes, unchanged. */
@@ -142,7 +148,7 @@ function reviewStatusOf(review: ReviewFacts | null): DisplayStatus | null {
   // (build-review.ts settles a failed or stale pending row as not-reviewed on
   // its next pass). Once settled, the result reads as it would unreviewed.
   if (review === null || review.automaticPending !== true) return null;
-  const status = taskStatusOf({ stage: "reviewing", needContext: { reviewer: review.reviewer ?? null } });
+  const status = taskStatusOf({ stage: "reviewing", needContext: reviewContext(review) });
   return { token: "reviewing", label: status.headline, detail: status.sentence, tone: workToneOf(status.headline), action: { label: OPEN_RESULT, kind: "open-result" } };
 }
 
@@ -674,8 +680,7 @@ export function workStatusOf(facts: WorkFacts, resultDisplay?: DisplayStatus): W
   const stage = complete ? "complete" : read.stage === "building" && facts.checking ? "checking"
     : done && !["needs-you", "failed", "waiting", "reviewing", "checking"].includes(read.stage) ? "finished" : read.stage;
   const level = facts.result?.checkLevel ?? null;
-  const reviewer = stage === "reviewing" ? facts.result?.review?.reviewer ?? null : null;
-  const shared = taskStatusOf({ stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), ...(reviewer === null ? {} : { needContext: { reviewer } }), reason: plainReasonOf(stage, status.token, status.detail),
+  const shared = taskStatusOf({ stage, ...(read.need === undefined ? {} : { need: read.need }), ...(read.wait === undefined ? {} : { wait: read.wait }), ...(stage !== "reviewing" ? {} : { needContext: reviewContext(facts.result?.review) }), reason: plainReasonOf(stage, status.token, status.detail),
     report: facts.result?.role === "scout", ...(facts.machine === true ? { machine: true } : {}), checks: stage !== "finished" && stage !== "complete" ? null : VERIFIED_RESULT.has(status.token) ? { status: "passed", exitCode: null, head: null, level }
       : level === "off" ? { status: "not-run", exitCode: null, head: null, level } : null });
   if (complete) return { ...status, label: shared.headline, tone: workToneOf(shared.headline), detail: shared.sentence, action: null, views: status.views.filter(view => view !== "needs-you"), rank: 3 };
@@ -903,7 +908,7 @@ export function stepRowsOf(view: StepRowFacts): StepRow[] | null {
           : said === CHECKS_OUT_OF_DATE ? "The check command changed since they ran"
           : said === "Checks failed" ? headline === "Complete" ? "The checks failed when they ran again" : "The checks failed" : stoppedWord, at: null };
         if (step.state === "current") return { sentence: said === "Checks running" || headline === "Checking" ? "The checks are running"
-          : headline === "Reviewing" ? "Reviewing the change" : step.needsYou ? "" : "Waiting for the checks", at: null };
+          : step.needsYou ? "" : "Waiting for the checks", at: null };
         return { sentence: "The project's checks run on the result", at: null };
       }
       case "ready":

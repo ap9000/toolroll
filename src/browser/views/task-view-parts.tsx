@@ -43,6 +43,15 @@ function WhenTime({ iso }: { iso: string | null }) {
 export function TaskApprovalCard({ approval, className }: { approval: BrowserTaskApproval; className?: string }) {
   let content: ReactElement;
   switch (approval.kind) {
+    case "plan-unavailable":
+      content = <div className="card approve-form approve-problem">
+        <p>{approval.problem}</p>
+        {approval.retry && <PostForm action={approval.retry.action}>
+          <input type="hidden" name="source" value={approval.retry.source} />
+          <KButton type="submit" label="Plan again" />
+        </PostForm>}
+      </div>;
+      break;
     case "revision-problem":
       content = <div className="card approve-form approve-problem">
         <p><strong>Can&apos;t approve this revision yet:</strong> {approval.problem}.</p>

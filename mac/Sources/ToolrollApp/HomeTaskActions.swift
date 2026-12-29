@@ -39,6 +39,7 @@ struct HomeTaskActions: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            if let problem { Text(verbatim: problem).foregroundStyle(ToolrollPalette.danger) }
             if let receipt {
                 Text(verbatim: receipt)
             } else if let question {
@@ -48,7 +49,7 @@ struct HomeTaskActions: View {
                 }
                 .id(question.id)
             } else if let plan = review.card, let digest = plan.digest {
-                HomePlanTerms(version: digest, rows: plan.terms)
+                HomePlanTerms(version: digest, plan: .init(reading: plan.reading, terms: plan.terms, task: plan.task))
                 Button(review.needsSetup ? "Set password…" : "Approve and build") {
                     if review.needsSetup {
                         store.openSetPassword()
@@ -79,7 +80,6 @@ struct HomeTaskActions: View {
                 }
                 .buttonStyle(KitButtonStyle(lead ? .primary : .ghost))
             }
-            if let problem { Text(verbatim: problem).foregroundStyle(ToolrollPalette.danger) }
         }
         .disabled(!visible || loading || store.busyLabel != nil)
         .padding([.horizontal, .bottom], 16)

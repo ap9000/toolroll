@@ -361,3 +361,17 @@ func canvasPageRefresh() async {
     await reader.load(.refresh, detail: detail, parsed: parsed) { _ in PageBlocksReply(supported: false) }?.value
     #expect(reader.supported == false && reader.saved.isEmpty)
 }
+
+@Test("Canvas viewports require a known account, installation and project root")
+func canvasViewportScope() throws {
+    func key(_ account: String, _ install: String, _ root: String) -> String? {
+        CanvasViewportPersistence.storageKey(owner: WorkspaceIdentity(account: account, install: install,
+                                                                     origin: "https://team.example"), root: root)
+    }
+    let original = try #require(key("alex", "home", "/repos/shop"))
+    #expect(key("alex", "home", "/repos/site") != original)
+    #expect(key("sam", "home", "/repos/shop") != original)
+    #expect(key("alex", "office", "/repos/shop") != original)
+    #expect(key("alex", "", "/repos/shop") == nil)
+    #expect(key("alex", "home", "shop") == nil)
+}

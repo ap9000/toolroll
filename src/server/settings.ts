@@ -18,7 +18,7 @@ import { pairComputer } from "../computer-use/pairing.js";
 import { changeComputerPolicy, computerSettings } from "../computer-use/policy.js";
 import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "../companion/passkey-gate.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, isKeyedProvider, ownSignInOf } from "../acp-agents.js";
-import { LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
+import { canSetCommandDefault, commandDefaultOn, commandSettings, dismissCommandNotice, LIVE_VIEW_CONSENT, liveViewConsentDigest, setLiveCommands } from "../live-detail.js";
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
 import { clearFallbackChain, fallbackSettingOf, parseEntry, setFallbackChain, setPaidGrant, type FallbackEntry } from "../fallback.js";
 import { galleryTemplateOf } from "../flow-gallery.js";
@@ -229,7 +229,7 @@ import { sweepSchedule, sweepScheduleWords, type SweepSchedule } from "../storag
 import { landedSummary, type LandedSummary } from "../landed-cleanup.js";
 import { bytesWords, CLEANUP_CHOICES, DEFAULT_LOW_DISK_GB, IDLE_CHOICES, idleCleanupWords, LOW_DISK_CHOICES, parseCleanup, parseIdle, parseLowDiskGb } from "../storage.js";
 import { setTaskSizing, taskSizingSetting } from "../task-sizing.js";
-import { localActNow } from "../local-owner.js";
+import { localActNow, localOwnerRefusal } from "../local-owner.js";
 import { carriedChatDailyTurns,checkoutIdle,checkoutLowDiskGb,isDigestTime,leadQuickAnswersOn,liveBackupState,setCheckoutIdle,setCheckoutLowDiskGb,localModeOf,RESULT_SCREENSHOTS,setLeadQuickAnswers,setLiveBackupSettings,setLocalModeOff,type BackupRun, type BackupSettings, type LiveBackupState, type MonitoringStatus, type ResultScreenshots,type Store, type VerifyCommand } from "../store.js";
 import { defaultLiveFolder,liveCopies,liveFolderOf,liveFolderProblem } from "../live-backup.js";
 import { checkTeamsCredentials,clearTeamsCredentials,loadTeamsCredentials,saveTeamsCredentials,TeamsError } from "../teams-api.js";
@@ -534,6 +534,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
             changed: leadPlanSetting!.setBy !== null && leadPlanSetting!.at !== null ? { by: leadPlanSetting!.setBy, at: leadPlanSetting!.at } : null,
           },
         };
+    if ("liveView" in view && view.liveView && url.searchParams.get("commands") === "1") view.liveView.expanded = true;
     const net = "network" in view ? view.network : undefined;
     const networkRequest = process.platform !== "win32" || net === undefined
       ? null
@@ -1351,22 +1352,39 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     store.bumpWake();
     return back("said", changed.before === changed.after ? "Nothing changed." : `Saved. Up to ${n} at once.`);
   }
-  // Settings → Project → Live view (live-detail.ts): an approver for the project shows commands with their password,
-  // or hides them in one step; the ledger keeps each change. It applies from the next run.
   async function projectLiveView(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.projectLiveView);
-    const repo = body.get("repo") ?? "";
-    if (!consoleProjects().includes(repo) || !visible(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/project");
-    if (who.via !== "cookie" || who.role !== "approver" || store.isDemo() || !store.accountCanAccess(who.name, repo)) return refuse(response, who, 403, "An approver for this project changes the live view.", "/settings/project");
-    const back = sayTo(response, `/settings/project?repo=${encodeURIComponent(repo)}`);
+    const path = body.get("repo");
     const act = body.get("act");
-    if (act === "off") return back("said", setLiveCommands(store, { repo, commands: false, by: who.name, via: "the console" }, now).said);
-    if (act !== "on") return back("problem", "That change isn't available.");
-    // Single use, for this person and exactly this change: a replayed or copied form changes nothing.
-    if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(repo))) return back("problem", "That form was already used or is out of date. Try again from this page.");
-    if (!authenticateCredential(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to show commands.");
-    return back("said", setLiveCommands(store, { repo, commands: true, by: who.name, via: "the console" }, now).said);
+    if (path === null || ["repo", "act", "password", "nonce"].some(key => posted.getAll(key).length > 1)) {
+      return refuse(response, who, 400, "Reload Settings and try again.", "/settings");
+    }
+    const repo = path === "" ? null : path;
+    const canChange = () => who.via === "cookie" && who.role === "approver" && !store.isDemo() &&
+      (repo === null ? store.isInstanceOperator(who.name) && (act !== "all-on" || canSetCommandDefault(store, who.name, clock())) :
+        consoleProjects().includes(repo) && visible(repo) && store.accountCanAccess(who.name, repo));
+    if (who.via !== "cookie" || !canChange()) return refuse(response, who, 403, "You can’t change this setting.", "/settings");
+    const back = sayTo(response, repo === null ? "/settings/general" : `/settings/project?repo=${encodeURIComponent(repo)}`);
+    const inherit = act === "inherit-on" || act === "inherit-off";
+    const on = act === "on" || act === "inherit-on" || act === "all-on";
+    const unchecked = act === null && !!body.get("nonce");
+    if (repo === null ? act !== "all-on" && act !== "all-off" && act !== "dismiss" && !unchecked : !inherit && act !== "on" && act !== "off") {
+      return back("problem", "That change isn't available.");
+    }
+    if (on) {
+      if (!consumeApprovalNonce(body.get("nonce") ?? "", who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(repo, inherit))) return back("problem", "That form was already used or is out of date. Try again from this page.");
+      if (who.authority === "local-owner" && store.accountOf(who.name)?.passwordSet === false) return back("problem", localOwnerRefusal(false, "/").message);
+      if (!authenticateCredential(who, body.get("password") ?? "", repo).ok) return back("problem", "Enter your Toolroll password to show commands.");
+    }
+    const saved = store.transact(() => {
+      if (!canChange() || store.accountOf(who.name)?.generation !== who.session.generation || !sessions.holds(who.session)
+          || !sessions.savedNow(who.session) || !sessionWithinLifetime(who.session, clock().getTime())) return null;
+      if (act === "dismiss") return dismissCommandNotice(store, who.name, body.get("nonce") ?? "", now) ? { said: "Dismissed." } : null;
+      if (inherit && commandDefaultOn(store, clock()) !== on) return null;
+      return setLiveCommands(store, { repo, commands: inherit ? null : on, by: who.name, via: "the console" }, now);
+    });
+    return saved ? back("said", saved.said) : back("problem", "Settings or access changed. Reload and try again.");
   }
   // Settings → Project → Network (egress.ts): what the project's builds may reach. An approver for the project changes it
   // with their password typed now; the ledger keeps before → after. New scopes use it; approved ones keep theirs.
@@ -3997,7 +4015,34 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const resolved = resolveSettingsProject(url, project, { projects: consoleProjects, canOpen: repo => visible(repo) });
     if (!resolved.ok) return refuse(response, who, resolved.status, resolved.message, "/settings");
     const asked = askedSection(url);
+    const state = who.via === "cookie" ? commandSettings(store, who.name, now) : null;
+    const commands = state && { ...state, nonce: state.canEnable ? mintApprovalNonce(who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(null)) : "" };
+    if (url.searchParams.get("commands") === "1") return respond(response, 200, "application/json", JSON.stringify({ commands }));
     const drawn = renderAreaData("general", sectionImplsFor(NO_SUBJECT), sectionBase(who, resolved.project, now), asked);
+    if (commands) {
+      const title = "Show agents' commands";
+      const items: SettingsBlockItem[] = [];
+      if (commands.notice) items.push(
+        { type: "notice", text: "Toolroll turned off the default because someone else gained access. Projects keep their own choices." },
+        { type: "form", form: { action: "/settings/project/live-view", hidden: { repo: "", act: "dismiss", nonce: commands.notice },
+          fields: [], save: { label: "Dismiss", variant: "ghost" } } });
+      if (!commands.canEnable) {
+        if (!commands.notice) items.push({ type: "note", text: "Commands are off by default while others have access." });
+      } else items.push({ type: "form", form: {
+        id: "command-default", proof: "project-live-view", action: "/settings/project/live-view", native: true,
+        hidden: { repo: "", nonce: commands.nonce }, proofWhen: ["act", "all-on"],
+        fields: [{ kind: "switch", name: "act", label: title, switchLabel: "All projects", on: commands.on, value: "all-on",
+          hint: "Commands and output can include secrets. Applies to new runs unless a project has its own setting." }],
+        confirm: "Show commands and output by default in all projects", gate: true,
+      } });
+      const install = drawn.sections.find(section => section.id === "install-mode");
+      if (install && !commands.canEnable && !commands.notice) {
+        install.items = [...install.items, ...items];
+      } else {
+        drawn.jump.push({ id: "commands", title });
+        drawn.sections.push({ id: "commands", title: commands.canEnable ? "Live output" : title, items });
+      }
+    }
     return areaScreen(ctx, "General", { group: "general", lead: "How Toolroll looks and behaves.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
   }
   async function computersPage(ctx: HandlerContext): Promise<void> {

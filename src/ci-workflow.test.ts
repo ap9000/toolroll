@@ -15,7 +15,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { areaLanes, diffEntries, docsPath, parseNameStatus, releaseFilesOnly } from "../scripts/ci-scope.mjs";
 import { planWorkers } from "../scripts/ci-timings.mjs";
-import { runMetrics, renderMetrics } from "../scripts/ci-run-metrics.mjs";
+import { measureAttempt, runMetrics, renderMetrics } from "../scripts/ci-run-metrics.mjs";
 import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
 import { pullRequestPaths, swiftScope } from "../scripts/ci-swift-scope.mjs";
 import { pullRequestChanges, upgradeScope } from "../scripts/ci-upgrade-scope.mjs";
@@ -411,6 +411,18 @@ describe("the CI workflows", () => {
     expect(reported(change).find(one => one.name === "native · linux cgroup")?.runner).toBe("ubuntu-latest");
     // The Windows repeat job only joins pull requests that touch Windows containment; it is never a required check.
     expect(names(pr(["src/containment.ts"])).filter(name => !all.includes(name) && !skippedShards.includes(name))).toEqual([REPEAT]);
+  });
+
+  test("the Windows repeats: one job on a pull request; the 20 cold starts only by hand or on a flake-proof/ branch", () => {
+    const repeat = workflow("windows-containment-repeat.yml"), cold = workflow("windows-cold-start.yml");
+    expect(Object.keys(repeat.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
+    expect(repeat.jobs["repeat"]!.strategy).toBeUndefined();
+    expect(cold.on).toEqual({ workflow_dispatch: null, push: { branches: ["flake-proof/**"] } });
+    expect(cold.jobs["cold"]!.strategy?.matrix?.["start"]).toEqual(Array.from({ length: 20 }, (_, at) => at + 1));
+    for (const one of [repeat, cold]) {
+      expect(one.permissions, one.file).toEqual({ contents: "read" });
+      for (const job of Object.values(one.jobs)) expect((job as { "timeout-minutes"?: unknown })["timeout-minutes"], one.file).toBe(15);
+    }
   });
 
   test("every job that installs the candidate takes its Node's newest patch release: a cached older one hid SQLite 3.54.1 from 0.9.105's suite", () => {
@@ -1309,7 +1321,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     `${prefix}-${event.kind === "pull_request" ? `pr-${number}` : run}`;
 
   test("item 5: a newer push cancels any pull request's older run (including release-*); never a main push's, a call's or the schedule's", () => {
-    for (const [file, prefix] of [["ci.yml", "ci"], ["journeys.yml", "journeys"], ["journeys-app.yml", "journeys-app"], ["native-lanes.yml", "native"]] as const) {
+    for (const [file, prefix] of [["ci.yml", "ci"], ["journeys.yml", "journeys"], ["journeys-app.yml", "journeys-app"], ["native-lanes.yml", "native"], ["windows-containment-repeat.yml", "windows-repeat"]] as const) {
       expect(concurrencyOf(file), file).toEqual({
         group: `${prefix}-\${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
         "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}",
@@ -2566,5 +2578,37 @@ describe("completed CI measurements never judge a PR", () => {
     expect(renderMetrics(metrics)).toContain("Tests (30 s)");
     expect(() => runMetrics(run, jobs, [], { repository: "a/b", runId: 7, attempt: 2 })).toThrow(/attempt changed/);
     expect(() => runMetrics(run, [{ ...jobs[0], run_attempt: 2 }], [], { repository: "a/b", runId: 7, attempt: 1 })).toThrow(/another CI attempt/);
+  });
+
+  // GitHub's answers after someone reruns the failed jobs seconds after attempt 1 ends, before this workflow reads them.
+  const rerunApi = (attempts: Record<number, object>) => {
+    const asked: string[] = [];
+    const base = { id: 7, workflow_id: 3, path: run.path, repository: run.repository, head_sha: run.head_sha, event: "pull_request" };
+    const latest = { ...base, run_attempt: 2, status: "in_progress", conclusion: null, created_at: iso(0), run_started_at: iso(692), updated_at: iso(694) };
+    const api = async (path: string): Promise<unknown> => {
+      asked.push(path);
+      if (path === "/actions/runs/7") return latest;
+      const one = /^\/actions\/runs\/7\/attempts\/(\d+)(\/jobs\?per_page=100&page=1)?$/.exec(path);
+      if (one?.[2]) return { total_count: 1, jobs: [{ ...jobs[0], run_attempt: Number(one[1]) }] };
+      if (one) return { ...base, run_attempt: Number(one[1]), ...attempts[Number(one[1])] };
+      if (path === "/actions/workflows/3/runs?event=pull_request&status=completed&per_page=100") return { workflow_runs: [] };
+      throw new Error("unexpected request " + path);
+    };
+    return { api, asked };
+  };
+  test("a rerun that has already started doesn't hide the attempt that just finished", async () => {
+    const { api } = rerunApi({ 1: { status: "completed", conclusion: "failure", created_at: iso(1), run_started_at: iso(1), updated_at: iso(684) } });
+    await expect(measureAttempt({ repository: "a/b", runId: 7, attempt: 1 }, api)).resolves.toMatchObject({
+      attempt: 1, conclusion: "failure", attemptExecutionSeconds: 683, observedRunSeconds: 684, macExecutionSeconds: 40 });
+  });
+  test("a later attempt still counts elapsed time from the run's first creation", async () => {
+    const { api } = rerunApi({ 2: { status: "completed", conclusion: "success", created_at: iso(692), run_started_at: iso(690), updated_at: iso(1133) } });
+    await expect(measureAttempt({ repository: "a/b", runId: 7, attempt: 2 }, api)).resolves.toMatchObject({
+      attempt: 2, conclusion: "success", attemptExecutionSeconds: 443, observedRunSeconds: 1133 });
+  });
+  test("an attempt GitHub doesn't report as finished is refused, and asked for once", async () => {
+    const { api, asked } = rerunApi({ 1: { status: "in_progress", conclusion: null, created_at: iso(1), run_started_at: iso(1), updated_at: iso(600) } });
+    await expect(measureAttempt({ repository: "a/b", runId: 7, attempt: 1 }, api)).rejects.toThrow("CI run or attempt changed");
+    expect(asked.filter(path => path === "/actions/runs/7/attempts/1")).toHaveLength(1);
   });
 });

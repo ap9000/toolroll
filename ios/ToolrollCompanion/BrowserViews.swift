@@ -248,7 +248,12 @@ struct BrowserHomeView: View {
                         .foregroundStyle(appearance.tintText)
                 }
             }
-            .task { await loadProfiles() }
+            .task(id: appState.chatScope) { await loadProfiles() }
+            .onChange(of: appState.chatScope) { _, _ in
+                activeSession = nil
+                profiles = []
+                onePasswordAvailable = false
+            }
             .refreshable { await loadProfiles() }
             .fullScreenCover(item: $activeSession, onDismiss: { Task { await loadProfiles() } }) { session in
                 BrowserSessionView(appState: appState, initialSession: session, onePasswordAvailable: onePasswordAvailable)
@@ -257,10 +262,12 @@ struct BrowserHomeView: View {
     }
 
     private func loadProfiles() async {
+        let scope = appState.chatScope
         guard appState.supportsRemoteBrowser else { loading = false; return }
         error = nil
         do {
             let res = try await appState.browserFetch { try await $0.profiles() }
+            guard scope == appState.chatScope, !Task.isCancelled else { return }
             profiles = res.profiles
             onePasswordAvailable = res.onePasswordAvailable
         } catch {
@@ -271,17 +278,21 @@ struct BrowserHomeView: View {
 
     private func openProfile(_ profileId: String, url: String?) {
         let target = url?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scope = appState.chatScope
         openingProfile = profileId
         error = nil
         Task {
             defer { openingProfile = nil }
+            guard scope == appState.chatScope else { return }
             do {
                 let url = target?.isEmpty == true ? nil : target
                 // Sending a live session somewhere new is controlling it: take it over first, which pauses its agent.
                 if url != nil, let live = profiles.first(where: { $0.id == profileId })?.activeSession, !live.takeover {
                     _ = try await appState.browserFetch { try await $0.setTakeover(session: live.id, active: true, reason: "Human takeover from \(CompanionDeviceName.current)") }
                 }
+                guard scope == appState.chatScope else { return }
                 let session = try await appState.browserFetch { try await $0.open(profile: profileId, url: url) }
+                guard scope == appState.chatScope else { return }
                 activeSession = session
             } catch {
                 self.error = loadFailureMessage(error)
@@ -300,9 +311,15 @@ struct BrowserSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
 
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var owner: String?
+    @State private var frameRequest = 0
+    @State private var inputRevision = 0
+    @State private var frameFailure: String?
     @State private var session: BrowserSessionSummary
     @State private var image: UIImage?
     @State private var urlDraft: String
+    @FocusState private var editingURL: Bool
     @State private var canGoBack = false
     @State private var canGoForward = false
     @State private var inputText = ""
@@ -317,6 +334,7 @@ struct BrowserSessionView: View {
         self.appState = appState
         self.initialSession = initialSession
         self.onePasswordAvailable = onePasswordAvailable
+        _owner = State(initialValue: appState.chatScope)
         _session = State(initialValue: initialSession)
         _urlDraft = State(initialValue: initialSession.url == "about:blank" ? "" : initialSession.url)
     }
@@ -330,16 +348,32 @@ struct BrowserSessionView: View {
             bottomInputBar
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
-        .task { await streamFrames() }
+        .onChange(of: streamActive ? appState.connectionGeneration : nil) { _, _ in
+            image = nil
+            frameFailure = nil
+        }
+        .task(id: streamActive ? "\(appState.connectionGeneration)#\(inputRevision)" : nil) {
+            guard streamActive, !Task.isCancelled else { return }
+            await streamFrames(clock: ContinuousClock())
+        }
+        .onChange(of: appState.chatScope) { _, _ in
+            image = nil
+            inputText = ""
+            showCredentials = false
+            dismiss()
+        }
         .sheet(isPresented: $showCredentials) {
-            BrowserCredentialsSheet(appState: appState, sessionId: session.id) { filled in
+            BrowserCredentialsSheet(appState: appState, sessionId: session.id, owner: owner) { filled in
                 notice = "Filled \(filled) on your Mac"
-                Task { await fetchOneFrame() }
             }
             .themedSheetBackground()
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
+    }
+
+    private var streamActive: Bool {
+        scenePhase == .active && !showCredentials && owner != nil && owner == appState.chatScope
     }
 
     private var topControls: some View {
@@ -354,6 +388,7 @@ struct BrowserSessionView: View {
                         .font(.caption)
                         .foregroundStyle(session.origin.hasPrefix("https://") ? ToolrollTheme.success : ToolrollTheme.muted)
                     TextField("Enter URL…", text: $urlDraft)
+                        .focused($editingURL)
                         .font(.subheadline)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -434,6 +469,8 @@ struct BrowserSessionView: View {
                                 .onChanged { v in scale = min(4, max(1, lastScale * v.magnification)) }
                                 .onEnded { _ in lastScale = scale; if scale < 1.05 { scale = 1; lastScale = 1 } }
                         )
+                } else if let frameFailure {
+                    Text(frameFailure).font(.footnote).foregroundStyle(ToolrollTheme.terminalInk)
                 } else {
                     VStack(spacing: 10) {
                         ProgressView().tint(.white)
@@ -456,6 +493,7 @@ struct BrowserSessionView: View {
                         .foregroundStyle(secureInput ? appearance.tintText : ToolrollTheme.muted)
                         .frame(width: 34, height: 34)
                 }
+                .disabled(sending)
                 .accessibilityLabel(secureInput ? "Secure password input on" : "Switch to secure password input")
 
                 Group {
@@ -501,7 +539,9 @@ struct BrowserSessionView: View {
                 Spacer()
                 Button("Close tab") {
                     Task {
-                        _ = try? await appState.browserFetch { try await $0.close(session: session.id) }
+                        guard owner == appState.chatScope else { return }
+                        let id = session.id
+                        _ = try? await appState.browserFetch { try await $0.close(session: id) }
                         dismiss()
                     }
                 }
@@ -524,16 +564,17 @@ struct BrowserSessionView: View {
 
     private func sendTypedText() {
         let value = inputText
-        guard !value.isEmpty else { return }
+        guard !value.isEmpty, !sending, streamActive else { return }
         send(.text(value, secure: secureInput))
     }
 
     /// The Mac takes a person's input only while they have taken the session over: the first touch takes it over
     /// (pausing the agent), as the Take over button would.
     private func takeOverIfNeeded() async -> Bool {
+        guard streamActive else { return false }
         guard !session.takeover else { return true }
         await toggleTakeover()
-        return session.takeover
+        return streamActive && session.takeover
     }
 
     private func send(_ command: BrowserInputCommand) {
@@ -542,11 +583,16 @@ struct BrowserSessionView: View {
             defer { sending = false }
             guard await takeOverIfNeeded() else { return }
             do {
-                session = try await appState.browserFetch { try await $0.input(session: session.id, command: command) }
-                if case .text(let value, _) = command, value == inputText { inputText = "" }
-                if case .navigate = command { urlDraft = session.url }
-                try? await Task.sleep(for: .milliseconds(180))
-                await fetchOneFrame()
+                let id = session.id
+                let next = try await appState.browserFetch { try await $0.input(session: id, command: command) }
+                guard owner == appState.chatScope, next.id == id else { return }
+                frameRequest += 1
+                inputRevision += 1
+                if next.url != session.url { image = nil }
+                session = next
+                if case .navigate(let url) = command, urlDraft.utf8.elementsEqual(url.utf8) { urlDraft = session.url }
+                if case .text(let value, let secure) = command, secure == secureInput,
+                   inputText.utf8.elementsEqual(value.utf8) { inputText = "" }
             } catch {
                 notice = loadFailureMessage(error)
             }
@@ -555,7 +601,14 @@ struct BrowserSessionView: View {
 
     private func toggleTakeover() async {
         do {
-            session = try await appState.browserFetch { try await $0.setTakeover(session: session.id, active: !session.takeover, reason: "Human takeover from \(CompanionDeviceName.current)") }
+            guard owner != nil, streamActive else { return }
+            let id = session.id, active = !session.takeover
+            let next = try await appState.browserFetch { try await $0.setTakeover(session: id, active: active, reason: "Human takeover from \(CompanionDeviceName.current)") }
+            guard owner == appState.chatScope, next.id == id else { return }
+            frameRequest += 1
+            inputRevision += 1
+            if next.url != session.url { image = nil }
+            session = next
             notice = session.takeover ? "Agent paused — you're in control" : "Handed back to agent"
         } catch {
             notice = loadFailureMessage(error)
@@ -563,29 +616,47 @@ struct BrowserSessionView: View {
     }
 
     private func fetchOneFrame() async {
+        guard streamActive, !Task.isCancelled else { return }
+        frameRequest += 1
+        let request = frameRequest, id = session.id
+        let generation = appState.connectionGeneration
+        func current() -> Bool {
+            !Task.isCancelled && streamActive && request == frameRequest
+                && generation == appState.connectionGeneration && session.id == id
+        }
         do {
-            let f = try await appState.browserFetch { try await $0.frame(session: session.id, quality: 58) }
+            let f = try await appState.browserFetch { try await $0.frame(session: id, quality: 58) }
+            guard current(), f.id == id else { return }
+            let decoded = await Self.decodeFrame(f.data)
+            guard current() else { return }
+            // Navigation, takeover state and pixels must describe the same frame.
+            image = decoded
+            frameFailure = decoded == nil ? "This image can't be shown right now." : nil
             canGoBack = f.canGoBack
             canGoForward = f.canGoForward
-            if urlDraft.isEmpty || (!f.url.isEmpty && f.url != session.url && f.url != "about:blank") {
+            if !editingURL, urlDraft.isEmpty || (!f.url.isEmpty && f.url != session.url && f.url != "about:blank") {
                 urlDraft = f.url
             }
             session = BrowserSessionSummary(
                 id: f.id, profile: f.profile, url: f.url, origin: f.origin, title: f.title,
                 width: f.width, height: f.height, takeover: f.takeover, takeoverReason: f.takeoverReason, updatedAt: f.updatedAt
             )
-            if let data = Data(base64Encoded: f.data), let ui = UIImage(data: data) {
-                image = ui
-            }
         } catch {
-            // Keep last frame during transient blip.
+            guard current() else { return }
+            image = nil
+            frameFailure = loadFailureMessage(error)
         }
     }
 
-    private func streamFrames() async {
+    private nonisolated static func decodeFrame(_ base64: String) async -> UIImage? {
+        guard !Task.isCancelled, let data = Data(base64Encoded: base64) else { return nil }
+        return ChatAttachmentLoader.decodeForDisplay(data)
+    }
+
+    private func streamFrames<C: Clock>(clock: C) async where C.Duration == Duration {
         while !Task.isCancelled {
             await fetchOneFrame()
-            try? await Task.sleep(for: .milliseconds(450))
+            do { try await clock.sleep(for: .milliseconds(450)) } catch { return }
         }
     }
 }
@@ -595,6 +666,7 @@ struct BrowserSessionView: View {
 private struct BrowserCredentialsSheet: View {
     @Bindable var appState: CompanionAppState
     let sessionId: String
+    let owner: String?
     let onFilled: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -667,7 +739,10 @@ private struct BrowserCredentialsSheet: View {
     private func load() async {
         defer { loading = false }
         do {
-            response = try await appState.browserFetch { try await $0.credentials(session: sessionId) }
+            guard owner == appState.chatScope else { return }
+            let result = try await appState.browserFetch { try await $0.credentials(session: sessionId) }
+            guard !Task.isCancelled, owner == appState.chatScope else { return }
+            response = result
         } catch {
             self.error = loadFailureMessage(error)
         }
@@ -679,7 +754,9 @@ private struct BrowserCredentialsSheet: View {
         Task {
             defer { filling = false }
             do {
+                guard owner == appState.chatScope else { return }
                 let res = try await appState.browserFetch { try await $0.fillCredential(session: sessionId, itemId: itemId, field: field) }
+                guard owner == appState.chatScope else { return }
                 onFilled(res.filled)
                 dismiss()
             } catch {

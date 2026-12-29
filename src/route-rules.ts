@@ -322,8 +322,8 @@ function act<T>(store: Store, body: () => T): T | RuleRefusal {
     throw error;
   }
 }
-function prove(store: Store, door: RuleDoor, which: RuleAct, repo: string) {
-  const proved = proveRuleDoor(store, door, which, repo);
+function prove(store: Store, door: RuleDoor, which: RuleAct, repo: string, target?: { id: string; now: Date }) {
+  const proved = proveRuleDoor(store, door, which, repo, target);
   if (!proved.ok) throw new Refused(refused(proved.reason));
   return proved.door;
 }
@@ -338,7 +338,7 @@ const known = (store: Store, repo: string) => store.knownRepos().includes(repo) 
 export function acceptSuggestion(store: Store, input: { repo: string; id: string }, door: RuleDoor, now: Date): { ok: true; rule: number; suggestion: Suggestion } | RuleRefusal {
   return act(store, () => {
     if (!known(store, input.repo)) throw new Refused(refused("unknown-project"));
-    const proved = prove(store, door, "accept", input.repo);
+    const proved = prove(store, door, "accept", input.repo, { id: input.id, now });
     const asked = readSuggestionId(input.id);
     if (asked === null) throw new Refused(refused("not-found"));
     if (store.handle.prepare("SELECT 1 FROM route_rule WHERE repo = ? AND cohort_size = ? AND state IN ('active','trialling','paused')").get(input.repo, asked.size) !== undefined) throw new Refused(refused("taken"));
@@ -378,7 +378,7 @@ export function keepRule(store: Store, ruleId: number, door: RuleDoor, now: Date
   return act(store, () => {
     const rule = ruleById(store, ruleId);
     if (rule === null || rule.kind !== "rule" || rule.state !== "paused") throw new Refused(refused("not-found"));
-    const proved = prove(store, door, "keep", rule.repo);
+    const proved = prove(store, door, "keep", rule.repo, { id: String(ruleId), now });
     if (rule.grant === null || rule.grant.policyVersion !== ROUTING_POLICY_VERSION || Date.parse(rule.grant.expires) <= now.getTime()) throw new Refused(refused("stale-suggestion", "This rule's terms ended. Nothing was saved."));
     const configured = configuredBuilder(store, rule.repo, rule.cohortSize);
     if (configured === null || configured.provider !== rule.configured.provider || configured.model !== rule.configured.model) {

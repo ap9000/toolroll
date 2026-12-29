@@ -355,6 +355,8 @@ public struct TrackpadSwipeAccumulator: Sendable, Equatable {
     public static let maxDragVisual: Double = 240.0
 
     public private(set) var active: Bool = false
+    private var card: DecideCard?
+    private var session: UInt64?
     public private(set) var horizontalDelta: Double = 0
     public private(set) var verticalDelta: Double = 0
 
@@ -378,6 +380,20 @@ public struct TrackpadSwipeAccumulator: Sendable, Equatable {
     public var candidateDirection: DecideSwipeDirection? {
         guard abs(horizontalDelta) > 12, abs(horizontalDelta) >= abs(verticalDelta) * 1.1 else { return nil }
         return horizontalDelta > 0 ? .right : .left
+    }
+
+    public mutating func record(card: DecideCard, session: UInt64, phase: Phase,
+                                deltaX: Double, deltaY: Double, isMomentum: Bool) -> DecideSwipeDirection? {
+        guard !isMomentum else { return nil }
+        if phase == .began {
+            self.card = card
+            self.session = session
+        }
+        guard self.card == card, self.session == session else {
+            reset()
+            return nil
+        }
+        return record(phase: phase, deltaX: deltaX, deltaY: deltaY, isMomentum: false)
     }
 
     public mutating func record(
@@ -411,6 +427,8 @@ public struct TrackpadSwipeAccumulator: Sendable, Equatable {
     }
 
     public mutating func reset() {
+        card = nil
+        session = nil
         active = false
         horizontalDelta = 0
         verticalDelta = 0

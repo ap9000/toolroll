@@ -49,11 +49,12 @@ struct AgentsModelsView: View {
                     }
                 }
         }
-        .phoneTitle(leadOnly ? "Lead" : "Agents & Models")
+        .phoneTitle(focus == "check" ? "Agent status" : leadOnly ? "Lead" : "Agents & Models")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: [appState.chatScope, project]) {
+        .task(id: [appState.chatScope, project, String(appState.leadSettingsRevision)]) {
             if loadedPairing != appState.chatScope, settings != nil {
                 editing = nil
+                signingIn = nil
                 settings = nil
                 showSetup = false
                 if project != "all" { project = "all"; return }
@@ -61,11 +62,13 @@ struct AgentsModelsView: View {
             await load()
         }
         .navigationDestination(isPresented: $showSetup) {
-            if let settings { setup(settings) }
+            if let settings, loadedPairing == appState.chatScope, settings.project == project { setup(settings) }
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
         .sheet(item: $signingIn) { agent in
-            AgentSignInView(appState: appState, provider: agent.id, name: agent.name) { Task { await load(check: true) } }
+            if loadedPairing == appState.chatScope, settings?.project == project {
+                AgentSignInView(appState: appState, provider: agent.id, name: agent.name) { Task { await load(check: true) } }
+            }
         }
         .sheet(item: $editing) { choice in
             if let settings, loadedPairing == appState.chatScope {
@@ -98,6 +101,8 @@ struct AgentsModelsView: View {
                             Button("All projects") { project = "all" }
                         }
                     }
+                } else if let settings, loadedPairing == appState.chatScope, settings.project == project, focus == "check" {
+                    inventory(settings)
                 } else if let settings, loadedPairing == appState.chatScope, settings.project == project {
                     scopePicker(settings).id("scope")
                     if chat == nil { ToolDiagnosticsSection(settings.toolDiagnostics) }
@@ -230,15 +235,21 @@ struct AgentsModelsView: View {
                 .frame(minHeight: 44)
                 .id(agent.id)
             }
-            Button { Task { await load(check: true) } } label: {
-                if checking { ProgressView("Checking…") }
-                else { Label("Check", systemImage: Vocabulary.Symbols.refresh) }
+            if data.canChange {
+                Button { Task { await load(check: true) } } label: {
+                    if checking { ProgressView("Checking…") }
+                    else { Label(focus == "check" ? "Check again" : "Check", systemImage: Vocabulary.Symbols.refresh) }
+                }
+                .disabled(checking)
+                .id("check")
+                if focus != "check" {
+                    NavigationLink { setup(data) } label: {
+                        Label("Add an agent", systemImage: Vocabulary.Symbols.add)
+                    }.id("add")
+                }
+            } else {
+                Text("Only a workspace operator can check agent status.")
             }
-            .disabled(checking)
-            .id("check")
-            NavigationLink { setup(data) } label: {
-                Label("Add an agent", systemImage: Vocabulary.Symbols.add)
-            }.id("add")
         }
     }
 
@@ -273,16 +284,17 @@ struct AgentsModelsView: View {
         let requested = project
         problem = nil
         checking = check
-        defer { if project == requested { checking = false } }
+        defer { if pairing == appState.chatScope, project == requested { checking = false } }
         do {
             let read = try await appState.agentSettings(project: requested, check: check)
             guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
+            appState.leadSettings.remember(read, scope: appState.leadScope(requested))
             loadedPairing = pairing
             settings = read
         } catch {
             guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
             settings = nil
-            problem = modelLoadProblem(error)
+            problem = focus == "check" ? "Couldn’t check agent status." : modelLoadProblem(error)
         }
     }
 }
@@ -530,6 +542,81 @@ private struct ModelList: View {
                     saved(latest)
                 }
             }
+        }
+    }
+}
+
+struct PhoneLeadModel: View, Equatable {
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working
+    }
+
+    let app: CompanionAppState
+    let project: String
+    let pairing: String?
+    let working: Bool
+    @State private var read: AgentSettings?
+    @State private var saving = false
+    @State private var problem: String?
+    @State private var visible = false
+
+    var body: some View {
+        let role = read?.roles.first { $0.role == "lead" }
+        let groups = read?.groups(for: "lead", search: "") ?? []
+        VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+            LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) },
+                          digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working) { selection in
+                guard let read, let role, !saving, pairing == app.chatScope else { return }
+                let auto = selection.effort == "auto" && role.effort == nil && role.effortUnavailable != true
+                let change = ModelChange(settings: read, role: "lead", provider: selection.provider,
+                                         model: selection.model, effort: auto ? nil : selection.effort)
+                saving = true
+                problem = nil
+                Task {
+                    defer { saving = false }
+                    do {
+                        if app.isDemoMode && read.digest == "demo" {
+                            self.read = try await app.saveSampleLead(change)
+                        } else {
+                            let (reviewed, challenge) = try await app.prepareModel(change, pairing: pairing)
+                            self.read = try await app.setModel(reviewed, challenge: challenge, pairing: pairing)
+                        }
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        problem = (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message
+                            ?? "Couldn’t confirm the change. Check the saved model."
+                        await load()
+                    }
+                }
+            }
+            .equatable()
+            .disabled(saving || !app.canRunActions || (read?.canChange != true && !app.isDemoMode))
+            if let problem {
+                Button { Task { await load() } } label: {
+                    Label(problem + " Reload", systemImage: "arrow.clockwise")
+                        .font(DesignTokens.typeFootnote).frame(minHeight: DesignTokens.targetTouch)
+                }
+            }
+        }
+        .afterLeadFrame($visible)
+        .task(id: [String(visible), String(app.leadSettingsRevision), String(app.canRunActions)]) {
+            if visible && app.canRunActions && !saving { await load(refresh: false) }
+        }
+    }
+
+    private func load(refresh: Bool = true) async {
+        guard pairing == app.chatScope else { return }
+        if refresh { app.leadSettings.clear() }
+        do {
+            let value = try await app.leadSettings.read(app.leadScope(project)) { [app, project] in
+                try await app.agentSettings(project: project, check: false)
+            }
+            guard !Task.isCancelled, pairing == app.chatScope, value.project == project else { return }
+            read = value
+            if !saving { problem = value.canChange && value.groups(for: "lead", search: "").isEmpty ? "No Lead models available." : nil }
+        } catch {
+            if !Task.isCancelled && !saving { problem = modelLoadProblem(error) }
         }
     }
 }

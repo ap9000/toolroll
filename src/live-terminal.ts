@@ -52,6 +52,7 @@ export { dropPendingInput, loadPtySpawn, pendingInputOf, type Pty, type PtySpawn
 const SCREEN_SCROLLBACK_LINES = 5000;
 
 type HeadlessTerminal = {
+  readonly parser: import("@xterm/headless").IParser;
   readonly buffer: import("@xterm/headless").IBufferNamespace;
   readonly rows: number;
   readonly cols: number;
@@ -86,12 +87,47 @@ function onlyHint(line: { getCell(x: number): unknown }, from: number, to: numbe
 export class ScreenMirror {
   private readonly terminal: HeadlessTerminal;
   private readonly serializer: Serializer;
+  private readonly keyboard = { normal: [0], alternate: [0] };
   constructor(cols: number, rows: number, private readonly lines = SCREEN_SCROLLBACK_LINES) {
     const { Terminal } = require("@xterm/headless") as { Terminal: new (options: Record<string, unknown>) => HeadlessTerminal };
     const { SerializeAddon } = require("@xterm/addon-serialize") as { SerializeAddon: new () => Serializer };
     this.terminal = new Terminal({ cols, rows, scrollback: lines, allowProposedApi: true });
     this.serializer = new SerializeAddon();
     this.terminal.loadAddon(this.serializer);
+    const { parser } = this.terminal;
+    parser.registerEscHandler({ final: "c" }, () => {
+      this.keyboard.normal = [0];
+      this.keyboard.alternate = [0];
+      return false;
+    });
+    for (const prefix of [">", "<", "="]) {
+      parser.registerCsiHandler({ prefix, final: "u" }, params => {
+        const stack = this.keyboard[this.terminal.buffer.active.type];
+        const [value = 0, mode = 1] = params;
+        if (typeof value !== "number" || typeof mode !== "number" || params.length > (prefix === "=" ? 2 : 1)) return false;
+        const flags = value & 31;
+        const i = stack.length - 1;
+        if (prefix === ">") {
+          if (i >= 16) stack.shift();
+          stack.push(flags);
+        } else if (prefix === "<") {
+          const count = value || 1;
+          if (count > i) stack[0] = 0;
+          stack.length = Math.max(1, stack.length - count);
+        } else if (mode === 2) stack[i] = stack[i]! | flags;
+        else if (mode === 3) stack[i] = stack[i]! & ~flags;
+        else if (mode <= 1) stack[i] = flags;
+        return false;
+      });
+    }
+  }
+
+  private serialize(scrollback: number): string {
+    const sequence = (stack: number[]) => stack.map((flags, i) =>
+      i === 0 ? (flags ? `\x1b[=${flags}u` : "") : `\x1b[>${flags}u`).join("");
+    const screen = this.serializer.serialize({ scrollback });
+    const alt = this.terminal.buffer.active.type === "alternate";
+    return sequence(this.keyboard.normal) + screen + (alt ? sequence(this.keyboard.alternate) : "");
   }
   /** Bytes written and not yet parsed (xterm parses asynchronously): the host pauses the program while it grows. */
   pending = 0;
@@ -132,7 +168,7 @@ export class ScreenMirror {
             }
           }
           if (chars <= PHONE_SCREEN_BYTES) {
-            const screen = this.serializer.serialize({ scrollback: lines });
+            const screen = this.serialize(lines);
             if (screen.length <= PHONE_SCREEN_BYTES && Buffer.byteLength(screen) <= PHONE_SCREEN_BYTES) {
               result = screen;
               break;
@@ -152,7 +188,7 @@ export class ScreenMirror {
     this.terminal.write("", () => {
       let screen = "";
       for (let lines = this.lines; ; lines = Math.floor(lines / 2)) {
-        try { screen = this.serializer.serialize({ scrollback: lines }); } catch { screen = ""; }
+        try { screen = this.serialize(lines); } catch { screen = ""; }
         if (screen.length <= SNAPSHOT_MAX_CHARS || lines === 0) break;
       }
       done(screen.length <= SNAPSHOT_MAX_CHARS ? screen : "");

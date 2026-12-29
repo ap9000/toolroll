@@ -11,6 +11,8 @@
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import { connect, type Socket } from "node:net";
 import { hostname, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
@@ -21,6 +23,7 @@ import {
   currentContainment,
   describeContainment,
   effectiveContainment,
+  jobObjectContainer,
   overrideContainerFactoryForTests,
   parseContainmentPolicy,
   pinContainment,
@@ -123,6 +126,133 @@ describe("the capability, established by doing", () => {
 
   test("an unknown platform is observed-only and says so", () => {
     expect(probeContainmentCapability({ platform: "freebsd" })).toMatchObject({ backend: null, available: false });
+  });
+});
+
+/** The Windows helper's side of its pipe, played by the test, on a clock only the test moves. */
+describe("the Job Object helper's start-up", () => {
+  const sockets: Socket[] = [];
+  let release = (): void => {};
+  let dir: string;
+  beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "so-pipe-")); });
+  afterEach(() => { for (const socket of sockets.splice(0)) socket.destroy(); release(); rmSync(dir, { recursive: true, force: true }); });
+
+  function start() {
+    let now = 0, wake: (() => void) | null = null, asleep = (): void => {};
+    let sleeping = new Promise<void>(resolve => { asleep = resolve; });
+    const container = jobObjectContainer(
+      { platform: "win32", backend: "job-object", available: true, helper: "helper.ps1", powershell: "powershell.exe", detail: "" }, "t",
+      { now: () => now, sleep: () => new Promise<void>(resolve => { wake = resolve; asleep(); }) }, dir,
+    );
+    release = () => container.release();
+    const launch = container.launch("node", []);
+    const pipe = launch.args[launch.args.indexOf("-Pipe") + 1]!;
+    const child = Object.assign(new EventEmitter(), { exitCode: null as number | null, signalCode: null, kill: () => true });
+    const outcome = launch.attach(child as never);
+    /** Moves the clock and lets the wait look once; says how it ended, or null while it still waits. */
+    const at = async (ms: number): Promise<AttachOutcome | null> => {
+      await sleeping;
+      now = ms;
+      sleeping = new Promise(resolve => { asleep = resolve; });
+      wake!();
+      return Promise.race([outcome, sleeping.then(() => null)]);
+    };
+    const open = async (): Promise<Socket> => {
+      const socket = connect(pipe);
+      sockets.push(socket);
+      await new Promise<void>((resolve, reject) => { socket.once("connect", resolve); socket.once("error", reject); });
+      return socket;
+    };
+    /** Connects as the helper. A second caller is turned away only once the first was taken, so its close proves that. */
+    const helper = async (): Promise<Socket> => {
+      const socket = await open();
+      const second = await open();
+      await new Promise<void>(resolve => { second.once("close", () => resolve()); second.on("error", () => {}); second.resume(); });
+      return socket;
+    };
+    return { at, helper, child };
+  }
+  const ready = async (socket: Socket): Promise<void> => {
+    const go = new Promise<string>(resolve => socket.once("data", data => resolve(String(data))));
+    socket.write("ready\n");
+    expect(await go).toBe("go\n");
+  };
+
+  test("a helper that starts the program within 15 s is admitted", async () => {
+    const { at, helper } = start();
+    expect(await at(9_000)).toBeNull();
+    const socket = await helper();
+    expect(await at(14_000)).toBeNull();
+    await ready(socket);
+    socket.write("attached\n");
+    let ended: AttachOutcome | null = null;
+    while (ended === null) { ended = await at(14_999); await new Promise(resolve => setImmediate(resolve)); }
+    expect(ended).toEqual({ ok: true });
+  });
+
+  test("the whole start has 15 s, however many steps the helper got through; the refusal says how long each took", async () => {
+    const cold = start();
+    expect(await cold.at(14_999)).toBeNull();
+    expect(await cold.at(15_000)).toEqual({ ok: false, detail: "containment helper didn't finish within 15 s: starting PowerShell 15.0 s" });
+    release();
+
+    const compiling = start();
+    expect(await compiling.at(9_000)).toBeNull();
+    await compiling.helper();
+    expect(await compiling.at(14_999)).toBeNull();
+    expect(await compiling.at(15_000)).toEqual({ ok: false, detail: "containment helper didn't finish within 15 s: starting PowerShell 9.0 s, preparing the job 6.0 s" });
+    release();
+
+    const admitting = start();
+    expect(await admitting.at(9_000)).toBeNull();
+    const socket = await admitting.helper();
+    expect(await admitting.at(14_500)).toBeNull();
+    await ready(socket);
+    expect(await admitting.at(14_999)).toBeNull();
+    expect(await admitting.at(15_000)).toEqual({ ok: false, detail: "containment helper didn't finish within 15 s: starting PowerShell 9.0 s, preparing the job 5.5 s, starting the program 0.5 s" });
+  });
+
+  test("a helper that exits is refused at once, with its exit code", async () => {
+    const { at, child } = start();
+    child.exitCode = 1;
+    expect(await at(200)).toEqual({ ok: false, detail: "containment helper exited (1): starting PowerShell 0.2 s" });
+  });
+
+  test("a helper that can't prepare the job says why, with the step times, even when its exit is seen first", async () => {
+    const { at, helper, child } = start();
+    expect(await at(3_000)).toBeNull();
+    const socket = await helper();
+    child.exitCode = 126;
+    expect(await at(5_000)).toBeNull();
+    socket.end("failed the job helper didn't compile: no csc\n");
+    let ended: AttachOutcome | null = null;
+    while (ended === null) { ended = await at(5_000); await new Promise(resolve => setImmediate(resolve)); }
+    expect(ended).toEqual({ ok: false, detail: "the job helper didn't compile: no csc (starting PowerShell 3.0 s, preparing the job 2.0 s)" });
+  });
+
+  test("the helper's script reports a failed compile before it exits, and keeps a crash's exit code whole", () => {
+    const script = readFileSync(new URL("./job-object-helper.ps1", import.meta.url), "utf8");
+    expect(script).toMatch(/\ntry \{\n {2}if \(\$core\)[\s\S]*?CompileAssemblyFromSource[\s\S]*?\n\} catch \{\n[^}]*\{ throw \}\n {2}Send \("failed " \+ \$_\.Exception\.Message\)\n {2}exit 126\n\}/);
+    expect(script).not.toMatch(/\[int\]\s*\$/);
+  });
+
+  test("argv reaches the helper whole, and one holding the separator is refused before anything starts", () => {
+    const capability: ContainmentCapability = { platform: "win32", backend: "job-object", available: true, helper: "helper.ps1", powershell: "powershell.exe", detail: "" };
+    const container = jobObjectContainer(capability, "t", undefined, dir);
+    release = () => container.release();
+    const { args } = container.launch("node", ["", "a b", 'q"', "✓"]);
+    expect(Buffer.from(args[args.indexOf("-Encoded") + 1]!, "base64").toString("utf8").split("\0")).toEqual(["node", "", "a b", 'q"', "✓"]);
+    expect(() => container.launch("node", ["a\0b"])).toThrow("NUL");
+  });
+
+  test("the helper runs no cmdlet: the first one makes a cold PowerShell search and load modules", () => {
+    const script = readFileSync(new URL("./job-object-helper.ps1", import.meta.url), "utf8");
+    const code = script.replace(/@"\n[\s\S]*?\n"@/, "").split("\n").filter(line => !line.trim().startsWith("#")).join("\n");
+    // Only the PowerShell 7 fallback keeps one.
+    expect(code.match(/(?<![\w$.-])[A-Z][a-z]+-[A-Z]\w+/g)).toEqual(["Add-Type"]);
+    expect(code).toContain("if ($core) { Add-Type ");
+    expect(code.indexOf('$PSModuleAutoLoadingPreference = "None"')).toBeLessThan(code.indexOf("$client.Connect("));
+    expect(code.indexOf("$client.Connect(")).toBeLessThan(code.indexOf("CompileAssemblyFromSource("));
   });
 });
 

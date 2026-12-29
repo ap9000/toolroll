@@ -11,6 +11,7 @@
  *
  * Asks a runtime holds (a terminal waiting on a person, a shared-browser takeover, a Mac permission) join in V2-G/H.
  */
+import { hiddenText, HIDDEN_QUESTION } from "../helper-question.js";
 import { admitsHistory, personalHistory } from "../principal.js";
 import type { DecideCard, DecideDeckRead } from "../decide-deck-types.js";
 import { projectAccessAllows, type ProjectAccess } from "../project-access.js";
@@ -196,12 +197,20 @@ function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: ChatS
 /** A helper's open question asked of this person (answered on its own Settings route). */
 function helperQuestionItems(store: Store, viewer: TrayViewer, scope: ChatScope): TrayItem[] {
   if (viewer.role !== "approver" || scope.threadKey !== null || !viewer.includeUnscoped) return [];
-  const rows = store.handle.prepare("SELECT id, question, options_json, created_at FROM subagent_question WHERE state = 'open' AND asked_of = ? AND suggestion IS NULL ORDER BY created_at, id").all(viewer.name) as Row[];
-  return rows.map(row => ({
-    id: `helper:${Number(row["id"])}`, authority: "question" as const, title: text(row["question"]), line: "A helper is waiting on your answer.", project: null, at: text(row["created_at"]),
-    href: "/settings/lead/subagents", route: `/settings/lead/subagents/questions/${Number(row["id"])}/answer`, options: optionsOf(row["options_json"]),
-    saveable: true, threadKey: null, lead: null, card: null, draft: null,
-  })).filter(() => scope.project === null);
+  const rows = store.handle.prepare("SELECT id, question, options_json, created_at, tool_call FROM subagent_question WHERE state = 'open' AND asked_of = ? AND suggestion IS NULL ORDER BY created_at, id").all(viewer.name) as Row[];
+  return rows.map((row): TrayItem => {
+    const linked = row["tool_call"] !== null;
+    const ask = linked ? store.subagentQuestion(Number(row["id"])) : null;
+    const title = linked ? ask?.question ?? HIDDEN_QUESTION : text(row["question"]);
+    const options = linked ? ask?.options.map(one => one.label) ?? [] : optionsOf(row["options_json"]);
+    const hidden = hiddenText(title, options);
+    return {
+      id: `helper:${Number(row["id"])}`, authority: hidden ? "open" : "question", title: hidden ? HIDDEN_QUESTION : title,
+      line: hidden ? null : "A helper is waiting on your answer.", project: null, at: text(row["created_at"]),
+      href: "/settings/lead/subagents", route: hidden ? null : `/settings/lead/subagents/questions/${Number(row["id"])}/answer`,
+      options: hidden ? [] : options, saveable: !hidden, threadKey: null, lead: null, card: null, draft: null,
+    };
+  }).filter(() => scope.project === null);
 }
 
 /** One person's tray: the deck's items as the deck decided them, plus the chat-native asks, with saved answers attached. */

@@ -78,6 +78,57 @@ describe("the screen a later page gets", () => {
     expect(screen).toContain("\u001b[31mred");
     mirror.dispose();
   });
+
+  test("shadow-tracks Kitty keyboard stacks across normal and alternate buffers without adding bytes when inactive", async () => {
+    const mirror = new ScreenMirror(80, 10, 50);
+    const snap = () => new Promise<string>(done => mirror.snapshot(done));
+    const phone = () => new Promise<[string | null, boolean]>(done => mirror.phoneSnapshot((s, short) => done([s, short])));
+    try {
+      mirror.write("plain\r\n");
+      const plain = await snap();
+      expect(plain).not.toContain("\x1b[>");
+      expect(plain).not.toContain("\x1b[=");
+
+      mirror.write("\x1b]0;title [>1u ignored\x07");
+      expect(await snap()).not.toContain("\x1b[>1u");
+
+      mirror.write("\x1b[>1");
+      mirror.write("u");
+      expect(await snap()).toContain("\x1b[>1u");
+
+      mirror.write("\x1b[=2;2u");
+      expect(await snap()).toContain("\x1b[>3u");
+
+      mirror.write("\x1b[?1049h\x1b[>5u");
+      const altSnap = await snap();
+      expect(altSnap).toContain("\x1b[>5u");
+      expect(altSnap).toContain("\x1b[>3u");
+      expect(altSnap.indexOf("\x1b[>3u")).toBeLessThan(altSnap.indexOf("\x1b[?1049h"));
+
+      mirror.write("\x1b[?1049l");
+      const backSnap = await snap();
+      expect(backSnap).toContain("\x1b[>3u");
+      expect(backSnap).not.toContain("\x1b[>5u");
+
+      for (let i = 1; i <= 20; i += 1) mirror.write(`\x1b[>${i}u`);
+      mirror.write("\x1b[<16u");
+      expect(await snap()).toContain("\x1b[=4u");
+
+      mirror.write("\x1b[<u");
+      expect(await snap()).not.toContain("\x1b[=4u");
+      mirror.write("\x1b[>7u\x1bc");
+      const resetSnap = await snap();
+      expect(resetSnap).not.toContain("\x1b[>");
+      expect(resetSnap).not.toContain("\x1b[=");
+
+      mirror.write("\x1b[>1u");
+      for (let i = 0; i < 40; i += 1) mirror.write("y".repeat(79) + "\r\n");
+      const [phoneScreen] = await phone();
+      expect(phoneScreen).not.toBeNull();
+      expect(Buffer.byteLength(phoneScreen!)).toBeLessThanOrEqual(192 * 1024);
+      expect(phoneScreen!).toContain("\x1b[>1u");
+    } finally { mirror.dispose(); }
+  });
 });
 
 describe.skipIf(process.platform === "win32")("a terminal host", () => {
@@ -732,6 +783,30 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     detachA();
     detachB();
     await host.close(started.id);
+  });
+
+  test("keeps the login shell and profile location without installing startup files", async () => {
+    for (const name of ["zsh", "bash", "fish"]) {
+      const file = join(dir, name);
+      writeFileSync(file, "");
+      const root = join(dir, `prompt-${name}`);
+      let untouched = false;
+      const probe = new TerminalHost({
+        worktreeRoot: root,
+        env: () => ({ PATH: "", HOME: dir, SHELL: file, ZDOTDIR: dir }),
+        spawn: (program, args, options) => {
+          untouched = program === file && args.length === 1 && args[0] === "-l" && options.env["ZDOTDIR"] === dir;
+          throw new Error("fixture");
+        },
+      });
+      try {
+        await expect(probe.start(ALEX, repo, "shell")).rejects.toThrow(/fixture/);
+        expect(untouched).toBe(true);
+        expect(existsSync(join(root, ".shell-integration"))).toBe(false);
+      } finally {
+        await probe.stop();
+      }
+    }
   });
 });
 

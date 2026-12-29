@@ -88,17 +88,36 @@ public struct RoadmapDisplayGroup: Sendable, Equatable, Identifiable {
     }
 }
 
+private struct RoadmapViewState: Codable {
+    let layout: String
+    let activeViewId: String?
+    let query: RoadmapBoardQuery
+    let collapsedGroups: Set<String>
+    let selectedItemId: String?
+}
+
 @MainActor
 public final class RoadmapController: ObservableObject {
     @Published public var board: RoadmapBoardResponse?
     @Published public var viewsMeta: RoadmapViewsResponse?
-    @Published public var selectedItemId: String?
+    @Published public var selectedItemId: String? {
+        didSet { savePersistedViewState() }
+    }
     @Published public var selectedDetail: RoadmapItemDetailResponse?
     @Published public var focusedItemId: String?
     @Published public var selectedIds: Set<String> = []
-    @Published public var layout: RoadmapLayoutMode = .board
-    @Published public var query: RoadmapBoardQuery = RoadmapBoardQuery()
-    @Published public var activeViewId: String?
+    @Published public var layout: RoadmapLayoutMode = .board {
+        didSet { savePersistedViewState() }
+    }
+    @Published public var query: RoadmapBoardQuery = RoadmapBoardQuery() {
+        didSet { savePersistedViewState() }
+    }
+    @Published public var activeViewId: String? {
+        didSet { savePersistedViewState() }
+    }
+    @Published public var collapsedGroups: Set<String> = [] {
+        didSet { savePersistedViewState() }
+    }
     @Published public var peekCard: RoadmapCard?
     @Published public var activeQuickAction: RoadmapQuickActionPrompt?
     @Published public var showCreateSheet: Bool = false
@@ -112,6 +131,8 @@ public final class RoadmapController: ObservableObject {
     @Published public var promoteError: String?
     @Published public var isPromoteLoading: Bool = false
     @Published public var isLoading: Bool = false
+    @Published public var commentDrafts: [String: String] = [:]
+    @Published public var isLoadingDetail: Bool = false
     @Published public var loadingGroupId: String?
     @Published public var errorBanner: String?
     @Published public var searchFocusToken: Int = 0
@@ -125,6 +146,9 @@ public final class RoadmapController: ObservableObject {
 
     public let undoCoordinator: RoadmapUndoCoordinator
     public private(set) var filterHistory: [RoadmapBoardQuery] = []
+    private let defaults: UserDefaults
+    private var boardRequest = UUID()
+    private var isRestoringPersistedState: Bool = false
     private var keyState = RoadmapKeymap.State()
     private var client: ToolrollClient?
     private var isDemo: Bool = false
@@ -136,8 +160,46 @@ public final class RoadmapController: ObservableObject {
     public var copyHandler: @MainActor (String) -> Void = { _ in }
     public var onPromotedTask: (@MainActor (String) -> Void)?
 
-    public init(undoCoordinator: RoadmapUndoCoordinator? = nil) {
+    public init(undoCoordinator: RoadmapUndoCoordinator? = nil, defaults: UserDefaults = .standard) {
         self.undoCoordinator = undoCoordinator ?? RoadmapUndoCoordinator()
+        self.defaults = defaults
+    }
+
+    public func toggleCollapsedGroup(_ groupId: String) {
+        if collapsedGroups.contains(groupId) {
+            collapsedGroups.remove(groupId)
+        } else {
+            collapsedGroups.insert(groupId)
+        }
+    }
+
+    private var persistenceKey: String? {
+        guard let id = sessionIdentity, !id.isDemo, !id.origin.isEmpty, !id.account.isEmpty,
+              let workspace = id.workspaceId, !workspace.isEmpty else { return nil }
+        return "toolroll.roadmap.\(id.origin.count).\(id.origin).\(id.account.count).\(id.account).\(workspace)"
+    }
+
+    private func savePersistedViewState() {
+        guard !isRestoringPersistedState, let key = persistenceKey else { return }
+        var filters = query
+        filters.limit = nil
+        let state = RoadmapViewState(layout: layout.rawValue, activeViewId: activeViewId, query: filters,
+                                     collapsedGroups: collapsedGroups, selectedItemId: selectedItemId)
+        if let data = try? JSONEncoder().encode(state) { defaults.set(data, forKey: key) }
+    }
+
+    private func restorePersistedViewState() {
+        guard let key = persistenceKey, let data = defaults.data(forKey: key),
+              let state = try? JSONDecoder().decode(RoadmapViewState.self, from: data) else { return }
+        isRestoringPersistedState = true
+        defer { isRestoringPersistedState = false }
+        layout = RoadmapLayoutMode(rawValue: state.layout) ?? .board
+        activeViewId = state.activeViewId
+        query = state.query
+        query.limit = nil
+        collapsedGroups = state.collapsedGroups
+        selectedItemId = state.selectedItemId
+        focusedItemId = state.selectedItemId
     }
 
     public func configure(
@@ -168,6 +230,8 @@ public final class RoadmapController: ObservableObject {
                     self.selectedDetail = DemoFixtures.roadmapDetail(for: first.id)
                     self.focusedItemId = first.id
                 }
+            } else {
+                restorePersistedViewState()
             }
             return
         }
@@ -186,10 +250,13 @@ public final class RoadmapController: ObservableObject {
     }
 
     public func resetSessionState() {
+        isRestoringPersistedState = true
+        defer { isRestoringPersistedState = false }
         sessionGeneration &+= 1
         detailRequestSeq &+= 1
         detailLoadTask?.cancel()
         detailLoadTask = nil
+        commentDrafts.removeAll()
         undoCoordinator.clear()
         keyState.clearPending()
         board = nil
@@ -198,8 +265,10 @@ public final class RoadmapController: ObservableObject {
         selectedDetail = nil
         focusedItemId = nil
         selectedIds.removeAll()
+        layout = .board
         query = RoadmapBoardQuery()
         activeViewId = nil
+        collapsedGroups.removeAll()
         peekCard = nil
         activeQuickAction = nil
         showCreateSheet = false
@@ -212,6 +281,7 @@ public final class RoadmapController: ObservableObject {
         promoteError = nil
         isPromoteLoading = false
         isLoading = false
+        isLoadingDetail = false
         loadingGroupId = nil
         errorBanner = nil
         filterHistory.removeAll()
@@ -314,14 +384,28 @@ public final class RoadmapController: ObservableObject {
             board = DemoFixtures.roadmapBoard
             return
         }
-        guard let boundClient = client else { return }
+        guard let boundClient = client else {
+            errorBanner = "Connect to Toolroll to load the roadmap."
+            return
+        }
+        let request = UUID()
+        boardRequest = request
         let requestedQuery = query
         isLoading = true
         errorBanner = nil
         do {
             let fetched = try await boundClient.fetchRoadmapBoard(query: requestedQuery)
-            guard sessionGeneration == gen, self.client === boundClient else { return }
+            guard sessionGeneration == gen, boardRequest == request, self.client === boundClient else { return }
+            let restoring = board == nil && selectedDetail == nil && !isLoadingDetail
             board = fetched
+            if restoring, let id = selectedItemId {
+                if flatCards.contains(where: { $0.id == id }) {
+                    await openItem(id)
+                    guard sessionGeneration == gen, boardRequest == request else { return }
+                } else {
+                    selectedItemId = nil
+                }
+            }
             if let focused = focusedItemId, !flatCards.contains(where: { $0.id == focused }) {
                 focusedItemId = flatCards.first?.id
             } else if focusedItemId == nil {
@@ -329,74 +413,62 @@ public final class RoadmapController: ObservableObject {
             }
             if alsoLoadViews || viewsMeta == nil {
                 let fetchedViews = try? await boundClient.fetchRoadmapViews(boardId: requestedQuery.boardId)
-                guard sessionGeneration == gen, self.client === boundClient else { return }
+                guard sessionGeneration == gen, boardRequest == request, self.client === boundClient else { return }
                 viewsMeta = fetchedViews
             }
         } catch {
-            guard sessionGeneration == gen, self.client === boundClient else { return }
+            guard sessionGeneration == gen, boardRequest == request, self.client === boundClient else { return }
             errorBanner = error.localizedDescription
         }
-        if sessionGeneration == gen {
+        if sessionGeneration == gen, boardRequest == request {
             isLoading = false
         }
     }
 
     public func openItem(_ itemId: String) async {
-        let gen = sessionGeneration
         detailLoadTask?.cancel()
         detailLoadTask = nil
-        detailRequestSeq &+= 1
-        let seq = detailRequestSeq
-        selectedItemId = itemId
-        focusedItemId = itemId
         peekCard = nil
-        if isDemo {
-            selectedDetail = DemoFixtures.roadmapDetail(for: itemId)
-            return
-        }
-        guard let boundClient = client else { return }
-        do {
-            let fetched = try await boundClient.fetchRoadmapItemDetail(id: itemId)
-            guard sessionGeneration == gen, self.client === boundClient, detailRequestSeq == seq, selectedItemId == itemId else {
-                return
-            }
-            selectedDetail = fetched
-            errorBanner = nil
-        } catch {
-            guard sessionGeneration == gen, self.client === boundClient, detailRequestSeq == seq, !Task.isCancelled else {
-                return
-            }
-            errorBanner = error.localizedDescription
-        }
+        prepareDetail(itemId)
+        await loadDetail(itemId, sequence: detailRequestSeq)
     }
 
     private func syncInspectorToFocus(_ itemId: String) {
         guard isInspectorVisible else { return }
-        let gen = sessionGeneration
         detailLoadTask?.cancel()
+        prepareDetail(itemId)
+        detailLoadTask = Task { [weak self, sequence = detailRequestSeq] in
+            await self?.loadDetail(itemId, sequence: sequence)
+        }
+    }
+
+    private func prepareDetail(_ itemId: String) {
         detailRequestSeq &+= 1
-        let seq = detailRequestSeq
+        if selectedDetail?.item.id != itemId { selectedDetail = nil }
         selectedItemId = itemId
+        focusedItemId = itemId
+        isLoadingDetail = true
+    }
+
+    private func loadDetail(_ itemId: String, sequence: UInt64) async {
+        guard detailRequestSeq == sequence else { return }
+        defer { if detailRequestSeq == sequence { isLoadingDetail = false } }
         if isDemo {
             selectedDetail = DemoFixtures.roadmapDetail(for: itemId)
             return
         }
-        guard let boundClient = client else { return }
-        detailLoadTask = Task { [weak self] in
-            guard let self else { return }
-            do {
-                let fetched = try await boundClient.fetchRoadmapItemDetail(id: itemId)
-                guard self.sessionGeneration == gen, self.client === boundClient, self.detailRequestSeq == seq, self.selectedItemId == itemId, !Task.isCancelled else {
-                    return
-                }
-                self.selectedDetail = fetched
-                self.errorBanner = nil
-            } catch {
-                guard self.sessionGeneration == gen, self.client === boundClient, self.detailRequestSeq == seq, !Task.isCancelled else {
-                    return
-                }
-                self.errorBanner = error.localizedDescription
+        guard let client, !Task.isCancelled else { return }
+        do {
+            let detail = try await client.fetchRoadmapItemDetail(id: itemId)
+            guard detailRequestSeq == sequence, selectedItemId == itemId, !Task.isCancelled else { return }
+            guard detail.item.id == itemId else {
+                errorBanner = "The item changed. Open it again."
+                return
             }
+            selectedDetail = detail
+        } catch {
+            guard detailRequestSeq == sequence, !Task.isCancelled else { return }
+            errorBanner = error.localizedDescription
         }
     }
 
@@ -507,6 +579,20 @@ public final class RoadmapController: ObservableObject {
             } else {
                 filterHistory = Array(filterHistory.suffix(19)) + [old]
             }
+        }
+        if old.boardId != next.boardId {
+            detailLoadTask?.cancel()
+            detailRequestSeq &+= 1
+            isLoadingDetail = false
+            selectedItemId = nil
+            selectedDetail = nil
+            focusedItemId = nil
+            selectedIds.removeAll()
+            collapsedGroups.removeAll()
+            filterHistory.removeAll()
+            activeViewId = nil
+            board = nil
+            viewsMeta = nil
         }
         query = next
         await reloadBoard()
@@ -1296,9 +1382,10 @@ public final class RoadmapController: ObservableObject {
 
         case .open:
             if let targetId {
-                Task {
-                    await openItem(targetId)
-                    inspectorRevealToken += 1
+                bound { [unowned self, session = sessionGeneration] in
+                    await self.openItem(targetId)
+                    guard self.sessionGeneration == session, self.selectedItemId == targetId else { return }
+                    self.inspectorRevealToken += 1
                 }
             }
 

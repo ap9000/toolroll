@@ -1,5 +1,7 @@
+import { canSetCommandDefault, PRIVATE_COMMANDS, savedCommands, stopSharedCommands } from "./live-detail.js";
 import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
 import { savedLeadEffort, type LeadEffort } from "./lead-effort.js";
+import { approvalWords, callWords, hiddenText, HIDDEN_QUESTION, safeEvent, safeHelperResult, safeNotice, safeQuestion, safeWaiting } from "./helper-question.js";
 import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
@@ -661,6 +663,9 @@ export type CoordinatorProposal = {
 export type LeadProposalState = "drafting" | "pending" | "confirming" | "confirmed" | "refused" | "dismissed" | "expired";
 export type LeadProposal = {
   taskHeadline?: string;
+  taskCurrent?: string;
+  taskNeed?: { sentence: string; action: string; destination?: string; run?: number; decision?: number; finding?: number };
+  taskNeedTitle?: string;
   id: number; thread: number; turn: number; kind: LeadProposalKind; payload: Record<string, unknown>; ceilingDigest: string; state: LeadProposalState; createdAt: string;
   resolvedAt: string | null; resolvedBy: string | null; outcome: Record<string, unknown> | null;
 };
@@ -716,9 +721,12 @@ export type SubagentTurnRow = { id: number; subagent: number; card: number | nul
 function readSubagentCall(row: Record<string, unknown>): SubagentCallRow {
   const text = (key: string) => row[key] === null || row[key] === undefined ? null : String(row[key]);
   const read = readStoreColumn("subagent_call.input_json", row["input_json"]);
-  const input: Record<string, unknown> = read.ok ? read.value : {};
-  return { id: Number(row["id"]), subagent: Number(row["subagent"]), card: Number(row["card"]), entry: Number(row["entry"]), tool: String(row["tool"]), action: String(row["action"]), input,
-    rule: String(row["rule"]) as ToolRule["use"], why: String(row["why"]), state: String(row["state"]) as SubagentCallState, result: text("result"), decidedBy: text("decided_by"), decidedAt: text("decided_at"),
+  const tool = String(row["tool"]), action = String(row["action"]), why = String(row["why"]);
+  const hidden = !read.ok || hiddenText(why, row["input_json"]) || callWords(tool, action, read.value) === HIDDEN_QUESTION;
+  return { id: Number(row["id"]), subagent: Number(row["subagent"]), card: Number(row["card"]), entry: Number(row["entry"]),
+    tool: safeWaiting(tool)!, action: safeWaiting(action)!, input: hidden ? { hidden: HIDDEN_QUESTION } : read.value,
+    rule: String(row["rule"]) as ToolRule["use"], why: hidden ? HIDDEN_QUESTION : why, state: String(row["state"]) as SubagentCallState,
+    result: safeWaiting(text("result")), decidedBy: text("decided_by"), decidedAt: text("decided_at"),
     createdAt: String(row["created_at"]), doneAt: text("done_at"), undoOf: optNum(row["undo_of"]), undoneBy: text("undone_by"), undoneAt: text("undone_at") };
 }
 
@@ -735,10 +743,18 @@ function readSubagentRow(row: Record<string, unknown>): SubagentRow {
     deskFlow: optNum(row["desk_flow"]),
     weeklyAt: optStr(row["weekly_at"]) };
 }
-function readSubagentQuestion(row: Record<string, unknown>): SubagentQuestionRow {
+function readSubagentQuestion(row: Record<string, unknown>, store: Store): SubagentQuestionRow {
+  // An older approval may contain only a prefix of the call it would execute.
+  const linked = optNum(row["tool_call"]);
+  const call = linked === null ? null : store.subagentCall(linked);
+  const hidden = linked !== null && (!call || call.why === HIDDEN_QUESTION);
+  const tooLong = call && row["state"] === "open" && approvalWords(call.tool, call.action, call.input) === null;
+  const options = parseStoreColumn("subagent_question.options_json", row["options_json"]);
   const text = (key: string) => row[key] === null || row[key] === undefined ? null : String(row[key]);
-  return { id: Number(row["id"]), subagent: Number(row["subagent"]), card: Number(row["card"]), entry: Number(row["entry"]), question: String(row["question"]),
-    options: parseStoreColumn("subagent_question.options_json", row["options_json"]), askedOf: String(row["asked_of"]), state: String(row["state"]) as SubagentQuestionRow["state"],
+  return { id: Number(row["id"]), subagent: Number(row["subagent"]), card: Number(row["card"]), entry: Number(row["entry"]), ...safeQuestion({
+    question: hidden ? HIDDEN_QUESTION : tooLong ? "This call is too long to approve. Ask for a shorter input." : String(row["question"]),
+    options: tooLong ? options.filter(one => one.id === "deny") : options,
+  }), askedOf: String(row["asked_of"]), state: String(row["state"]) as SubagentQuestionRow["state"],
     choice: text("choice"), answer: text("answer"), answeredBy: text("answered_by"), answeredVia: text("answered_via"), answeredAt: text("answered_at"), createdAt: String(row["created_at"]),
     toolCall: optNum(row["tool_call"]),
     suggestion: optNum(row["suggestion"]) };
@@ -793,9 +809,12 @@ function readFlowScriptRow(row: Record<string, unknown>): FlowScriptRow {
 function readFlowStepRunRow(row: Record<string, unknown>): FlowStepRunRow {
   const optional = (key: string) => row[key] === null || row[key] === undefined ? null : String(row[key]);
   const number = (key: string) => row[key] === null || row[key] === undefined ? null : Number(row[key]);
+  const helper = row["kind"] === "subagent";
   return { card: Number(row["card"]), entry: Number(row["entry"]), stage: String(row["stage"]), kind: String(row["kind"]) as FlowStepRunRow["kind"], script: optional("script"), scriptVersion: number("script_version"),
     state: String(row["state"]) as FlowStepRunRow["state"], attempts: Number(row["attempts"]), nextAt: optional("next_at"), startedAt: String(row["started_at"]), finishedAt: optional("finished_at"),
-    durationMs: number("duration_ms"), exitCode: number("exit_code"), result: optional("result"), log: optional("log"), decisionJson: optional("decision_json") };
+    durationMs: number("duration_ms"), exitCode: number("exit_code"), result: helper ? safeHelperResult(optional("result")) : optional("result"),
+    log: helper ? safeWaiting(optional("log")) : optional("log"),
+    decisionJson: helper && hiddenText(row["decision_json"]) ? null : optional("decision_json") };
 }
 
 function readFlowCardRow(row: Record<string, unknown>): FlowCardRow {
@@ -803,7 +822,7 @@ function readFlowCardRow(row: Record<string, unknown>): FlowCardRow {
   const { outputs, attached } = cardOutputsFromStore(String(row["outputs_json"] ?? "{}"));
   const optional = (key: string) => row[key] === null || row[key] === undefined ? null : String(row[key]);
   return { id: Number(row["id"]), flow: Number(row["flow"]), title: String(row["title"]), description: optional("description"), stage: String(row["stage"]), entry: Number(row["entry"]),
-    state: String(row["state"]) as FlowCardRow["state"], task: optional("task"), primaryTask: optional("primary_task"), note: optional("note"), waiting: optional("waiting"), outputs, attached,
+    state: String(row["state"]) as FlowCardRow["state"], task: optional("task"), primaryTask: optional("primary_task"), note: optional("note"), waiting: safeWaiting(optional("waiting")), outputs, attached,
     createdBy: String(row["created_by"]), createdAt: String(row["created_at"]), updatedAt: String(row["updated_at"]), source: readFlowCardSource(row["source_json"]), owner: optional("owner"),
     // v126: a card saved before it was a person's (what filing always assumed).
     createdKind: row["created_kind"] === "automation" ? "automation" : "person" };
@@ -3201,15 +3220,21 @@ export class Store {
   unhold(taskRef: number, mutation: Mutation = {}, now?: Date,
     /** The hold a person was shown (a terminal client's Resume): released only while it is still this task's own
      * operator hold, read in this transaction; false otherwise, and nothing is released. */
-    seenHold?: number): boolean {
+    seenHold?: number | { ids: readonly number[] }): boolean {
     return this.once(
       mutation,
       "unhold",
       () => this.transact(() => {
-        if (seenHold !== undefined && !this.exists("SELECT 1 AS hit FROM hold WHERE id = ? AND task_ref = ? AND owner_kind = 'operator'", seenHold, taskRef)) return false;
-        // The operator's own hold, the storage check's (dispose.ts holdForStorage) and a launch that kept failing
-        // (launch-failures.ts): a person's "Try again". The launch's row goes in force or not, so its streak starts over.
-        let { changes } = this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef);
+        // A phone or terminal may release only the rows it saw. A project deletion owns a separate lock.
+        if (seenHold !== undefined && (refArchived(this, taskRef) || this.exists(
+          "SELECT 1 FROM hold WHERE task_ref = ? AND owner_kind = 'operator' AND owner_id <> CAST(task_ref AS TEXT)", taskRef))) return false;
+        const ids = typeof seenHold === "number" ? [seenHold] : seenHold?.ids;
+        let { changes } = ids === undefined
+          ? this.runSql("DELETE FROM hold WHERE task_ref = ? AND (owner_kind = 'operator' OR (owner_kind = 'backoff' AND (owner_id = 'storage:' || task_ref OR owner_id = 'launch:' || task_ref)))", taskRef)
+          : this.runSql(`DELETE FROM hold WHERE task_ref = ? AND id IN (SELECT value FROM json_each(?))
+              AND ((owner_kind = 'operator' AND owner_id = CAST(task_ref AS TEXT) AND (until IS NULL OR until > ?))
+                OR (? AND owner_kind = 'backoff' AND until IS NULL AND owner_id IN ('storage:' || task_ref, 'launch:' || task_ref)))`,
+            taskRef, JSON.stringify(ids), (now ?? mutation.at)?.toISOString() ?? null, typeof seenHold === "number" ? 0 : 1);
         // A follow-up's wait for its parent to land (follow-up-parent.ts) goes only when it is all that holds the task:
         // a person's "Start now" (task-view-data.ts shows it only then). Releasing their own pause or a shown hold
         // (seenHold) keeps the wait, so the follow-up never starts before its parent lands.
@@ -3860,7 +3885,7 @@ export class Store {
      * filed from outside text: `terms`, and the digest of every word the card showed (chat-terms.ts). */
     card?: "release" | "terms" | "shown"; cardDigest?: string;
     /** `shown`: the exact words a card showed whole, whose digest (kept when it was made) is `cardDigest`. */
-    shownTerms?: string }, approverKind?: ApproverKind, passkeyWitness?: ConsumedPasskeyApproval): boolean {
+    shownTerms?: string }, approverKind?: ApproverKind, passkeyWitness?: ConsumedPasskeyApproval, fingerprint?: string): boolean {
     // ONE TRANSACTION, the primitive's own (Codex review of the steps page, round 2): every check below is read in
     // the same write transaction as the seal and the release authority it opens, so a task cancelled or put away on
     // another connection can't slip between the check and the write, and a seal whose release authority can't open
@@ -3971,7 +3996,8 @@ export class Store {
         // bytes (the ceremony records each vote first) — never on a mode,
         // a schedule or a subagent's word.
         const kind: ApproverKind = approverKind ?? (basis !== undefined ? "mode" : by.endsWith(" (AI)") ? "ai" : "person");
-        if (this.approvalGate(taskId, by, kind).verdict !== "seal") return false;
+        const gate = this.approvalGate(taskId, by, kind, fingerprint);
+        if (gate.verdict !== "seal" || (gate.protectedWork && !this.voteMatchesPlan(taskId, by, fingerprint))) return false;
         // Sprint 8: the organisation policy, on every road that seals (a person's yes says why first).
         if (this.scopePolicyRefusal(taskId) !== null) return false;
         // THE SEAL'S BELT (v47, one strict projection since the v48
@@ -4084,8 +4110,13 @@ export class Store {
           this.sealProjectTools(taskId, String(working["digest"]), now);
           // A fresh yes lifts the stale-approval hold and closes its page
           // (setup review): the approval is what was stale, and it is new.
-          const ref = this.getOne("SELECT id FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId);
+          const ref = this.getOne("SELECT id, repo FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId);
           if (ref !== undefined) {
+            if (fingerprint || basis?.kind === "chat") {
+              const hash = this.planInForce(Number(ref["id"])).current?.sha256 ?? "none";
+              this.recordAction({ at: now.toISOString(), actor: by, taskId, runId: null, repo: optStr(ref["repo"]),
+                action: "plan document approved", source: "work", outcome: "approved", detail: `${working["digest"]} ${hash}` });
+            }
             if (basis === undefined || basis.kind === "chat") {
               this.noteTaskAct(Number(ref["id"]), "approved", now);
               clearRetryEpisode(this, Number(ref["id"]));
@@ -4246,6 +4277,7 @@ export class Store {
                                               generation = approver.generation + 1`,
           )
           .run(name, credentialHash, now.toISOString());
+        stopSharedCommands(this, now);
         this.revokeDerivedAuthority(name, "credential-rotation", now);
         // A rotation ends this person's Claude sign-in for threads (bound to the account generation): calls on it stop.
         relayCancel({ person: name });
@@ -4629,8 +4661,14 @@ export class Store {
   /** Who wrote these exact scope bytes (a person at a scope edit, a chat confirmation, a coding hand-off). */
   recordScopeAuthor(taskId: string, digest: string, author: string, now: Date): void { this.runSql("INSERT OR IGNORE INTO scope_author (task_id, digest, author, at) VALUES (?,?,?,?)", taskId, digest, author, now.toISOString()); }
 
-  /** What the project's rules say about `by` approving this task's current scope. */
-  approvalGate(taskId: string, by: string, kind: ApproverKind): ApprovalGate {
+  private voteMatchesPlan(taskId: string, by: string, fingerprint: string | undefined): boolean {
+    if (!fingerprint) return false;
+    const latest = this.getOne(`SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'approval recorded'
+      AND source = 'work' AND run_id IS NULL AND actor = ? ORDER BY id DESC LIMIT 1`, taskId, by);
+    return latest?.["detail"] === `plan ${fingerprint}`;
+  }
+
+  approvalGate(taskId: string, by: string, kind: ApproverKind, fingerprint?: string): ApprovalGate {
     const ref = this.getOne("SELECT repo FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId);
     const scope = this.getOne("SELECT digest, touches FROM task_scope WHERE task_id = ?", taskId);
     if (ref === undefined || ref["repo"] == null) return { verdict: "seal", protectedWork: false };
@@ -4648,7 +4686,7 @@ export class Store {
     const standing = (name: string) => { const account = this.accountOf(name); return account !== null && account.revokedAt === null && account.role === "approver" && this.accountCanAccess(name, repo); };
     const digest = scope === undefined ? "" : String(scope["digest"]);
     // Only a person's vote counts (approval policy §1.3): a machine's, or one with no recorded proof, is history only.
-    const voters = new Set(this.getAll("SELECT approver, proof FROM scope_approval_vote WHERE task_id = ? AND digest = ?", taskId, digest).filter(row => personVote(this.db, taskId, digest, row)).map(row => String(row["approver"])).filter(standing));
+    const voters = new Set(this.getAll("SELECT approver, proof FROM scope_approval_vote WHERE task_id = ? AND digest = ?", taskId, digest).filter(row => personVote(this.db, taskId, digest, row)).map(row => String(row["approver"])).filter(standing).filter(name => this.voteMatchesPlan(taskId, name, fingerprint)));
     const already = voters.has(by);
     voters.add(by);
     for (const name of requesters) voters.delete(name);
@@ -4697,21 +4735,23 @@ export class Store {
   }
 
   /** One person's yes to these exact bytes (protected work counts two). */
-  recordApprovalVote(taskId: string, digest: string, by: string, now: Date, proof: string): void {
+  recordApprovalVote(taskId: string, digest: string, by: string, now: Date, proof: string, fingerprint?: string): void {
     // How this yes was proved rides with it (approval policy §1.3): the counters count only a person's.
     // A person's yes replaces a row a machine credential left for the same person and bytes (or one with no proof).
     const fresh = this.db.prepare(`INSERT INTO scope_approval_vote (task_id, digest, approver, at, proof) VALUES (?,?,?,?,?)
       ON CONFLICT (task_id, digest, approver) DO UPDATE SET at = excluded.at, proof = excluded.proof
       WHERE COALESCE(scope_approval_vote.proof, '') NOT IN ('password-now','sso-now','fresh-password','fresh-sso','session','cli-login','chat','passkey')`).run(taskId, digest, by, now.toISOString(), proof);
-    if (fresh.changes > 0) {
+    // A document-only edit keeps the same scope row. Its new vote needs its own ledger entry.
+    if (fresh.changes > 0 || fingerprint !== undefined) {
       const repo = this.db.prepare("SELECT repo FROM task_ref WHERE backend = ? AND external_id = ?").get(BUILT_IN, taskId)?.["repo"];
-      this.recordAction({ at: now.toISOString(), actor: by, repo: repo == null ? null : String(repo), taskId, runId: null, action: "approval recorded", outcome: "recorded", source: "work", detail: `digest ${digest.slice(0, 12)}` });
+      this.recordAction({ at: now.toISOString(), actor: by, repo: repo == null ? null : String(repo), taskId, runId: null, action: "approval recorded", outcome: "recorded", source: "work", detail: fingerprint === undefined ? `digest ${digest.slice(0, 12)}` : `plan ${fingerprint}` });
     }
   }
 
   /** Who has approved the current scope so far (protected work). */
-  approvalVotes(taskId: string): { approver: string; at: string }[] {
-    return this.mapAll(`SELECT v.approver, v.at FROM scope_approval_vote v JOIN task_scope s ON s.task_id = v.task_id AND s.digest = v.digest WHERE v.task_id = ? ORDER BY v.at`, row => ({ approver: String(row["approver"]), at: String(row["at"]) }), taskId);
+  approvalVotes(taskId: string, fingerprint?: string): { approver: string; at: string }[] {
+    return this.mapAll(`SELECT v.approver, v.at FROM scope_approval_vote v JOIN task_scope s ON s.task_id = v.task_id AND s.digest = v.digest WHERE v.task_id = ? ORDER BY v.at`, row => ({ approver: String(row["approver"]), at: String(row["at"]) }), taskId)
+      .filter(row => fingerprint === undefined || this.voteMatchesPlan(taskId, row.approver, fingerprint));
   }
 
   // ---- The ledger chain (v103) --------------------------------------------
@@ -5049,6 +5089,7 @@ export class Store {
       const value = token();
       const expiresAt = new Date(now.getTime() + 72 * 60 * 60_000).toISOString();
       const inserted = this.runSql("INSERT INTO invite (token_hash, role, minted_by, minted_at, expires_at, projects_json) VALUES (?, ?, ?, ?, ?, ?)", createHash("sha256").update(value, "utf8").digest("hex"), role, mintedBy, now.toISOString(), expiresAt, access === null ? null : JSON.stringify(access));
+      stopSharedCommands(this, now);
       this.recordAction({ at: now.toISOString(), actor: mintedBy, repo: null, taskId: null, runId: null, action: "invitation created", outcome: role === "viewer" ? "viewer" : "operator", source: "access" });
       return { token: value, id: Number(inserted.lastInsertRowid), expiresAt };
     });
@@ -5109,6 +5150,7 @@ export class Store {
       this.db
         .prepare("INSERT INTO approver (name, credential_hash, added_at, role, generation, projects_json) VALUES (?, ?, ?, ?, 1, ?)")
         .run(args.name, args.credentialHash, now.toISOString(), role, consumed["projects_json"] ?? null);
+      stopSharedCommands(this, now);
       for (const repo of readProjectAccess(consumed["projects_json"]) ?? [null]) {
         this.recordAction({ at: now.toISOString(), actor: args.name, repo, taskId: null, runId: null, action: "joined", outcome: role === "viewer" ? "viewer" : "operator", source: "access" });
       }
@@ -5122,6 +5164,7 @@ export class Store {
     this.transact(() => {
       const projects = token.projects ?? null;
       this.runSql("INSERT INTO credential (id, kind, public_id, account, name, secret_hash, access, created_at, created_by, expires_at, projects_json, purpose) VALUES (?, 'person', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", token.id, token.id, token.account, token.name, token.secretHash, token.access, now.toISOString(), token.by, token.expiresAt, projects === null ? null : JSON.stringify(projects), token.purpose ?? "api");
+      stopSharedCommands(this, now);
       this.recordAction({ at: now.toISOString(), actor: token.by, repo: null, taskId: null, runId: null, action: `API token created: ${token.name}`, outcome: token.access, source: "access",
         detail: `for ${token.account}, until ${token.expiresAt.slice(0, 10)}${projects === null ? "" : ` · ${projects.length === 0 ? "no projects" : projects.join(", ")}`} · id ${token.id}` });
     });
@@ -5372,6 +5415,7 @@ export class Store {
       this.db.prepare("INSERT INTO approver (name, credential_hash, added_at, role, generation, projects_json) VALUES (?, ?, ?, ?, 1, ?)")
         .run(chosen, `sso-only$${randomBytes(16).toString("hex")}`, stamp, access.role, projects === null ? null : JSON.stringify(projects));
       this.db.prepare("INSERT INTO sso_identity (issuer, subject, account, email, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)").run(identity.issuer, identity.subject, chosen, identity.email, stamp, stamp);
+      stopSharedCommands(this, now);
       this.recordAction({ at: stamp, actor: chosen, repo: null, taskId: null, runId: null, action: "joined", outcome: access.role === "viewer" ? "viewer" : "operator", source: "access", detail: `via ${identity.label} · ${words(access.role, projects)}` });
       return { ok: true as const, account: chosen, role: access.role, created: true };
     });
@@ -5723,7 +5767,7 @@ export class Store {
    * Open rows cover a runner that vanished before takeover settlement;
    * interrupted rows and their explicit recovery children preserve lineage. */
   latestRecoverableRunInWorktree(path: string): number | null {
-    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'environment-blocked', 'usage-exhausted') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
+    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'environment-blocked', 'usage-exhausted', 'auth-expired') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
     return row === undefined ? null : Number(row.id);
   }
 
@@ -9174,7 +9218,9 @@ export class Store {
 
       const priorNotified = prior?.["notified_at"] == null ? null : String(prior["notified_at"]);
       const due = validated.final ? priorSnapshot?.final !== true : priorNotified === null || !Number.isFinite(Date.parse(priorNotified)) || now.getTime() - Date.parse(priorNotified) >= 60_000;
-      this.runSql(`INSERT INTO run_check (run, snapshot, line, final, updated_at, notified_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run) DO UPDATE SET snapshot = excluded.snapshot, line = excluded.line, final =
+      this.runSql(`INSERT INTO run_check (run, snapshot, line, final, updated_at, notified_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(run) DO UPDATE SET snapshot =
+                    CASE WHEN (CASE WHEN json_valid(run_check.snapshot) THEN json_type(run_check.snapshot, '$.display') END) = 'object'
+                    THEN json_set(excluded.snapshot, '$.display', json_extract(run_check.snapshot, '$.display')) ELSE excluded.snapshot END, line = excluded.line, final =
                     excluded.final, updated_at = excluded.updated_at, notified_at = excluded.notified_at`, run, JSON.stringify(validated), validated.line, validated.final ? 1 : 0, now.toISOString(), priorNotified);
 
       const notified = due && this.noteLifecycle({
@@ -9303,8 +9349,9 @@ export class Store {
     const project = scope === "task" ? String(ref!["repo"]) : scope === "project" && source !== undefined && "project" in source ? source.project : null;
     // A put-away task (v145) nudges nobody: no notification about it is enqueued, whoever produced it. The check is
     // part of the insert itself, so a put away that commits first always wins.
+    const words = safeNotice(notification.kind, notification.subject, notification.body);
     const { changes, lastInsertRowid } = this.runSql(`INSERT OR IGNORE INTO notification (dedupe_key, kind, subject, body, created_at, push_class, link, provenance_scope, project, task_ref, task_id, source_run, recipient)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ?)`, notification.dedupeKey, notification.kind, withoutKeys(notification.subject), withoutKeys(notification.body), now.toISOString(), notification.pushClass ?? null, notification.link ?? null, scope, project, ref === undefined ? null : taskRef, ref === undefined ? null : String(ref["external_id"]), run?.id ?? null, notification.recipient ?? null, ref === undefined ? null : Number(ref["id"]));
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ?)`, notification.dedupeKey, notification.kind, withoutKeys(words.subject), withoutKeys(words.body), now.toISOString(), notification.pushClass ?? null, notification.link ?? null, scope, project, ref === undefined ? null : taskRef, ref === undefined ? null : String(ref["external_id"]), run?.id ?? null, notification.recipient ?? null, ref === undefined ? null : Number(ref["id"]));
     if (Number(changes) > 0) noteThreadAlert(this, Number(lastInsertRowid), {
       dedupeKey: notification.dedupeKey, link: notification.link ?? null, recipient: notification.recipient ?? null,
       taskId: ref === undefined ? null : String(ref["external_id"]),
@@ -10875,6 +10922,13 @@ export class Store {
    * reads in the order the questions arrived. "unanswered" is open + expired:
    * expiry makes a decision louder, never gone.
    */
+  planInForce(taskRef: number) {
+    const plan = this.latestPlanArtifact(taskRef);
+    const revision = this.currentPlanRevision(taskRef);
+    const current = revision ? this.getArtifact(revision.artifact) : plan;
+    return { plan, revision, current };
+  }
+
   /** The newest planner run's plan document for a task, when one exists in its current planning generation (v119:
    * a plan drafted for a scope since rewritten is history, read by its artifact id). */
   latestPlanArtifact(taskRef: number): Artifact | null {
@@ -10905,6 +10959,10 @@ export class Store {
       if (contract !== null && committee !== null) break;
     }
     return { contract, committee };
+  }
+
+  planBriefFor(runId: number): Artifact | null {
+    return this.mapOne("SELECT * FROM artifact WHERE run = ? AND kind = 'plan-contract' AND key LIKE '%/plan-brief.json' ORDER BY id DESC LIMIT 1", readArtifact, runId);
   }
 
   /** The recorded planner SOURCE of one planner run — the exact filed
@@ -11024,7 +11082,7 @@ export class Store {
   }
 
   /** A run's last recorded activity and its newest progress checkpoint's time, in one read. */
-  runActivity(run: number) {
+  runActivity(run: number, now?: Date) {
     const row = this.getOne(`SELECT n.*, a.kind, a.at, r.phase, r.role, d.commands,
       (SELECT created_at FROM run_checkpoint WHERE run = r.id ORDER BY id DESC LIMIT 1) AS progress_at,
       (SELECT question FROM agent_question WHERE run = r.id AND attempt_key = r.attempt_key AND closed_at IS NULL ORDER BY id LIMIT 1) AS question,
@@ -11036,7 +11094,7 @@ export class Store {
       WHERE r.id = ?`, run) ?? {};
     const kind = typeof row["kind"] === "string" && (LIVE_ACTIVITY_KINDS as readonly string[]).includes(row["kind"]) ? row["kind"] as LiveActivityKind : null;
     return { kind, at: kind === null ? null : String(row["at"]), progressAt: optStr(row["progress_at"]),
-      commands: row["commands"] === 1, snapshot: row["run"] == null ? null : readNow(row), question: optStr(row["question"]), paused: optStr(row["paused"]),
+      commands: row["commands"] === 1 && runLiveCommands(this, run, now), snapshot: row["run"] == null ? null : readNow(row), question: optStr(row["question"]), paused: optStr(row["paused"]),
       stopping: optStr(row["stopping"]), phase: optStr(row["phase"]) as RunPhase | null, role: optStr(row["role"]) };
   }
 
@@ -12533,7 +12591,7 @@ export class Store {
       const card = this.getFlowCard(id);
       if (card === null) return;
       if (change.state) this.resolveCardEntry(id, card.entry, now);
-      this.runSql("UPDATE flow_card SET task = ?, primary_task = ?, waiting = ?, state = ?, updated_at = ? WHERE id = ?", change.task === undefined ? card.task : change.task, change.primaryTask ?? card.primaryTask, change.waiting === undefined ? card.waiting : change.waiting, change.state ?? card.state, now.toISOString(), id);
+      this.runSql("UPDATE flow_card SET task = ?, primary_task = ?, waiting = ?, state = ?, updated_at = ? WHERE id = ?", change.task === undefined ? card.task : change.task, change.primaryTask ?? card.primaryTask, change.waiting === undefined ? card.waiting : safeWaiting(change.waiting), change.state ?? card.state, now.toISOString(), id);
       if (change.outputs === undefined && change.attached === undefined) return;
       const saved = this.getOne("SELECT outputs_json FROM flow_card WHERE id = ?", id);
       if (cardOutputsFromStore(String(saved?.["outputs_json"] ?? "{}")).newer) return;
@@ -12632,14 +12690,16 @@ export class Store {
   }
 
   addSubagentEvent(event: { subagent: number; card?: number | null; entry?: number | null; kind: SubagentEventKind; said: string; detail?: Record<string, unknown> | null; by?: string | null }, now: Date): number {
-    return this.insertId("INSERT INTO subagent_event (subagent, card, entry, kind, said, detail_json, by, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", event.subagent, event.card ?? null, event.entry ?? null, event.kind, event.said, event.detail === undefined || event.detail === null ? null : JSON.stringify(event.detail), event.by ?? null, now.toISOString());
+    const { said, detail } = safeEvent(event.said, event.detail);
+    return this.insertId("INSERT INTO subagent_event (subagent, card, entry, kind, said, detail_json, by, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", event.subagent, event.card ?? null, event.entry ?? null, event.kind, said, detail === null ? null : JSON.stringify(detail), event.by ?? null, now.toISOString());
   }
 
   /** A subagent's log, newest first; `since` bounds it (a day's summary). */
   subagentEvents(subagent: number, limit: number, since: string | null = null): SubagentEventRow[] {
     return this.mapAll(`SELECT * FROM subagent_event WHERE subagent = ? ${since === null ? "" : "AND at >= ?"} ORDER BY id DESC LIMIT ?`, row => ({
       id: Number(row["id"]), subagent: Number(row["subagent"]), card: optNum(row["card"]), entry: optNum(row["entry"]),
-      kind: String(row["kind"]) as SubagentEventKind, said: String(row["said"]), detail: row["detail_json"] === null ? null : parseStoreColumn("subagent_event.detail_json", row["detail_json"]),
+      kind: String(row["kind"]) as SubagentEventKind,
+      ...safeEvent(String(row["said"]), row["detail_json"] === null ? null : parseStoreColumn("subagent_event.detail_json", row["detail_json"])),
       by: optStr(row["by"]), at: String(row["at"]) }), ...(since === null ? [subagent, limit] : [subagent, since, limit]));
   }
 
@@ -12656,17 +12716,18 @@ export class Store {
 
   /** Ask a person about one visit of a card (v94: or to approve one tool call); null when that visit, or that call, already has its question. */
   openSubagentQuestion(question: { subagent: number; card: number; entry: number; question: string; options: { id: string; label: string }[]; askedOf: string; toolCall?: number; suggestion?: number }, now: Date): number | null {
-    const { changes, lastInsertRowid } = this.runSql("INSERT OR IGNORE INTO subagent_question (subagent, card, entry, question, options_json, asked_of, state, created_at, tool_call, suggestion) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)", question.subagent, question.card, question.entry, question.question, JSON.stringify(question.options), question.askedOf, now.toISOString(), question.toolCall ?? null, question.suggestion ?? null);
+    const safe = safeQuestion(question);
+    const { changes, lastInsertRowid } = this.runSql("INSERT OR IGNORE INTO subagent_question (subagent, card, entry, question, options_json, asked_of, state, created_at, tool_call, suggestion) VALUES (?, ?, ?, ?, ?, ?, 'open', ?, ?, ?)", question.subagent, question.card, question.entry, safe.question, JSON.stringify(safe.options), question.askedOf, now.toISOString(), question.toolCall ?? null, question.suggestion ?? null);
     return Number(changes) === 1 ? Number(lastInsertRowid) : null;
   }
 
   /** v94: the first question still open on one visit of a card: its own, or a tool call's approval. */
   openSubagentQuestionOn(card: number, entry: number): SubagentQuestionRow | null {
-    return this.mapOne("SELECT * FROM subagent_question WHERE card = ? AND entry = ? AND state = 'open' AND suggestion IS NULL ORDER BY id LIMIT 1", readSubagentQuestion, card, entry);
+    return this.mapOne("SELECT * FROM subagent_question WHERE card = ? AND entry = ? AND state = 'open' AND suggestion IS NULL ORDER BY id LIMIT 1", row => readSubagentQuestion(row, this), card, entry);
   }
 
   /** v94: the approval question of one tool call. */
-  subagentQuestionForCall(call: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE tool_call = ?", readSubagentQuestion, call); }
+  subagentQuestionForCall(call: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE tool_call = ?", row => readSubagentQuestion(row, this), call); }
 
   /** v96: the flow a subagent's desk is. */
   setSubagentDesk(id: number, flow: number): void { this.runSql("UPDATE subagent SET desk_flow = ? WHERE id = ?", flow, id); }
@@ -12711,7 +12772,7 @@ export class Store {
   }
 
   /** v95: the question that offers a suggestion to its manager. */
-  subagentQuestionForSuggestion(suggestion: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE suggestion = ?", readSubagentQuestion, suggestion); }
+  subagentQuestionForSuggestion(suggestion: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE suggestion = ?", row => readSubagentQuestion(row, this), suggestion); }
 
   // ---- v94: the tools a subagent may use, and its receipts ------------------------------
 
@@ -12748,6 +12809,7 @@ export class Store {
 
   addSubagentCall(call: { subagent: number; card: number; entry: number; tool: string; action: string; input: Record<string, unknown>; rule: ToolRule["use"]; why: string; state: SubagentCallState; result?: string | null; undoOf?: number; decidedBy?: string }, now: Date): number {
     return this.transact(() => {
+      if (hiddenText(call.why, call.result) || callWords(call.tool, call.action, call.input) === HIDDEN_QUESTION) throw new Error(HIDDEN_QUESTION);
       const id = this.insertId("INSERT INTO subagent_call (subagent, card, entry, tool, action, input_json, rule, why, state, result, created_at, done_at, undo_of, decided_by, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", call.subagent, call.card, call.entry, call.tool, call.action, JSON.stringify(call.input), call.rule, call.why, call.state, call.result ?? null, now.toISOString(), call.state === "refused" ? now.toISOString() : null, call.undoOf ?? null, call.decidedBy ?? null, call.decidedBy === undefined ? null : now.toISOString());
       this.recordSubagentCall(id, call.decidedBy ?? null, "", call.state, `rule: ${call.rule}${call.undoOf === undefined ? "" : ` · undoes call ${call.undoOf}`}`, now);
       return id;
@@ -12833,15 +12895,15 @@ export class Store {
     return this.mapAll(`SELECT * FROM subagent_call WHERE subagent = ? ${since === null ? "" : "AND created_at >= ?"} ORDER BY id DESC LIMIT ?`, readSubagentCall, ...(since === null ? [subagent, limit] : [subagent, since, limit]));
   }
 
-  subagentQuestion(id: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE id = ?", readSubagentQuestion, id); }
+  subagentQuestion(id: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE id = ?", row => readSubagentQuestion(row, this), id); }
 
   /** The question a subagent asked of its own on one visit (never a tool call's approval). */
-  subagentQuestionFor(card: number, entry: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE card = ? AND entry = ? AND tool_call IS NULL AND suggestion IS NULL", readSubagentQuestion, card, entry); }
+  subagentQuestionFor(card: number, entry: number): SubagentQuestionRow | null { return this.mapOne("SELECT * FROM subagent_question WHERE card = ? AND entry = ? AND tool_call IS NULL AND suggestion IS NULL", row => readSubagentQuestion(row, this), card, entry); }
 
   /** Open questions for these subagents, oldest first. */
   openSubagentQuestions(subagents: readonly number[]): SubagentQuestionRow[] {
     if (subagents.length === 0) return [];
-    return this.mapAll(`SELECT * FROM subagent_question WHERE state = 'open' AND subagent IN (${subagents.map(() => "?").join(", ")}) ORDER BY id`, readSubagentQuestion, ...subagents);
+    return this.mapAll(`SELECT * FROM subagent_question WHERE state = 'open' AND subagent IN (${subagents.map(() => "?").join(", ")}) ORDER BY id`, row => readSubagentQuestion(row, this), ...subagents);
   }
 
   /** The answer, once: false when it was already answered (or dropped). */
@@ -12849,7 +12911,15 @@ export class Store {
     return this.changedOne("UPDATE subagent_question SET state = 'answered', choice = ?, answer = ?, answered_by = ?, answered_via = ?, answered_at = ? WHERE id = ? AND state = 'open'", answer.choice, answer.text, answer.by, answer.via, now.toISOString(), id);
   }
 
-  dropSubagentQuestion(id: number, now: Date): void { this.runSql("UPDATE subagent_question SET state = 'dropped', answered_at = ? WHERE id = ? AND state = 'open'", now.toISOString(), id); }
+  dropSubagentQuestion(id: number, now: Date): void {
+    this.transact(() => {
+      const dropped = this.getOne("UPDATE subagent_question SET state = 'dropped', answered_at = ? WHERE id = ? AND state = 'open' RETURNING card, entry, suggestion", now.toISOString(), id);
+      // A suggestion does not own the wait, and a later visit may already have its own question.
+      if (dropped && dropped["suggestion"] === null && !this.openSubagentQuestionOn(Number(dropped["card"]), Number(dropped["entry"]))) {
+        this.runSql("UPDATE flow_card SET waiting = NULL, updated_at = ? WHERE id = ? AND entry = ?", now.toISOString(), Number(dropped["card"]), Number(dropped["entry"]));
+      }
+    });
+  }
 
   /** A step waiting on a person's answer becomes due now (the answer came). */
   wakeFlowStep(card: number, entry: number, now: Date): void { this.runSql("UPDATE flow_step_run SET next_at = ? WHERE card = ? AND entry = ? AND state = 'waiting'", now.toISOString(), card, entry); }
@@ -13384,7 +13454,10 @@ export class Store {
   }
 
   /** The last `limit` messages, oldest first. */
-  listLeadMessages(thread: number, limit: number): LeadMessage[] {
+  listLeadMessages(thread: number, limit: number, before?: number): LeadMessage[] {
+    if (before !== undefined) return this.mapAll(`SELECT * FROM lead_message WHERE thread=?
+      AND (created_at, id) < (SELECT created_at, id FROM lead_message WHERE thread=? AND id=?)
+      ORDER BY created_at DESC, id DESC LIMIT ?`, readLeadMessageRow, thread, thread, before, limit).reverse();
     return this.mapAll("SELECT * FROM lead_message WHERE thread=? ORDER BY created_at DESC, id DESC LIMIT ?",
       readLeadMessageRow, thread, limit).reverse();
   }
@@ -15355,6 +15428,7 @@ export class Store {
       // One id per credential across kinds; the canonical id is the one the token presents.
       while (this.exists("SELECT 1 FROM credential WHERE id = ? OR (kind = 'lead' AND public_id = ?)", minted.id, minted.id)) minted = mintLeadToken();
       this.runSql(`INSERT INTO credential (id, kind, public_id, account, name, secret_hash, access, created_at, created_by, generation) VALUES (?, 'lead', ?, ?, 'lead token', ?, 'act', ?, ?, 1 + (SELECT count(*) FROM credential WHERE kind = 'lead' AND account = ?))`, minted.id, minted.id, owner, minted.hash, stamp, by, owner);
+      stopSharedCommands(this, now);
       this.recordAction({ at: stamp, actor: by, repo: null, taskId: null, runId: null, action: "lead token created", outcome: "recorded", source: "access", detail: `lead for ${owner}` });
       return { id: minted.id, token: minted.token };
     });
@@ -15390,6 +15464,7 @@ export class Store {
         `INSERT INTO credential (id, kind, public_id, account, name, secret_hash, access, created_at, created_by, generation) VALUES (?, 'grok', ?, ?, 'grok bot', ?, 'act', ?, ?, 1 + (SELECT count(*) FROM credential WHERE kind = 'grok' AND account = ?))`,
         minted.id, minted.id, owner, minted.hash, stamp, by, owner,
       );
+      stopSharedCommands(this, now);
       this.recordAction({ at: stamp, actor: by, repo: null, taskId: null, runId: null, action: "grok credential created", outcome: "recorded", source: "access", detail: `Grok Bot via ${owner}` });
       return { id: minted.id, token: minted.token, createdAt: stamp };
     });
@@ -17369,28 +17444,34 @@ function processStartedAt(pid: number): number | null {
   } catch { return null; }
 }
 
-// A run's own "Show commands in the live view" answer (schema v136, docs/plans/agents-view.md §2.4). Free functions over
-// the store, kept together at the end.
-
-/**
- * Capture a run's live-view answer once, before its live file opens: the first capture stands (a second never changes
- * it). Returns the answer now saved for the run; any failure, or a saved row that isn't plainly 1, is commands off.
- */
-export function captureRunLiveDetail(store: Store, runId: number, commands: boolean, now: Date): boolean {
+// Only the first open can establish where permission came from. A later project change cannot promote a private run.
+export function captureRunLiveDetail(store: Store, runId: number, commands: boolean, now: Date, owner: string | null = null): boolean {
   try {
-    dbRun(store.handle, "INSERT OR IGNORE INTO run_live_detail (run, commands, captured_at) VALUES (?, ?, ?)", runId, commands ? 1 : 0, now.toISOString());
+    return store.transact(() => {
+      const inserted = dbRun(store.handle, "INSERT OR IGNORE INTO run_live_detail (run, commands, captured_at) VALUES (?, ?, ?)", runId, commands ? 1 : 0, now.toISOString());
+      if (inserted.changes && commands) {
+        const id = store.recordAction({ at: now.toISOString(), actor: owner ?? "Toolroll", repo: null, taskId: null, runId,
+          action: "live command capture", outcome: owner === null ? "project" : "private", source: "policy" });
+        if (owner !== null && !store.serviceCursor(PRIVATE_COMMANDS)) store.setServiceCursor(PRIVATE_COMMANDS, id, now);
+      }
+      return runLiveCommands(store, runId, now);
+    });
   } catch {
     return false;
   }
-  return runLiveCommands(store, runId);
 }
 
-/** Whether a run's live view may show commands: only its own captured answer, and only when that is plainly 1. Absent
- * (a run from before v136, or one whose capture failed), unreadable or anything else is off. */
-export function runLiveCommands(store: Store, runId: number): boolean {
+export function runLiveCommands(store: Store, runId: number, now?: Date, allowPrivate = true): boolean {
   try {
-    const row = dbOne(store.handle, "SELECT commands FROM run_live_detail WHERE run = ?", runId);
-    return row !== undefined && row["commands"] === 1;
+    if (dbOne(store.handle, "SELECT commands FROM run_live_detail WHERE run = ?", runId)?.["commands"] !== 1) return false;
+    const capture = dbOne(store.handle, `SELECT id, actor, outcome FROM action_ledger
+      WHERE task_id IS NULL AND action = 'live command capture' AND source = 'policy' AND run_id = ? ORDER BY id DESC LIMIT 1`, runId);
+    // Old captures were unambiguously project choices only on installations that never saved a default.
+    if (!capture) return savedCommands(store, null) === null;
+    if (capture["outcome"] === "project") return true;
+    if (!allowPrivate || capture["outcome"] !== "private" || !canSetCommandDefault(store, String(capture["actor"]), now)) return false;
+    const first = store.serviceCursor(PRIVATE_COMMANDS);
+    return first > 0 && Number(capture["id"]) >= first;
   } catch {
     return false;
   }

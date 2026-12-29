@@ -18,6 +18,7 @@ public struct LiveWatchCommandBlock: Equatable, Sendable {
         case running
         case passed
         case failed
+        case stopped
     }
 
     public let id: Int
@@ -26,6 +27,7 @@ public struct LiveWatchCommandBlock: Equatable, Sendable {
     public let target: String
     public var lines: [String]
     public var status: Status
+    public var once = false
 
     public init(
         id: Int,
@@ -54,9 +56,13 @@ public enum LiveWatchNoteTone: Equatable, Sendable {
 public struct LiveWatchNoteBlock: Equatable, Sendable {
     public let id: Int
     public let text: String
+    public let author: String?
     public let tone: LiveWatchNoteTone
+    var sessionStart = false
 
-    public init(id: Int, text: String, tone: LiveWatchNoteTone) {
+    public init(id: Int, text: String, tone: LiveWatchNoteTone, author: String? = nil, sessionStart: Bool = false) {
+        self.sessionStart = sessionStart
+        self.author = author
         self.id = id
         self.text = text
         self.tone = tone
@@ -197,8 +203,9 @@ public struct LiveWatchPendingBuffer: Sendable {
     public private(set) var droppedMain: Int = 0
     public private(set) var droppedSub: Int = 0
     private var droppedSubByStream: [Int: Int] = [:]
-    private var mainRing = CircularDeque<LiveRecord>()
-    private var subRing = CircularDeque<LiveRecord>()
+    private var mainRing = CircularDeque<LiveWatchEntry>()
+    private var subRing = CircularDeque<LiveWatchEntry>()
+    private var nextID = 0
 
     public var pendingMainCount: Int { mainRing.count }
     public var pendingSubCount: Int { subRing.count }
@@ -207,16 +214,24 @@ public struct LiveWatchPendingBuffer: Sendable {
         self.limit = max(1, limit)
     }
 
+    // Number arrivals before separating the logs so a deferred helper keeps its place relative to main.
+    mutating func makeEntry(_ record: LiveRecord) -> LiveWatchEntry {
+        defer { nextID += 1 }
+        return LiveWatchEntry(id: nextID, record: record)
+    }
+
     public mutating func appendMain(_ record: LiveRecord) {
-        mainRing.append(record)
-        if mainRing.count > limit, let evicted = mainRing.popFirst() {
+        let entry = makeEntry(record)
+        mainRing.append(entry)
+        if mainRing.count > limit, let evicted = mainRing.popFirst()?.record {
             droppedMain += evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1
         }
     }
 
     public mutating func appendSub(_ record: LiveRecord) {
-        subRing.append(record)
-        if subRing.count > limit, let evicted = subRing.popFirst() {
+        let entry = makeEntry(record)
+        subRing.append(entry)
+        if subRing.count > limit, let evicted = subRing.popFirst()?.record {
             let increment = evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1
             droppedSub += increment
             if let stream = evicted.stream, droppedSubByStream.count < limit || droppedSubByStream[stream] != nil {
@@ -227,7 +242,7 @@ public struct LiveWatchPendingBuffer: Sendable {
 
     /// Drains retained main records alongside the exact skipped count so callers can apply the skip
     /// banner outside a full rolling window without entry #500 evicting it.
-    public mutating func takeMainBatch() -> (dropped: Int, records: [LiveRecord]) {
+    mutating func takeMainEntries() -> (dropped: Int, entries: [LiveWatchEntry]) {
         let dropped = droppedMain
         droppedMain = 0
         let records = mainRing.toArray()
@@ -236,13 +251,23 @@ public struct LiveWatchPendingBuffer: Sendable {
     }
 
     /// Drains retained subagent records alongside per-stream skipped counts.
-    public mutating func takeSubBatch() -> (droppedByStream: [Int: Int], records: [LiveRecord]) {
+    mutating func takeSubEntries() -> (droppedByStream: [Int: Int], entries: [LiveWatchEntry]) {
         let dropped = droppedSubByStream
         droppedSubByStream.removeAll(keepingCapacity: true)
         droppedSub = 0
         let records = subRing.toArray()
         subRing.removeAll(keepingCapacity: true)
         return (dropped, records)
+    }
+
+    public mutating func takeMainBatch() -> (dropped: Int, records: [LiveRecord]) {
+        let batch = takeMainEntries()
+        return (batch.dropped, batch.entries.map(\.record))
+    }
+
+    public mutating func takeSubBatch() -> (droppedByStream: [Int: Int], records: [LiveRecord]) {
+        let batch = takeSubEntries()
+        return (batch.droppedByStream, batch.entries.map(\.record))
     }
 
     public mutating func takeMain() -> [LiveRecord] {
@@ -372,6 +397,56 @@ public struct LiveWatchFeedBuilder: Sendable {
             tone: .muted
         )
         return [.note(note)] + base
+    }
+
+    public func latestActivity(live: Bool) -> WatchActivity? {
+        func hidden(_ record: LiveRecord) -> Bool {
+            record.kind == .step && WatchActivity.hiddenCommand(kind: record.stepKind ?? "",
+                target: record.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        }
+        for index in (0..<entries.count).reversed() {
+            let record = entries[index].record
+            guard [.step, .say, .progress, .reviewer].contains(record.kind) else { continue }
+            if hidden(record) {
+                // Include the group's outcomes so finished commands don't still say "Running".
+                var start = index
+                while start > 0 {
+                    let previous = entries[start - 1].record
+                    guard previous.kind == .done || hidden(previous) else { break }
+                    start -= 1
+                }
+                let group = (start..<entries.count).map { WatchEntry(entries[$0].record) }
+                return WatchActivity.rows(group, live: live).last { $0.folded }
+            }
+            if let row = WatchActivity.rows([WatchEntry(record)], live: live).first { return row }
+        }
+        return nil
+    }
+
+    public func displayBlocks(live: Bool) -> [LiveWatchDisplayBlock] {
+        var rows: [LiveWatchDisplayBlock] = []
+        var count = 0, failed = 0, running = 0, first = 0
+        var timestamp: LiveWatchDisplayBlock?
+        for block in blocks {
+            if case .timestamp = block { timestamp = block; continue }
+            if case .note(let note) = block, note.sessionStart { continue }
+            if let stamp = timestamp { rows.append(stamp); timestamp = nil; count = 0; failed = 0; running = 0 }
+            guard case .command(let command) = block,
+                  WatchActivity.hiddenCommand(kind: command.kind, target: command.target.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                rows.append(block)
+                count = 0
+                failed = 0
+                running = 0
+                continue
+            }
+            if count == 0 { first = command.id } else { rows.removeLast() }
+            count += 1
+            if command.status == .failed { failed += 1 }
+            if live && !command.once && command.status == .running { running += 1 }
+            let text = WatchActivity.commands(count, failed: failed, running: running)
+            rows.append(.note(LiveWatchNoteBlock(id: first, text: text, tone: failed > 0 ? .failed : .muted)))
+        }
+        return rows
     }
 
     internal var latestDisplayLine: String? {
@@ -572,7 +647,7 @@ public struct LiveWatchFeedBuilder: Sendable {
 
     public static func noteText(for record: LiveRecord) -> String {
         switch record.kind {
-        case .say, .you: return (record.text ?? []).joined(separator: "\n")
+        case .say, .you, .progress, .reviewer: return (record.text ?? []).joined(separator: "\n")
         case .open, .start: return "Session started"
         case .cut: return record.dropped.map { "\($0) lines skipped to keep up" } ?? "Some lines were skipped"
         case .cap: return "Output limit reached; later lines aren't shown"
@@ -658,7 +733,7 @@ public struct LiveWatchFeedBuilder: Sendable {
             if stamp.shouldEmit, let label = stamp.label {
                 appendBlock(.timestamp(id: "ts-\(entry.id)", label: label), entryId: entry.id, minuteLabel: label)
             }
-            let block = LiveWatchCommandBlock(
+            var block = LiveWatchCommandBlock(
                 id: entry.id,
                 stepId: rec.stepId,
                 kind: rec.stepKind ?? "step",
@@ -666,6 +741,7 @@ public struct LiveWatchFeedBuilder: Sendable {
                 lines: [],
                 status: .running
             )
+            block.once = rec.once == true
             activeStepSlot = blockBaseSlot + blockDeque.count
             appendBlock(.command(block), entryId: entry.id, minuteLabel: stamp.label)
 
@@ -682,7 +758,7 @@ public struct LiveWatchFeedBuilder: Sendable {
 
         case .done:
             let outLines = (rec.out ?? []).filter { !$0.isEmpty }
-            let nextStatus: LiveWatchCommandBlock.Status = rec.ok == false ? .failed : .passed
+            let nextStatus: LiveWatchCommandBlock.Status = rec.ok.map { $0 ? .passed : .failed } ?? .stopped
             if let slot = activeStepSlot,
                slot - blockBaseSlot >= 0, slot - blockBaseSlot < blockDeque.count,
                case .command(var step) = blockDeque[slot - blockBaseSlot],
@@ -719,13 +795,13 @@ public struct LiveWatchFeedBuilder: Sendable {
                     appendBlock(.timestamp(id: "ts-\(entry.id)", label: label), entryId: entry.id, minuteLabel: label)
                 }
                 let summary = outLines.isEmpty
-                    ? (rec.ok == false ? "Step failed" : "Step finished")
+                    ? (rec.ok.map { $0 ? "Step finished" : "Step failed" } ?? "Step stopped")
                     : outLines.joined(separator: "\n")
                 appendBlock(
                     .note(LiveWatchNoteBlock(
                         id: entry.id,
                         text: summary,
-                        tone: rec.ok == false ? .failed : .done
+                        tone: rec.ok.map { $0 ? .done : .failed } ?? .muted
                     )),
                     entryId: entry.id,
                     minuteLabel: stamp.label
@@ -744,7 +820,8 @@ public struct LiveWatchFeedBuilder: Sendable {
                     .note(LiveWatchNoteBlock(
                         id: entry.id,
                         text: text,
-                        tone: Self.noteTone(for: rec)
+                        tone: Self.noteTone(for: rec), author: rec.kind.author,
+                        sessionStart: rec.kind == .open || rec.kind == .start
                     )),
                     entryId: entry.id,
                     minuteLabel: stamp.label

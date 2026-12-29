@@ -9,6 +9,8 @@
  * answers. Neither side reads or stats a live-log file.
  */
 import { ACTIVITY_WORDS, nowLineOf, phaseOf, shorten, type NowCard, type NowFacts, type RunActivity } from "./activity-line.js";
+import { REVIEW_OFFLINE } from "./needs-you.js";
+import { reviewPartOf } from "./review-switch.js";
 import { liveActivityKind, type LiveActivityKind } from "./live.js";
 import { fileOverlapOf } from "./file-overlap.js";
 import { isAlive } from "./runner.js";
@@ -44,12 +46,13 @@ export function withRunActivity(liveLog: Observer | null, store: Pick<Store, "re
 
 /** Read the display snapshot with the existing activity query. No task page reads a live file. */
 export function runActivityOf(store: Store, run: Pick<Run, "id" | "runner" | "startedAt"> & Partial<Run>, now: Date, localLive = false): RunActivity {
-  const recorded = store.runActivity(run.id);
+  const recorded = store.runActivity(run.id, now);
   let what = ACTIVITY_WORDS["started"]!, at = run.startedAt;
   if (recorded.kind !== null && recorded.at !== null && recorded.at >= at) { what = ACTIVITY_WORDS[recorded.kind] ?? ACTIVITY_WORDS["tool"]!; at = recorded.at; }
   if (recorded.progressAt !== null && recorded.progressAt > at) { what = ACTIVITY_WORDS["progress"]!; at = recorded.progressAt; }
   const worker = run.finishedAt ? undefined : store.getRunner(run.runner)?.runner;
-  const activity: RunActivity = { what, at, worker: worker === undefined || isAlive(worker, now) ? "online" : "offline" };
+  const online = worker === undefined ? (run.role ?? recorded.role) !== "reviewer" || !!run.finishedAt : isAlive(worker, now);
+  const activity: RunActivity = { what, at, worker: online ? "online" : "offline" };
   // Earlier writers could leave a note without a status. Old fleet clients read that field verbatim.
   if (recorded.snapshot?.said == null && recorded.snapshot?.saidNote) {
     const note = safeProgress(recorded.snapshot.saidNote);
@@ -57,6 +60,10 @@ export function runActivityOf(store: Store, run: Pick<Run, "id" | "runner" | "st
   }
   const overlap = run.finishedAt ? undefined : fileOverlapOf(store, run.id).fileOverlap;
   if (run.role || recorded.snapshot || overlap) activity.now = projectNow(run, recorded, activity, now, localLive);
+  if (activity.now?.reason.code === "reviewing") {
+    const part = reviewPartOf(store, run.id);
+    if (part) activity.now.text = `Reviewing, ${part}`;
+  }
   if (activity.now && overlap) activity.now.fileOverlap = overlap;
   return activity;
 }
@@ -95,7 +102,12 @@ function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnTyp
   if (saved.question) return make("waiting-you", "question", prose(saved.question) || "Waiting for an answer");
   if (saved.paused) return make("paused", "paused-by-you", "Paused by request", saved.paused);
   if (saved.stopping) return make("stopping", "stop-requested", "Waiting for the agent to stop", saved.stopping);
-  if (activity.worker === "offline") return make("blocked", "worker-offline", "Worker offline" + (step ? " · " + step : ""));
+  if (activity.worker === "offline") return make("blocked", "worker-offline", role === "reviewer" ? REVIEW_OFFLINE : "Worker offline" + (step ? " · " + step : ""));
+  if (role === "reviewer") {
+    const action = saved.kind === "command" ? "Running a check" : saved.kind === "message" ? "Writing findings"
+      : saved.kind === "search" ? "Searching the code" : "Reading the changes";
+    return make("running", "reviewing", action);
+  }
   if (phase && saved.phase !== "agent-running") return make("running", "phase:" + saved.phase, phase.live);
   if (board?.said === "blocked") return make("blocked", "agent-blocked", "Blocked: " + (prose(board.saidNote) || "the agent needs help"), board.saidAt ?? lastSignalAt);
   if (board?.stuckAt) return make("blocked", "quiet", "Quiet · " + (step || "No steps yet"), board.stuckAt);

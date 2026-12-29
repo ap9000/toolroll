@@ -31,6 +31,7 @@ public protocol CompanionDataSource: Sendable {
     /// `task.result`: the task's readable result (a scout's report, a build's handoff), read-only.
     func taskResult(task: String) async throws -> PhoneTaskResult
     /// The result's changed files (`run` nil: the task's current result).
+    func diffPage(task: String?, run: Int, file: Int?, cursor: String) async throws -> DiffTextPage
     func taskDiff(task: String, run: Int?) async throws -> ResultDiff
     /// One file's hunks; `file` is the entry's index from `ResultDiff.files`.
     func taskDiffFile(task: String, run: Int, file: Int) async throws -> ResultDiffFile
@@ -52,6 +53,8 @@ public protocol CompanionDataSource: Sendable {
     func agentsLiveWithUsage() async throws -> LiveFleetResponse
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff
     func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile
+    func liveRunDiffFilePart(runId: Int, file: Int, part: Int) async throws -> ResultDiffFilePart
+    func liveRunDiffContext(runId: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext
     /// Pauses the running build `run` of `task` (`{task, run, idempotencyKey}`, companion/work.ts task.pause).
     func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult
     /// Resumes a paused build (`task.resume` with a number `run` and no Gate 2 fields).
@@ -113,6 +116,7 @@ public protocol CompanionDataSource: Sendable {
     /// A live challenge for one finishing act, with the Mac's `binding` and `terms` (always `forceFresh`: these acts never
     /// ride on the unlocked window).
     func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse
+    func recoveryChallenge(task: String, key: String) async throws -> ApprovalChallengeResponse
     /// `task.land` for exactly the plan the challenge bound (`key`, `into`, `undo` from its binding).
     func landTask(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskLandResponse
     /// `task.ship` (merge the result's pull request) for the run the challenge bound.
@@ -138,6 +142,7 @@ public protocol CompanionDataSource: Sendable {
     // MARK: Result evidence (work.result.v1, CompanionResultEvidence.swift)
     /// `task.result`: the result run's proof screenshots and check output (`run` nil: the task's current result).
     func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence
+    func earlierOutput(task: String, run: Int, artifact: Int, before: Int) async throws -> [ResultCheckOutput.Line]
     /// `task.result.image`: one screenshot of that run, read in pieces and checked against its digest.
     func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece
     func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data
@@ -202,6 +207,7 @@ public protocol CompanionDataSource: Sendable {
     /// `team.lead.create.v1`: a new lead with a name and projects (their phone ids).
     func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated
     func chatRead(thread: ChatThread) async throws -> PhoneChat
+    func earlierChat(thread: ChatThread, before: Int) async throws -> PhoneChat
     /// `chat.send`: `idempotencyKey` is made on the tap and reused for every retry of that tap.
     func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult
     /// `chat.watch.subscribe`: the running reply and "read again" nudges. Ending the stream stops watching only.
@@ -219,6 +225,9 @@ public protocol CompanionDataSource: Sendable {
     // MARK: Resuming and this iPhone's approvals setting (Macs from v193)
     /// `task.resume` for exactly the stop the challenge bound, or inside this iPhone's approvals window.
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse
+    func dismissCommandNotice(_ notice: String) async throws
+    func commandChallenge(_ change: CommandChange) async throws -> ApprovalChallengeResponse
+    func saveCommands(_ change: CommandChange, challenge: String?, assertion: WebAuthnAssertion?) async throws
     /// A live challenge bound to asking less often (`minutes`).
     func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse
     func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse
@@ -368,12 +377,27 @@ public extension CompanionDataSource {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live updates.")
     }
 
+    func diffPage(task: String?, run: Int, file: Int?, cursor: String) async throws -> DiffTextPage {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "More changes aren’t available.")
+    }
+
     func liveRunDiff(runId: Int) async throws -> LiveRunDiff {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
     }
 
     func liveRunDiffFile(runId: Int, file: Int) async throws -> LiveRunDiffFile {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac for live worktree diffs.")
+    }
+
+    func liveRunDiffFilePart(runId: Int, file: Int, part: Int) async throws -> ResultDiffFilePart {
+        guard part == 0 else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "No such part of this file.")
+        }
+        return ResultDiffFilePart(whole: try await liveRunDiffFile(runId: runId, file: file).asResultDiffFile)
+    }
+
+    func liveRunDiffContext(runId: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to show hidden lines in a live diff.")
     }
 
     func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
@@ -398,6 +422,15 @@ public extension CompanionDataSource {
 public extension CompanionDataSource {
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Resume this on your Mac.")
+    }
+    func dismissCommandNotice(_ notice: String) async throws {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll to change command settings.")
+    }
+    func commandChallenge(_ change: CommandChange) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll to change command settings.")
+    }
+    func saveCommands(_ change: CommandChange, challenge: String?, assertion: WebAuthnAssertion?) async throws {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll to change command settings.")
     }
     func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change Fast.")
@@ -445,6 +478,10 @@ public extension CompanionDataSource {
 
 /// A source that predates finishing from the phone (a test double) says so instead of failing to build.
 public extension CompanionDataSource {
+    func recoveryChallenge(task: String, key: String) async throws -> ApprovalChallengeResponse {
+        throw ApprovalLocalRefusal("Reload the task to review the unfinished landing.")
+    }
+
     func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Finish this on your Mac.")
     }
@@ -558,6 +595,9 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct LiveRunDiffParams: Encodable, Sendable {
         let run: String
         let file: Int?
+        var part: Int?
+        var from: Int?
+        var count: Int?
     }
 
     private struct TaskIdParams: Encodable, Sendable {
@@ -570,8 +610,9 @@ public struct LiveCompanionSource: CompanionDataSource {
         return RunParams(run: String(run), cursor: cursor, file: fileParam)
     }
 
-    static func liveRunDiffParams(runId: Int, file: Int? = nil) -> some Encodable & Sendable {
-        LiveRunDiffParams(run: String(runId), file: file)
+    static func liveRunDiffParams(runId: Int, file: Int? = nil, part: Int? = nil,
+                                  from: Int? = nil, count: Int? = nil) -> some Encodable & Sendable {
+        LiveRunDiffParams(run: String(runId), file: file, part: part, from: from, count: count)
     }
 
     static func taskIdParams(id: String) -> some Encodable & Sendable {
@@ -601,6 +642,16 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func taskResult(task: String) async throws -> PhoneTaskResult {
         try await client.call("task.result", params: TaskParams(task: task))
+    }
+
+    public func diffPage(task: String?, run: Int, file: Int?, cursor: String) async throws -> DiffTextPage {
+        struct Request: Encodable { let task: String?; let run: String; let file: Int?; let cursor: String }
+        let page: DiffTextPage = try await client.call(task == nil ? "run.diff" : "task.diff",
+            params: Request(task: task, run: String(run), file: file, cursor: cursor))
+        guard page.run == run, page.file == file, page.next != cursor else {
+            throw CompanionRPCError(code: "invalid_cursor", message: "The changes have been updated. Reload them.")
+        }
+        return page
     }
 
     public func taskDiff(task: String, run: Int?) async throws -> ResultDiff {
@@ -668,6 +719,22 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: file))
     }
 
+    public func liveRunDiffFilePart(runId: Int, file: Int, part: Int) async throws -> ResultDiffFilePart {
+        do {
+            return try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: file, part: part))
+        } catch let error as CompanionRPCError where part == 0 && error.code == "invalid_params" {
+            return ResultDiffFilePart(whole: try await liveRunDiffFile(runId: runId, file: file).asResultDiffFile)
+        }
+    }
+
+    public func liveRunDiffContext(runId: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext {
+        do {
+            return try await client.call("run.diff", params: Self.liveRunDiffParams(runId: runId, file: file, from: from, count: count))
+        } catch let error as CompanionRPCError where error.code == "invalid_params" {
+            throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to show hidden lines in a live diff.")
+        }
+    }
+
     public func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
         try await client.call("task.pause", params: request)
     }
@@ -679,6 +746,16 @@ public struct LiveCompanionSource: CompanionDataSource {
     private struct ResultParams: Encodable, Sendable {
         let task: String
         let run: String?
+    }
+
+    public func earlierOutput(task: String, run: Int, artifact: Int, before: Int) async throws -> [ResultCheckOutput.Line] {
+        struct Request: Encodable { let task, run: String; let outputArtifact, beforeLine: Int }
+        struct Page: Decodable { let run, outputArtifact: Int; let lines: [ResultCheckOutput.Line] }
+        let page: Page = try await client.call("task.result", params: Request(task: task, run: String(run), outputArtifact: artifact, beforeLine: before))
+        guard page.run == run, page.outputArtifact == artifact, page.lines.last?.line == before - 1 else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Reload the check output.")
+        }
+        return page.lines
     }
 
     private struct ResultImageParams: Encodable, Sendable {
@@ -989,6 +1066,15 @@ public struct LiveCompanionSource: CompanionDataSource {
         ShipParams(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion)
     }
 
+    public func recoveryChallenge(task: String, key: String) async throws -> ApprovalChallengeResponse {
+        struct Request: Encodable, Sendable {
+            let task, key: String
+            let verb = "land"
+            let forceFresh = true
+        }
+        return try await client.call("approval.challenge", params: Request(task: task, key: key))
+    }
+
     public func finishChallenge(_ request: FinishRequest) async throws -> ApprovalChallengeResponse {
         try await client.call("approval.challenge", params: Self.finishChallengeParams(request))
     }
@@ -1026,6 +1112,22 @@ public struct LiveCompanionSource: CompanionDataSource {
         let verb: String?
         let challenge: String?
         let assertion: WebAuthnAssertion?
+    }
+
+    public func dismissCommandNotice(_ notice: String) async throws {
+        struct Receipt: Decodable, Sendable { let ok: Bool }
+        let reply: Receipt = try await client.call("passkey.policy", params: ["action": "commands", "dismiss": notice])
+        guard reply.ok else { throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Check Settings again.") }
+    }
+
+    public func commandChallenge(_ change: CommandChange) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: change.challengeRequest)
+    }
+
+    public func saveCommands(_ change: CommandChange, challenge: String?, assertion: WebAuthnAssertion?) async throws {
+        struct Receipt: Decodable, Sendable { let ok: Bool }
+        let receipt: Receipt = try await client.call("passkey.policy", params: change.saveRequest(challenge: challenge, assertion: assertion))
+        guard receipt.ok else { throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Check Settings again.") }
     }
 
     public func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse {
@@ -1078,6 +1180,7 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     private struct ChatThreadParams: Encodable, Sendable {
         let thread: ChatThread
+        var before: Int?
     }
 
     private struct ChatSendParams: Encodable, Sendable {
@@ -1145,6 +1248,14 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         struct Params: Encodable, Sendable { let thread: ChatThread; let turn: Int }
         return try await client.call("chat.stop", params: Params(thread: thread, turn: turn))
+    }
+
+    public func earlierChat(thread: ChatThread, before: Int) async throws -> PhoneChat {
+        let page: PhoneChat = try await client.call("chat.read", params: ChatThreadParams(thread: thread, before: before))
+        guard page.key == thread.key, !page.messages.contains(where: { $0.id == before }), !page.messages.isEmpty else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Couldn't load earlier messages.")
+        }
+        return page
     }
 
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
@@ -1617,7 +1728,7 @@ public struct DemoCompanionSource: CompanionDataSource {
                                 lines: undo
                                     ? ["Undo the landing of 3f2a1c9 on main (no folder has main checked out; only the branch moves).",
                                        "A new commit reverts exactly what it changed; nothing is rewritten. No check runs on the undo."]
-                                    : ["Lands 1 commit on main: src/limits.ts (+12 −3).", "No folder has main checked out; only the branch moves."],
+                                    : ["Lands 1 commit on main: src/limits.ts (+12 −3).", "Updates main and the files in your clean project folder."],
                                 branch: "main", commit: head, onto: "9c8b7a6f5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b", checks: "passed", handoff: false, remembers: false)
             wording = "\(undo ? "Undo landing" : "Land") task \(task) (0f1e2d3c4b5a6978)"
         case .ship(let task, let runId, let anyway):
@@ -1637,7 +1748,7 @@ public struct DemoCompanionSource: CompanionDataSource {
 
     public func landTask(task: String, key: String, into: String?, undo: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskLandResponse {
         try await Task.sleep(for: latency)
-        return TaskLandResponse(ok: true, landed: true, replayed: false, branch: "main", commit: "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", mode: "ref")
+        return TaskLandResponse(ok: true, landed: true, replayed: false, branch: "main", commit: "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39", mode: undo ? "ref" : "files")
     }
 
     public func shipTask(runId: Int, anyway: Bool, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskShipResponse {
@@ -1755,6 +1866,20 @@ public struct DemoCompanionSource: CompanionDataSource {
         )
     }
 
+    public func liveRunDiffContext(runId: Int, file: Int, from: Int, count: Int) async throws -> ResultDiffContext {
+        guard file == 1, from > 0, count > 0 else {
+            throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "The demo has only the changes for this file.")
+        }
+        let header = ["import Foundation", "", "public enum CompanionFrameType: UInt8, Sendable {"] +
+            ["req", "res", "chunk", "credit", "cancel", "ping", "pong", "end", "error", "reqChunk", "termIn"]
+                .enumerated().map { "\tcase \($0.element) = \($0.offset + 1)" } + ["}", "", ""]
+        let lines = header.enumerated().dropFirst(from - 1).prefix(count).map {
+            ResultDiffContext.Line(line: $0.offset + 1, text: $0.element)
+        }
+        return ResultDiffContext(version: 1, task: CompanionDemoFixtures.runningTask, run: runId, file: file,
+                                 from: from, snapshot: nil, lines: lines, lineCount: 24, problem: nil)
+    }
+
     public func pauseTask(_ request: TaskPauseRequest) async throws -> TaskPauseResumeResult {
         try await Task.sleep(for: latency)
         return TaskPauseResumeResult(ok: true, id: request.task, paused: true, resumed: false)
@@ -1804,5 +1929,15 @@ public extension LiveCompanionSource {
 public extension CompanionDataSource {
     func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Connect to sync appearance.")
+    }
+}
+
+public extension CompanionDataSource {
+    func earlierOutput(task: String, run: Int, artifact: Int, before: Int) async throws -> [ResultCheckOutput.Line] {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Earlier lines are unavailable.")
+    }
+
+    func earlierChat(thread: ChatThread, before: Int) async throws -> PhoneChat {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Earlier messages are unavailable.")
     }
 }

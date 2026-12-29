@@ -179,7 +179,7 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
         return reviewFactsOf(store.reviewRetryStateOf(result.id), name => {
           const runner = store.getRunner(name)?.runner;
           return runner !== undefined && isAlive(runner, now);
-        }, automaticPending, reviewer);
+        }, automaticPending, reviewer, autoReview?.reviewPart);
       })(),
       ...(result.outcome !== "no-change" ? {} : { recordComplete: (() => {
         const kinds = new Set(store.artifactsFor(result.id).map(one => one.kind));

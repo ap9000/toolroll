@@ -4909,6 +4909,18 @@ describe("adaptive execution plans", () => {
     rm(evidence, { recursive: true, force: true });
   });
 
+  test("the builder refuses a verified plan substituted after approval before starting the agent", async () => {
+    withoutLiveLog();
+    const { approvePlan, planApprovalFor } = await import("./plan-approval.js");
+    const { storeEvidence } = await import("./evidence.js");
+    const shown = planApprovalFor(store, evidence, "t-1", T0)!;
+    expect(approvePlan(store, evidence, "t-1", "alex", T0, shown.digest, approverToken).ok).toBe(true);
+    storeEvidence(store, evidence, planRunId, "plan", "replacement.md", Buffer.from(PLAN + "\n"), "planner", T0);
+    const result = await build(store, request({ agent: checkpointingAgent(["completed"]) }));
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("plan") });
+    expect(agentCalls).toHaveLength(0);
+  });
+
   test("a build records its milestones against the revision it was given, and backfills revision 1", async () => {
     withoutLiveLog();
     const result = await build(store, request({ agent: checkpointingAgent(["completed", "current", "pending"]) }));

@@ -76,8 +76,6 @@ public struct PhoneTaskResult: Decodable, Equatable, Sendable {
         writtenSummary != nil || handoffConclusionShown != nil || !handoffLists.isEmpty
     }
 
-    /// A build handoff's lists, in the order the Handoff card shows them: Changed, Verification, Risks, Not done.
-    /// Changed and Verification are shown in plain view under the conclusion; Risks and Not done sit behind disclosure.
     public var handoffLists: [HandoffList] {
         guard let handoff else { return [] }
         return [
@@ -85,7 +83,13 @@ public struct PhoneTaskResult: Decodable, Equatable, Sendable {
             HandoffList(label: "Verification", lines: handoff.verification, secondary: false),
             HandoffList(label: "Risks", lines: handoff.risks, secondary: true),
             HandoffList(label: "Not done", lines: handoff.notDone, secondary: true),
+            HandoffList(label: "Follow-ups", lines: handoff.followUps, secondary: true),
         ].compactMap { $0 }
+    }
+
+    public static func handoffDisclosureTitle(for more: [HandoffList]) -> String {
+        if more.count == 1 { return more[0].label }
+        return more.contains { $0.label == "Risks" } ? "Risks and notes" : "More from the agent"
     }
 
     public struct HandoffList: Equatable, Sendable {

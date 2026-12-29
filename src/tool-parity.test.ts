@@ -276,7 +276,7 @@ describe("Direct Chat parity: every chat agent's turn is handed the project's to
   /** Every chat agent, and the ones that can't be handed tools yet with why (anything else here fails the test). */
   const CHAT_AGENTS: readonly DirectChatProvider[] = [...DIRECT_CHAT_PROVIDERS, ...ACP_PROVIDER_IDS];
   const NOT_YET: Readonly<Partial<Record<DirectChatProvider, RegExp>>> = {
-    gemini: /^Project tools are unavailable in this Gemini chat\. Check Gemini once with `toolroll agents check antigravity --model gemini-4-neon`, then start a new Gemini chat to use them$/,
+    gemini: /^Project tools need local services and a checked Gemini model\. Run `toolroll agents check antigravity --model gemini-4-neon`, then choose a model it offers\.$/,
   };
   /** Without an OS guard these simulated turns must withhold local tools with sign-in details. */
   const UNFENCED: Readonly<Partial<Record<DirectChatProvider, string>>> = {

@@ -1,3 +1,5 @@
+import { stagePlanEdit } from "../../test/approval-terms.js";
+import { planApprovalFor } from "../plan-approval.js";
 /**
  * Approving a release from a paired iPhone (Release 0.9.144: every tap said the plan changed): the phone reads the same
  * card the web sheet shows (`release.card`), asks for a passkey challenge with that card's digest, and `release.approve`
@@ -43,7 +45,7 @@ const fresh = () => crypto.randomUUID();
 async function codeOf(fn: () => unknown): Promise<{ code: string; message: string }> {
   try { await fn(); return { code: "ok", message: "" }; } catch (err) { return { code: String((err as { code?: unknown }).code), message: (err as Error).message }; }
 }
-const sheetDigest = (): string => { const built = releaseApprovalCard(f.store, f.taskId); if (!built.ok) throw new Error(built.why); return built.card.digest; };
+const sheetDigest = (): string => { const built = releaseApprovalCard(f.store, f.taskId, { evidenceRoot: f.dir, now: NOW }); if (!built.ok) throw new Error(built.why); return built.card.digest; };
 const challengeFor = async (cardDigest: string) => await actions.approvalChallenge(phone, { verb: "approve", task: f.taskId, cardDigest }) as { challenge: string; wording: string; freshApproved: boolean; binding: unknown };
 
 beforeEach(async () => {
@@ -89,8 +91,8 @@ describe("release.card and release.approve", () => {
     const asked = await challengeFor(card.digest);
     expect(asked.freshApproved).toBe(false);
     expect(asked.wording).toBe(`Approve release ${card.version} (${f.approved.slice(0, 7)})`);
-    // The release-authority boundary's own binding: the scope digest the card snapshot holds.
-    expect(asked.binding).toEqual({ verb: "approve", taskId: f.taskId, sawDigest: f.store.getScope(f.taskId)!.digest });
+    // The same plan fingerprint reaches the release authority.
+    expect(asked.binding).toEqual({ verb: "approve", taskId: f.taskId, sawDigest: planApprovalFor(f.store, f.dir, f.taskId, NOW)!.digest });
 
     const done = await actions.releaseApprove(phone, { task: f.taskId, cardDigest: card.digest, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()), idempotencyKey: fresh() });
     expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
@@ -136,6 +138,15 @@ describe("release.card and release.approve", () => {
   });
 
   test("a stale card digest is refused as changed: nothing sealed, the passkey not consumed", async () => {
+    const apply = stagePlanEdit(f.store, f.dir, f.taskId, NOW);
+    const beforeEdit = sheetDigest();
+    const original = await challengeFor(beforeEdit);
+    apply();
+    const old = await codeOf(() => actions.releaseApprove(phone, { task: f.taskId, cardDigest: beforeEdit, challenge: original.challenge,
+      assertion: assertionPayload(key, original.challenge, handle()), idempotencyKey: fresh() }));
+    expect(old.code).toBe("changed");
+    expect(getPasskeyChallenge(f.store.handle, original.challenge)?.consumedAt).toBeNull();
+    expect(f.store.getScope(f.taskId)!.approvedDigest).toBeNull();
     const shown = sheetDigest();
     expect(await codeOf(() => challengeFor("0".repeat(64)))).toEqual({ code: "changed", message: "This release changed while you were reading it. Read it again." });
 

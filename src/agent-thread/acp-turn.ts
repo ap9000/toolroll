@@ -28,7 +28,8 @@ import { chatContainment, chatTurnTools } from "./chat-tools.js";
 import { GUARD_REFUSAL } from "../toolroll-guard.js";
 import { withChatTools } from "./fence.js";
 import { defaultCustodyIO, lookupProcessSpawn } from "./custody.js";
-import type { DirectChatProvider } from "./providers.js";
+import { normalizeDirectChatEffort, type DirectChatProvider } from "./providers.js";
+import { geminiToolModel } from "./gemini-chat.js";
 
 /** How long a stopped agent has to answer its cancel and leave before it is killed (the host's own grace is longer). */
 const STOP_GRACE_MS = 2_500;
@@ -168,6 +169,40 @@ export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFil
   } finally { if (!retained) store.close(); }
 }
 
+// The process is still behind its start gate. A failed wrapper, a revoked check or a refused spawn must leave
+// Gemini's resumable conversation intact, even if the host restarted while preparing this turn.
+export function recordAcpAgentSpawn(turn: AcpTurnSpec, identity: ReturnType<typeof lookupProcessSpawn>): void {
+  const owner = turn.tools;
+  if (owner === null) throw new Error("the agent has no process record");
+  if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
+  const opened = openStoreNoMigrate(turn.databaseFile, turn.disableCheckpointer ? { walCheckpoint: { disabled: true } } : undefined);
+  if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
+  const { store } = opened;
+  try {
+    store.transact(() => {
+      const wrote = store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ? AND agent_pid IS NULL AND settled_at IS NULL")
+        .run(identity.pid, identity.pgid, identity.startIdentity, owner.turnId);
+      if (Number(wrote.changes) !== 1) throw new Error("the agent's process record changed");
+      if (turn.provider !== "antigravity") return;
+      const row = store.handle.prepare(`SELECT h.provider, h.model_id, h.effort FROM direct_chat_thread h
+        JOIN direct_chat_turn t ON t.thread_id = h.id WHERE t.id = ? AND t.status = 'running' AND t.stop_requested_at IS NULL
+        AND h.id = ? AND h.owner = ? AND h.repo = ? AND h.archived_at IS NULL`)
+        .get(owner.turnId, owner.threadId, owner.person, owner.repo);
+      if (row?.["provider"] === turn.provider && row["model_id"] === turn.model) return;
+      if (row?.["provider"] !== "gemini") throw new Error("This chat changed before the agent started.");
+      const effort = normalizeDirectChatEffort(String(row["effort"]), "gemini");
+      if (store.acpAttestationFor(turn.provider, turn.runner)?.id !== turn.attestationId ||
+          geminiToolModel(store, owner.repo, String(row["model_id"]), effort) !== turn.model) {
+        throw new Error("Gemini’s settings changed. Send your message again.");
+      }
+      store.handle.prepare("UPDATE direct_chat_thread SET provider = ?, model_id = ?, effort = '', provider_session_id = NULL WHERE id = ?")
+        .run(turn.provider, turn.model, owner.threadId);
+      store.handle.prepare("UPDATE direct_chat_turn SET switched_from_provider = COALESCE(switched_from_provider, 'gemini') WHERE id = ?")
+        .run(owner.turnId);
+    });
+  } finally { store.close(); }
+}
+
 /** The turn itself: from the spec to the log's last line. Returns the process's exit code. */
 export async function runAcpTurn(
   specPath: string,
@@ -256,18 +291,7 @@ export async function runAcpTurn(
     idleTimeoutMs,
     envAllowlist: [], env: { ...turn.env },
     fence: turn.fence.fence, fenceGrants, confinement: "required", processGroup: true,
-    onSpawn: pid => {
-      if (turn.tools === null) throw new Error("the agent has no process record");
-      const identity = lookupProcessSpawn(defaultCustodyIO(), pid);
-      if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
-      const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
-      if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
-      try {
-        const wrote = opened.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ? AND agent_pid IS NULL AND settled_at IS NULL")
-          .run(identity.pid, identity.pgid, identity.startIdentity, turn.tools.turnId);
-        if (Number(wrote.changes) !== 1) throw new Error("the agent's process record changed");
-      } finally { opened.store.close(); }
-    },
+    onSpawn: pid => recordAcpAgentSpawn(turn, lookupProcessSpawn(defaultCustodyIO(), pid)),
     onSessionId: id => out({ kind: "session", id }),
     onStreamEvent: event => {
       const update = event["acp"];

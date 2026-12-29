@@ -40,6 +40,7 @@ import { OWNER_CHOICES_RULE } from "./owner-choices.js";
 import { installChosenTools, MISSING_TOOL_RULE } from "./missing-tools.js";
 import { parseAsked } from "./asked-question.js";
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
+import { BRIEF_INSTRUCTIONS } from "./contracts/plan-brief.js";
 import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQuestions, type PlanOwnerQuestion } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { hostedLeaseHeld } from "./host-custody.js";
@@ -379,6 +380,7 @@ function plannerBrief(
     "{recap, question, options, recommendation} as in a decision, most important",
     "first. Toolroll asks them before anything is built. Use [] only when the plan",
     "guesses at none. Never mention a guess in the plan text alone.",
+    BRIEF_INSTRUCTIONS,
     "If the planning harness itself breaks (a failing credential, a missing expected file, a silent tool failure, or a sandbox refusal you cannot work around), you can include an optional `harnessProblems` array (`[{kind, summary, target?, detail?}]`) in the plan JSON to flag it for a person without blocking the plan.",
     ...(structured
       ? [

@@ -1,11 +1,30 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 import enum ToolrollShared.CanvasNote
 import WebKit
 
+struct CanvasViewportState: Codable, Equatable, Sendable {
+    var panWidth: Double
+    var panHeight: Double
+    var zoom: Double
+    var tool: String
+}
+
+enum CanvasViewportPersistence {
+    static func storageKey(owner: WorkspaceIdentity?, root: String?) -> String? {
+        guard let owner, !owner.account.isEmpty, !owner.install.isEmpty, !owner.origin.isEmpty,
+              let root, root.hasPrefix("/") else { return nil }
+        let scope = [owner.local ? "local" : "remote", owner.origin, owner.install, owner.account, root]
+        return "toolroll.canvas.viewport." + scope.map { "\($0.utf8.count).\($0)" }.joined()
+    }
+}
+
 public struct CanvasWorkspaceView: View {
     @Bindable var store: WorkbenchStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     @State private var panOffset: CGSize = .zero
     @State private var dragStartPan: CGSize = .zero
@@ -13,6 +32,7 @@ public struct CanvasWorkspaceView: View {
     @State private var gestureBaseZoom: CGFloat = 0.85
 
     @State private var tool: CanvasTool = .select
+    @State private var loadedViewportKey: String?
     @State private var isAddingRoute: Bool = false
     @State private var showingLibrary = false
     @State private var newRouteDraft: String = "/"
@@ -76,13 +96,19 @@ public struct CanvasWorkspaceView: View {
                                 }
                                 .onEnded { _ in
                                     dragStartPan = panOffset
+                                    saveViewportState()
                                 }
                         )
 
                     if store.canvasArtboards.isEmpty && store.canvasAppSections.isEmpty {
-                        ContentUnavailableView("No screens", systemImage: "rectangle.on.rectangle",
-                                               description: Text("Add a screen to start annotating."))
-                        .allowsHitTesting(false)
+                        ContentUnavailableView {
+                            Label("No screens", systemImage: "rectangle.on.rectangle")
+                        } actions: {
+                            Button("Add screen") {
+                                isAddingRoute = true
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                     }
 
                     ZStack(alignment: .topLeading) {
@@ -109,7 +135,7 @@ public struct CanvasWorkspaceView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-                    if tool == .hand {
+                    if tool == .hand && (!store.canvasArtboards.isEmpty || !store.canvasAppSections.isEmpty) {
                         Color.clear
                             .contentShape(Rectangle())
                             .gesture(
@@ -121,6 +147,7 @@ public struct CanvasWorkspaceView: View {
                                     }
                                     .onEnded { _ in
                                         dragStartPan = panOffset
+                                        saveViewportState()
                                         NSCursor.openHand.set()
                                     }
                             )
@@ -164,12 +191,25 @@ public struct CanvasWorkspaceView: View {
                         }
                         .onEnded { _ in
                             gestureBaseZoom = zoom
+                            saveViewportState()
                         }
                 )
             }
         }
         .background(ToolrollPalette.ground)
+        .focusable()
+        .onAppear {
+            restoreViewportState()
+        }
+        .onChange(of: viewportProjectKey) { _, _ in
+            restoreViewportState()
+        }
+        .onChange(of: tool) { _, _ in
+            saveViewportState()
+        }
         .onChange(of: store.canvasSession) {
+            isAddingRoute = false
+            newRouteDraft = "/"
             focusedArtboardId = nil
             selectedPinId = nil
             draftPin = nil
@@ -203,6 +243,43 @@ public struct CanvasWorkspaceView: View {
             tool = .select
             return .handled
         }
+    }
+
+    private var viewportProjectKey: String? {
+        guard !store.activeProfile.isDemo, store.client != nil else { return nil }
+        return CanvasViewportPersistence.storageKey(owner: store.chats.owner, root: store.canvasProjectRoot)
+    }
+
+    private func restoreViewportState() {
+        loadedViewportKey = viewportProjectKey
+        guard let key = viewportProjectKey,
+              let data = UserDefaults.standard.data(forKey: key),
+              let saved = try? JSONDecoder().decode(CanvasViewportState.self, from: data)
+        else {
+            panOffset = .zero
+            dragStartPan = .zero
+            zoom = 0.85
+            gestureBaseZoom = 0.85
+            tool = .select
+            return
+        }
+        let clampedZoom = CGFloat(min(2.0, max(0.3, saved.zoom)))
+        panOffset = CGSize(width: saved.panWidth, height: saved.panHeight)
+        dragStartPan = panOffset
+        zoom = clampedZoom
+        gestureBaseZoom = clampedZoom
+        tool = CanvasTool(rawValue: saved.tool) ?? .select
+    }
+
+    private func saveViewportState() {
+        guard let key = viewportProjectKey, key == loadedViewportKey else { return }
+        let state = CanvasViewportState(
+            panWidth: Double(panOffset.width),
+            panHeight: Double(panOffset.height),
+            zoom: Double(zoom),
+            tool: tool.rawValue
+        )
+        if let data = try? JSONEncoder().encode(state) { UserDefaults.standard.set(data, forKey: key) }
     }
 
     private func handleCanvasToolShortcut(_ next: CanvasTool) -> KeyPress.Result {
@@ -409,18 +486,17 @@ public struct CanvasWorkspaceView: View {
             let ox = panOffset.width.truncatingRemainder(dividingBy: step)
             let oy = panOffset.height.truncatingRemainder(dividingBy: step)
             let dotColor = ToolrollPalette.line
+            var dots = Path()
             var y = oy
             while y < canvasSize.height {
                 var x = ox
                 while x < canvasSize.width {
-                    context.fill(
-                        Path(ellipseIn: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8)),
-                        with: .color(dotColor)
-                    )
+                    dots.addEllipse(in: CGRect(x: x - 0.9, y: y - 0.9, width: 1.8, height: 1.8))
                     x += step
                 }
                 y += step
             }
+            context.fill(dots, with: .color(dotColor))
         }
         .frame(width: size.width, height: size.height)
         .background(ToolrollPalette.ground)
@@ -624,7 +700,7 @@ public struct CanvasWorkspaceView: View {
             }
             .onTapGesture {
                 if tool == .select {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast)) {
                         focusedArtboardId = board.id
                     }
                 }
@@ -870,16 +946,19 @@ public struct CanvasWorkspaceView: View {
                 dragStartPan = .zero
                 zoom = 0.85
                 gestureBaseZoom = 0.85
+                saveViewportState()
             }
             dockIconButton("minus", help: "Zoom out") {
                 zoom = max(0.35, zoom - 0.15)
                 gestureBaseZoom = zoom
+                saveViewportState()
             }
             Button {
                 zoom = 1.0
                 gestureBaseZoom = 1.0
                 panOffset = .zero
                 dragStartPan = .zero
+                saveViewportState()
             } label: {
                 Text("\(Int(zoom * 100))%")
                     .font(.system(size: 12, weight: .medium).monospacedDigit())
@@ -892,6 +971,7 @@ public struct CanvasWorkspaceView: View {
             dockIconButton("plus", help: "Zoom in") {
                 zoom = min(2.0, zoom + 0.15)
                 gestureBaseZoom = zoom
+                saveViewportState()
             }
 
             if !store.draftCanvasPins.isEmpty {
@@ -951,8 +1031,8 @@ public struct CanvasWorkspaceView: View {
             }
         }
         .padding(6)
-        .background(ToolrollPalette.raised.opacity(0.96), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .shadow(color: Color.black.opacity(0.35), radius: 18, y: 6)
+        .toolrollGlassPanel(cornerRadius: 16, interactive: true)
+        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.40 : 0.12), radius: 24, y: 8)
     }
 
     private var compareCanvasGuideBar: some View {
@@ -1045,9 +1125,8 @@ public struct CanvasWorkspaceView: View {
     }
 
     private var dockDivider: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.12))
-            .frame(width: 1, height: 22)
+        HairlineDivider(vertical: true)
+            .frame(height: 22)
             .padding(.horizontal, 4)
     }
 
@@ -1412,12 +1491,15 @@ private struct ScaledLiveArtboardWebView: NSViewRepresentable {
         context.coordinator.autoCaptureOnLoad = autoCaptureOnLoad
         context.coordinator.onSnapshotPNG = onSnapshotPNG
         context.coordinator.onInspectClick = onInspectClick
+        guard context.coordinator.inspectorEnabled != inspectorEnabled else { return }
+        context.coordinator.inspectorEnabled = inspectorEnabled
         let flag = inspectorEnabled ? "true" : "false"
         webView.evaluateJavaScript("window.__toolrollInspectOn = \(flag);", completionHandler: nil)
     }
 
     @MainActor
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var inspectorEnabled = false
         var autoCaptureOnLoad: Bool
         var onSnapshotPNG: (Data?) -> Void
         var onInspectClick: (DOMInspectHit) -> Void
@@ -1446,6 +1528,9 @@ private struct ScaledLiveArtboardWebView: NSViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if inspectorEnabled {
+                webView.evaluateJavaScript("window.__toolrollInspectOn = true;", completionHandler: nil)
+            }
             guard autoCaptureOnLoad else { return }
             let config = WKSnapshotConfiguration()
             config.rect = webView.bounds
@@ -1461,7 +1546,7 @@ private struct ScaledLiveArtboardWebView: NSViewRepresentable {
         }
 
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.name == "toolrollInspect",
+            guard inspectorEnabled, message.name == "toolrollInspect",
                   let dict = message.body as? [String: Any]
             else { return }
             let hit = DOMInspectHit(

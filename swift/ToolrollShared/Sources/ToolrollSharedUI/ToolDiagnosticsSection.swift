@@ -3,6 +3,7 @@ import ToolrollShared
 
 public struct ToolDiagnosticsSection: View {
     private let reports: [ToolDiagnostic]
+    @State private var copied: ToolDiagnostic?
 
     public init(_ reports: [ToolDiagnostic]?) {
         self.reports = reports ?? []
@@ -12,6 +13,7 @@ public struct ToolDiagnosticsSection: View {
         if !reports.isEmpty {
             Section("Tool diagnostics") {
                 ForEach(reports) { report in
+                    let isCopied = copied == report
                     DisclosureGroup {
                         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
                             Text(verbatim: report.source)
@@ -20,16 +22,18 @@ public struct ToolDiagnosticsSection: View {
                             Text(verbatim: report.error)
                                 .font(DesignTokens.typeBody)
                                 .textSelection(.enabled)
-                            Button("Copy report", systemImage: "doc.on.doc") {
+                            Button(isCopied ? "Copied" : "Copy report", systemImage: isCopied ? "checkmark" : "doc.on.doc") {
                                 let text = "\(report.source)\n\(report.error)\nReports: \(report.count)"
                                 #if os(macOS)
                                 NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(text, forType: .string)
+                                guard NSPasteboard.general.setString(text, forType: .string) else { copied = nil; return }
                                 #else
                                 UIPasteboard.general.string = text
                                 #endif
+                                copied = report
                             }
                             .buttonStyle(.borderless)
+                            .accessibilityLabel(isCopied ? "Report copied for \(report.tool)" : "Copy report for \(report.tool)")
                             #if os(iOS)
                             .frame(minHeight: DesignTokens.targetTouch)
                             #endif

@@ -102,7 +102,7 @@ describe("the Canvas reads, as the phone's account", () => {
     const project = pageProjectId(mine.repo);
     const result = await list(principal);
     expect(result).toMatchObject({ projects: [{ id: project, chat: idOf(mine.repo), draftScope: expect.any(String) }],
-      pages: [{ project, slug: "plan", title: "Shop" }], truncated: false });
+      pages: [{ project, slug: "plan", title: "Shop", status: "draft" }], truncated: false });
     for (const text of [mine.repo, "Internal notes", "Other", idOf(hidden.repo)]) expect(JSON.stringify(result)).not.toContain(text);
     expect(await list(owner)).toMatchObject({ pages: [{ title: "Other" }, { title: "Shop" }] });
     await expect(call("canvas.pages.list", { recent: true, canvas: idOf(hidden.repo) })).rejects.toMatchObject({ code: "invalid_params" });
@@ -446,6 +446,26 @@ describe("the Canvas reads, as the phone's account", () => {
     writeFileSync(path, request);
     await expect(call("canvas.pin.task", { project, pin })).rejects.toMatchObject({ code: "invalid_params" });
     expect(readFileSync(path, "utf8")).toBe(request);
+    const screen = "app:ios/inbox", variant = "dark";
+    const { key } = await call("canvas.screen.image", { project, screen, variant, offset: 0, length: 16 }) as { key: string };
+    const draft = { project, screen, variant, version: 3, kind: "options", key, x: 0.3, y: 0.6,
+      body: "Compare two layouts", idempotencyKey: "5cd3b964-e8b3-40e7-b276-cc785b567d0e", createTask: false };
+    await expect(call("canvas.pin.create", { ...draft, createTask: true })).rejects.toMatchObject({ code: "invalid_params" });
+    const saved = await call("canvas.pin.create", draft) as { pin: { id: string } };
+    const discard = { project, pin: saved.pin.id, status: "discard", idempotencyKey: draft.idempotencyKey };
+    const file = join(mine.repo, ".youi", "requests", saved.pin.id + ".json");
+    const original = readFileSync(file, "utf8");
+    expect(JSON.parse(original)).toMatchObject({ kind: "options", canvas: { isDraft: true } });
+    await expect(call("canvas.pin.task", { project, pin: saved.pin.id })).rejects.toMatchObject({ code: "invalid_params" });
+    await expect(reads.canvas!.call(ownerPhone(), "canvas.pin.status", discard)).rejects.toMatchObject({ code: "not_found" });
+    await expect(call("canvas.pin.status", { ...discard, pin })).rejects.toMatchObject({ code: "not_found" });
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(original), body: "Edited on Mac" }));
+    await expect(call("canvas.pin.status", discard)).rejects.toMatchObject({ code: "unavailable" });
+    expect(readFileSync(file, "utf8")).toContain("Edited on Mac");
+    writeFileSync(file, original);
+    expect(await call("canvas.pin.status", discard)).toEqual({ discarded: saved.pin.id });
+    expect(() => readFileSync(file)).toThrow();
+    expect(await call("canvas.pin.status", discard)).toEqual({ discarded: saved.pin.id });
     expect(store.listTasks()).toEqual([]);
   });
 

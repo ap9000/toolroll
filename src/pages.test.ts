@@ -140,7 +140,7 @@ test("Recent Pages reuse unchanged titles across projects and recheck replaced f
     expect(recentPages(projects)).toEqual(first);
     expect(opens).not.toHaveBeenCalled();
     writeFileSync(join(base, "0/docs/pages/0.md"), "---\ntoolroll: page/v1\ntitle: Revised\n---\n");
-    expect(recentPages(projects).pages).toContainEqual({ project: "0", slug: "0", title: "Revised" });
+    expect(recentPages(projects).pages).toContainEqual({ project: "0", slug: "0", title: "Revised", status: "draft" });
   } finally {
     opens.mockRestore();
     syncBuiltinESMExports();

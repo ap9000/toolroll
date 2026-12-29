@@ -16,7 +16,7 @@ import { DEFAULT_LEAD_NAME } from "./lead-identity.js";
 import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
 import { FAILED_CHECK } from "./result-acts.js";
-import { CODE_READING, NEEDS, STARTING, needSentence, reviewSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
+import { REVIEW_OFFLINE, CODE_READING, NEEDS, STARTING, needSentence, reviewSentence, waitSentence, type NeedAction, type NeedContext, type NeedKey, type ResultHoldUp, type WaitKey } from "./needs-you.js";
 export type { WaitKey } from "./needs-you.js";
 
 /** A cancelled task with a successor reads "Replaced by <id>" everywhere, never "Cancelled". */
@@ -358,7 +358,7 @@ function resultAsk(facts: Pick<TaskStatusFacts, "report" | "checks" | "requireme
   return null;
 }
 
-export function headlineOf(facts: Pick<TaskStatusFacts, "stage" | "checks" | "report" | "requirements" | "accepted" | "blockers">): Headline {
+export function headlineOf(facts: Pick<TaskStatusFacts, "needContext" | "stage" | "checks" | "report" | "requirements" | "accepted" | "blockers">): Headline {
   switch (facts.stage) {
     case "queued": return "Queued";
     case "planning": return "Planning";
@@ -366,7 +366,7 @@ export function headlineOf(facts: Pick<TaskStatusFacts, "stage" | "checks" | "re
     case "waiting": return "Waiting";
     case "building": return "Building";
     case "checking": return VOCABULARY.status.checking.word;
-    case "reviewing": return VOCABULARY.status.reviewing.word;
+    case "reviewing": return facts.needContext?.reviewOffline ? "Waiting" : VOCABULARY.status.reviewing.word;
     case "finished":
       if (facts.report) return "Ready";
       if (facts.checks?.status === "failed") return "Failed";
@@ -426,6 +426,7 @@ export function reviewOutcomeOf(facts: Pick<TaskStatusFacts, "checks" | "require
 }
 
 function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
+  if (facts.stage === "reviewing" && facts.needContext?.reviewOffline) return REVIEW_OFFLINE;
   const reason = facts.reason?.trim() || null;
   const sha = short(facts.checks?.head ?? null);
   switch (headline) {
@@ -435,7 +436,7 @@ function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
     case "Needs you": return facts.stage === "finished" ? resultAsk(facts) ?? needSentence("review-result", reason, facts.needContext) : needSentence(facts.need ?? "other", reason, facts.needContext);
     case "Waiting": return waitSentence(facts.wait, reason, facts.needContext);
     case "Checking": return facts.machine === true ? MACHINE_CHECK_RUNNING : "Project checks are running.";
-    case "Reviewing": return reviewSentence(facts.needContext?.reviewer);
+    case "Reviewing": return reviewSentence(facts.needContext?.reviewer, facts.needContext?.reviewPart);
     case "Building": return facts.machine === true ? MACHINE_CHECK_RUNNING : reason ?? "An agent is working on it.";
     case "Ready":
       if (facts.report) return "The report is ready to read. Read it, then accept it.";
@@ -812,7 +813,7 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
   const { stage, need, wait } = assignmentStageOf(assignment, options.work ?? null, options.planning ?? false);
   const build = assignment.need?.build ?? null;
   const reviewer = assignment.review?.state === "pending" ? assignment.review.reviewer ?? null : null;
-  const needContext: NeedContext = { ...(build === null ? {} : { build }), ...(reviewer === null ? {} : { reviewer }) };
+  const needContext: NeedContext = { reviewOffline: assignment.review?.offline, reviewPart: assignment.review?.reviewPart, ...(build === null ? {} : { build }), ...(reviewer === null ? {} : { reviewer }) };
   const receipt = assignment.receipt;
   const finished = stage === "finished" || stage === "complete";
   // A saved result's rows show whenever it is the reason a person is needed, too.
@@ -856,7 +857,7 @@ export function workToneOf(headline: Headline): "attention" | "problem" | "live"
     case "Building": case "Planning": case "Checking": case "Reviewing": return "live";
     case "Ready": return "ready";
     case "Complete": return "done";
-    default: return "muted";
+    case "Queued": case "Waiting": case "Stopped": return "muted";
   }
 }
 

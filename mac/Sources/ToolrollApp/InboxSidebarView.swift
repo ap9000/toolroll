@@ -31,6 +31,11 @@ public struct InboxSidebarView: View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 WorkspaceMenu(store: store)
+                Button("New task", systemImage: "square.and.pencil") { store.isNewTaskSheetOpen = true }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
+                    .help("New task")
 
                 Button {
                     withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
@@ -153,9 +158,11 @@ public struct InboxSidebarView: View {
                         }
                     }
                 }
-                let needsChats = store.filteredChatThreads.filter { store.sessionView(for: $0.id)?.needsAnswer == true }
+                let filteredChats = store.filteredChatThreads
+                let needsChats = filteredChats.filter { (store.directChatSessionViews[$0.id] ?? $0.sessionView)?.needsAnswer == true }
+                let filteredIDs = Set(filteredChats.map(\.id))
                 let turbo = store.turboNeeds.filter { need in
-                    store.forYou != nil || store.filteredChatThreads.contains { $0.id == need.turboThreadId }
+                    store.forYou != nil || need.turboThreadId.map { filteredIDs.contains($0) } == true
                         || (store.selectedProject == nil && store.sidebarSearch.isEmpty)
                 }
                 let turboIDs = Set(turbo.compactMap(\.turboThreadId))
@@ -188,8 +195,8 @@ public struct InboxSidebarView: View {
                 }
                 Group {
                     let activeTasks = store.runningRows + store.queuedRows
-                    let remainingChats = store.filteredChatThreads.filter {
-                        store.sessionView(for: $0.id)?.needsAnswer != true && !turboIDs.contains($0.id)
+                    let remainingChats = filteredChats.filter {
+                        (store.directChatSessionViews[$0.id] ?? $0.sessionView)?.needsAnswer != true && !turboIDs.contains($0.id)
                     }
                     let runningChats = remainingChats.filter {
                         store.runningChatThreadIds.contains($0.id) || $0.running || $0.lastStatus == "running"
@@ -256,7 +263,7 @@ public struct InboxSidebarView: View {
                     let settledCount = store.settledRows.count + (store.sidebarGrouping == .status ? settledChats.count : 0)
                     if settledCount > 0 {
                         settledSection(chats: store.sidebarGrouping == .status ? settledChats : [])
-                    } else if activeTasks.isEmpty && remainingChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading {
+                    } else if activeTasks.isEmpty && remainingChats.isEmpty && activeTerminals.isEmpty && needsCount == 0 && !store.isLoading && !store.isAutoConnectingLocal {
                         let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
                         ContentUnavailableView {
                             Label(filtered ? "No matching threads" : "No threads yet",
@@ -268,8 +275,6 @@ public struct InboxSidebarView: View {
                                     store.selectedProject = nil
                                     store.teamFilter = .everyone
                                 }
-                            } else {
-                                Button("New task") { store.isNewTaskSheetOpen = true }
                             }
                         }
                     }
@@ -460,6 +465,16 @@ public struct InboxSidebarView: View {
         }
     }
 
+    private struct TerminalGroup: Hashable {
+        let project: String
+        let program: String
+
+        init(_ terminal: TerminalSummary) {
+            project = terminal.project
+            program = terminal.program
+        }
+    }
+
     private func unifiedThreadsSection(
         title: String,
         projectScope: String?,
@@ -473,7 +488,10 @@ public struct InboxSidebarView: View {
             if isExpanded.wrappedValue {
                 ForEach(tasks) { row in activeRow(row) }
                 ForEach(chats) { thread in chatThreadRow(thread) }
-                ForEach(terminals) { summary in terminalThreadRow(summary) }
+                let groups = Dictionary(grouping: terminals, by: TerminalGroup.init)
+                ForEach(terminals) { summary in
+                    terminalThreadRow(summary, peers: groups[TerminalGroup(summary)]?.count ?? 0)
+                }
             }
         } header: {
             HStack(spacing: 6) {
@@ -500,15 +518,14 @@ public struct InboxSidebarView: View {
         .help("New terminal")
     }
 
-    private func terminalThreadRow(_ summary: TerminalSummary) -> some View {
+    private func terminalThreadRow(_ summary: TerminalSummary, peers: Int) -> some View {
         let state = store.terminalStore.terminalState(forTerminalId: summary.id)
         let isSelected = store.selectedTerminalId == summary.id
         let isSplit = store.isTerminalSplitOpen && store.terminalStore.splitTerminalId == summary.id
         let isRunning = summary.endedAt == nil && store.terminalStore.session(for: summary.id)?.isExited != true
         let isAttached = state?.phase == .liveAttached
         let statusLabel = isSplit ? "Split" : (state?.shortLabel ?? (summary.endedAt == nil ? "Running" : "Ended"))
-        let peers = store.standaloneTerminalRows.filter { $0.project == summary.project && $0.program == summary.program }
-        let detail = peers.count > 1 ? String(summary.id.prefix(8)) : summary.branch
+        let detail = peers > 1 ? String(summary.id.prefix(8)) : summary.branch
         let preview = [statusLabel, detail].filter { !$0.isEmpty }.joined(separator: " · ")
 
         return Button {

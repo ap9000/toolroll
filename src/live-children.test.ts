@@ -30,6 +30,36 @@ let root: string;
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "so-children-")); });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
+test.each(["Claude", "Codex", "Gemini"])("%s filters commands and output before either live file is written", provider => {
+  const key = "ghp_" + "a".repeat(36), other = "AIza" + "B".repeat(35);
+  function events(id: string, command: string, output: string): Event[] {
+    if (provider === "Claude") return [call(id, "Bash", { command }), answer(id, output)];
+    if (provider === "Codex") return [{ type: "item.completed", item: { type: "command_execution", id, command, aggregated_output: output, exit_code: 0 } }];
+    return [{ type: "tool_use", tool_name: "run_shell_command", tool_id: id, parameters: { command } },
+      { type: "tool_result", tool_id: id, status: "success", output }];
+  }
+  for (const commands of [false, true]) {
+    const run = commands ? 2 : 1;
+    const log = openLiveLog(root, run, { commands, clock: () => T })!;
+    log.observe(task("helper", "Check files"));
+    for (const parent of [null, "helper"]) {
+      const id = parent ?? "main";
+      for (const event of [...events(id, "echo visible-" + id, "result-" + id), ...events(id + "-key", "echo " + key, other)]) {
+        log.observe({ ...event, parent_tool_use_id: parent });
+      }
+    }
+    log.close();
+    for (const [path, id] of [[liveLogPath, "main"], [liveSubLogPath, "helper"]] as const) {
+      const file = readFileSync(path(root, run), "utf8");
+      expect(file).not.toContain(key);
+      expect(file).not.toContain(other);
+      expect(file.includes("visible-" + id)).toBe(commands);
+      expect(file.includes("result-" + id)).toBe(commands);
+      if (id === "main") expect(file).not.toMatch(/visible-helper|result-helper/);
+    }
+  }
+});
+
 describe("the run's own file is untouched", () => {
   test("byte for byte what the recorder alone writes, with subagent traffic past every child cap; no subagents, no second file", () => {
     const events: Event[] = [{ type: "system", subtype: "init" }, say("planning")];

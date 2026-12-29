@@ -87,17 +87,14 @@ final class CanvasStore {
     private(set) var projects = Loadable<[CanvasProject]>()
     private(set) var listings: [String: Loadable<CanvasListing>] = [:]
     private(set) var pins: [String: Loadable<CanvasPins>] = [:]
-    // Only receipts created in this sheet. Published reads never bring back private drafts.
-    private var drafts: [String: [CanvasPin]] = [:]
     private(set) var captures: [String: CanvasCaptureStatus] = [:]
     private(set) var captureErrors: [String: String] = [:]
-    @ObservationIgnored private var capturePollers: [String: Task<Void, Never>] = [:]
     /// Retired for good: views showing anything of it clear it and close.
     private(set) var isRetired = false
     @ObservationIgnored private let gate = CanvasImageGate()
     @ObservationIgnored private let results = CanvasResultGate()
     @ObservationIgnored private let memory = NSCache<NSString, UIImage>()
-    @ObservationIgnored private let disk = CanvasImageCache.shared
+    @ObservationIgnored private let images = CanvasImages()
     @ObservationIgnored private let session: String
     @ObservationIgnored private var demoData: [String: Data] = [:]
 
@@ -115,12 +112,9 @@ final class CanvasStore {
     func retire() {
         results.retire()
         isRetired = true
-        for task in capturePollers.values { task.cancel() }
-        capturePollers = [:]
         projects = Loadable()
         listings = [:]
         pins = [:]
-        drafts = [:]
         captures = [:]
         captureErrors = [:]
         memory.removeAllObjects()
@@ -144,14 +138,17 @@ final class CanvasStore {
     func captureStatus(_ project: String) -> CanvasCaptureStatus? { isCurrent ? captures[project] : nil }
     func captureError(_ project: String) -> String? { isCurrent ? captureErrors[project] : nil }
 
+    private func draftKey(_ project: String) -> String { session + "\u{0}" + project }
+
     func pins(project: String, screen: String) -> [CanvasPin] {
         guard isCurrent else { return [] }
         let published = pins[project]?.value?.pins ?? []
-        return (published + (drafts[project] ?? [])).filter { $0.screen == screen }
+        let drafts = appState.canvasDrafts[draftKey(project)]?.map { $0.pin } ?? []
+        return (published + drafts).filter { $0.screen == screen }
     }
 
     func isDraft(_ pin: CanvasPin, project: String) -> Bool {
-        drafts[project]?.contains { $0.id == pin.id } == true
+        isCurrent && appState.canvasDrafts[draftKey(project)]?.contains { $0.pin == pin } == true
     }
 
     func loadProjects(quiet: Bool = false) async {
@@ -182,7 +179,7 @@ final class CanvasStore {
             let value = try await pinRead
             if lands(ticket) {
                 let published = Set(value.pins.map(\.id))
-                drafts[project]?.removeAll { published.contains($0.id) }
+                appState.canvasDrafts[draftKey(project)]?.removeAll { published.contains($0.pin.id) }
                 pins[project] = Loadable(value: value, phase: .loaded)
             }
         } catch {
@@ -211,10 +208,20 @@ final class CanvasStore {
         guard lands(ticket) else { throw CancellationError() }
         if let pin = result.pin {
             if createTask { upsertLocalPin(pin, project: project) }
-            else if !isDraft(pin, project: project) { drafts[project, default: []].append(pin) }
+            else if !isDraft(pin, project: project) {
+                appState.canvasDrafts[draftKey(project), default: []].append((pin, idempotencyKey))
+            }
         }
         Task { await self.loadProject(project, quiet: true) }
         return result
+    }
+
+    func deleteDraft(_ pin: CanvasPin, project: String) async throws {
+        guard appState.canDropCanvasPin, let ticket = begin(),
+              let receipt = appState.canvasDrafts[draftKey(project)]?.first(where: { $0.pin == pin })?.receipt else { throw CancellationError() }
+        try await appState.canvasFetch { try await $0.deleteDraft(project: project, pin: pin.id, receipt: receipt) }
+        guard lands(ticket) else { throw CancellationError() }
+        appState.canvasDrafts[draftKey(project)]?.removeAll { $0.pin.id == pin.id }
     }
 
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {
@@ -240,7 +247,7 @@ final class CanvasStore {
     }
 
     private func upsertLocalPin(_ pin: CanvasPin, project: String) {
-        drafts[project]?.removeAll { $0.id == pin.id }
+        appState.canvasDrafts[draftKey(project)]?.removeAll { $0.pin.id == pin.id }
         if let existing = pins[project]?.value {
             var next = existing.pins
             if let idx = next.firstIndex(where: { $0.id == pin.id }) {
@@ -262,21 +269,24 @@ final class CanvasStore {
     // MARK: Remote Capture (canvas.v2)
 
     func loadCaptureStatus(_ project: String) async {
-        guard appState.canWriteCanvas, let ticket = begin() else { return }
+        guard !Task.isCancelled, appState.canWriteCanvas, let ticket = begin() else { return }
         do {
             let answer = try await appState.canvasFetch { try await $0.captureStatus(project: project) }
-            guard lands(ticket) else { return }
-            captures[project] = answer.status
-            if answer.status.state == .running {
-                startPollingCapture(project)
+            guard lands(ticket), !Task.isCancelled else { return }
+            let wasRunning = captures[project]?.state == .running
+            if wasRunning && answer.status.state == .done {
+                await loadProject(project, quiet: true)
+                await loadProjects(quiet: true)
+                guard lands(ticket), !Task.isCancelled else { return }
             }
+            captures[project] = answer.status
         } catch {
             // Older Mac or offline: capture status stays optional.
         }
     }
 
     func startCapture(project: String, target: String = "all", surface: String? = nil) async {
-        guard let ticket = begin() else { return }
+        guard captures[project]?.state != .running, let ticket = begin() else { return }
         captureErrors[project] = nil
         captures[project] = CanvasCaptureStatus(
             project: project, state: .running, progress: "Starting capture on your Mac…",
@@ -286,9 +296,7 @@ final class CanvasStore {
             let answer = try await appState.canvasFetch { try await $0.startCapture(project: project, target: target, surface: surface) }
             guard lands(ticket) else { return }
             captures[project] = answer.status
-            if answer.status.state == .running {
-                startPollingCapture(project)
-            } else if answer.status.state == .done {
+            if answer.status.state == .done {
                 await loadProject(project, quiet: true)
                 await loadProjects(quiet: true)
             }
@@ -302,30 +310,11 @@ final class CanvasStore {
         }
     }
 
-    private func startPollingCapture(_ project: String) {
-        capturePollers[project]?.cancel()
-        capturePollers[project] = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1.5))
-                guard let self, self.isCurrent, !Task.isCancelled else { return }
-                guard let ticket = self.begin() else { return }
-                do {
-                    let answer = try await self.appState.canvasFetch { try await $0.captureStatus(project: project) }
-                    guard self.lands(ticket) else { return }
-                    self.captures[project] = answer.status
-                    if answer.status.state != .running {
-                        if answer.status.state == .done {
-                            await self.loadProject(project, quiet: true)
-                            await self.loadProjects(quiet: true)
-                        }
-                        self.capturePollers[project] = nil
-                        return
-                    }
-                } catch {
-                    // Transient poll failure: keep polling while connected; stop if retired.
-                    if !self.isCurrent { return }
-                }
-            }
+    func followCapture(_ project: String) async {
+        while !Task.isCancelled, isCurrent, captures[project]?.state == .running {
+            do { try await Task.sleep(for: .seconds(1.5)) } catch { return }
+            guard isCurrent, !Task.isCancelled, captures[project]?.state == .running else { return }
+            await loadCaptureStatus(project)
         }
     }
 
@@ -348,18 +337,29 @@ final class CanvasStore {
 
     private func image(project: String, screen: String, variant: CanvasScreenVariant, kind: CanvasImageCache.Kind) async throws -> UIImage {
         guard let ticket = begin() else { throw CancellationError() }
-        let diskTicket = disk.ticket()
+        try Task.checkCancellation()
         let memoryKey = "\(kind.rawValue):\(variant.key)" as NSString
         if let hit = memory.object(forKey: memoryKey) { return hit }
         let scope = appState.canvasCacheScope
-        if let scope, let saved = disk.load(scope: scope, project: project, key: variant.key, kind: kind), let image = UIImage(data: saved.data) {
+        let key = variant.key
+        let diskTicket: UInt64?
+        if let scope {
+            let (generation, loaded) = try await images.load(scope: scope, project: project, key: key, kind: kind)
+            try Task.checkCancellation()
             guard lands(ticket) else { throw CancellationError() }
-            memory.setObject(image, forKey: memoryKey, cost: saved.data.count)
-            return image
+            if let loaded {
+                memory.setObject(loaded.image, forKey: memoryKey, cost: loaded.cost)
+                return loaded.image
+            }
+            diskTicket = generation
+        } else {
+            diskTicket = nil
         }
         await gate.enter()
         let read: CanvasImageData
         do {
+            try Task.checkCancellation()
+            guard lands(ticket) else { throw CancellationError() }
             read = try await appState.canvasFetch { source in
                 kind == .thumb
                     ? try await source.thumbnail(project: project, screen: screen, variant: variant.variant, key: variant.key)
@@ -372,14 +372,48 @@ final class CanvasStore {
         }
         // A result that comes back after the session changed is dropped: never shown, never cached in memory or on disk.
         guard lands(ticket) else { throw CancellationError() }
-        guard CanvasImageData.isImage(read.data), let image = UIImage(data: read.data) else { throw CanvasImageError.malformed }
-        memory.setObject(image, forKey: memoryKey, cost: read.data.count)
-        if let scope {
-            disk.save(CanvasImageData(key: variant.key, data: read.data), scope: scope, project: project, kind: kind, ticket: diskTicket)
+        try Task.checkCancellation()
+        guard scope == nil || read.key == key else { throw CanvasImageError.changed }
+        let decoded = try await images.decode(read.data)
+        try Task.checkCancellation()
+        guard lands(ticket) else { throw CancellationError() }
+        memory.setObject(decoded.image, forKey: memoryKey, cost: decoded.cost)
+        if let scope, let diskTicket {
+            Task(priority: .utility) { [images] in
+                await images.save(read, scope: scope, project: project, kind: kind, ticket: diskTicket)
+            }
         } else if kind == .full {
-            demoData[variant.key] = read.data
+            demoData[key] = read.data
         }
-        return image
+        return decoded.image
+    }
+}
+
+// Serialize preparation so a fast scroll cannot start an unbounded batch of bitmap decodes.
+private actor CanvasImages {
+    struct Decoded: Sendable {
+        let image: UIImage
+        let cost: Int
+    }
+
+    func load(scope: String, project: String, key: String, kind: CanvasImageCache.Kind) throws -> (UInt64, Decoded?) {
+        try Task.checkCancellation()
+        let cache = CanvasImageCache.shared
+        let generation = cache.ticket()
+        guard let saved = cache.load(scope: scope, project: project, key: key, kind: kind) else { return (generation, nil) }
+        return (generation, try? decode(saved.data))
+    }
+
+    func decode(_ data: Data) throws -> Decoded {
+        try Task.checkCancellation()
+        guard CanvasImageData.isImage(data), let raw = UIImage(data: data) else { throw CanvasImageError.malformed }
+        let image = raw.preparingForDisplay() ?? raw
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? data.count
+        return Decoded(image: image, cost: cost)
+    }
+
+    func save(_ image: CanvasImageData, scope: String, project: String, kind: CanvasImageCache.Kind, ticket: UInt64) {
+        CanvasImageCache.shared.save(image, scope: scope, project: project, kind: kind, ticket: ticket)
     }
 }
 

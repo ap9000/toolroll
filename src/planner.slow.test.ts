@@ -30,6 +30,8 @@ import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { changeLearning, learningContext, learningView } from "./project-learning.js";
 import { decodePlanContractRecord, decodePlannerSource, PLANNER_SOURCE_LIMITS } from "./planner-source.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
+import { approvalSummaryFor } from "./approval-summary.js";
+import { planReadingFor } from "./plan-reading.js";
 import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { keptText } from "../test/kept-text.js";
@@ -557,11 +559,18 @@ describe("planning mode, against real git", () => {
   test("Claude's structured output is the plan when no plan file was written", async () => {
     const { runnerToken, approverToken } = await setup();
     await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
-    const agent: Runner = async () => ({ ...OK, stdout: JSON.stringify({ result: "planning", session_id: "structured-session", structured_output: { version: 1, ...validPlanPayload() } }) });
+    const brief = { title: "Limit payout requests", lead: "Slow down bursts of payouts for each account.",
+      gains: [{ title: "Separate limits", line: "Each account has its own limit." },
+        { title: "Fewer bursts", line: "Extra requests have to wait." }, { title: "Coverage", line: "Tests cover both outcomes." }],
+      keeps: [], checks: [{ id: "c1", name: "Excess requests stop" }], steps: ["Set the limit", "Try both outcomes"] };
+    const agent: Runner = async () => ({ ...OK, stdout: JSON.stringify({ result: "planning", session_id: "structured-session", structured_output: { version: 1, ...validPlanPayload(), brief } }) });
     expect(await tick(runnerToken, agent)).toBe(EXIT.ok);
     expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: "planned" }));
     const store = openStore(db);
     expect(store.getScope("limiter")).toMatchObject({ goal: validPlanPayload().goal, touches: validPlanPayload().touches, approvedAt: null });
+    const reading = planReadingFor(store, join(base, "evidence"), store.lookupRef("limiter")!.id, store.getScope("limiter")!, approvalSummaryFor(store, "limiter", T0)!);
+    expect(reading.brief).toEqual(brief);
+    expect(reading.risks).toHaveLength(1);
     store.close();
   });
 
@@ -1789,6 +1798,10 @@ describe("the filed contract reaches planning and survives it", () => {
       expect(store.plannerSourceArtifactFor(runs[1]!.id)).toBeNull();
       const record = decodePlanContractRecord((readVerifiedArtifact(join(base, "evidence"), store.latestPlanContractArtifact(ref.id)!) as { ok: true; content: Buffer }).content)!;
       expect(record.amendment).toBe(reason);
+      const summary = approvalSummaryFor(store, "dark", T0)!;
+      const changes = (terms: typeof scope) => planReadingFor(store, join(base, "evidence"), ref.id, terms, summary).changes;
+      expect(changes(scope)).toContain(reason);
+      expect(changes({ ...scope, goal: "A later edit" })).toEqual([]);
       expect(record.sourceArtifact).toBe(store.plannerSourceArtifactFor(runs[0]!.id)!.id);
       expect(record.changes).toEqual([
         { field: "goal", kind: "changed", before: filed.goal, after: amended.goal },
@@ -1849,7 +1862,11 @@ describe("the filed contract reaches planning and survives it", () => {
       () => {
         // The operator rewrites the scope while the planner is still running.
         withStore(store => propose(store, { taskId: "dark", ...rewritten, qualityMode: "strict", now: new Date(T0.getTime() + 1_000) }));
-        return { file: "plan", body: preservingPlan() };
+        return { file: "plan", body: { ...preservingPlan(), brief: {
+          title: "Choose a theme", lead: "Switch to dark mode.",
+          gains: ["Choose", "Save", "Restore"].map(title => ({ title, line: "Your settings follow you." })), keeps: [],
+          checks: rubric.map(({ id }) => ({ id, name: "The theme works" })), steps: ["Add the switch", "Save your choice"]
+        } } };
       },
     ]);
     const stale = await tick(runnerToken, racing);
@@ -1863,6 +1880,7 @@ describe("the filed contract reaches planning and survives it", () => {
       expect(ref).toMatchObject({ plan: "requested", planStrikes: 0 });
       const planner = store.runsFor(ref.id).find(one => one.role === "planner")!;
       expect(planner).toMatchObject({ outcome: "refused", reason: "stale-source", scopeDigest: filedDigest });
+      expect(store.planBriefFor(planner.id)).toBeNull();
       expect(store.latestPlanArtifact(ref.id)).toBeNull();
       expect(store.latestPlanContractArtifact(ref.id)).toBeNull();
       expect(store.currentLiveLease(ref.id, new Date(T0.getTime() + 2_000))).toBeNull();

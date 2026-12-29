@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import ToolrollCore
+import ToolrollSharedUI
 @testable import ToolrollApp
 
 @MainActor
@@ -72,4 +73,76 @@ func leadJoinedWaitingAndStoppedRender() throws {
     let tiff = try #require(image.tiffRepresentation)
     let png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
     #expect(png.count > 10_000)
+}
+
+@MainActor
+@Test("Lead task receipts and shortcuts share the current decision and one ordered list")
+func leadNeedsRender() async throws {
+    let memory = LeadThreadMemory()
+    let store = WorkbenchStore(demoMode: true)
+    for (code, path) in [("start-worker", "/settings/computers?task=t-3&section=start"), ("inspect-findings", "/t/t-3#findings")] {
+        let card = LeadChatCard(id: 8, kind: "control", label: "Refunds", state: "pending",
+                                links: [.init(label: "Old result", href: "/t/t-2?run=5", task: "t-2")],
+                                taskHeadline: "Needs you", taskCurrent: "t-3",
+                                taskNeed: .init(sentence: "Waiting for review.", action: "Review", destination: code))
+        let item = try #require(card.taskMention)
+        #expect(WorkbenchStore.leadPage(item) == path)
+    }
+    let messages = DemoFixtures.leadNeeds
+    let question = try #require(messages.first?.cards.first?.taskMention)
+    #expect(question.task == DemoFixtures.steps(for: question.task).task.id)
+    #expect(question.sentence == DemoFixtures.steps(for: question.task).question?.text)
+    let approval = try #require(messages[1].cards.first?.taskMention)
+    #expect(DemoFixtures.steps(for: approval.task).cards.contains { $0.needsYou && $0.terms != nil })
+    let earlier = LeadChatCard(id: 15, kind: "task", label: "Earlier refund request", state: "confirmed",
+                               links: [.init(label: "Open", href: "/t/v2", task: "v2")], taskHeadline: "Needs you",
+                               taskCurrent: question.task, taskNeed: messages[0].cards[0].taskNeed)
+    let hidden = LeadMessage(id: 15, role: "assistant", text: "Previous update", earlierUpdate: true, cards: [earlier])
+    #expect(memory.newestTasks(messages + [hidden]).contains(question.id))
+    memory.isOpen("earlier/15").wrappedValue = true
+    #expect(!memory.newestTasks(messages + [hidden]).contains(question.id))
+    let visible = [LeadMessage(id: 15, role: "assistant", text: "I filed the refund request.", cards: [earlier])] + messages
+    let thread = VStack(alignment: .leading, spacing: 14) {
+        ForEach(visible) { message in
+            LeadMessageRow(message: message, memory: memory, onOpenTask: { item, active in
+                Task { await store.openLeadTask(item, active: active) }
+            })
+        }
+    }
+    .environment(\.newestLeadTasks, memory.newestTasks(visible))
+    .padding(20)
+    .frame(width: 640)
+    .background(ToolrollPalette.ground)
+    let screen = Screen(thread)
+    defer { screen.close() }
+    for item in [question, approval] {
+        let end = ContinuousClock.now + .seconds(10)
+        while !screen.press(item.spokenLabel) {
+            try #require(ContinuousClock.now < end, "Missing task button for \(item.title)")
+            await Task.yield()
+        }
+        while store.stepCards?.task.id != item.task {
+            try #require(ContinuousClock.now < end, "Did not open \(item.title)")
+            await Task.yield()
+        }
+        if item.id == question.id {
+            #expect(store.stepCards?.question?.text == question.sentence)
+        } else {
+            #expect(store.stepCards?.cards.contains { $0.needsYou && $0.terms != nil } == true)
+        }
+    }
+    #expect(!screen.press("Needs you, Earlier refund request"))
+    #expect(screen.press("Earlier refund request, Needs you"))
+    for mode in [ColorScheme.light, .dark] {
+        let renderer = ImageRenderer(content: thread.environment(\.colorScheme, mode))
+        renderer.scale = 2
+        let image = try #require(renderer.nsImage)
+        let tiff = try #require(image.tiffRepresentation)
+        let png = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+        if let out = ProcessInfo.processInfo.environment["TOOLROLL_RENDER_OUT"] {
+            try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+            let name = mode == .dark ? "mac-lead-needs-dark.png" : "mac-lead-needs-light.png"
+            try png.write(to: URL(fileURLWithPath: out).appendingPathComponent(name))
+        }
+    }
 }

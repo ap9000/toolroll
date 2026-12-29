@@ -6,7 +6,7 @@
 import { reviewStandingBlockers } from "./task-status.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
@@ -205,6 +205,70 @@ describe("Slice 3: fenceFor('review') read-only contract", () => {
 });
 
 describe("Slice 3: checkout-confined review broker read tools", () => {
+  test("short slices of large files spend only their returned bytes, with a separate bound on repeated reads", async () => {
+    const checkout = scratch();
+    writeFileSync(join(checkout, "large.txt"), "a short line\n" + "ordinary text ".repeat(5000));
+    const exhausted: string[] = [];
+    const tools = builtInReadTools(checkout, undefined, undefined, reason => exhausted.push(reason));
+    const file = tools.find(tool => tool.name === "read_repo_file")!;
+    for (let i = 0; i < 256; i++) {
+      const read = await file.call({ path: "large.txt", maxLines: 1 });
+      expect(read.content[0]!.text).toContain("1: a short line");
+    }
+    expect(exhausted).toEqual([]);
+    expect((await file.call({ path: "large.txt", maxLines: 1 })).isError).toBe(true);
+    expect(exhausted).toEqual(["reads"]);
+  });
+
+  test("file, list, search, patch and context share exactly the bytes shown, isolated from late calls", async () => {
+    const checkout = scratch();
+    writeFileSync(join(checkout, "café.txt"), "café costs €2");
+    const exhausted: number[] = [];
+    const part = (index: number) => {
+      const tools = builtInReadTools(checkout, "!".repeat(65530), new Map([["ctx-1", "café"]]), () => exhausted.push(index));
+      return (name: string, args: Record<string, unknown> = {}) => tools.find(tool => tool.name === name)!.call(args);
+    };
+    const first = part(1);
+    let left = 2 * 1024 * 1024;
+    for (let i = 0; i < 31; i++) {
+      const slice = await first("read_review_patch");
+      expect(Buffer.byteLength(slice.content[0]!.text)).toBe(65536);
+      left -= 65536;
+    }
+    for (const [name, args] of [
+      ["read_repo_file", { path: "café.txt" }], ["list_repo_files", {}],
+      ["search_repo", { query: "café" }], ["read_review_patch", { contextId: "ctx-1" }],
+    ] as const) {
+      const reply = await first(name, args);
+      expect(reply.content[0]!.text).toContain("café");
+      left -= Buffer.byteLength(reply.content[0]!.text);
+    }
+    writeFileSync(join(checkout, "fill"), "!".repeat(left - Buffer.byteLength("| 1: ")));
+    const last = await first("read_repo_file", { path: "fill" });
+    expect(Buffer.byteLength(last.content[0]!.text)).toBe(left);
+    expect(exhausted).toEqual([]);
+    const second = part(2);
+    expect((await first("list_repo_files")).isError).toBe(true);
+    expect((await second("search_repo", { query: "café" })).content[0]!.text).toContain("café");
+    expect((await first("read_review_patch")).isError).toBe(true);
+    expect((await second("read_repo_file", { path: "café.txt" })).isError).toBeUndefined();
+    expect(new Set(exhausted)).toEqual(new Set([1]));
+  });
+
+  test("a reply larger than the remaining allowance stops even tiny reads before file access", async () => {
+    const checkout = scratch();
+    writeFileSync(join(checkout, "tiny"), "ok");
+    const tools = builtInReadTools(checkout, "!".repeat(65530));
+    const patch = tools.find(tool => tool.name === "read_review_patch")!;
+    const file = tools.find(tool => tool.name === "read_repo_file")!;
+    expect((await file.call({ path: "tiny" })).isError).toBeUndefined();
+    for (let i = 0; i < 31; i++) expect((await patch.call({})).isError).toBeUndefined();
+    const refused = await patch.call({});
+    expect(refused.isError).toBe(true);
+    expect(await file.call({ path: "tiny" })).toEqual(refused);
+    expect(await file.call({ path: "missing" })).toEqual(refused);
+  });
+
   test("broker slices and search inspect the key before selecting lines", async () => {
     const repo = makeGitRepo({
       "src/mixed.txt": ["-".repeat(5) + "BEGIN PRIVATE KEY-----", "shortTail==", "-----END PRIVATE KEY-----", "keepThis();"].join("\n"),
@@ -1142,6 +1206,43 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(mpCall, JSON.stringify(rMpDisagree)).toBeGreaterThanOrEqual(2);
     expect(rMpDisagree[0]).toMatchObject({ outcome: "reviewed" });
     expect(candidateReviewStanding(store, mpDisagreeRunId, headBig, mpDisagreeScope).unconfirmed).toMatch(/Auth stays fail-closed — .*multipart disagreement/);
+
+    const limited = setupTaskRun("large-inspection", headBig, patchBig, 7);
+    let earlier = "";
+    let part = 0;
+    const partial = await buildReviewPass(store, {
+      runner: "worker-b3", token: runnerToken, repos: [repo.dir], root: evidenceRoot,
+      clock: () => at(8), remotes: remotesFor(patchBig, baseSha),
+      agent: async (_file, args, opts) => {
+        part++;
+        opts?.onSpawn?.(fakePid(50 + part));
+        const config = JSON.parse(readFileSync(args[args.indexOf("--mcp-config") + 1]!, "utf8"));
+        const endpoint = config.mcpServers["toolroll-review"];
+        const bearer = endpoint.headers.Authorization.slice(7);
+        const call = { name: "read_review_patch", arguments: { maxLines: 400 } };
+        if (part === 1) {
+          earlier = bearer;
+          const batch = Array.from({ length: 90 }, (_, id) => ({ jsonrpc: "2.0", id, method: "tools/call", params: call }));
+          const response = await fetch(endpoint.url, {
+            method: "POST", headers: { authorization: endpoint.headers.Authorization, "content-type": "application/json" }, body: JSON.stringify(batch),
+          });
+          const replies = await response.json() as { result: { isError?: boolean } }[];
+          expect(replies[0]!.result.isError).toBeUndefined();
+          expect(replies.at(-1)!.result.isError).toBe(true);
+        } else {
+          expect((await rpc(endpoint.url, earlier, "tools/call", call)).status).toBe(401);
+          const fresh = await rpc(endpoint.url, bearer, "tools/call", call);
+          expect(fresh.body["result"]).toMatchObject({ content: [{ text: expect.stringContaining("diff --git") }] });
+        }
+        const invariants = ["acc:c1", "check:verification", "trust-boundary:paths"].map(id => ({
+          id, status: part === 1 ? "cannot-tell" : "satisfied", note: "Read the available lines.",
+        }));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants }, session_id: `large-${part}` }) };
+      },
+    });
+    expect(part).toBeGreaterThanOrEqual(2);
+    expect(partial[0]).toMatchObject({ run: limited.runId, outcome: "not-reviewed", detail: expect.stringContaining("reading limit") });
+    expect(candidateReviewStanding(store, limited.runId, headBig, limited.scopeDigest)).toMatchObject({ passed: false, unconfirmed: null });
 
     // Case 4: Multipart disagreement (Part 1 satisfied vs Part 2 violated with findings: []) -> blocks clean standing (sends back)!
     const { runId: mpViolRunId } = setupTaskRun("t-b3-mp-viol", headBig, patchBig, 8);

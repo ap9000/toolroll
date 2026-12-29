@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum PaneSplitAxis: String, Codable, Sendable, Equatable {
@@ -67,6 +68,13 @@ public indirect enum PaneNode: Codable, Sendable, Equatable {
         }
     }
 
+    public var splitIDs: Set<UUID> {
+        switch self {
+        case .leaf: []
+        case let .split(id, _, first, second): first.splitIDs.union(second.splitIDs).union([id])
+        }
+    }
+
     public func pane(id: UUID) -> WorkbenchPane? {
         switch self {
         case .leaf(let pane): pane.id == id ? pane : nil
@@ -74,17 +82,17 @@ public indirect enum PaneNode: Codable, Sendable, Equatable {
         }
     }
 
-    public func splitting(targetId: UUID, axis: PaneSplitAxis, with newPane: WorkbenchPane) -> PaneNode {
+    public func splitting(targetId: UUID, axis: PaneSplitAxis, with newPane: WorkbenchPane, splitId: UUID = UUID()) -> PaneNode {
         switch self {
         case .leaf(let pane):
             guard pane.id == targetId else { return self }
-            return .split(id: UUID(), axis: axis, first: .leaf(pane), second: .leaf(newPane))
+            return .split(id: splitId, axis: axis, first: .leaf(pane), second: .leaf(newPane))
         case .split(let id, let existingAxis, let first, let second):
             return .split(
                 id: id,
                 axis: existingAxis,
-                first: first.splitting(targetId: targetId, axis: axis, with: newPane),
-                second: second.splitting(targetId: targetId, axis: axis, with: newPane)
+                first: first.splitting(targetId: targetId, axis: axis, with: newPane, splitId: splitId),
+                second: second.splitting(targetId: targetId, axis: axis, with: newPane, splitId: splitId)
             )
         }
     }
@@ -263,5 +271,78 @@ public struct PaneWorkspaceState: Sendable, Equatable {
         guard targetIdx != idx else { return false }
         root = root.swapping(leaves[idx], leaves[targetIdx])
         return true
+    }
+}
+
+public struct PaneLayout: Sendable {
+    public struct Divider: Identifiable, Sendable {
+        public let id: UUID
+        public let axis: PaneSplitAxis
+        public let frame: CGRect
+        public let bounds: ClosedRange<CGFloat>
+        public let length: CGFloat
+        public let position: CGFloat
+        let children: PaneNode
+
+        public func ratio(moving distance: CGFloat) -> CGFloat {
+            guard length > 0 else { return 0.5 }
+            return min(bounds.upperBound, max(bounds.lowerBound, position + distance)) / length
+        }
+    }
+
+    public private(set) var frames: [UUID: CGRect] = [:]
+    public private(set) var dividers: [Divider] = []
+
+    public init(root: PaneNode, size: CGSize, gap: CGFloat, ratios: [UUID: CGFloat]) {
+        let leafSize = CGSize(width: 280, height: 160)
+        var minima: [UUID: CGSize] = [:]
+        func measure(_ node: PaneNode) -> CGSize {
+            guard case let .split(id, axis, first, second) = node else {
+                return leafSize
+            }
+            let a = measure(first), b = measure(second)
+            let minimum = axis == .horizontal
+                ? CGSize(width: a.width + gap + b.width, height: max(a.height, b.height))
+                : CGSize(width: max(a.width, b.width), height: a.height + gap + b.height)
+            minima[id] = minimum
+            return minimum
+        }
+
+        func place(_ node: PaneNode, in rect: CGRect) {
+            switch node {
+            case .leaf(let pane):
+                frames[pane.id] = rect
+            case let .split(id, axis, first, second):
+                let horizontal = axis == .horizontal
+                func minimum(_ node: PaneNode) -> CGFloat {
+                    guard case .split(let child, _, _, _) = node, let size = minima[child] else {
+                        return horizontal ? leafSize.width : leafSize.height
+                    }
+                    return horizontal ? size.width : size.height
+                }
+                let span = horizontal ? rect.width : rect.height
+                let length = max(0, span - gap)
+                let a = minimum(first), b = minimum(second)
+                let lower = max(a, length * 0.15), upper = min(length - b, length * 0.85)
+                let compressed = (length * a / (a + b)).rounded(.down)
+                let range = lower <= upper ? lower...upper : compressed...compressed
+                let desired = (length * (ratios[id] ?? 0.5)).rounded()
+                let position = min(range.upperBound, max(range.lowerBound, desired))
+                let edge: CGRectEdge = horizontal ? .minXEdge : .minYEdge
+                let (left, rest) = rect.divided(atDistance: position, from: edge)
+                let (line, right) = rest.divided(atDistance: min(span, gap), from: edge)
+                dividers.append(Divider(id: id, axis: axis, frame: line, bounds: range,
+                                        length: length, position: position, children: node))
+                place(first, in: left)
+                place(second, in: right)
+            }
+        }
+
+        _ = measure(root)
+        place(root, in: CGRect(origin: .zero, size: size))
+    }
+
+    public func nearestDivider(to pane: UUID, axis: PaneSplitAxis) -> Divider? {
+        dividers.last { $0.axis == axis && $0.children.pane(id: pane) != nil }
     }
 }

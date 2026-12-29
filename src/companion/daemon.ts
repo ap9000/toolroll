@@ -357,6 +357,7 @@ export interface CompanionReadHandlers {
   /** What the account may see right now, as an opaque fingerprint (its standing, credential generation, projects and
    * the console's ceiling). Taken before a read; anything queued for the phone is sent only while it still matches. */
   accessSignature?: (principal: PairedDevicePrincipal) => string;
+  runCommands?: (run: number) => boolean;
   /** Subscribe to live run deltas; returned `unsubscribe` stops watching ONLY (never stops the run). `emit` and `end`
    * may be called synchronously inside this call (a backlog, an already-finished run): they are delivered. */
   runWatchSubscribe?: (
@@ -511,7 +512,7 @@ interface ActivePeerConn {
   terminalId?: number;
   terminalValid: Map<number, () => boolean>;
   /** Each open stream's access fingerprint when its read began (accessSignature). */
-  streamAccess: Map<number, string>;
+  streamAccess: Map<number, { signature: string; run: number | undefined; commands: boolean }>;
   /** Downstream pacing for this connection (hosted links only). */
   bucket: TokenBucket | null;
   /** Streams with frames ready but held by pacing, in the order they will be served (one ordered queue). */
@@ -1415,7 +1416,14 @@ export class CompanionDaemonEngine {
     }
     const taken = peer.streamAccess.get(streamId);
     if (taken === undefined || this.handlers.accessSignature === undefined || peer.principal === null) return true;
-    return this.handlers.accessSignature(peer.principal) === taken;
+    if (this.handlers.accessSignature(peer.principal) !== taken.signature) return false;
+    if (taken.run !== undefined) {
+      // A watch can start before capture. Once it can queue detail, losing permission must discard the queue.
+      const commands = this.handlers.runCommands?.(taken.run) === true;
+      if (taken.commands && !commands) return false;
+      taken.commands = commands;
+    }
+    return true;
   }
 
   /** Ends a stream whose account can no longer see what it carries: nothing queued is sent. */
@@ -1667,7 +1675,13 @@ export class CompanionDaemonEngine {
     // Told when the phone cancels or leaves: a page read stops, and 1Password's question closes.
     const gone = (method === "canvas.page.read" && params.blocks !== undefined) || method.startsWith("chat.direct.secret") ? peer.streamGuard.closeSignal(streamId) : undefined;
     // The account's access as the read begins: what it yields is delivered only while this still holds.
-    if (this.handlers.accessSignature !== undefined) peer.streamAccess.set(streamId, this.handlers.accessSignature(principal));
+    if (this.handlers.accessSignature !== undefined) {
+      const live = method === "run.watch.subscribe" || method === "run.window.read";
+      const id = params["run"];
+      const run = live && (typeof id === "number" || typeof id === "string") && /^[1-9][0-9]{0,14}$/.test(String(id)) ? Number(id) : undefined;
+      peer.streamAccess.set(streamId, { signature: this.handlers.accessSignature(principal), run,
+        commands: run !== undefined && this.handlers.runCommands?.(run) === true });
+    }
     try {
       params = phoneParams(method, params);
       if (method === "device.self.revoke") {
@@ -2097,6 +2111,10 @@ export class CompanionDaemonEngine {
       if (terminal && terminal.check() && terminal.pending && now - terminal.lastCredit > WATCH_IDLE_DEADLINE_MS && peer.terminalId !== undefined)
         this.terminalError(peer, peer.terminalId, "idle_timeout");
       for (const [streamId, watch] of [...peer.watchStreams]) {
+        if (peer.streamAccess.get(streamId)?.run !== undefined && !this.accessHolds(peer, streamId)) {
+          this.denyStream(peer, streamId);
+          continue;
+        }
         if (watch.buffer.length > 0 && now - watch.lastCreditAtMs > WATCH_IDLE_DEADLINE_MS) {
           this.dropStreamState(peer, streamId);
           this.sendControl(peer, { type: FrameType.ERROR, streamId, seq: 0, payload: encodeErrorPayload("idle_timeout", "Stopped watching: your phone stopped reading.") });

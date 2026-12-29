@@ -11,7 +11,7 @@ final class MacShelfPane {
     var capturesEscape: Bool { mounted && selection.expanded }
 }
 
-private struct ShelfWindow: NSViewRepresentable {
+struct WindowVisibility: NSViewRepresentable {
     @Binding var visible: Bool
 
     final class Tracker: NSView {
@@ -108,7 +108,7 @@ struct MacLiveShelf: View, Equatable {
         .environment(\.liveShelfHeight, decision ? height / 2 : height)
         .background {
             if !shelf.projects.isEmpty {
-                ShelfWindow(visible: $visible)
+                WindowVisibility(visible: $visible)
                     .onAppear { owner.mounts.insert(mountID) }
                     .onDisappear {
                         owner.mounts.remove(mountID)

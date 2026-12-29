@@ -47,7 +47,7 @@ public enum WorkTone: Sendable, Equatable, Hashable {
 public extension WorkCheck {
     /// A completed step can also mean checks were skipped.
     static func passedLabel(_ sentence: String) -> String? {
-        guard sentence.range(of: #"^(Project |All )?([0-9]+ )?checks? passed\.?$"#,
+        guard sentence.range(of: #"^((Project |All |Quick |Full )?([0-9]+ )?checks?|(?:npm|pnpm|yarn|bun) (?:run )?[\w:-]+|(?:cargo|go|swift) test|pytest|make) passed(?: · (?:[0-9]+ min )?[0-9]+ s)?\.?$"#,
                              options: [.regularExpression, .caseInsensitive]) != nil else { return nil }
         return sentence.hasSuffix(".") ? String(sentence.dropLast()) : sentence
     }

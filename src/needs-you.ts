@@ -38,9 +38,10 @@ export const startBuilderHref = (taskId: string | null): string =>
   taskId === null ? START_BUILDER_HREF : `/settings/computers?task=${encodeURIComponent(taskId)}&section=start`;
 /** What starts a builder: run on the machine where the project lives, in the project's folder. */
 export const START_BUILDER_COMMAND = "toolroll up";
+export const REVIEW_OFFLINE = "Review worker offline. Toolroll will try to recover the review when it reconnects.";
 /** `build`: the run a sentence names; `provider`: the agent that signed out; `reviewer`: the automatic review agent
  * that runs next; `task`: another task it names (an earlier version); `retry`: when Toolroll tries again, in words ("in 4 minutes"). */
-export type NeedContext = { build?: number | null; provider?: string | null; reviewer?: string | null; task?: string | null; retry?: string | null;
+export type NeedContext = { reviewOffline?: boolean | undefined; build?: number | null; provider?: string | null; reviewer?: string | null; reviewPart?: string | undefined; task?: string | null; retry?: string | null;
   /** Which attempt on its task that build was (1: the task's first): said with the build, "attempt 2 (build #5)". */
   attempt?: number | null;
   /** When waiting on a dependency edge whose work must land on main before continuing. */
@@ -102,6 +103,51 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
   "planning-stopped": { sentence: () => "Planning stopped after repeated failures. Plan again, or edit the task.", action: { code: "inspect-task", label: "Plan again" } },
   other: { sentence: () => "Open the task to see what it needs from you.", action: { code: "inspect-task", label: "Open the task" }, useReason: always },
 };
+
+// A phone can show a held finding or a failed launch without having the act that clears it.
+type LeadRoute = "native" | { mac: "native" | "page" | "waiting"; waiting: string };
+const LEAD_ROUTES: Record<NeedKey, LeadRoute> = {
+  approval: "native",
+  card: { mac: "waiting", waiting: "Waiting for the original card to be approved." },
+  answer: "native",
+  questions: "native",
+  "sign-in": "native",
+  "stop-unproven": { mac: "page", waiting: "Waiting for confirmation that the last build stopped." },
+  hold: { mac: "page", waiting: "Waiting for a hold to be released." },
+  storage: { mac: "page", waiting: "Waiting for permission to check stored files." },
+  launch: { mac: "page", waiting: "The task couldn’t start after several tries." },
+  "choose-project": { mac: "page", waiting: "This task needs a project before it can start." },
+  "define-task": { mac: "page", waiting: "Waiting for a description of what to build." },
+  "fix-request": { mac: "page", waiting: "The request needs changes before planning can start." },
+  "choose-agent": { mac: "native", waiting: "Waiting for a build agent to be chosen." },
+  "fix-dependency": { mac: "page", waiting: "A task this one depends on didn’t finish." },
+  "add-requirement": { mac: "page", waiting: "The project is missing a requirement for this build." },
+  "connect-builder": { mac: "native", waiting: "Waiting for a builder to connect to this project." },
+  "start-builder": { mac: "native", waiting: "The builder is offline." },
+  vanished: { mac: "page", waiting: "The last build stopped unexpectedly." },
+  "review-result": "native",
+  rebuild: { mac: "page", waiting: "The build used an earlier plan and needs to run again." },
+  replan: "native",
+  "earlier-version": { mac: "page", waiting: "Waiting for an earlier version of this task to finish." },
+  history: { mac: "page", waiting: "Toolroll couldn’t read this task’s history." },
+  finding: { mac: "native", waiting: "Waiting for a decision on a review finding." },
+  "plan-again": "native",
+  "planning-stopped": "native",
+  other: { mac: "waiting", waiting: "The task is waiting for a decision." },
+};
+
+export function leadNeedWords(key: NeedKey, sentence: string, phone?: { canCheckAgents: boolean }) {
+  const route = LEAD_ROUTES[key];
+  if (key === "sign-in" && phone) {
+    return { sentence: "Waiting for the agent to sign in again.", action: phone.canCheckAgents ? "Check again" : "",
+      destination: phone.canCheckAgents ? "sign-in" : "waiting" };
+  }
+  if (route !== "native" && (phone || route.mac === "waiting")) {
+    return { sentence: route.waiting, action: "", destination: "waiting" };
+  }
+  const action = NEEDS[key].action;
+  return { sentence, action: action.label, destination: route !== "native" && action.code === "inspect-task" ? "task-page" : action.code };
+}
 
 /** What a waiting task asks of a person, in three kinds the Tasks list groups
  * by: a choice to make, a result to accept or send back, or something in the
@@ -193,7 +239,8 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
 };
 
 /** A review may be queued or running. Its assignment is known in both cases. */
-export function reviewSentence(reviewer?: string | null): string {
+export function reviewSentence(reviewer?: string | null, part?: string): string {
+  if (part) return `Reviewing, ${part}`;
   const name = reviewValue(reviewer);
   return name ? `Assigned to ${name}.` : "Automatic review is pending.";
 }

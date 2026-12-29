@@ -1,0 +1,48 @@
+name: Windows cold start
+
+# The Windows Job Object tests (c2) once on each of 20 fresh runners: only a runner's first contained start is cold,
+# and a cold one can pass the helper's 15 s. Never on a pull request, where 20 jobs would hold up the required ones: run
+# it by hand (Actions → Run workflow), or push the commit to a flake-proof/ branch to prove it before it merges.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["flake-proof/**"]
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the older proof.
+concurrency:
+  group: windows-cold-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  cold:
+    name: Windows Job Object containment · cold start ${{ matrix.start }}
+    strategy:
+      # Every start counts: one failure must not hide how the others went.
+      fail-fast: false
+      # Leaves Windows runners for the required checks.
+      max-parallel: 5
+      matrix:
+        start: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "22.23"
+          # The newest patch release: a cached older one hid SQLite 3.54.1 from the suite (0.9.105).
+          check-latest: true
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      # The facility test runs too, so an unavailable backend fails instead of skipping c2. The natural-exit test comes
+      # first in the file, so it makes the runner's one cold start.
+      - name: Run c2 from a cold start
+        run: npx vitest run src/containment-windows.test.ts -t "reported truthfully|natural exit|program that crashes|exact-run stop terminates the whole job"
+        env:
+          CI: "true"
+          SO_EXPECT_NATIVE_CONTAINMENT: "1"

@@ -1,10 +1,56 @@
 import Foundation
 import ToolrollCore
 import struct ToolrollShared.ForYou
+import struct ToolrollShared.LeadTaskMention
 import struct ToolrollShared.ForYouGroup
 import enum ToolrollShared.EngineLink
 
 extension WorkbenchStore {
+    static func leadPage(_ item: LeadTaskMention) -> String? {
+        switch item.destination {
+        case .builders:
+            var components = URLComponents()
+            components.path = "/settings/computers"
+            components.queryItems = [.init(name: "task", value: item.task), .init(name: "section", value: "start")]
+            return components.string
+        case .finding:
+            let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+            return item.task.addingPercentEncoding(withAllowedCharacters: allowed).map { "/t/\($0)#findings" }
+        case .page(let path): return path
+        default: return nil
+        }
+    }
+
+    func openLeadTask(_ item: LeadTaskMention, active: Bool) async {
+        notifier.discardTap()
+        if let path = Self.leadPage(item) { openInBrowser(path: path); return }
+        if active {
+            switch item.destination {
+            case .signIn, .agents: showSettings(.agents); return
+            case .questions: openDecideDeck(); return
+            default: break
+            }
+        }
+        let account = accountMark
+        let origin = client
+        await selectTask(item.task)
+        guard client === origin, accountMark == account, selectedTaskRequest == item.task, let selected = selectedTaskId,
+              selected == item.task || selected == stepCards?.task.id else { return }
+        switch item.destination {
+        case .diff(let run):
+            isInspectorVisible = true
+            inspectorTab = .diff
+            if let run { await selectDiffRun(run) }
+        case .record(let run):
+            guard stepCards?.review?.run != run, let client,
+                  let result = try? await client.fetchTaskResult(taskId: selected, runId: run),
+                  accountMark == account, selectedTaskRequest == item.task, result.run == run,
+                  selectedTaskId == selected, self.client === client else { return }
+            leadRecord = result
+        default: break
+        }
+    }
+
     var forYou: ForYou? {
         sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? workRowsResponse.forYou : nil
     }
@@ -70,7 +116,9 @@ extension WorkbenchStore {
     func openNotification(_ selection: DesktopNotifier.Selection) async -> Bool {
         guard let client, let tap = notifier.currentTap else { return false }
         let owner = sender
-        func current() -> Bool { still(owner)?.client === client && notifier.active && notifier.currentTap == tap }
+        func current() -> Bool {
+            !Task.isCancelled && still(owner)?.client === client && notifier.active && notifier.currentTap == tap
+        }
         isNotificationBellOpen = false
         do {
             switch selection {
@@ -82,10 +130,7 @@ extension WorkbenchStore {
                 await selectTask(id, steps: steps)
             case .chat(let id):
                 guard isLocalSession, ToolrollClient.isHex32ThreadId(id) else { openWorkHome(); return true }
-                let detail = try await client.fetchDirectChatDetail(threadId: id)
-                guard current() else { return false }
-                guard detail.thread.id == id else { openWorkHome(); return true }
-                selectChatThread(id, detail: detail)
+                return try await readDirectChatDetail(threadId: id, openIfCurrent: current)
             case .alert(let id):
                 let target = try await client.alertTarget(id)
                 guard current() else { return false }

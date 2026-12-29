@@ -24,7 +24,7 @@ extension WorkbenchStore {
         let owner = sender
         do {
             let session = try await readFlowDecision(ref, client: client)
-            guard still(owner)?.client === client else { return }
+            guard !Task.isCancelled, still(owner)?.client === client else { return }
             guard let session else {
                 notice = WorkbenchNotice(kind: .info, message: "That card has moved on.")
                 await refreshWorkList()
@@ -32,7 +32,7 @@ extension WorkbenchStore {
             }
             flowDecision = session
         } catch {
-            guard still(owner)?.client === client else { return }
+            guard !Task.isCancelled, still(owner)?.client === client else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }
@@ -44,7 +44,7 @@ extension WorkbenchStore {
             let said = try await client.decideFlowCard(flowId: session.flow.id, cardId: session.card.id, entry: session.card.entry, decision: decision, note: note, draft: draft)
             guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .info, message: said)
-            flowDecision = nil
+            if flowDecision == session { flowDecision = nil }
             await refreshWorkList()
             return true
         } catch {
@@ -61,7 +61,7 @@ extension WorkbenchStore {
             let said = try await client.chooseFlowCard(flowId: session.flow.id, cardId: session.card.id, entry: entry, option: option, reply: reply)
             guard still(sender) != nil else { return false }
             notice = WorkbenchNotice(kind: .info, message: said)
-            flowDecision = nil
+            if flowDecision == session { flowDecision = nil }
             await refreshWorkList()
             return true
         } catch {

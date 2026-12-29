@@ -179,9 +179,26 @@ func settingsRoutes() async throws {
     await store.executePaletteAction(.openPairWorkspace, from: store.sender)
     #expect(store.settingsPane == .connection && store.isPairSheetOpen)
     store.isPairSheetOpen = false
+    store.showSettings(.terminal)
+    #expect(reopen().settingsPane == .terminal)
     store.showSettings(.keyboard)
     WorkbenchStore(demoMode: true, preferences: prefs).showSettings(.appearance)
     #expect(reopen().settingsPane == .keyboard)
+    for pane in [SettingsPane.projects, .computers, .integrations, .approvals] {
+        store.showSettings(pane)
+        #expect(reopen().settingsPane == pane)
+    }
+    prefs.set("connection", forKey: "toolroll.settingsPane")
+    let local = reopen()
+    #expect(local.settingsPane == .computers)
+    local.isLocalSession = true
+    await local.openLeadLink(.init(label: "Review Fast approvals", href: "/settings/approval#fast-approvals"))
+    #expect(local.settingsPane == .approvals)
+    local.notifier = DesktopNotifier()
+    await local.notifier.receive(["scope": local.bannerScope, "alertId": 7])
+    #expect(local.notifier.hasPendingTap)
+    local.selectSettingsPane(.terminal)
+    #expect(local.settingsPane == .terminal && !local.notifier.hasPendingTap)
 }
 
 @MainActor

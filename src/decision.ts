@@ -263,6 +263,8 @@ export type ParsedHandoff = {
   artifacts: string[];
   /** Structured replies to open findings for the review loop; untrusted for the gate, never closes a finding. */
   findingReplies: HandoffFindingReply[];
+  replyNotes: string[];
+  omitted: string[];
   /** Optional harness-level problems reported by the agent (rm-157); advisory only, never blocks or fails a run. */
   harnessProblems: HarnessProblem[];
   /** The agent said `blocked`: one of those problems stopped the work, so another try would meet it too. Reads as failed. */
@@ -286,7 +288,6 @@ type SelfCheckTest = { command: string; result: "passed" | "failed" | "not-run" 
 export type HandoffSelfCheck = { tests: SelfCheckTest[]; notes: string[] };
 /** At most this many self-check tests, each command one line. */
 export const SELF_CHECK_TEST_CAP = 8;
-const SELF_CHECK_RESULTS = new Set(["passed", "failed", "not-run"]);
 
 export const HANDOFF_VERSION = 2;
 export const HANDOFF_CONCLUSION_MAX_TOKENS = HANDOFF_RESULT_MAX_TOKENS;
@@ -311,7 +312,7 @@ export function isSafeHandoffPath(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed === "" || trimmed.length > 300) return false;
   if (trimmed.startsWith("/") || trimmed.startsWith("-") || trimmed.includes("\\")) return false;
-  if (/[\u0000-\u001f\u007f-\u009f]/.test(trimmed) || FORBIDDEN_INVISIBLES.test(trimmed)) return false;
+  if (FORBIDDEN_SINGLE_LINE.test(raw) || FORBIDDEN_INVISIBLES.test(raw)) return false;
   if (trimmed.split("/").some(seg => seg === "" || seg === ".." || seg === ".")) return false;
   return true;
 }
@@ -332,179 +333,189 @@ function compactHandoffText(value: string, cap: number): string {
   return `${candidate.slice(0, cut).trimEnd()}…`;
 }
 
-function handoffList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((one): one is string => typeof one === "string" && one.trim() !== "" && !FORBIDDEN_MULTILINE.test(one))
-    .slice(0, HANDOFF_LIST_CAP)
-    .map(one => compactHandoffText(one, HANDOFF_ITEM_CAP));
+type Omissions = Set<string>;
+
+function absent(value: unknown): boolean {
+  return value == null || (typeof value === "string" && value.trim() === "") ||
+    (typeof value === "object" && Object.keys(value).length === 0);
 }
 
-function parseHandoffChanges(value: unknown): { display: string[]; typed: HandoffChange[] } {
-  if (!Array.isArray(value)) return { display: [], typed: [] };
-  const display: string[] = [];
-  const typed: HandoffChange[] = [];
-  for (const item of value) {
-    if (typeof item === "string") {
-      if (item.trim() !== "" && !FORBIDDEN_MULTILINE.test(item) && display.length < HANDOFF_LIST_CAP) {
-        display.push(compactHandoffText(item, HANDOFF_ITEM_CAP));
-      }
-      continue;
-    }
-    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const path = typeof rec["path"] === "string" ? rec["path"].trim() : "";
-    const summary = typeof rec["summary"] === "string" ? rec["summary"] : "";
-    if (!isSafeHandoffPath(path) || summary.trim() === "" || hasDisguisedText(summary)) continue;
-    const cleanSummary = compactHandoffText(summary, HANDOFF_ITEM_CAP);
-    if (typed.length < 64) typed.push({ path, summary: cleanSummary });
-    if (display.length < HANDOFF_LIST_CAP) display.push(compactHandoffText(`${path}: ${cleanSummary}`, HANDOFF_ITEM_CAP));
+function plainLine(value: unknown): string | null {
+  return typeof value === "string" && value.trim() !== "" && !hasDisguisedText(value)
+    ? compactHandoffText(value, HANDOFF_ITEM_CAP) : null;
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+}
+
+function optionalList<T>(
+  value: unknown, field: string, cap: number, omitted: Omissions, read: (item: unknown) => T | null,
+): T[] {
+  const out: T[] = [];
+  if (absent(value)) return out;
+  if (!Array.isArray(value)) {
+    omitted.add(field);
+    return out;
   }
-  return { display, typed };
-}
-
-function parseHandoffVerification(value: unknown): { display: string[]; typed: HandoffVerification[] } {
-  if (!Array.isArray(value)) return { display: [], typed: [] };
-  const display: string[] = [];
-  const typed: HandoffVerification[] = [];
   for (const item of value) {
-    if (typeof item === "string") {
-      if (item.trim() !== "" && !FORBIDDEN_MULTILINE.test(item) && display.length < HANDOFF_LIST_CAP) {
-        display.push(compactHandoffText(item, HANDOFF_ITEM_CAP));
-      }
-      continue;
-    }
-    if (typeof item !== "object" || item === null || Array.isArray(item)) continue;
-    const rec = item as Record<string, unknown>;
-    const command = typeof rec["command"] === "string" ? rec["command"] : "";
-    const status = rec["status"];
-    const logRef = typeof rec["logRef"] === "string" ? rec["logRef"].trim() : "";
-    if (command.trim() === "" || hasDisguisedText(command) || (status !== "passed" && status !== "failed")) continue;
-    if (logRef !== "" && !isSafeHandoffPath(logRef)) continue;
-    const cleanCommand = compactHandoffText(command, HANDOFF_ITEM_CAP);
-    if (typed.length < 32) typed.push({ command: cleanCommand, status, logRef });
-    if (display.length < HANDOFF_LIST_CAP) {
-      display.push(compactHandoffText(`${cleanCommand}: ${status}${logRef ? ` (${logRef})` : ""}`, HANDOFF_ITEM_CAP));
-    }
-  }
-  return { display, typed };
-}
-
-function parseHandoffArtifacts(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const out: string[] = [];
-  const seen = new Set<string>();
-  for (const item of value) {
-    if (typeof item !== "string") continue;
-    const trimmed = item.trim();
-    if (!isSafeHandoffPath(trimmed) || seen.has(trimmed)) continue;
-    seen.add(trimmed);
-    out.push(trimmed);
-    if (out.length >= 32) break;
+    if (out.length === cap) break;
+    const parsed = read(item);
+    if (parsed === null) omitted.add(field);
+    else out.push(parsed);
   }
   return out;
 }
 
-/** What a result file answers to findings, read by itself: an ending with no handoff (a question, a stop) still has them. */
+function changeOf(item: unknown): HandoffChange | null {
+  const rec = record(item);
+  const path = rec?.["path"];
+  const summary = plainLine(rec?.["summary"]);
+  return typeof path === "string" && isSafeHandoffPath(path) && summary !== null ? { path: path.trim(), summary } : null;
+}
+
+function verificationOf(item: unknown): HandoffVerification | null {
+  const rec = record(item);
+  const command = plainLine(rec?.["command"]);
+  const status = rec?.["status"];
+  const logRef = rec?.["logRef"];
+  if (command === null || (status !== "passed" && status !== "failed")) return null;
+  if (logRef != null && (typeof logRef !== "string" || (logRef.trim() !== "" && !isSafeHandoffPath(logRef)))) return null;
+  return { command, status, logRef: logRef?.trim() ?? "" };
+}
+
+function artifactPaths(value: unknown, omitted: Omissions): string[] {
+  const paths = new Set<string>();
+  if (Array.isArray(value)) {
+    for (const path of value) {
+      if (typeof path !== "string" || !isSafeHandoffPath(path)) omitted.add("artifacts");
+      else paths.add(path.trim());
+      if (paths.size === 32) break;
+    }
+  } else if (!absent(value)) omitted.add("artifacts");
+  return [...paths];
+}
+
+// The display list can fill up with prose while the typed result still has room for structured entries.
+function handoffDetails<T>(
+  value: unknown, field: string, cap: number, omitted: Omissions, read: (item: unknown) => T | null, show: (item: T) => string,
+): { display: string[]; typed: T[] } {
+  const typed: T[] = [];
+  const display: string[] = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === "string") {
+        const line = plainLine(item);
+        if (line === null) omitted.add(field);
+        else if (display.length < HANDOFF_LIST_CAP) display.push(line);
+        continue;
+      }
+      if (typed.length === cap) break;
+      const entry = read(item);
+      if (entry === null) {
+        omitted.add(field);
+        continue;
+      }
+      typed.push(entry);
+      if (display.length < HANDOFF_LIST_CAP) display.push(compactHandoffText(show(entry), HANDOFF_ITEM_CAP));
+    }
+  } else if (!absent(value)) omitted.add(field);
+  return { display, typed };
+}
+
+const FINDING_NUMBER_KEYS = ["findingId", "id", "finding"];
+const REPLY_KEYS = new Set([...FINDING_NUMBER_KEYS, "reply", "sha", "reason", "file"]);
+const REPLY_CAP = 64;
+
+function findingNumber(rec: Record<string, unknown>): number | null {
+  let number: number | null = null;
+  for (const key of FINDING_NUMBER_KEYS) {
+    const raw = rec[key];
+    if (raw === undefined) continue;
+    const id = typeof raw === "string" && /^#?[0-9]+$/.test(raw.trim()) && !hasDisguisedText(raw)
+      ? Number(raw.trim().replace(/^#/, "")) : raw;
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1 || (number !== null && number !== id)) return null;
+    number = id;
+  }
+  return number;
+}
+
+function optionalText(value: unknown): unknown {
+  return value === null || (typeof value === "string" && !hasDisguisedText(value) && value.trim() === "") ? undefined : value;
+}
+
+function findingReplyOf(item: unknown): HandoffFindingReply | null {
+  const rec = record(item);
+  if (rec === null || Object.keys(rec).some(key => !REPLY_KEYS.has(key))) return null;
+  const findingId = findingNumber(rec);
+  const reply = rec["reply"];
+  const sha = optionalText(rec["sha"]);
+  const reason = optionalText(rec["reason"]);
+  const file = optionalText(rec["file"]);
+  if (findingId === null || (reply !== "fixed" && reply !== "disagree" && reply !== "question")) return null;
+  if (sha !== undefined && (typeof sha !== "string" || hasDisguisedText(sha) || !SHA_HEX.test(sha.trim()))) return null;
+  if (reason !== undefined && (typeof reason !== "string" || hasDisguisedText(reason))) return null;
+  if (file !== undefined && (typeof file !== "string" || !isSafeHandoffPath(file))) return null;
+  return {
+    findingId,
+    reply,
+    ...(sha === undefined ? {} : { sha: sha.trim() }),
+    ...(reason === undefined ? {} : { reason: compactHandoffText(reason, 500) }),
+    ...(file === undefined ? {} : { file: file.trim() }),
+  };
+}
+
+function parseHandoffFindingReplies(value: unknown, omitted: Omissions) {
+  const words: string[] = [];
+  const replies = new Map<number, HandoffFindingReply | null>();
+  if (Array.isArray(value) && value.length > REPLY_CAP) {
+    omitted.add("finding replies");
+    return { words, replies: [] };
+  }
+  const entries = optionalList(typeof value === "string" && !absent(value) ? [value] : value, "finding replies", REPLY_CAP, omitted,
+    item => typeof item === "string" ? plainLine(item) : findingReplyOf(item));
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      words.push(entry);
+      continue;
+    }
+    // Neither file order nor a second name for the same number can decide between conflicting answers.
+    const previous = replies.get(entry.findingId);
+    if (previous === undefined) replies.set(entry.findingId, entry);
+    else if (JSON.stringify(previous) !== JSON.stringify(entry)) {
+      replies.set(entry.findingId, null);
+      omitted.add("finding replies");
+    }
+  }
+  return { words, replies: [...replies.values()].filter(one => one !== null) };
+}
+
+/** An ending with no handoff (a question, a stop) can still have replies. */
 export function findingRepliesIn(said: string | Answer): HandoffFindingReply[] {
   try {
-    const body = parseAgentJson(said);
-    return typeof body !== "object" || body === null ? [] : parseHandoffFindingReplies((body as Record<string, unknown>)["findingReplies"], []);
+    const body = record(parseAgentJson(said));
+    return parseHandoffFindingReplies(body?.["findingReplies"], new Set()).replies;
   } catch {
     return [];
   }
 }
 
-function parseHandoffFindingReplies(value: unknown, problems: Problem[]): HandoffFindingReply[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) {
-    problems.push({ reason: "bad-finding-replies", message: "findingReplies must be an array" });
-    return [];
-  }
-  if (value.length > 64) {
-    problems.push({ reason: "bad-finding-replies", message: "findingReplies may contain at most 64 items" });
-    return [];
-  }
-  const out: HandoffFindingReply[] = [];
-  for (let i = 0; i < value.length; i += 1) {
-    const entry = value[i];
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}] must be an object` });
-      continue;
-    }
-    const rec = entry as Record<string, unknown>;
-    const allowed = new Set(["findingId", "reply", "sha", "reason", "file"]);
-    const unknownKey = Object.keys(rec).find(k => !allowed.has(k));
-    if (unknownKey !== undefined) {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}] has unknown key "${unknownKey}"` });
-      continue;
-    }
-    const findingId = rec["findingId"];
-    const reply = rec["reply"];
-    if (typeof findingId !== "number" || !Number.isSafeInteger(findingId) || findingId < 1) {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].findingId must be a positive integer` });
-      continue;
-    }
-    if (reply !== "fixed" && reply !== "disagree" && reply !== "question") {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].reply must be "fixed", "disagree", or "question"` });
-      continue;
-    }
-    const sha = rec["sha"];
-    if (sha !== undefined && (typeof sha !== "string" || !SHA_HEX.test(sha.trim()))) {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].sha must be a git commit SHA` });
-      continue;
-    }
-    const reason = rec["reason"];
-    if (reason !== undefined && (typeof reason !== "string" || reason.trim() === "" || hasDisguisedText(reason))) {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].reason must be plain non-empty text` });
-      continue;
-    }
-    const file = rec["file"];
-    if (file !== undefined && (typeof file !== "string" || !isSafeHandoffPath(file))) {
-      problems.push({ reason: "bad-finding-replies", message: `findingReplies[${i}].file must be a relative repository path` });
-      continue;
-    }
-    out.push({
-      findingId,
-      reply,
-      ...(sha === undefined ? {} : { sha: sha.trim() }),
-      ...(reason === undefined ? {} : { reason: compactHandoffText(reason, 500) }),
-      ...(file === undefined ? {} : { file: file.trim() }),
-    });
-  }
-  return out;
+export function handoffReportList(value: unknown, field = "report", omitted: Omissions = new Set()): string[] {
+  return optionalList(value, field, HANDOFF_REPORT_CAP, omitted, plainLine);
 }
 
-/** One of the agent's report lists: shown to a person at the moment they decide, so an item with controls or
- * direction-override invisibles is dropped (it could read as something it isn't), and the list is capped. Anything
- * that isn't a list of strings is no list: the agent didn't report it. */
-export function handoffReportList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((one): one is string => typeof one === "string" && one.trim() !== "" && !hasDisguisedText(one))
-    .slice(0, HANDOFF_REPORT_CAP)
-    .map(one => compactHandoffText(one, HANDOFF_ITEM_CAP));
-}
+export type HandoffRunNotes = Pick<ParsedHandoff, "replyNotes" | "omitted">;
 
-/** The report lists a handoff artifact keeps: each one the agent reported, absent when it reported none. */
-export function handoffReportOf(handoff: Pick<ParsedHandoff, (typeof HANDOFF_REPORT_FIELDS)[number]>): Partial<Record<(typeof HANDOFF_REPORT_FIELDS)[number], string[]>> {
-  return Object.fromEntries(HANDOFF_REPORT_FIELDS.filter(field => handoff[field].length > 0).map(field => [field, [...handoff[field]]]));
-}
+type ReportField = (typeof HANDOFF_REPORT_FIELDS)[number];
 
-/** One-line root cause from a handoff: dropped when empty or disguised with controls / direction overrides. */
-function handoffRootCause(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  if (value.trim() === "" || hasDisguisedText(value)) return null;
-  return compactHandoffText(value, HANDOFF_ITEM_CAP);
-}
-
-/** Audited sibling callers, projections, or surfaces: one line each, capped, never disguised. */
-function handoffSurfaces(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value
-    .filter((one): one is string => typeof one === "string" && one.trim() !== "" && !hasDisguisedText(one))
-    .slice(0, HANDOFF_LIST_CAP)
-    .map(one => compactHandoffText(one, HANDOFF_ITEM_CAP));
+export function handoffReportOf(
+  handoff: Pick<ParsedHandoff, ReportField> & HandoffRunNotes,
+): Partial<Record<ReportField, string[]>> & { runNotes?: HandoffRunNotes } {
+  const { replyNotes, omitted } = handoff;
+  return {
+    ...Object.fromEntries(HANDOFF_REPORT_FIELDS.filter(field => handoff[field].length > 0).map(field => [field, [...handoff[field]]])),
+    ...(replyNotes.length || omitted.length ? { runNotes: { replyNotes, omitted } } : {}),
+  };
 }
 
 /** The root-cause audit fields a handoff artifact or typed HandoffResult keeps: present only when reported. */
@@ -517,8 +528,14 @@ export function handoffRootCauseOf(
   };
 }
 
+export function missingAuditFields(audit: { rootCause: string | null; checkedSurfaces: readonly string[] } | null): string[] {
+  const missing: string[] = [];
+  if (!audit?.rootCause?.trim()) missing.push("rootCause");
+  if (!audit?.checkedSurfaces.some(surface => surface.trim() !== "")) missing.push("checkedSurfaces");
+  return missing;
+}
+
 type ParseHandoffOptions = {
-  /** Require non-empty rootCause and at least one checkedSurfaces entry when status is "completed" or "no-change". */
   requireRootCause?: boolean;
 };
 
@@ -527,136 +544,154 @@ type ParseHandoffOptions = {
  * most 5 one-line notes, compacted like the report lists. A malformed entry is dropped, never the handoff; a block
  * with nothing valid left is no block.
  */
-function handoffSelfCheckOf(value: unknown): HandoffSelfCheck | undefined {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const body = value as Record<string, unknown>;
-  const tests = (Array.isArray(body["tests"]) ? body["tests"] : [])
-    .filter((one): one is { command: string; result: SelfCheckTest["result"] } => {
-      if (typeof one !== "object" || one === null) return false;
-      const { command, result } = one as Record<string, unknown>;
-      return typeof command === "string" && command.trim() !== "" && !hasDisguisedText(command) && typeof result === "string" && SELF_CHECK_RESULTS.has(result);
-    })
-    .slice(0, SELF_CHECK_TEST_CAP)
-    .map(one => ({ command: compactHandoffText(one.command, HANDOFF_ITEM_CAP), result: one.result }));
-  const notes = handoffReportList(body["notes"]);
-  return tests.length === 0 && notes.length === 0 ? undefined : { tests, notes };
+function handoffSelfCheckOf(value: unknown, omitted: Omissions): HandoffSelfCheck | undefined {
+  if (absent(value)) return undefined;
+  const body = record(value);
+  const tests = optionalList<SelfCheckTest>(body?.["tests"], "self-check", SELF_CHECK_TEST_CAP, omitted, item => {
+    const test = record(item);
+    const command = plainLine(test?.["command"]);
+    const result = test?.["result"];
+    if (command === null || (result !== "passed" && result !== "failed" && result !== "not-run")) return null;
+    return { command, result };
+  });
+  const notes = optionalList(body?.["notes"], "self-check", HANDOFF_REPORT_CAP, omitted, plainLine);
+  if (tests.length === 0 && notes.length === 0) {
+    if (body === null || (body["tests"] === undefined && body["notes"] === undefined)) omitted.add("self-check");
+    return undefined;
+  }
+  return { tests, notes };
+}
+
+function example(status: ParsedHandoff["status"] | "blocked", requireRootCause: boolean, problems: Problem[] = []): string {
+  const failed = status === "failed" || status === "blocked";
+  const conclusion = failed ? "The compiler is missing." : status === "no-change" ? "Already fixed." : "Fixed the label.";
+  return JSON.stringify({
+    version: HANDOFF_VERSION, status, conclusion,
+    ...(problems.some(one => one.reason.startsWith("outcome-")) ? { outcome: failed ? "failed" : "succeeded" } : {}),
+    ...(requireRootCause && !failed ? { rootCause: "The label used a stale name.", checkedSurfaces: ["Preview"] } : {}),
+  });
+}
+
+function handoffExtras(
+  body: Record<string, unknown>,
+  blocked: boolean,
+  conclusion: string,
+) {
+  const omitted: Omissions = new Set();
+  const outcome = body["outcome"];
+  if (!absent(outcome) && typeof outcome !== "string" && typeof outcome !== "boolean") omitted.add("outcome");
+  const changes = handoffDetails(body["changes"], "changes", 64, omitted, changeOf, one => `${one.path}: ${one.summary}`);
+  const verification = handoffDetails(body["verification"], "verification", 32, omitted, verificationOf,
+    one => `${one.command}: ${one.status}${one.logRef ? ` (${one.logRef})` : ""}`);
+  const artifacts = artifactPaths(body["artifacts"], omitted);
+  const { replies, words } = parseHandoffFindingReplies(body["findingReplies"], omitted);
+  const rootCause = plainLine(body["rootCause"]);
+  const checkedSurfaces = optionalList(body["checkedSurfaces"], "checked surfaces", HANDOFF_LIST_CAP, omitted, plainLine);
+  if (rootCause === null && !absent(body["rootCause"])) omitted.add("root cause");
+
+  const reported = body["harnessProblems"];
+  if (!absent(reported) && !Array.isArray(reported)) omitted.add("setup problems");
+  let harnessProblems = sanitizeHarnessProblems(reported, () => omitted.add("setup problems"));
+  if (blocked && harnessProblems.length === 0) harnessProblems = sanitizeHarnessProblems([{ kind: "other", summary: conclusion }]);
+  const selfCheck = handoffSelfCheckOf(body["selfCheck"], omitted);
+  const decisions = handoffReportList(body["decisions"], "decisions", omitted);
+  const assumptions = handoffReportList(body["assumptions"], "assumptions", omitted);
+  const notDone = handoffReportList(body["notDone"], "unfinished work", omitted);
+  const risks = handoffReportList(body["risks"], "risks", omitted);
+
+  const followUps = optionalList(body["followUps"], "follow-ups", HANDOFF_LIST_CAP, omitted, plainLine);
+  return {
+    changes: changes.display, typedChanges: changes.typed,
+    verification: verification.display, typedVerification: verification.typed,
+    artifacts, findingReplies: replies, followUps, harnessProblems,
+    replyNotes: words.slice(0, HANDOFF_LIST_CAP), omitted: [...omitted],
+    decisions, assumptions, notDone, risks, rootCause, checkedSurfaces,
+    ...(selfCheck === undefined ? {} : { selfCheck }),
+  };
+}
+
+function contradicts(outcome: ParsedHandoff["outcome"], value: unknown): boolean {
+  if (typeof value === "boolean") return value !== (outcome === "succeeded");
+  if (typeof value !== "string") return false;
+  const word = value.trimStart();
+  return outcome === "succeeded"
+    ? /^(?:fail|failed|failure|blocked|error)(?![\p{L}\p{M}\p{N}])/iu.test(word)
+    : /^(?:succeeded|success|completed|no-change)(?![\p{L}\p{M}\p{N}])/iu.test(word);
 }
 
 export function parseHandoff(
   said: string | Answer,
   options?: ParseHandoffOptions,
 ): { ok: true; handoff: ParsedHandoff } | { ok: false; problems: Problem[] } {
-  const { text: raw } = asAnswer(said);
-  if (Buffer.byteLength(raw, "utf8") > HANDOFF_PAYLOAD_CAP) {
-    return { ok: false, problems: [{ reason: "too-large", message: `the handoff is over ${HANDOFF_PAYLOAD_CAP} bytes` }] };
-  }
-  let parsed: unknown;
+  const raw = typeof said === "string" ? said : said.text;
+  const requireRootCause = options?.requireRootCause === true;
+  if (Buffer.byteLength(raw, "utf8") > HANDOFF_PAYLOAD_CAP) return { ok: false, problems: [{
+    reason: "too-large", message: `The handoff is over ${HANDOFF_PAYLOAD_CAP} bytes. Write one smaller JSON object, for example ${example("completed", requireRootCause)}`,
+  }] };
+  let body: Record<string, unknown> | null;
   try {
-    parsed = parseAgentJson(said);
-  } catch (error) {
-    return {
-      ok: false,
-      problems: [{ reason: "not-json", message: `the handoff is not JSON: ${error instanceof Error ? error.message : String(error)}` }],
-    };
+    body = record(parseAgentJson(said));
+  } catch {
+    return { ok: false, problems: [{
+      reason: "not-json", message: `Write one valid JSON object without secrets, for example ${example("completed", requireRootCause)}`,
+    }] };
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return { ok: false, problems: [{ reason: "not-an-object", message: "the handoff must be one JSON object" }] };
+  if (body === null) {
+    return { ok: false, problems: [{ reason: "not-an-object", message: `Write one JSON object, for example ${example("completed", requireRootCause)}` }] };
   }
-  const body = parsed as Record<string, unknown>;
-  const problems: Problem[] = [];
 
+  const problems: Problem[] = [];
   if (body["version"] !== 1 && body["version"] !== HANDOFF_VERSION) {
-    problems.push({
-      reason: "bad-version",
-      message: `version must be 1 or ${HANDOFF_VERSION} (got ${describe(body["version"])})`,
-    });
+    problems.push({ reason: "bad-version", message: `version must be 1 or ${HANDOFF_VERSION}` });
   }
   const blocked = body["status"] === "blocked";
   const status = blocked ? "failed" : body["status"];
-  let harnessProblems = sanitizeHarnessProblems(body["harnessProblems"]);
-  if (status !== "completed" && status !== "no-change" && status !== "failed") {
+  const validStatus = status === "completed" || status === "no-change" || status === "failed";
+  if (!validStatus) {
     problems.push({
       reason: "bad-status",
-      message: `status must be "completed", "no-change", "failed", "blocked", "needs-decision" or "plan-revision" (got ${describe(status)})`,
+      message: 'status must be "completed", "no-change", "failed", "blocked", "needs-decision" or "plan-revision"',
     });
   }
+
+  const outcome: ParsedHandoff["outcome"] = status === "failed" ? "failed" : "succeeded";
   const rawOutcome = body["outcome"];
-  if (rawOutcome !== undefined) {
-    if (rawOutcome !== "succeeded" && rawOutcome !== "failed") {
-      problems.push({
-        reason: "bad-outcome",
-        message: `outcome must be "succeeded" or "failed" (got ${describe(rawOutcome)})`,
-      });
-    } else if (status === "failed" && rawOutcome !== "failed") {
-      problems.push({ reason: "outcome-mismatch", message: 'status "failed" disagrees with outcome "succeeded"' });
-    } else if ((status === "completed" || status === "no-change") && rawOutcome !== "succeeded") {
-      problems.push({ reason: "outcome-mismatch", message: `status "${status}" disagrees with outcome "failed"` });
-    }
-  }
-  const rawConclusion = body["conclusion"];
-  let conclusion: string | null = null;
-  if (typeof rawConclusion !== "string" || rawConclusion.trim() === "") {
-    problems.push({ reason: "missing-conclusion", message: "conclusion is required" });
-  } else if (FORBIDDEN_MULTILINE.test(rawConclusion)) {
-    problems.push({ reason: "conclusion-control-characters", message: "conclusion contains control characters — text only" });
-  } else {
-    const clean = rawConclusion.replace(/\s+/g, " ").trim();
-    if (estimateHandoffTokens(clean) > HANDOFF_CONCLUSION_MAX_TOKENS) {
-      problems.push({
-        reason: "conclusion-too-long",
-        message: `conclusion exceeds ${HANDOFF_CONCLUSION_MAX_TOKENS.toLocaleString("en-US")} tokens (${HANDOFF_CONCLUSION_CAP} characters)`,
-      });
-    } else {
-      conclusion = clean;
-    }
-  }
-
-  // Blocked without a usable problem beside it: its conclusion says what stopped it, and a person has to see that.
-  if (blocked && harnessProblems.length === 0 && conclusion !== null) harnessProblems = sanitizeHarnessProblems([{ kind: "other", summary: conclusion }]);
-
-  const findingReplies = parseHandoffFindingReplies(body["findingReplies"], problems);
-  const rootCause = handoffRootCause(body["rootCause"]);
-  const checkedSurfaces = handoffSurfaces(body["checkedSurfaces"]);
-  if (options?.requireRootCause === true && (status === "completed" || status === "no-change") && (rootCause === null || checkedSurfaces.length === 0)) {
-    const missing = [
-      ...(rootCause === null ? ['non-empty "rootCause"'] : []),
-      ...(checkedSurfaces.length === 0 ? ['at least one "checkedSurfaces" entry'] : []),
-    ];
+  if (typeof rawOutcome === "string" && /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/u.test(rawOutcome)) {
+    problems.push({ reason: "outcome-control-characters", message: "Omit outcome or write it without hidden or control characters" });
+  } else if (validStatus && contradicts(outcome, rawOutcome)) {
     problems.push({
-      reason: "missing-root-cause",
-      message: `a completed or no-change handoff requires ${missing.join(" and ")}`,
+      reason: "outcome-mismatch",
+      message: `status and outcome must agree. For "${blocked ? "blocked" : status}", omit outcome or use "${outcome}"`,
     });
   }
-  if (problems.length > 0) return { ok: false, problems };
 
-  const parsedChanges = parseHandoffChanges(body["changes"]);
-  const parsedVerification = parseHandoffVerification(body["verification"]);
-  const selfCheck = handoffSelfCheckOf(body["selfCheck"]);
-  const resolvedStatus = status as ParsedHandoff["status"];
-  return {
-    ok: true,
-    handoff: {
-      status: resolvedStatus,
-      outcome: resolvedStatus === "failed" ? "failed" : "succeeded",
-      conclusion: conclusion as string,
-      changes: parsedChanges.display,
-      verification: parsedVerification.display,
-      followUps: handoffList(body["followUps"]),
-      typedChanges: parsedChanges.typed,
-      typedVerification: parsedVerification.typed,
-      artifacts: parseHandoffArtifacts(body["artifacts"]),
-      findingReplies,
-      harnessProblems,
-      blocked,
-      decisions: handoffReportList(body["decisions"]),
-      assumptions: handoffReportList(body["assumptions"]),
-      notDone: handoffReportList(body["notDone"]),
-      risks: handoffReportList(body["risks"]),
-      rootCause,
-      checkedSurfaces,
-      ...(selfCheck === undefined ? {} : { selfCheck }),
-    },
-  };
+  const rawConclusion = body["conclusion"];
+  const conclusion = typeof rawConclusion === "string" ? rawConclusion.replace(/\s+/g, " ").trim() : "";
+  if (typeof rawConclusion !== "string" || conclusion === "") {
+    problems.push({ reason: "missing-conclusion", message: "conclusion must be non-empty text" });
+  } else if (hasDisguisedText(rawConclusion)) {
+    problems.push({ reason: "conclusion-control-characters", message: "conclusion must be plain text without control or direction characters" });
+  } else if (estimateHandoffTokens(conclusion) > HANDOFF_CONCLUSION_MAX_TOKENS) {
+    problems.push({
+      reason: "conclusion-too-long",
+      message: `conclusion must fit in ${HANDOFF_CONCLUSION_MAX_TOKENS} tokens (${HANDOFF_CONCLUSION_CAP} characters)`,
+    });
+  }
+  const extras = handoffExtras(body, blocked, conclusion);
+  if (requireRootCause && (status === "completed" || status === "no-change")) {
+    const missing = missingAuditFields(extras);
+    if (missing.length > 0) problems.push({
+      reason: "missing-root-cause",
+      message: `Missing ${missing.join(" and ")}. Give the root cause in one line and list at least one surface you checked`,
+    });
+  }
+  if (!validStatus || problems.length > 0) {
+    const sampleStatus = blocked ? "blocked" : validStatus ? status : "completed";
+    const last = problems[problems.length - 1]!;
+    last.message += `. For example, ${example(sampleStatus, requireRootCause, problems)}`;
+    return { ok: false, problems };
+  }
+  return { ok: true, handoff: { status, outcome, blocked, conclusion, ...extras } };
 }
 
 /**

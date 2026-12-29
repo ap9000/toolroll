@@ -3,6 +3,99 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testReadPlanBeforeApproval() {
+        continueAfterFailure = false
+        for scheme in ["light", "dark"] {
+            for largest in [false, true] {
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--screen", "task:t-auth-refresh", "--scheme", scheme]
+                if largest { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+                app.launch()
+                let name = "fixture-plan-" + scheme + (largest ? "-largest" : "")
+                let title = app.staticTexts["Keep sign-ins private to this site"].firstMatch
+                XCTAssertTrue(title.waitForExistence(timeout: 15))
+                XCTAssertTrue(title.isHittable)
+                keep(app, name + "-top")
+                func text(_ words: String) -> XCUIElement {
+                    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+                }
+                @discardableResult
+                func reveal(_ row: XCUIElement) -> XCUIElement {
+                    for _ in 0..<14 {
+                        let y = row.exists ? row.frame.minY : -1
+                        if row.isHittable && y <= app.frame.height * 0.45 { break }
+                        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.62))
+                        let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: largest ? 0.24 : 0.4))
+                        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0)
+                        if row.isHittable && abs(row.frame.minY - y) < 1 { break }
+                    }
+                    XCTAssertTrue(row.isHittable)
+                    return row
+                }
+                func button(_ key: String) -> XCUIElement { app.buttons["plan." + key].firstMatch }
+                reveal(text("Before you approve"))
+                let done = reveal(button("Done when"))
+                XCTAssertTrue(done.label.contains("8 checks"))
+                done.tap()
+                reveal(text("You check"))
+                reveal(text("Your phone stays signed in"))
+                XCTAssertTrue(text("A signed-in phone can reopen the app after the change without a password.").exists)
+                keep(app, name + "-checks")
+                for group in ["Shown in pictures", "Runs automatically", "Seen in the changed files"] { reveal(text(group)) }
+                let steps = reveal(button("Steps"))
+                XCTAssertTrue(steps.label.contains("11 steps"))
+                steps.tap()
+                reveal(button("step-1")).tap()
+                reveal(text("Accept an older cookie for one day"))
+                keep(app, name + "-steps")
+                reveal(button("more")).tap()
+                reveal(button("step-10"))
+                let full = reveal(button("Full plan"))
+                full.tap()
+                reveal(full)
+                XCTAssertTrue(text("Make the refresh cookie strict without").exists)
+                keep(app, name + "-full")
+                full.tap()
+                let approve = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Approve and build")).firstMatch
+                if !approve.isHittable { reveal(approve) }
+                XCTAssertTrue(approve.isHittable && app.frame.contains(approve.frame))
+                app.terminate()
+            }
+        }
+    }
+
+    func testCommandSettings() {
+        continueAfterFailure = false
+        for scheme in ["light", "dark"] {
+            for state in ["commands-off", "commands-on"] {
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--debug-state", state, "--screen", "settings", "--scheme", scheme,
+                                       "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+                app.launch()
+                let toggle = app.switches["settings.commands"].firstMatch
+                XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15))
+                if !toggle.isHittable { app.swipeUp() }
+                XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                XCTAssertEqual(toggle.value as? String, state == "commands-on" ? "1" : "0")
+                keep(app, "fixture-" + state + "-" + scheme + "-largest")
+                if state == "commands-on" {
+                    let override = app.buttons["settings.commands.shop"].firstMatch
+                    XCTAssertTrue(override.waitForExistence(timeout: 5))
+                    toggle.tap()
+                    XCTAssertTrue(app.switches.matching(NSPredicate(format: "identifier == %@ AND value == '0'", "settings.commands")).firstMatch.waitForExistence(timeout: 5))
+                    if !override.isHittable { app.swipeUp() }
+                    override.tap()
+                    let reset = "Use the default (off)"
+                    let option = app.menuItems[reset].exists ? app.menuItems[reset] : app.buttons[reset].firstMatch
+                    XCTAssertTrue(option.waitForExistence(timeout: 5))
+                    option.tap()
+                    XCTAssertTrue(override.waitForNonExistence(timeout: 5))
+                }
+                app.terminate()
+            }
+        }
+    }
+
     func testResultDecisionsAndPictures() {
         continueAfterFailure = false
         for scheme in ["light", "dark"] {
@@ -55,6 +148,33 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    func testLeadEffortInTwoTaps() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--lead-tab"]
+        app.launch()
+        var taps = CountedTaps(app: app)
+        let menu = app.descendants(matching: .any)["lead.model"].firstMatch
+        taps.tap(menu)
+        taps.tap(app.buttons["lead.pick.codex-subscription.gpt-6.3-astra.high"].firstMatch)
+        let saved = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "GPT-6.3 Astra, High"), object: menu)
+        XCTAssertEqual(XCTWaiter.wait(for: [saved], timeout: 5), .completed)
+        taps.checkScreen()
+        XCTAssertEqual(taps.count, 2)
+    }
+
+    func testLandCheckedOutBranchInThreeTaps() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--debug-state", "checked-out", "--screen", "task:t-restore-wipe"]
+        app.launch()
+        var taps = CountedTaps(app: app)
+        taps.tap(app.buttons["Land on main"].firstMatch)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "clean project folder")).firstMatch.waitForExistence(timeout: 5))
+        taps.tap(app.buttons["finish.confirm"].firstMatch)
+        XCTAssertTrue(app.staticTexts["Landed on main · 3f2a1c9"].firstMatch.waitForExistence(timeout: 10))
+        taps.checkScreen()
+        XCTAssertLessThanOrEqual(taps.count, 3)
+    }
+
     func testNewTaskWorkflows() {
         let app = XCUIApplication()
         for scheme in ["light", "dark"] {
@@ -68,8 +188,7 @@ final class SmokeUITests: XCTestCase {
                 keep(app, "new-task-" + screen + "-" + scheme)
                 if screen == "missing" {
                     XCTAssertFalse(app.buttons["File task"].isEnabled)
-                    chooser.tap()
-                    app.buttons["Bug Fix"].tap()
+                    app.buttons["workflow.pick.bug-fix"].tap()
                     XCTAssertTrue(app.buttons["Start workflow"].isEnabled)
                 } else if screen == "several" {
                     XCTAssertTrue(chooser.label.contains("No approval step"))
@@ -106,12 +225,58 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Add a project first."].waitForExistence(timeout: 5))
     }
 
+    func testCommandConfirmation() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--debug-state", "commands-off", "--screen", "settings"]
+        app.launch()
+        let search = app.textFields["Search Settings"]
+        XCTAssertTrue(search.waitForExistence(timeout: 15))
+        search.tap()
+        search.typeText("show commands \n")
+        let toggle = app.switches["settings.commands"].firstMatch
+        let words = "All projects: show commands and output for new runs"
+        let banner = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
+        let refusal = app.staticTexts["The default changed. Choose again."].firstMatch
+        for answer in ["Cancel", "Refuse", "Confirm"] {
+            XCTAssertTrue(toggle.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(toggle.value as? String, "0")
+            toggle.tap()
+            XCTAssertTrue(banner.waitForExistence(timeout: 5))
+            app.buttons[answer].firstMatch.tap()
+            XCTAssertTrue(banner.waitForNonExistence(timeout: 5))
+            if answer == "Refuse" { XCTAssertTrue(refusal.waitForExistence(timeout: 5)) }
+            else { XCTAssertFalse(refusal.exists) }
+        }
+        XCTAssertEqual(toggle.value as? String, "1")
+        app.buttons["Clear search"].tap()
+        let projects = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Projects'")).firstMatch
+        XCTAssertTrue(projects.waitForExistence(timeout: 5))
+        projects.tap()
+        let group = app.buttons["settings.commands.projects"].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        group.tap()
+        let project = app.buttons["settings.commands.p0000000000000001"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        project.tap()
+        let hide = app.menuItems["Off"].exists ? app.menuItems["Off"] : app.buttons["Off"].firstMatch
+        XCTAssertTrue(hide.waitForExistence(timeout: 5))
+        hide.tap()
+        let navigation = app.navigationBars["Projects"]
+        let back = navigation.buttons["Settings"].exists ? navigation.buttons["Settings"] : navigation.buttons["Back"]
+        back.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(project.waitForExistence(timeout: 5))
+        XCTAssertFalse(banner.exists)
+    }
+
     func testTaskQuestionsAndHold() {
         continueAfterFailure = false
         for scheme in ["light", "dark"] {
             for (state, task, button) in [
                 ("live-question", "t-live-watch", "question.submit"),
                 ("closed-question", "t-frame-limits", "Send back with an answer"),
+                ("closed-question,unsent-answer", "t-frame-limits", "Use in send back"),
                 ("held-task", "t-auth-refresh", "Release hold")
             ] {
                 let app = XCUIApplication()
@@ -128,9 +293,19 @@ final class SmokeUITests: XCTestCase {
                     field.tap()
                     field.typeText("Keep the lock until we verify the new permissions.")
                     XCTAssertTrue(action.isEnabled)
-                } else if state == "closed-question" {
+                }
+                if state.hasPrefix("closed-question") {
+                    if state.contains("unsent-answer") {
+                        XCTAssertTrue(app.buttons["Copy"].firstMatch.exists)
+                        XCTAssertTrue(app.buttons["Dismiss"].firstMatch.exists)
+                    }
                     action.tap()
                     XCTAssertTrue(app.buttons["Send back"].firstMatch.waitForExistence(timeout: 5))
+                } else {
+                    action.tap()
+                    let notice = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "This is a demo")).firstMatch
+                    XCTAssertTrue(notice.waitForExistence(timeout: 5))
+                    keep(app, "fixture-" + state + "-refusal-" + scheme)
                 }
                 app.terminate()
             }
@@ -771,6 +946,56 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
     }
 
+    func testLeadNeedsOpenForReview() {
+        continueAfterFailure = false
+        for (sample, scheme, large) in [("61", "light", false), ("62", "dark", false), ("61", "dark", true), ("list", "light", false), ("63", "light", false), ("repeat", "light", false)] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--lead-tab", "--sample-needs", "--sample-" + sample, "--scheme", scheme]
+            if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+            app.launch()
+            let button = app.buttons["lead.task." + (["list", "repeat"].contains(sample) ? "61" : sample)].firstMatch
+            XCTAssertTrue(button.waitForExistence(timeout: 20))
+            XCTAssertTrue(button.label.hasPrefix("Needs you, "))
+            let name = "lead-need-" + sample + "-" + (large ? "large" : scheme)
+            keep(app, name)
+            if sample == "list" {
+                XCTAssertLessThan(button.frame.minY, app.buttons["lead.task.64"].firstMatch.frame.minY)
+            } else {
+                if sample == "repeat" {
+                    let old = app.buttons["lead.task.60"].firstMatch
+                    XCTAssertTrue(old.exists)
+                    XCTAssertFalse(old.label.hasPrefix("Needs you, "))
+                }
+                if large {
+                    XCTAssertGreaterThan(button.frame.height, 500)
+                    button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+                } else {
+                    button.tap()
+                }
+                if sample == "63" {
+                    XCTAssertTrue(app.buttons["Review diff"].firstMatch.waitForExistence(timeout: 10))
+                } else if sample == "61" || sample == "repeat" {
+                    XCTAssertTrue(app.staticTexts["Should refunds round each item or the whole order?"].firstMatch.waitForExistence(timeout: 10))
+                    XCTAssertTrue(app.buttons["question.submit"].firstMatch.waitForExistence(timeout: 10))
+                } else {
+                    XCTAssertTrue(app.staticTexts["Build “Make the refresh cookie strict”?"].firstMatch.waitForExistence(timeout: 10))
+                    XCTAssertTrue(app.staticTexts["Needs your approval"].firstMatch.exists)
+                    XCTAssertFalse(app.staticTexts["Plan approved"].exists)
+                }
+                keep(app, name + "-opened")
+                if sample == "repeat" {
+                    let answer = app.buttons["question.submit"].firstMatch
+                    answer.tap()
+                    XCTAssertTrue(answer.waitForNonExistence(timeout: 10))
+                    if app.tabBars.buttons["Lead"].exists { app.tabBars.buttons["Lead"].tap() }
+                    else { app.navigationBars.buttons.element(boundBy: 0).tap() }
+                    XCTAssertTrue(button.wait(for: \.label, toEqual: "Apply the checkout rounding rule to refunds on orders paid with more than one gift card, Building", timeout: 10))
+                }
+            }
+            app.terminate()
+        }
+    }
+
     /// Demo Lead: a sent message goes to the top and stays put while the answer grows below it: one live row, a group that
     /// opens in place and is still open once the answer is saved, and a failed step in plain sight.
     func testDemoLeadAnswerShowsItsWork() throws {
@@ -886,6 +1111,104 @@ final class SmokeUITests: XCTestCase {
         up(to: first)
         keep(app, "\(name)-6-start")
         XCTAssertTrue((100...500).contains(first.frame.minY), "\(first.frame)")
+    }
+
+    func testDemoWatchHelpers() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        let elements = app.descendants(matching: .any)
+        let summary = app.buttons["helpers.summary"]
+        let row = app.buttons["helpers.row.1"]
+        let field = elements["Guide this agent…"].firstMatch
+        func checkControls(keyboard: Bool = false) {
+            let pause = app.buttons["Pause"]
+            let stop = app.buttons["Stop"]
+            for control in [pause, stop, field] {
+                XCTAssertTrue(control.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                XCTAssertGreaterThanOrEqual(control.frame.width, control == field ? 112 : 44)
+                if keyboard { XCTAssertLessThanOrEqual(control.frame.maxY, app.keyboards.firstMatch.frame.minY) }
+            }
+            XCTAssertFalse(pause.frame.intersects(stop.frame))
+            XCTAssertFalse(stop.frame.intersects(field.frame))
+        }
+        func open(_ scheme: String, _ extra: [String] = []) {
+            app.terminate()
+            let tablet = UIDevice.current.userInterfaceIdiom == .pad
+            app.launchArguments = ["--demo", "--scheme", scheme, "--screen", (tablet ? "task:" : "live:") + "t-live-watch"] + extra
+            app.launch()
+            if tablet {
+                let watch = elements.matching(NSPredicate(format: "label == 'Watch live output'")).firstMatch
+                XCTAssertTrue(watch.waitForExistence(timeout: 10))
+                watch.tap()
+            }
+            if extra.contains("--watch-empty") {
+                XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 10))
+                XCTAssertFalse(summary.exists)
+                return
+            }
+            XCTAssertTrue(summary.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            if extra.contains(where: { $0.hasPrefix("--watch-") }) {
+                let finished = elements.matching(NSPredicate(format: "label CONTAINS 'Run #41 finished'")).firstMatch
+                XCTAssertTrue(finished.waitForExistence(timeout: 5))
+            } else {
+                XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            }
+            XCTAssertGreaterThanOrEqual(summary.frame.height, 44)
+        }
+        open("light")
+        XCTAssertEqual(summary.label, "2 helpers working")
+        checkControls()
+        keep(app, "helpers-folded-light")
+        summary.tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        keep(app, "helpers-open-light")
+        row.tap()
+        let back = app.buttons["helpers.back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        let step = elements.matching(NSPredicate(format: "label CONTAINS 'swift test --filter LiveFleet'")).firstMatch
+        XCTAssertTrue(step.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        keep(app, "helpers-steps-light")
+        back.tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        app.segmentedControls.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Changes'")).firstMatch.tap()
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertTrue(row.isHittable)
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        checkControls(keyboard: true)
+        keep(app, "helpers-keyboard-light")
+        summary.tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        open("dark", ["--watch-finished"])
+        XCTAssertEqual(summary.label, "2 helpers finished")
+        XCTAssertEqual(summary.value as? String ?? "", "")
+        let lastStep = elements.matching(NSPredicate(format: "label CONTAINS 'Run the tests' AND value == 'Last in progress'")).firstMatch
+        XCTAssertTrue(lastStep.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.activityIndicators.firstMatch.exists)
+        keep(app, "helpers-finished-dark")
+        open("dark", ["--watch-failed"])
+        XCTAssertEqual(summary.label, "1 helper failed")
+        XCTAssertEqual(summary.value as? String, "Check edge cases")
+        keep(app, "helpers-failed-dark")
+        open("light", ["--watch-stopped"])
+        XCTAssertEqual(summary.label, "2 helpers stopped")
+        XCTAssertFalse(field.exists)
+        keep(app, "helpers-stopped-light")
+        open("light", ["--watch-empty"])
+        keep(app, "helpers-empty-light")
+        open("dark", ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+        summary.tap()
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertGreaterThan(summary.frame.minY - app.segmentedControls.firstMatch.frame.maxY, 44)
+        checkControls()
+        keep(app, "helpers-largest-dark")
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(summary.isHittable)
+        checkControls(keyboard: true)
+        keep(app, "helpers-largest-keyboard-dark")
     }
 
     private func keep(_ app: XCUIApplication, _ name: String) {

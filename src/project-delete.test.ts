@@ -8,7 +8,7 @@
  * --yes.
  */
 import { listenLocal } from "../test/test-world.js";
-import { setLiveCommands } from "./live-detail.js";
+import { savedCommands, setLiveCommands } from "./live-detail.js";
 import { verifiedAuthor } from "./store.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
@@ -188,8 +188,11 @@ test("deleting a project removes what Toolroll holds for it and keeps everything
 
   const generation = modelsGenerationOf(store, repo, "build");
   expect(learningCounts(repo)).toEqual({ facts: 1, results: 1, watches: 1, merges: 1 });
+  setLiveCommands(store, { repo: null, commands: true, by: "alex", via: "test" }, NOW);
   const done = await deleteProject(store, repo, { actor: "alex", via: "command line", now: NOW, evidenceRoot: evidence, poolRoot: pool });
   expect(done).toMatchObject({ ok: true, removed: { tasks: 1, versions: 1, runs: 2, branches: 2, chats: 2, subagents: 1 }, left: [] });
+  expect(savedCommands(store, repo)).toBeNull();
+  expect(savedCommands(store, null)).toBe(true);
   // Its Models rows went through the counter (so whatever depended on them paused), with its results-routing rows.
   expect(modelsGenerationOf(store, repo, "build")).toBe(generation + 1);
   for (const table of ["route_rule", "route_record"]) expect(count(`SELECT COUNT(*) AS n FROM ${table} WHERE repo = ?`, repo), table).toBe(0);

@@ -1,3 +1,5 @@
+import { approvalFormDigest } from "../src/approval-fingerprint.js";
+import { planApprovalFor } from "../src/plan-approval.js";
 /**
  * A release a person approved, in a real plane database over a real repository (docs/plans/release-once.md): the
  * project builds with `npm run build` (no dependencies, so it installs offline), its build reads `src/` and the class
@@ -24,6 +26,11 @@ const fixturePasskeys = new WeakMap<Store, { deviceId: string; credentialId: str
 
 /** Mint a live, exact-action WebAuthn ES256 passkey assertion for approving a release task (Slice B item 4). */
 export function mintReleasePasskeyAssertion(store: Store, taskId: string, actor: string, now: Date, sawDigest: string) {
+  const { binding } = planApprovalFor(store, undefined, taskId, now)!;
+  return mintScopePasskeyAssertion(store, taskId, actor, now, approvalFormDigest(sawDigest, binding.documentHash, binding.termsKey));
+}
+
+export function mintScopePasskeyAssertion(store: Store, taskId: string, actor: string, now: Date, sawDigest: string) {
   const identity = store.workspaceIdentity();
   let enrolled = fixturePasskeys.get(store);
   if (enrolled === undefined) {
@@ -95,7 +102,7 @@ export function mintReleasePasskeyAssertion(store: Store, taskId: string, actor:
 
 /** Approve a release task with a real, live exact-action WebAuthn ES256 passkey assertion (Slice B item 4). */
 export function approveReleaseWithPasskey(store: Store, taskId: string, actor: string, now: Date, sawDigest: string): ApproveResult {
-  return approve(store, taskId, actor, now, sawDigest, "", {}, undefined, undefined, mintReleasePasskeyAssertion(store, taskId, actor, now, sawDigest));
+  return approve(store, taskId, actor, now, sawDigest, "", {}, undefined, undefined, mintScopePasskeyAssertion(store, taskId, actor, now, sawDigest));
 }
 
 export const RELEASE_NOW = new Date("2026-10-25T12:00:00.000Z");

@@ -17,9 +17,7 @@ public extension WorkTone {
 /// driven by `DesignTokens`. Idle (`.neutral`) renders no glyph.
 /// Pair with visible status text so VoiceOver announces the state once.
 public struct StatusGlyph: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var scaledSize: CGFloat = 16
-    @State private var activeBounce: Int = 0
     private let tone: WorkTone
     private let animate: Bool
     private let bounce: Int
@@ -81,28 +79,69 @@ public struct StatusGlyph: View {
 
     @ViewBuilder
     private func symbolView(_ symbol: String) -> some View {
-        let base = Image(systemName: symbol)
+        let image = Image(systemName: symbol)
             .font(.system(size: max(8, scaledSize * symbolScale), weight: .bold))
             .foregroundStyle(symbolColor)
             .offset(y: symbolYOffset)
-
         if tone == .live {
-            base.symbolEffect(.variableColor.iterative, options: .repeating, isActive: animate && !reduceMotion)
-        } else if tone == .needs && animate && !reduceMotion {
-            base
-                .symbolEffect(.bounce, value: activeBounce)
-                .onAppear {
-                    if bounce > activeBounce {
-                        Task { @MainActor in activeBounce = bounce }
-                    }
-                }
-                .onChange(of: bounce) { _, next in
-                    if next > activeBounce {
-                        activeBounce = next
-                    }
-                }
+            image.modifier(LiveStatusPulse(animate: animate))
+        } else if tone == .needs && animate && bounce > 0 {
+            image.modifier(RequestBounce(count: bounce, distance: scaledSize * 0.12))
         } else {
-            base
+            image
+        }
+    }
+}
+
+// Plain opacity avoids compiling a Metal pipeline when the first live row scrolls into view.
+private struct LiveStatusPulse: ViewModifier {
+    let animate: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var dimmed = false
+
+    private var shouldPulse: Bool { animate && !reduceMotion }
+
+    func body(content: Content) -> some View {
+        content
+            .opacity(shouldPulse && dimmed ? 0.45 : 1)
+            .onAppear { updatePulse(shouldPulse) }
+            .onDisappear { dimmed = false }
+            .onChange(of: shouldPulse) { _, active in updatePulse(active) }
+    }
+
+    private func updatePulse(_ active: Bool) {
+        if active {
+            withAnimation(.easeInOut(duration: DesignTokens.motionWorking / 2).repeatForever(autoreverses: true)) {
+                dimmed = true
+            }
+        } else {
+            withAnimation(nil) {
+                dimmed = false
+            }
+        }
+    }
+}
+
+private struct RequestBounce: ViewModifier {
+    let count: Int
+    let distance: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var activeBounce = 0
+
+    func body(content: Content) -> some View {
+        if reduceMotion {
+            content
+        } else {
+            content
+                .keyframeAnimator(initialValue: CGFloat.zero, trigger: activeBounce) { image, offset in
+                    image.offset(y: offset)
+                } keyframes: { _ in
+                    CubicKeyframe(-distance, duration: DesignTokens.motionFast)
+                    CubicKeyframe(CGFloat.zero, duration: DesignTokens.motionFast)
+                }
+                .task(id: count) {
+                    if count > activeBounce { activeBounce = count }
+                }
         }
     }
 }

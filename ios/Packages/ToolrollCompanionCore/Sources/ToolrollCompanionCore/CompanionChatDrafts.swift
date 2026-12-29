@@ -130,7 +130,7 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
     }
 
     /// What may be written down: a draft or a waiting message that has held a key stays on screen and in memory only.
-    var withoutKeys: Self {
+    public var withoutKeys: Self {
         var kept = self
         kept.drafts = drafts.filter { !held.contains($0.key) }
         kept.directQuotes = directQuotes?.filter { !held.contains("direct:" + $0.key) }
@@ -152,11 +152,19 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
         chats = chats.filter { keep.contains($0.key) }
     }
 
+    public func nextRetry(excluding inFlight: Set<String>) -> ChatOutboxEntry? {
+        outbox.first { $0.state == .sending && !inFlight.contains($0.key) }
+    }
+
     /// Ambiguous sends past the retry horizon stop retrying and ask the person to check the conversation.
-    public mutating func expireRetries(now: Date) {
+    @discardableResult
+    public mutating func expireRetries(now: Date) -> Bool {
+        var changed = false
         for index in outbox.indices where outbox[index].state == .sending && !outbox[index].withinRetryHorizon(now: now) {
             outbox[index].state = .unconfirmed
+            changed = true
         }
+        return changed
     }
 }
 

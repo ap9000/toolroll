@@ -10,7 +10,8 @@ struct WorkflowIntentPage<Steps: View>: View {
     /// Asks for a change in plain words. Nil on a Mac from before it could answer.
     let ask: WorkflowAdjusting?
     let offline: Bool
-    let onMac: (() -> Void)?
+    @Environment(\.workflowEditorLabel) private var editorLabel
+    let openEditor: (() -> Void)?
     let start: (() -> Void)?
     let close: () -> Void
     /// The step editor, opened at a step.
@@ -60,7 +61,7 @@ struct WorkflowIntentPage<Steps: View>: View {
                 WorkflowClockPicker(clock: clock) { (picked, picking) = ($0, false) }
             }
             .sheet(item: Binding(get: { model.signing }, set: { if $0 == nil { model.cancelSigning() } })) { _ in
-                WorkflowSigningSheet(model: model, offline: offline, onMac: onMac)
+                WorkflowSigningSheet(model: model, offline: offline, openEditor: openEditor)
             }
     }
 
@@ -282,12 +283,15 @@ struct WorkflowIntentPage<Steps: View>: View {
                 }
                 if editable {
                     Button("Edit steps") { editing = Editing(step: nil) }.disabled(offline || model.busy).frame(minHeight: 44).accessibilityIdentifier("workflow.editSteps")
-                } else if let onMac, !offline {
-                    Button("Open on your Mac") { leave(onMac) }.frame(minHeight: 44)
+                } else if let openEditor, !offline {
+                    Button(editorLabel, action: openEditor).frame(minHeight: DesignTokens.targetTouch)
                 }
             }
         } footer: {
-            if stepsOpen, !editable { Text("What each step holds is on your Mac. Change it there.") }
+            if !editable {
+                Text(verbatim: model.source.kinds.isEmpty ? restrictedStepsReason : model.source.readOnly ?? "These steps are read-only.")
+                    .accessibilityIdentifier("workflow.readOnly")
+            }
         }
     }
 
@@ -343,7 +347,8 @@ struct WorkflowIntentPage<Steps: View>: View {
 private struct WorkflowSigningSheet: View {
     let model: WorkflowIntentModel
     let offline: Bool
-    let onMac: (() -> Void)?
+    @Environment(\.workflowEditorLabel) private var editorLabel
+    let openEditor: (() -> Void)?
     @Environment(\.toolrollThemeColors) private var colors
 
     var body: some View {
@@ -386,7 +391,7 @@ private struct WorkflowSigningSheet: View {
         case .stopped(_, again: true):
             bottom("workflow.signing.again", disabled: offline) { model.lookAgain() } label: { Text("Look again") }
         case .stopped(_, again: false):
-            if let onMac, model.signing?.control != .ask { bottom("workflow.signing.mac", disabled: false, onMac) { Text("Open on your Mac") } }
+            if let openEditor, model.signing?.control != .ask { bottom("workflow.signing.editor", disabled: false, openEditor) { Text(editorLabel) } }
         case .loading, nil: EmptyView()
         }
     }

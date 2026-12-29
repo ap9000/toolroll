@@ -223,7 +223,7 @@ import ToolrollShared
 
     private static let moved = "Something changed since you tapped. Nothing was saved. Look at it again first."
     private static let askAgain = "This workflow changed since you asked. Check it, then ask again if you still want this."
-    private static let partial = "This review can’t be shown in full here. Make this change on your Mac."
+    private static let partial = "This review is incomplete. Use the full editor."
 
     /// Steps drawn for the workflow as it was can't be looked at again: they are asked for again.
     private func movedOn() {
@@ -241,7 +241,7 @@ import ToolrollShared
 
     /// `words`: for an error the server didn't give.
     private func refused(_ error: any Error, or words: String, again: Bool = true) {
-        if case WorkflowProblem.mac = error { return stop("This change needs a full review on your Mac.", again: false) }
+        if case WorkflowProblem.mac = error { return stop("This change needs a full review.", again: false) }
         guard let issue = error as? WorkflowEditError else { return stop(words, again: again) }
         stop(issue.said, again: !issue.onMac)
     }

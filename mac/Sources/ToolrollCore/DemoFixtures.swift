@@ -92,6 +92,15 @@ public enum DemoFixtures {
 
     public static func steps(for taskId: String, watch: WatchState = .done) -> StepCardsResponse {
         switch taskId {
+        case SharedDemoFixtures.questionTask:
+            return StepCardsResponse(
+                task: StepTaskSummary(id: taskId, title: SharedDemoFixtures.questionTitle, project: "shop", state: "running"),
+                headline: "Needs you", liveRun: nil, cards: [],
+                question: TaskQuestion(id: 77, text: SharedDemoFixtures.question.sentence,
+                    recap: "Rounding each item can change the total by a cent.", options: [
+                        QuestionOption(id: "order", label: "Whole order", consequence: "Matches the receipt.", recommended: true),
+                        QuestionOption(id: "item", label: "Each item", consequence: "Matches individual prices."),
+                    ]))
         case "t-auth-refresh":
             return StepCardsResponse(
                 task: StepTaskSummary(id: taskId, title: "Rotate refresh token cookie with strict SameSite", project: "api-gateway", state: "needs_approval"),
@@ -123,11 +132,27 @@ public enum DemoFixtures {
                     ),
                 ]
             )
+        case "t-handoff-rebase" where watch == .reviewing:
+            let row = workRows.rows.first { $0.id == taskId }!
+            return StepCardsResponse(
+                task: StepTaskSummary(id: taskId, title: row.title, project: row.project, state: "running"),
+                liveRun: 15,
+                liveProgress: .init(title: "Reviewing · part 4 of 14", detail: reviewLines.last ?? "",
+                                    startedAt: ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(-480)), changes: false),
+                steer: .init(canSteer: false, pause: false, stopRun: 15, stopLabel: "Stop"),
+                cards: [
+                    StepCard(key: "build", label: "Build", state: "done", mark: "done", sentence: "Rebased the changes", runs: [14]),
+                    StepCard(key: "checks", label: "Checks", state: "done", mark: "done", sentence: "Quick check passed · 42 s"),
+                    StepCard(key: "review", label: "Review", state: "current", mark: "live", sentence: "Reviewing, part 4 of 14",
+                             agent: StepAgent(provider: "codex", model: nil), runs: [15]),
+                    StepCard(key: "ready", label: "Ready", state: "todo", mark: "todo", sentence: "")
+                ])
         case "t-handoff-rebase" where watch != .done:
             let row = workRows.rows.first { $0.id == taskId }!
             return StepCardsResponse(
                 task: StepTaskSummary(id: taskId, title: row.title, project: row.project, state: "running"),
                 liveRun: 15,
+                steer: .init(canSteer: true, pause: true, stopRun: 15, stopLabel: "Stop"),
                 cards: [StepCard(key: "run-15", label: "Rebase", state: "current", mark: "current",
                                  sentence: "Update the branch for review.", at: "16m ago", inChain: true,
                                  agent: StepAgent(provider: "claude", model: nil), runs: [15])],
@@ -266,20 +291,7 @@ public enum DemoFixtures {
     }
 
     public static func approvalCard(for taskId: String) -> ApprovalCard? {
-        guard taskId == "t-auth-refresh" else { return nil }
-        return ApprovalCard(
-            version: 1,
-            task: taskId,
-            key: "plan-r3",
-            digest: "sha256:9f82a10c4e2b",
-            nonce: "demo-nonce-1",
-            terms: [
-                ApprovalTerm(label: "Scope", words: "3 files in api-gateway/src/auth/ (cookie.ts, refresh.ts, session.test.ts)"),
-                ApprovalTerm(label: "Change", words: "Set SameSite=Strict on refresh token cookie with a 24h dual-read grace window"),
-                ApprovalTerm(label: "Checks", words: "Run npm run typecheck && vitest src/auth/session.test.ts before ready"),
-                ApprovalTerm(label: "Risk", words: "Existing mobile webview sessions roll forward on next refresh; zero downtime"),
-            ]
-        )
+        try? SharedDemoFixtures.approvalCard(task: taskId)
     }
 
     public static let folders = Set(workRows.rows.compactMap(\.project)).sorted().map { name in
@@ -329,8 +341,11 @@ public enum DemoFixtures {
         )
     }()
 
+    public static let reviewLines = ["Part 3 of 14", "Reading Account.swift", "Running a check", "Writing findings",
+                                     "2 possible problems so far", "Part 4 of 14", "Reading Settings.swift, Session.swift"]
+
     public enum WatchState: String, CaseIterable, Sendable {
-        case working, waiting, quiet, offline, done
+        case working, waiting, quiet, offline, done, reviewing
     }
 
     public static func watch(_ state: WatchState) -> (tile: LiveFleetTile, overview: TaskOverviewResponse) {
@@ -338,6 +353,7 @@ public enum DemoFixtures {
         let row = workRows.rows.first { $0.id == id }!
         let line: String
         switch state {
+        case .reviewing: line = "Reviewing, part 4 of 14"
         case .working: line = "Checking whether changes to the sign-in page conflict with the new account settings before rebasing · item 2 of 3 · 8 s ago"
         case .waiting: line = "Waiting for your answer · 2 min ago"
         case .quiet: line = "Quiet · Read the code · 6 min ago"
@@ -345,16 +361,16 @@ public enum DemoFixtures {
         case .done: line = "Saved the rebased changes · 1 min ago"
         }
         let done = state == .done
-        let plan = OverviewChecklist(done: done ? 3 : 1, total: 3, items: [
+        let plan = state == .reviewing ? nil : OverviewChecklist(done: done ? 3 : 1, total: 3, items: [
             .init(text: "Compare branches", status: "done"),
             .init(text: "Rebase the changes", status: done ? "done" : "active"),
             .init(text: "Verify the result", status: done ? "done" : "todo"),
         ], summary: done ? "Plan · 3 of 3 done" : "Plan · 2 of 3 · Rebase the changes")
         let status = done ? "done" : state == .waiting ? "needs-you" : "working"
         let now = TaskNow(text: line, tone: done ? "done" : state == .working ? "working" : state == .waiting ? "needs" : "neutral", plan: plan)
-        let tile = LiveFleetTile(runId: done ? 14 : 15, taskId: id, title: row.title, project: row.project, provider: "claude",
-            state: status, now: line, current: now, subagentCount: 2, changedFiles: 4, insertions: 124, deletions: 18,
-            startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-960)),
+        let tile = LiveFleetTile(runId: done ? 14 : 15, taskId: id, title: row.title, project: row.project, role: state == .reviewing ? "reviewer" : "builder", provider: state == .reviewing ? "codex" : "claude",
+            state: status, now: line, current: now, subagentCount: state == .reviewing ? 0 : 2, changedFiles: state == .reviewing ? 0 : 4, insertions: 124, deletions: 18,
+            startedAt: ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(state == .reviewing ? -480 : -960)),
             endedAt: done ? ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60)) : nil,
             why: state == .waiting ? "question" : state == .quiet ? "quiet" : nil, local: true)
         let overview = TaskOverviewResponse(taskId: id, title: row.title, project: row.project, state: done ? "done" : "running",
@@ -369,6 +385,30 @@ public enum DemoFixtures {
         LiveAgentRecord(k: "step", at: "14:03", stepId: "s2", kind: "bash", target: "vitest run src/local-handoff.test.ts"),
         LiveAgentRecord(k: "done", at: "14:03", stepId: "s2", ok: true, out: ["3 passed (3)"]),
     ]
+
+    public static let leadNeeds: [LeadMessage] = {
+        func mention(_ id: Int, _ task: String, _ title: String, _ need: LeadTaskNeed?, control: Bool = false) -> LeadChatCard {
+            LeadChatCard(id: id, kind: control ? "control" : "task", label: title, state: control ? "pending" : "confirmed",
+                         links: [.init(label: "Open task", href: "/t/\(task)", task: task)],
+                         taskHeadline: need == nil ? "Working" : "Needs you", taskNeed: need)
+        }
+        return [
+            LeadMessage(id: 61, role: "assistant", text: "The refund totals can differ by a cent.", cards: [
+                mention(61, SharedDemoFixtures.questionTask, SharedDemoFixtures.questionTitle, SharedDemoFixtures.question),
+            ]),
+            LeadMessage(id: 62, role: "assistant", text: "The plan keeps existing sessions signed in.", cards: [
+                mention(62, "t-auth-refresh", "Rotate the refresh cookie with strict SameSite", SharedDemoFixtures.approval, control: true),
+            ]),
+            LeadMessage(id: 63, role: "assistant", text: "All four checks passed.", cards: [
+                mention(63, "t-handoff-rebase", "Publish the pull request after rebasing", SharedDemoFixtures.result),
+            ]),
+            LeadMessage(id: 64, role: "assistant", text: "Here’s where checkout stands.", cards: [
+                mention(64, "t-sync", "Sync inventory", nil, control: true),
+                mention(65, "t-tax", "Check sales tax", SharedDemoFixtures.approval, control: true),
+                mention(66, "t-receipt", "Check receipts", SharedDemoFixtures.result, control: true),
+            ]),
+        ]
+    }()
 
     public static let leadChat = LeadChatResponse(
         leadName: "Lead",

@@ -174,6 +174,20 @@ private final class DraftTextView: UITextView {
     #expect(try file.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     #expect(try FileManager.default.attributesOfItem(atPath: file.path)[.protectionKey] as? FileProtectionType == .complete)
     #endif
+    let retired = CanvasPageDraftStore(directory: folder) { _ in false }
+    retired.removeIfMatching(draft)
+    #expect(throws: Error.self) { try retired.save(draft) }
+    #expect(retired.load(owner: "one", project: "shop", slug: "notes") == nil)
+    let otherWindow = CanvasPageDraftStore(directory: folder)
+    #expect(otherWindow.load(owner: "one", project: "shop", slug: "notes") == draft)
+    var continued = draft
+    continued.edit.body = "Second window"
+    try otherWindow.save(continued)
+    store.removeIfMatching(draft)
+    #expect(otherWindow.load(owner: "one", project: "shop", slug: "notes") == continued)
+    otherWindow.removeIfMatching(continued)
+    #expect(store.load(owner: "one", project: "shop", slug: "notes") == nil)
+    try store.save(draft)
     let later = Date().addingTimeInterval(86_401)
     #expect(store.load(owner: "one", project: "shop", slug: "notes", now: later) == nil)
     draft.earlier = String(repeating: "z", count: 257 * 1024)
@@ -299,4 +313,12 @@ private final class DraftTextView: UITextView {
     await LeadPageWindow.load(refs, into: binding) { _ in throw Failure.refused }
     #expect(state.window.cards.isEmpty)
     #expect(!state.window.canEdit)
+}
+
+@Test func presenterKeepsOrdinaryNotesAndFencedHeadingsOnScreen() {
+    let visible = "## Proposal\nNote:\nShip today.\n~~~\n### Presenter notes\n~~~"
+    let slide = CanvasSlide(visible + "\n### Presenter notes\nAsk for feedback.")
+    #expect(slide.content == visible)
+    #expect(slide.notes == "Ask for feedback.")
+    #expect(CanvasSlide(visible).notes == nil)
 }

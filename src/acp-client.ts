@@ -64,8 +64,9 @@ type AcpFailureKind =
   | "identity"
   /** The sealed model is not offered, or the agent did not make it current. */
   | "model-unavailable"
-  /** The agent wants a sign-in. */
+  /** Only the typed ACP error confirms a sign-in is needed. */
   | "auth-required"
+  | "auth-setup"
   /** The caller asked to resume a session, and `initialize` did not advertise `loadSession`. */
   | "resume-unsupported"
   /** `session/load` was answered with an error. */
@@ -508,10 +509,11 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     deniedKept += 1;
     keep({ type: "acp.denied", tool: deniedProgram(tool) });
   };
-  const fail = (kind: AcpFailureKind, text: string): AcpReaction => {
+  const fail = (kind: AcpFailureKind, text: string, rpcCode?: number): AcpReaction => {
     if (failure === null) {
       failure = { kind, text: bounded(text, TEXT_CAP) };
-      keep({ type: "acp.failure", kind, text: failure.text });
+      // Older hosts also wrote auth-required for a missing method or any error during authenticate.
+      keep({ type: "acp.failure", kind, text: failure.text, ...(rpcCode === undefined ? {} : { rpcCode }) });
     }
     phase = "failed";
     return { send: [], live: [] };
@@ -571,7 +573,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
       if (error !== null) {
         terminal = { error: { code: errorCode, message: bounded(errorText, TEXT_CAP) } };
         keep({ type: "acp.terminal", error: terminal.error });
-        if (errorCode === AUTH_REQUIRED) return fail("auth-required", errorText);
+        if (errorCode === AUTH_REQUIRED) return fail("auth-required", errorText, errorCode);
         phase = "ended";
         return { send: [], live: [] };
       }
@@ -587,7 +589,8 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
     }
     if (error !== null) {
       if (purpose === "session/load") replaying = false;
-      if (errorCode === AUTH_REQUIRED || purpose === "authenticate") return fail("auth-required", errorText);
+      if (errorCode === AUTH_REQUIRED) return fail("auth-required", errorText, errorCode);
+      if (purpose === "authenticate") return fail("auth-setup", errorText);
       if (purpose === "session/load") return fail("session-load-failed", `session/load: ${errorText}`);
       return fail(purpose === "model" || purpose === "effort" ? "model-unavailable" : "protocol", `${purpose}: ${errorText}`);
     }
@@ -646,7 +649,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
         const methods = result["authMethods"];
         if (Array.isArray(methods) && methods.length > 0) {
           if (!methods.some(one => isRecord(one) && one["id"] === authMethod)) {
-            return fail("auth-required", `the agent does not advertise ${authMethod} authentication`);
+            return fail("auth-setup", `the agent does not advertise ${authMethod} authentication`);
           }
           phase = "authenticate";
           return { send: [request("authenticate", { methodId: authMethod }, "authenticate")], live: [] };
@@ -972,8 +975,16 @@ export function acpParse(stdout: string): AcpEnvelope {
     } else if (type === "acp.denied" && denied.length < ACP_DENIED_CAP) {
       denied.push(typeof event["tool"] === "string" ? event["tool"] : null);
     } else if (type === "acp.failure" && failure === null) {
-      failure = { kind: typeof event["kind"] === "string" ? event["kind"] : "protocol", text: typeof event["text"] === "string" ? event["text"] : "" };
+      const kind = typeof event["kind"] === "string" ? event["kind"] : "protocol";
+      const unconfirmed = kind === "auth-required" && event["rpcCode"] !== AUTH_REQUIRED && rpcError?.code !== AUTH_REQUIRED;
+      failure = { kind: unconfirmed ? "auth-setup" : kind, text: typeof event["text"] === "string" ? event["text"] : "" };
     }
+  }
+  // The typed refusal triggers a group kill. Its helpers can still be exiting at the first probe.
+  // Keep the probe for conformance checks. The gateway separately checks the host's containment result.
+  if (failure?.kind === "auth-required" && (conflict || terminals > 1 || exit?.timedOut ||
+      (exit?.leftover && exit.how !== "kill") || exit?.how === "error")) {
+    failure.kind = "protocol";
   }
   const protocolError = conflict
     ? "the agent named two sessions"

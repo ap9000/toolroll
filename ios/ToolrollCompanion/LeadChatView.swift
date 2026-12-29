@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
 import class ToolrollShared.ThreadOpening
+import struct ToolrollShared.LeadTaskMention
 
 extension EnvironmentValues {
     @Entry var threadCovered = false
@@ -398,7 +399,6 @@ struct LeadChatView: View {
     @State private var showThreads = false
     @State private var showConversations = false
     @State private var workflow: PhoneChatCard?
-    @State private var workflowOnMac = false
     @State private var showWorkflows = false
     @State private var showCardSettings = false
     @State private var cardSettings: SettingsPage?
@@ -408,6 +408,9 @@ struct LeadChatView: View {
         let task: String
         let run: Int
     }
+    @State private var visibleUpdates: Set<Int> = []
+    @State private var showSignIn = false
+    @State private var showQuestions = false
     @State private var showArchived = false
     @State private var editingQueue = false
     @State private var queueBefore: [Int] = []
@@ -425,8 +428,9 @@ struct LeadChatView: View {
         guard case .task(let task) = chat.thread else { return nil }
         return { text in
             Task {
+                let scope = appState.chatScope
                 await appState.loadDiff(task)
-                guard chat.thread == .task(task) else { return }
+                guard !Task.isCancelled, appState.chatScope == scope, chat.thread == .task(task) else { return }
                 guard let diff = appState.diff(task).value, let run = diff.run else { missingDiff = true; return }
                 diffOptions = diff.files.filter { DiffReviewEngine.mentions($0.path, in: text) }.map {
                     DiffRoute(task: task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
@@ -439,7 +443,6 @@ struct LeadChatView: View {
         }
     }
 
-    @State private var showOpenOnMac = false
     @State private var showNewLead = false
     @State private var showNewShell = false
     @State private var terminalUnavailable = false
@@ -485,7 +488,7 @@ struct LeadChatView: View {
 
     private var visibleOpening: String? {
         guard chat.tab == .lead, path.isEmpty, linkedResult == nil, chat.direct.id == nil, chat.phase == .loaded,
-              !chat.stale, !chat.isWorking, !showConversations, !configureLead, !showThreads,
+              !chat.stale, !chat.isWorking, !showConversations, !configureLead, !showThreads, !showSignIn, !showQuestions,
               chat.chat?.key == chat.thread.key else { return nil }
         return chat.chat?.opening
     }
@@ -608,6 +611,10 @@ struct LeadChatView: View {
             AttachmentViewer(images: target.images, loader: chat.attachmentLoader, selection: target.id)
         }
         .quickLookPreview($quickLookURL)
+        .onChange(of: chat.attachmentLoader.generation) { _, _ in
+            viewing = nil
+            quickLookURL = nil
+        }
         .onChange(of: chat.timeline.count) { _, _ in debugOpenAttachments() }
         .onChange(of: chat.savedAt) { _, _ in debugOpenAttachments() }
         .onChange(of: appState.connection) { _, _ in chat.connectionChanged() }
@@ -650,12 +657,30 @@ struct LeadChatView: View {
         .sheet(isPresented: $showCardSettings, onDismiss: { Task { await chat.refresh() } }) {
             SettingsView(appState: appState, initialPage: cardSettings)
         }
+        .sheet(isPresented: $showSignIn, onDismiss: { Task { await chat.refresh() } }) {
+            NavigationStack {
+                AgentsModelsView(appState: appState, focus: "check")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Close") { showSignIn = false } }
+                    }
+            }
+        }
+        .fullScreenCover(isPresented: $showQuestions) {
+            NavigationStack {
+                DecideDeckView(appState: appState, onOpenTask: { id in
+                    showQuestions = false
+                    openCardTask(id)
+                }, onOpenFlow: { href in
+                    showQuestions = false
+                    openWorkflowRun(href)
+                }, onDismiss: { showQuestions = false })
+            }
+        }
         .sheet(isPresented: $showWorkflows, onDismiss: {
             linkedWorkflow = nil
-            if workflowOnMac { workflowOnMac = false; showOpenOnMac = true }
         }) {
             if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
-                PhoneWorkflowSheet(app: appState, project: linkedWorkflow?.project, workflowID: appState.editsWorkflows ? linkedWorkflow?.id : nil, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
+                PhoneWorkflowSheet(app: appState, project: linkedWorkflow?.project, workflowID: appState.editsWorkflows ? linkedWorkflow?.id : nil, onOpenRun: openWorkflowRun)
             } else if appState.supportsUpdates, let mac = appState.activeMacID {
                 UpdateSheet(appState: appState, targetMacID: mac)
             } else {
@@ -677,11 +702,9 @@ struct LeadChatView: View {
         }()
         conversationSheets
         .sheet(item: $workflow, onDismiss: {
-            if workflowOnMac { workflowOnMac = false; showOpenOnMac = true }
             Task { await chat.refresh() }
         }) { card in
             PhoneWorkflowSheet(app: appState, proposal: card.id,
-                               onMac: { workflowOnMac = true },
                                dismissDraft: { chat.dismissCard(card.id) })
         }
         .onChange(of: appState.canvasSession) { _, _ in replyPages = LeadPageWindow() }
@@ -714,26 +737,25 @@ struct LeadChatView: View {
         }
         .onChange(of: path) { SystemRouter.shared.cancelAlert() }
         .cancelAlertOnPresentation(showConversations || showCardSettings || showWorkflows || showNewLead || showNewShell)
+        .cancelAlertOnPresentation(showSignIn || showQuestions || showingFiles)
         .onChange(of: SystemRouter.shared.generation) { _, _ in
             if case .lead = SystemRouter.shared.latest {
-                path = []
-                linkedResult = nil
-                showThreads = false
+                clearDestinations()
             }
         }
         .onChange(of: appState.chatScope) { _, _ in
-            configureLead = false
-            linkedResult = nil
+            viewing = nil
+            clearCardNavigation()
             showWorkflows = false
             linkedWorkflow = nil
-            chat.direct.openLead()
+        }
+        .onChange(of: chat.canvasFocusTarget) { _, target in
+            guard target == chat.thread else { return }
+            clearDestinations()
         }
         .onChange(of: chat.thread) { _, _ in
-            linkedResult = nil
-            if !path.isEmpty { path = [] }
+            clearCardNavigation(keepingDirect: true)
             editingQueue = false
-            showingFiles = false
-            diffOptions = []
         }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
@@ -742,10 +764,50 @@ struct LeadChatView: View {
             activity.isEligibleForSearch = false
             activity.isEligibleForPublicIndexing = false
         }
-        .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
-            if let url = appState.listURL("/flows") { Button("Copy workflows link") { UIPasteboard.general.url = url } }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("Use the full editor in Workflows.") }
+    }
+
+    private func clearDestinations(keepingDirect: Bool = false) {
+        if !path.isEmpty { path = [] }
+        linkedResult = nil
+        configureLead = false
+        showThreads = false
+        if !keepingDirect { chat.direct.openLead() }
+    }
+
+    private func clearCardNavigation(keepingDirect: Bool = false) {
+        clearDestinations(keepingDirect: keepingDirect)
+        showQuestions = false
+        showSignIn = false
+        visibleUpdates = []
+        showingFiles = false
+        diffOptions = []
+    }
+
+    private func openMention(_ item: LeadTaskMention, active: Bool) {
+        SystemRouter.shared.cancelAlert()
+        dismissKeyboard()
+        let scope = appState.chatScope
+        let origin = chat.thread
+        switch item.destination {
+        case .signIn where active: showSignIn = true
+        case .questions where active: showQuestions = true
+        case .record(let run): linkedResult = LinkedResult(task: item.task, run: run)
+        case .diff(let run):
+            Task {
+                let read = try? await appState.chatFetch(scope: scope) { try await $0.taskDiff(task: item.task, run: run) }
+                guard !Task.isCancelled, appState.chatScope == scope, chat.thread == origin else { return }
+                guard let diff = read, let actual = diff.run, run == nil || run == actual, !diff.files.isEmpty else {
+                    openCardTask(item.task)
+                    return
+                }
+                diffOptions = diff.files.map {
+                    DiffRoute(task: item.task, run: actual, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
+                }
+                if diffOptions.count == 1, let file = diffOptions.first { path = [.diff(file)] }
+                else { showingFiles = true }
+            }
+        default: openCardTask(item.task)
+        }
     }
 
     private func openCardTask(_ id: String) {
@@ -1147,6 +1209,7 @@ struct LeadChatView: View {
 
     private var showsLiveFooter: Bool {
         guard !chat.stale else { return false }
+        if chat.isStreaming { return true }
         if let live = chat.live, live.work == nil {
             return !live.done
         }
@@ -1161,6 +1224,10 @@ struct LeadChatView: View {
             askedKey: chat.asked?.key,
             waitingIDs: Set(chat.chat?.waiting ?? [])
         )
+        let newest = LeadTaskMention.newest((layout.beforeLive + layout.afterLive).flatMap { item -> [LeadTaskMention] in
+            guard case .message(let message) = item, message.earlierUpdate != true || visibleUpdates.contains(message.id) else { return [] }
+            return message.taskShortcuts.compactMap(\.taskMention)
+        })
         let before = layout.beforeLive
         let asked = before.firstIndex { $0.sendKey != nil && $0.sendKey == chat.asked?.key }
         let turn = asked ?? before.lastIndex(where: \.isQuestion) ?? 0
@@ -1176,16 +1243,16 @@ struct LeadChatView: View {
                         StaleDataBanner(lastUpdated: chat.savedAt)
                     }
                     if chat.chat?.earlier == true {
-                        Text("Earlier messages are on your Mac.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .frame(maxWidth: .infinity)
+                        if let cursor = chat.chat?.messages.first?.id {
+                            EarlierLeadMessages(app: appState, thread: chat.thread, scope: appState.chatScope, before: cursor)
+                                .id([appState.chatScope ?? "", chat.thread.key, String(cursor)])
+                        } else { Text("Earlier messages couldn’t be loaded.") }
                     }
                     if items.isEmpty && !chat.isStreaming && chat.chat?.busy != true {
                         startHint
                     }
                     ForEach(before[..<turn]) { row($0) }
-                    LeadTurn(room: asked != nil, answering: chat.live != nil) {
+                    LeadTurn(room: asked != nil, answering: chat.isStreaming || chat.live != nil) {
                         ForEach(before[turn...]) { row($0) }
                         ending
                         ForEach(layout.afterLive) { row($0) }
@@ -1199,13 +1266,14 @@ struct LeadChatView: View {
                         .frame(height: LeadSpacing.end)
                         .id(Self.bottomID)
                 }
+                .environment(\.newestLeadTasks, newest)
                 .padding(.horizontal, 16)
                 .padding(.top, 20)
                 .environment(\.workFolds, folds)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "leadChatScroll"))
             }
-            .modifier(EndAnchor(following: scrollFollow.followingBottom && !rowOpened()))
+            .modifier(EndAnchor(following: scrollFollow.followingBottom && !rowOpened() && !dragging, activity: scrollActivity))
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
                 userScrolling: { userScrolling },
@@ -1225,9 +1293,13 @@ struct LeadChatView: View {
             })
             .scrollPauseGate(appState.scrollGate, surface: "lead-chat")
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
-            .onAppear {
-                Self.signposter.emitEvent("LeadThreadOpen")
-                if scrollFollow.followingBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            .onAppear { Self.signposter.emitEvent("LeadThreadOpen") }
+            .task {
+                if #unavailable(iOS 18.0) {
+                    await Task.yield()
+                    guard !Task.isCancelled, scrollFollow.followingBottom, !userScrolling else { return }
+                    proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                }
             }
             .onDisappear { scrollThrottler.cancel() }
             #if DEBUG
@@ -1243,7 +1315,7 @@ struct LeadChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.manualRefresh() }
             .overlay(alignment: .bottom) {
-                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: !items.isEmpty) { scroll(proxy) }
+                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: !items.isEmpty, scrolling: { userScrolling }) { scroll(proxy) }
             }
             .background {
                 LeadScrollObserver(
@@ -1286,18 +1358,19 @@ struct LeadChatView: View {
             item: item,
             leadName: chat.chat?.leadName ?? "Lead",
             onOpenTask: openCardTask,
+            onOpenMention: openMention,
+            visibleUpdates: $visibleUpdates,
             onDestination: openDestination,
             chatLink: itemCardIDs.isEmpty ? nil : chat.handoffURL,
             consoleURL: itemCardIDs.isEmpty || appState.isDemoMode ? nil : appState.consoleUrl,
             onRetry: { chat.retry($0) },
-            canRetry: chat.canRetry,
+            lead: chat,
             onEdit: { chat.edit($0) },
             onRemove: { chat.remove($0) },
             onRemoveWaiting: { id in Task { await chat.removeWaiting(id) } },
             loader: chat.attachmentLoader,
             onOpenDiff: replyDiff,
             onOpenAttachment: { open($0) },
-            canActOnCards: chat.canActOnCards && !chat.thread.isPast,
             actingCards: rowActing,
             onDirect: supportsDirect ? { id in
                 if chat.usesTabs { chat.openThread(.direct(id), from: .lead) }
@@ -1309,12 +1382,8 @@ struct LeadChatView: View {
             onDismissCard: { chat.dismissCard($0) },
             onApproveCard: { dismissKeyboard(); chat.approve($0) },
             cardOutcomes: rowOutcomes,
-            approvalAsksPasskey: chat.approvalAsksPasskey,
+            approvalAsksPasskey: itemCardIDs.isEmpty || chat.approvalAsksPasskey,
             askedAt: { if case .message(let message) = item { return chat.askedAtByMessageId[message.id] } else { return nil } }(),
-            canAnswer: chat.canSendNow && !chat.thread.isPast && {
-                if case .message(let message) = item, let ask = message.ask { return !chat.answered(ask) }
-                return false
-            }(),
             onAnswer: { dismissKeyboard(); chat.answer($0, with: $1) },
             cacheScope: chat.thread.key,
             liveRowFollows: item.sendKey != nil && item.sendKey == chat.asked?.key && chat.askedSince != nil
@@ -1356,6 +1425,7 @@ struct LeadChatView: View {
         } else {
             let owner = chat.attachOwner()
             Task {
+                guard chat.owns(owner) else { return }
                 let url = await chat.attachmentLoader.fileURL(attachment)
                 // Another Mac or thread on screen now: nothing of this file is shown or said there.
                 guard chat.owns(owner) else { return }
@@ -1392,8 +1462,8 @@ struct LeadChatView: View {
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool = true) {
         scrollFollow.state.jumpToBottom()
         scrollThrottler.reset()
-        if animated && !reduceMotion {
-            withAnimation(interactionSpring) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+        if animated && !reduceMotion && !userScrolling {
+            withAnimation(ToolrollMotion.page(reduceMotion: reduceMotion)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         } else {
             proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }
@@ -1484,6 +1554,11 @@ private struct LeadComposerDock: View {
     let onStop: () -> Void
     let recoveryButton: () -> AnyView
 
+    private var leadProject: String {
+        if case .project(let id) = chat.thread { return id }
+        return "all"
+    }
+
     var body: some View {
         if chat.phase != .notApprover && chat.phase != .unsupported {
             VStack(alignment: .leading, spacing: 6) {
@@ -1497,6 +1572,10 @@ private struct LeadComposerDock: View {
                     Text("Applied. Send the message when you’re ready.").font(.footnote)
                 }
                 PhoneLiveShelf(app: appState).equatable()
+                if chat.thread.taskId == nil && (appState.supportsModels || appState.isDemoMode) {
+                    PhoneLeadModel(app: appState, project: leadProject, pairing: appState.chatScope, working: chat.isWorking)
+                        .equatable().id([appState.chatScope, leadProject])
+                }
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,
@@ -1613,12 +1692,14 @@ private struct LeadTurn<Content: View>: View {
 /// the finger, what is above stays still instead.
 struct EndAnchor: ViewModifier {
     let following: Bool
+    let activity: ScrollActivityFlag
 
     func body(content: Content) -> some View {
+        let pinned = following && !activity.isScrolling
         if #available(iOS 18.0, *) {
-            content.defaultScrollAnchor(.bottom).defaultScrollAnchor(following ? .bottom : .top, for: .sizeChanges)
+            content.defaultScrollAnchor(.bottom).defaultScrollAnchor(pinned ? .bottom : .top, for: .sizeChanges)
         } else {
-            content.defaultScrollAnchor(following ? .bottom : nil)
+            content.defaultScrollAnchor(pinned ? .bottom : nil)
         }
     }
 }
@@ -1706,19 +1787,26 @@ private struct LeadTaskStepsObserver: View {
 struct LeadJumpButtonOverlay: View {
     let scrollFollow: ChatScrollFollowModel
     let hasItems: Bool
+    let scrolling: () -> Bool
     let action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if scrollFollow.showsJumpButton && hasItems {
-            JumpToLatestButton(newReply: scrollFollow.newReply, action: action)
-                .padding(.bottom, 8)
+        let visible = scrollFollow.showsJumpButton && hasItems
+        Group {
+            if visible {
+                JumpToLatestButton(newReply: scrollFollow.newReply, action: action)
+                    .padding(.bottom, 8)
+                    .transition(.opacity)
+            }
         }
+        .animation(ToolrollMotion.fast(reduceMotion: reduceMotion || scrolling()), value: visible)
     }
 }
 
-/// Non-observable scroll activity flag updated on scroll phase transitions without invalidating
-/// enclosing conversation views.
+// Observe phase changes in the anchor, keeping the conversation rows independent.
 @MainActor
+@Observable
 final class ScrollActivityFlag {
     var isScrolling = false
 }
@@ -1760,10 +1848,10 @@ private struct LeadScrollObserver: View {
             }
             // Only scroll on send when the person was already at the end; never pull them away from earlier messages.
             .onChange(of: chat.messageTick) { _, _ in
-                guard follow.noteUserSend() else { return }
+                guard !userScrolling(), follow.noteUserSend() else { return }
                 throttler.reset()
                 if !reduceMotion && !chat.isStreaming {
-                    withAnimation(interactionSpring) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
+                    withAnimation(ToolrollMotion.page(reduceMotion: reduceMotion)) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
                 } else {
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
                 }
@@ -2141,6 +2229,43 @@ struct NewLeadSheet: View {
                 problem = (error as? CompanionRPCError)?.message ?? "Couldn’t add the lead. Check your Mac and try again."
             }
             working = false
+        }
+    }
+}
+
+private struct EarlierLeadMessages: View {
+    let app: CompanionAppState
+    let thread: ChatThread
+    let scope: String?
+    let before: Int
+    @State private var page: PhoneChat?
+    @State private var busy = false
+    @State private var failed = false
+
+    var body: some View {
+        if let page {
+            if page.earlier, let cursor = page.messages.first?.id {
+                AnyView(EarlierLeadMessages(app: app, thread: thread, scope: scope, before: cursor))
+            }
+            ForEach(page.messages) { message in
+                VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                    Text(message.role == .assistant ? page.leadName : "You").font(DesignTokens.typeFootnote.weight(.medium))
+                    Text(verbatim: message.text).textSelection(.enabled)
+                    if message.truncated { Text("Message shortened").font(DesignTokens.typeCaption) }
+                }
+            }
+        } else {
+            Button(failed ? "Couldn’t load messages. Try again" : "Earlier messages") {
+                busy = true
+                Task {
+                    defer { busy = false }
+                    do {
+                        let value = try await app.chatFetch(scope: scope) { [thread, before] in try await $0.earlierChat(thread: thread, before: before) }
+                        if scope == app.chatScope { page = value }
+                    } catch { failed = true }
+                }
+            }
+            .disabled(busy).frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
         }
     }
 }

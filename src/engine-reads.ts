@@ -8,6 +8,11 @@
  * task's facts, never the whole Work projection or the task page); the diff reads the sealed patch and parses only the
  * file asked for, so the 2 MB result document is never built for a terminal.
  */
+import { reviewerOffline } from "./runner.js";
+import { REVIEW_OFFLINE } from "./needs-you.js";
+import { checkDisplay } from "./check-display.js";
+import { runActivityOf } from "./task-activity.js";
+import { steerCapabilityOf } from "./steer-capabilities.js";
 import { fileOverlapOf } from "./file-overlap.js";
 import { displayRuns, type DisplayRun } from "./run-model.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
@@ -28,6 +33,9 @@ import { taskRoad, type RoadChecks } from "./first-run.js";
 import { stepRowsOf, type StepRowFacts } from "./workspace-projection.js";
 import { approvalOf } from "./scope.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
+import { planReadingFor } from "./plan-reading.js";
+import { approvalFormDigest } from "./approval-fingerprint.js";
+import { currentDocument } from "./plan-approval.js";
 import { approvalDecisionFor } from "./approval-decision.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { familyStamp } from "./companion/list-actions.js";
@@ -52,6 +60,7 @@ import { keyShaped } from "./agent-thread/session.js";
 import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
 import { shownRunCostUsd } from "./reported-usage.js";
+import { askingAgent } from "./provider-auth.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
 import { cleanFindingText, findingAppliesToCandidate, getFinding, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
 import { FINDINGS_MAX } from "./contracts/review-findings.js";
@@ -79,6 +88,8 @@ export const takeOverRevisionOf = (run: Pick<Run, "headRevision" | "baseRevision
 const AUTOMATIC = new Set(["auto-check", "auto-green"]);
 
 type StepRead = {
+  localRunner?: string | undefined;
+  includeQuestion?: boolean;
   phone?: { findings: NonNullable<StepCards["findings"]>; status: (value: ReturnType<typeof assignmentCardOf>["status"], assignment: AssignmentSnapshot) => void };
   store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
   /** Who is reading (their completion is what `review.accept.needs` speaks of); null: nobody in particular. */
@@ -92,7 +103,7 @@ type StepRead = {
 
 /** One task's step cards: the task page's road and rows (taskRoad, stepRowsOf) over the facts they read, each with
  * the agent, time and cost of the runs behind it. */
-export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, viewer = null, canRecover = false, taskRecovery = false, withChoices = false,
+export function stepCardsOf({ store, localRunner, family, phone, now, access, evidenceRoot, viewer = null, canRecover = false, taskRecovery = false, withChoices = false, includeQuestion = false,
   canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
   const recoveryAvailable = () => canRecover && current.state !== "running" && current.state !== "cancelled"
@@ -125,7 +136,7 @@ export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, v
   const assignment = assignmentOf(store, current.id, now, access, evidenceRoot);
   // The task's own work status (one task's facts, not the whole Work projection), as the task page reads it.
   const item = taskWorkSummaryOf(reader, current.id, now, access);
-  const live = runs.find(run => run.finishedAt === null) ?? null;
+  const live = runs.find(run => run.finishedAt === null && !reviewerOffline(store, run, now)) ?? null;
   const planning = live?.role === "planner";
   const card = assignment === null || item === null ? null : assignmentCardOf(assignment, { workStatus: item.status, planning });
   const approval = approvalOf(scope);
@@ -153,14 +164,26 @@ export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, v
     thread: runs.filter(isResultRun).map(run => ({ kind: "result", at: run.finishedAt! })),
   };
   const rows = stepRowsOf(facts);
+  const checking = live?.phase === "verifying-proof";
+  const checked = checking ? live : runs.find(one => one.id === assignment?.receipt?.runId);
+  const check = checked && checkDisplay(store, checked.id, checking ? "running" : card?.status.check ?? null,
+    checking ? null : assignment?.receipt?.checks.running ?? assignment?.receipt?.checks.level, now, checked.runner === localRunner);
+  const checkRow = rows?.find(row => row.key === "checks");
+  if (check && checkRow && (checkRow.state === "done" || checkRow.state === "current" || checkRow.mark === "stuck")) {
+    checkRow.sentence = check.sentence;
+  }
+  const cap = live ? steerCapabilityOf(store, live.id, now) : null;
+  const part = assignment?.review?.reviewerRun === live?.id ? assignment?.review?.reviewPart : undefined;
   const builds = runs.filter(run => run.role === "builder" || run.role === "scout" || run.role === "repair");
   const reviews = runs.filter(run => run.role === "reviewer");
   // The Plan card's attempts are the planning attempts (root planner runs), never their correction children.
   const behind: Record<StepCard["key"], Run[]> = { plan: plannerRuns.filter(run => run.parentRun === null), approve: [], build: builds, checks: [], review: reviews, ready: [] };
   // The waiting approval's terms: the one summary every surface shows (approval-summary.ts), its key what a yes pins.
-  const terms = scope === null || approved || (taskRecovery && ref?.plan === "requested") ? null : (() => {
+  const terms = scope === null || approved || ref?.plan === "requested" ? null : (() => {
     const summary = approvalSummaryOf(scope, summaryContextOf(store, current.id, scope, now));
-    return { key: summary.key, revision: summary.revision,
+    const saved = currentDocument(store, evidenceRoot, current.refId);
+    return { key: saved.missing ? "" : approvalFormDigest(scope.digest, saved.current?.sha256 ?? null, summary.key), revision: summary.revision,
+      reading: planReadingFor(store, evidenceRoot, current.refId, scope, summary, undefined, saved),
       decision: approvalDecisionFor(store, current.id, scope, now, { evidenceRoot, access, viewer, canSee }),
       rows: [...summary.revisionChanges, ...summary.decisions, ...(summary.why === null ? [] : [{ label: "Why model", words: summary.why }]), ...summary.differs].map(one => ({ label: one.label, words: one.words, lines: "lines" in one ? [...(one.lines ?? [])] : [] })),
       warnings: summary.warnings.map(one => one.words), usualLabel: summary.usualLabel, usual: summary.usual.map(one => ({ label: one.label, words: one.words })) };
@@ -174,11 +197,12 @@ export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, v
   // The automatic review, where one ran: its own card after Checks (a chain's Review step reads the same way).
   if (cards !== null && reviews.length > 0) {
     const latest = reviews[0]!;
-    const state: StepCard["state"] = latest.finishedAt === null ? "current" : latest.outcome === "failed" || latest.outcome === "refused" ? "stuck" : "done";
+    const offline = reviewerOffline(store, latest, now);
+    const state: StepCard["state"] = offline ? "stuck" : latest.finishedAt === null ? "current" : latest.outcome === "failed" || latest.outcome === "refused" ? "stuck" : "done";
     const at = cards.findIndex(one => one.key === "ready");
     cards.splice(at === -1 ? cards.length : at, 0, {
-      key: "review", label: "Review", state, mark: state === "current" ? "live" : state === "stuck" ? "stuck" : "done",
-      sentence: state === "current" ? "Reviewing now" : state === "stuck" ? "The review didn't finish" : "Reviewed",
+      key: "review", label: "Review", state, mark: offline ? "wait" : state === "current" ? "live" : state === "stuck" ? "stuck" : "done",
+      sentence: offline ? REVIEW_OFFLINE : state === "current" ? part ? `Reviewing, ${part}` : "Reviewing now" : state === "stuck" ? "The review didn't finish" : "Reviewed",
       at: latest.finishedAt, needsYou: false, inChain: true, ...runFacts(reviews),
     });
   }
@@ -236,20 +260,42 @@ export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, v
     const prior = family.otherActive.find(version => version.id === assignment?.primaryAction?.target.taskId);
     if (prior && current.state === "done" && prior.repo === current.repo && canSee(prior.repo)) {
       const ask = planAskOf(store, prior.id, prior.state, store.lookupRef(prior.id), store.getScope(prior.id),
-        store.runsFor(prior.refId).some(run => run.finishedAt === null), now);
+        store.runsFor(prior.refId).some(run => run.finishedAt === null), now, false);
       if (ask) return { kind: "plan", task: prior.id, summary: prior.title, source: ask.source };
     }
   }
   const recovery = recoveryOf();
+  // A family can be waiting on a previous attempt. Never attach the options from another decision.
+  const target = assignment?.primaryAction?.target;
+  const question = includeQuestion && access.principal === "operator" && target?.decisionId && canSee(current.repo)
+    ? store.getDecision(target.decisionId) : null;
   return {
     ...(recovery ? { recovery } : {}),
     version: ENGINE_API_VERSION,
+    ...(question && question.run === target?.runId && question.state !== "answered" && !question.answeredAt && !question.supersededReason ? {
+      question: {
+        id: question.id, text: question.question, recap: question.recap, agent: askingAgent(store, question.run),
+        options: question.options.map(one => ({ id: one.id, label: one.label, consequence: one.consequence,
+          recommended: one.id === question.recommendation, reversible: one.reversible })),
+      },
+    } : {}),
     task: { id: current.id, root: root.id, title: root.title, state: current.state, project: current.repo },
     chain: justCode ? "just-code" : "plan-first",
     // A moved or cancelled task keeps its own headline.
     headline: movedMeta !== null ? movedToRoadmapLabel(movedMeta.itemId) : current.state === "cancelled" ? "Cancelled" : card?.status.headline ?? null,
     ...(live && !movedMeta && recovery?.kind !== "retry" ? fileOverlapOf(store, live.id) : {}),
     liveRun: movedMeta !== null || recovery?.kind === "retry" ? null : live?.id ?? null,
+    ...(live && !movedMeta && recovery?.kind !== "retry" ? {
+      steer: { canSteer: cap?.send != null, reason: cap?.send ? null : cap?.words ?? null, pause: cap?.pause === true,
+        stopRun: cap?.stop?.run ?? null, stopLabel: cap?.stop?.label ?? null },
+      liveProgress: {
+        title: checking && check ? "Running checks" : live.role === "reviewer" ? part ? `Reviewing · ${part}` : "Reviewing" : card?.status.headline ?? "Working",
+        detail: checking && check ? [check.name, check.line].filter(Boolean).join(" · ")
+          : runActivityOf(store, live, now).now?.reason.text ?? "",
+        startedAt: checking ? check?.start ?? null : live.startedAt,
+        changes: live.role === "builder" && live.worktree !== null && live.runner === localRunner,
+      },
+    } : {}),
     // The newest run of this task, live or finished: what a cancel names as the build it showed (store.cancelTask).
     latestRun: runs.reduce<number | null>((max, run) => max === null || run.id > max ? run.id : max, null),
     // The agent each step of THIS task runs (its approved, proposed or recommended route); null when it has no exact route.
@@ -280,7 +326,7 @@ export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, v
     retry: movedMeta === null && (current.state === "failed" || (taskRecovery && assignment?.primaryAction?.code === "retry-task" && assignment.primaryAction.target.taskId === current.id))
       ? retryPinsOf(store, current.id) : null,
     planStopped: movedMeta !== null ? null : planStoppedOf(store, current.id, ref?.id ?? null, plannerRuns),
-    plan: movedMeta !== null ? null : planAskOf(store, current.id, current.state, ref, scope, live !== null, now),
+    plan: movedMeta !== null ? null : planAskOf(store, current.id, current.state, ref, scope, live !== null, now, terms?.key === ""),
     planQueued: movedMeta !== null || recovery ? false : planQueuedOf(store, current.state, ref, scope, live !== null, now),
     ...(movedMeta === null && item?.status.token === "waiting-dependency" ? waitsForOf(store, current.id, now, access, canSee) : {}),
     approval: scope !== null && approved && scope.approvedBy !== null
@@ -930,8 +976,8 @@ function planStoppedOf(store: Store, taskId: string, taskRef: number | null, pla
  * filing. Null otherwise. The request proves it all again.
  */
 function planAskOf(store: Store, taskId: string, state: string, ref: { id: number; plan: string | null } | null,
-  scope: ReturnType<Store["getScope"]>, live: boolean, now: Date): StepCards["plan"] {
-  if (ref === null || ref.plan !== null || state !== "queued" || live || store.hasLiveClaim(ref.id, now)) return null;
+  scope: ReturnType<Store["getScope"]>, live: boolean, now: Date, unavailable: boolean): StepCards["plan"] {
+  if (ref === null || (ref.plan !== null && !(ref.plan === "drafted" && unavailable)) || state !== "queued" || live || store.hasLiveClaim(ref.id, now)) return null;
   if (scope !== null && approvalOf(scope).approved) return null;
   if (store.coordinatorProvenanceOf(taskId) !== null) return null;
   const source = planSourceOf(store, taskId);
@@ -1141,10 +1187,10 @@ function untrackedPathsFromStatus(stdout: string): string[] {
   return out;
 }
 
-function liveWorktreeSnapshotOf(run: Run, repo: string, nowMs: number): LiveDiffSnapshot {
+function liveWorktreeSnapshotOf(run: Run, repo: string, nowMs: number, recompute = false): LiveDiffSnapshot {
   const worktree = run.worktree!;
   const cached = liveWorktreeDiffCache.get(run.id);
-  if (cached !== undefined && cached.worktree === worktree && nowMs - cached.at < LIVE_DIFF_CACHE_MS) {
+  if (!recompute && cached !== undefined && cached.worktree === worktree && nowMs - cached.at < LIVE_DIFF_CACHE_MS) {
     return cached;
   }
   const storeCache = (snapshot: LiveDiffSnapshot): LiveDiffSnapshot => {
@@ -1206,10 +1252,21 @@ function liveWorktreeSnapshotOf(run: Run, repo: string, nowMs: number): LiveDiff
   }
 }
 
-export type LiveRunDiffOptions = { local: boolean; repo: string | null; nowMs?: number };
+export type LiveRunDiffOptions = { local: boolean; repo: string | null; nowMs?: number; onFile?: (patch: string) => void };
 export type LiveRunDiff = ResultDiff & { live: boolean };
 export type LiveRunDiffFile = ResultDiffFile & { live: boolean };
 export type LiveRunDiffContext = ResultDiffContext & { live: boolean };
+
+/** The same verified or redacted patch as the file viewer, before display clipping. */
+export function diffTextOf(store: Store, root: string, run: Run, live?: LiveRunDiffOptions & { nowMs: number }) {
+  if (live && run.finishedAt === null) {
+    if (!live.local || !live.repo || !run.worktree) return null;
+    const snap = liveWorktreeSnapshotOf(run, live.repo, live.nowMs);
+    return snap.problem === null ? { patch: snap.patch.split("\n").map(cleanLiveText).join("\n"), truncated: snap.truncated || snap.filesTruncated } : null;
+  }
+  const source = diffSourceOf(store, root, run);
+  return source.ok ? { patch: source.patch, truncated: source.truncated } : null;
+}
 
 /** A run's changed files: sealed post-run diff when finished (`live: false`), or bounded secret-redacted live worktree
  * diff while active (`live: true`). */
@@ -1258,6 +1315,7 @@ export function runDiffFileOf(store: Store, evidenceRoot: string, run: Run, file
   if (snap.problem !== null) return null;
   const parsed = patchFileOf(snap.patch, file);
   if (parsed === null) return null;
+  options.onFile?.(parsed.text);
   const one = parsed.one;
   return {
     version: ENGINE_API_VERSION,
@@ -1284,10 +1342,13 @@ export function runDiffContextOf(store: Store, evidenceRoot: string, run: Run, f
     return sealed === null ? null : { ...sealed, live: false };
   }
   if (!options.local || run.worktree === null || options.repo === null) return null;
-  const snap = liveWorktreeSnapshotOf(run, options.repo, options.nowMs ?? Date.now());
+  // Hidden lines come from disk, so a cached patch could describe an earlier version.
+  if (options.nowMs === undefined) return null;
+  const snap = liveWorktreeSnapshotOf(run, options.repo, options.nowMs, options.onFile !== undefined);
   if (snap.problem !== null) return null;
   const parsed = patchFileOf(snap.patch, file);
   if (parsed === null) return null;
+  options.onFile?.(parsed.text);
   const { text, one } = parsed;
   const answer = (lines: ResultDiffContext["lines"], lineCount: number | null, problem: string | null): LiveRunDiffContext =>
     ({ version: ENGINE_API_VERSION, live: true, task: taskId, run: run.id, file, from, lines, lineCount, problem });

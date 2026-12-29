@@ -19,6 +19,7 @@ export async function openApprovalWorld() {
   const world = await openLocalWorld({ browserKey: true });
   const fx = resultFixtures(world, join(world.root, "evidence"));
   fx.prepare();
+  const edits = new Map<string, () => number>();
   /** The local owner's terminal session, as the workbench redeems it (POST /login/once). */
   async function terminal() {
     const link = world.server.mintLocalLink()!;
@@ -49,7 +50,7 @@ export async function openApprovalWorld() {
     const sent = await session.act(`/r/${result.runId}/comment`, { intent: "revise", note, ...(context === undefined ? {} : { context }), request: randomBytes(16).toString("hex"), batch: "", source: steps.review!.source });
     expect(sent.body).toEqual({ outcome: "done", words: "Sent back. The revision is filed." });
     const revision = world.store.handle.prepare("SELECT consumed_by AS id FROM diff_comment WHERE run = ?").get(result.runId)?.["id"] as string;
-    plannerKeptTerms(world.store, revision);
+    edits.set(revision, plannerKeptTerms(world.store, revision, join(world.root, "evidence")));
     return revision;
   }
 
@@ -58,7 +59,7 @@ export async function openApprovalWorld() {
     expect(answer.status).toBe(200);
     return approvalCardSchema.parse(JSON.parse(answer.body));
   };
-  return { world, fx, terminal, sentBack, card };
+  return { world, fx, terminal, sentBack, card, editPlan: (task: string) => edits.get(task)!() };
 }
 
 /**

@@ -69,6 +69,14 @@ fn push_wrapped(
     }
 }
 
+pub(crate) fn author(record: &LiveRecord) -> &'static str {
+    match record {
+        LiveRecord::Reviewer { .. } => "Reviewer · ",
+        LiveRecord::Progress { .. } => "Toolroll · ",
+        _ => "",
+    }
+}
+
 /// `ended`: the stream these records are of has ended, so a step with no answer isn't running (it shows no mark).
 #[allow(clippy::too_many_arguments)]
 fn record_lines(
@@ -83,13 +91,15 @@ fn record_lines(
 ) {
     for r in records {
         match r {
-            LiveRecord::Say { t, .. } => {
+            LiveRecord::Say { t, .. }
+            | LiveRecord::Reviewer { t, .. }
+            | LiveRecord::Progress { t, .. } => {
                 for text in t {
                     push_wrapped(
                         out,
                         prefix,
                         vec![Span::raw("  ")],
-                        text,
+                        &format!("{}{text}", author(r)),
                         Style::default(),
                         width,
                         vec![],
@@ -380,7 +390,9 @@ fn layout_lines(
                 }
                 out.push(Line::raw(""));
             }
-            LiveRecord::Say { t: said, .. } => {
+            LiveRecord::Say { t: said, .. }
+            | LiveRecord::Reviewer { t: said, .. }
+            | LiveRecord::Progress { t: said, .. } => {
                 flush(
                     &mut out,
                     &mut fold_toggles,
@@ -390,7 +402,7 @@ fn layout_lines(
                     &mut working,
                 );
                 for text in said {
-                    for l in wrap(&clean(text), width.max(8)) {
+                    for l in wrap(&format!("{}{}", author(r), clean(text)), width.max(8)) {
                         out.push(Line::raw(l));
                     }
                     out.push(Line::raw(""));

@@ -471,3 +471,24 @@ private final class Carried: NSObject, NSDraggingInfo {
     #expect(field.text == "Dear {{card.email}} and team, see {{stage.a}} from me")
 }
 #endif
+
+@MainActor @Test func editingAFillInInvalidatesMoveChoices() throws {
+    let edit = try JSONDecoder().decode(WorkflowEdit.self, from: engineFixture("../workflow-edit"))
+    let cache = WorkflowOutlineCache(edit)
+    let steps = #"""
+    {"name":"Orders","owner":"sam","start":"write","stages":[
+        {"id":"write","kind":"draft","title":"Write something","next":"mail"},
+        {"id":"mail","kind":"email","title":"Send an email","email":{"to":"a@b.co","subject":"Hi","body":"Ready"},"next":null}
+    ]}
+    """#
+    var draft = try JSONDecoder().decode(WorkflowEdit.Draft.self, from: Data(steps.utf8))
+    let initial = cache.snapshot(for: draft)
+    #expect(initial.canMove("write", by: 1))
+    #expect(initial.canMove("mail", by: -1))
+    draft.stages[1]["email.body"] = .string("{{stage.write}}")
+    let edited = cache.snapshot(for: draft)
+    #expect(!edited.canMove("write", by: 1))
+    #expect(!edited.canMove("mail", by: -1))
+    draft.stages[1]["email.body"] = .string("Ready")
+    #expect(cache.snapshot(for: draft).canMove("mail", by: -1))
+}

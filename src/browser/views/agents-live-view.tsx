@@ -10,7 +10,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Badge, cn } from "../ui/index.js";
 import { useLiveRoom } from "../live.js";
-import { stepLine, fleetLine, type NowCard } from "../../activity-line.js";
+import { liveWords, stepLine, fleetLine, type NowCard } from "../../activity-line.js";
 import { LivePlan, useNow } from "../live-task.js";
 import { elapsedWords } from "./elapsed-words.js";
 import { applyWindow as applyWorkWindow, emptyConversation, KButton, KTabs, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../ui/kit/index.js";
@@ -79,7 +79,8 @@ function fold(feed: Feed, one: Wire, keep: number): Feed {
   const lines = [...feed.lines];
   let open = feed.open;
   let editedFiles = feed.editedFiles;
-  if (one.k === "say") lines.push(...(one.t ?? []));
+  const text = liveWords(one);
+  if (text) lines.push(...text);
   else if (one.k === "step") {
     const words = stepLine(one);
     lines.push(`→ ${words}`);

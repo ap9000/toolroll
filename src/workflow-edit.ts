@@ -122,7 +122,7 @@ export function workflowEdit(store: Store, who: VerifiedApprover, project: strin
   if (phone && flow) edit.intent = workflowIntent(store, who, flow, definition, false);
   const restricted = () => {
     if (unsafeOnPhone([name, owner, edit.projectName])) throw Error(onMac);
-    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, who, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts on your Mac", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
+    return { ...edit, ...(flow && phone ? { intent: workflowIntent(store, who, flow, definition, true) } : {}), readOnly: onMac, starts: "See starts in the full editor", startSteps: [], begins: [], groups: [], kinds: [], owners: [],
       stages: definition.stages.map(({ id, kind, title }) => ({ id, kind, title: unsafeOnPhone(title) ? "Step" : title })) };
   };
   try {

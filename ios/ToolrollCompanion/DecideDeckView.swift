@@ -165,7 +165,7 @@ struct DecideDeckView: View {
         .toolbar {
             if let onDismiss, notePrompt == nil {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { onDismiss() }
+                    Button("Close") { onDismiss() }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {

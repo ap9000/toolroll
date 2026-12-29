@@ -12,6 +12,20 @@ import { sha256Of, within, type SkillsManifest } from "./skills-manifest.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 
 export function builderRevisionContext(store: Store, evidenceRoot: string, taskRef: number, runId: number, includePlan: boolean): { text: string; attachments: SkillsManifest | null } {
+  const task = store.refById(taskRef);
+  const scope = task && store.getScope(task.externalId);
+  if (scope?.approvedAt) {
+    const pin = store.handle.prepare(`SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'plan document approved'
+      AND source = 'work' AND run_id IS NULL AND actor = ? AND at = ? ORDER BY id DESC LIMIT 1`)
+      .get(scope.taskId, scope.approvedBy, scope.approvedAt);
+    if (pin) {
+      const { current, revision } = store.planInForce(taskRef);
+      // The builder stamps the revision it actually loaded before assembling this context.
+      const loaded = store.getRun(runId)?.planRevision ?? null;
+      if (loaded !== (revision?.id ?? null) || includePlan !== !current ||
+          pin["detail"] !== `${scope.digest} ${current?.sha256 ?? "none"}`) throw Error("The approved plan changed or could not be verified. Ask for a new plan.");
+    }
+  }
   const source = store.revisionSourceOf(taskRef);
   if (source === null) return { text: "", attachments: null };
   const run = store.getRun(source.sourceRun);

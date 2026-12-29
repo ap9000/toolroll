@@ -3,6 +3,12 @@ import Foundation
 public enum SharedDemoFixtures {
     public static let workspaceLabel = "Demo workspace"
 
+    public static let questionTask = "t-refund-rounding"
+    public static let questionTitle = "Apply the checkout rounding rule to refunds on orders paid with more than one gift card"
+    public static let question = LeadTaskNeed(sentence: "Should refunds round each item or the whole order?", action: "Answer the question", destination: "answer-decision", decision: 77)
+    public static let approval = LeadTaskNeed(sentence: "Review the plan and approve it to start.", action: "Review plan", destination: "approve-scope")
+    public static let result = LeadTaskNeed(sentence: "Check the result, then accept it or send it back.", action: "Open result", destination: "open-result")
+
     public static let decideTask = "t-auth-refresh"
     public static let reviewTask = "t-frame-limits"
     public static let runningTask = "t-live-watch"
@@ -34,6 +40,17 @@ public enum SharedDemoFixtures {
         let allowed = Set([decideTask, reviewTask, runningTask, doneTask])
         guard allowed.contains(task) else { throw FixtureError.missing("No such task") }
         return try decode("steps-\(task)")
+    }
+
+    public static func approvalCard(task: String) throws -> ApprovalCard? {
+        guard let terms = try steps(task: task).waitingTerms else { return nil }
+        var rows = terms.rows.map { ApprovalTerm(label: $0.label, words: ([$0.words] + $0.lines).joined(separator: "\n")) }
+        if !terms.usual.isEmpty {
+            let settings = terms.usual.map { $0.label + ": " + $0.words }
+            rows.append(ApprovalTerm(label: "Usual", words: ([terms.usualLabel] + settings).joined(separator: "\n")))
+        }
+        return ApprovalCard(reading: terms.reading, task: task, key: terms.key, digest: "sha256:9f82a10c4e2b",
+                            nonce: "demo-nonce-1", terms: rows)
     }
 
     public static func diff(task: String) throws -> ResultDiff {

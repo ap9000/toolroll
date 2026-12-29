@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollRoadmapUI
+import ToolrollShared
+import ToolrollSharedUI
 
 public struct InspectorView: View {
     @Bindable var store: WorkbenchStore
@@ -34,7 +36,7 @@ public struct InspectorView: View {
 
                     switch store.inspectorTab {
                     case .artifact:
-                        ArtifactPaneView(store: store)
+                        ArtifactPaneView(store: store, embeddedInCard: true)
                     case .terminal:
                         LiveTerminalPaneView(
                             store: store,
@@ -45,9 +47,11 @@ public struct InspectorView: View {
                         )
                         .id(store.drawerTaskId)
                     case .diff:
-                        DiffInspectorView(store: store)
+                        DiffInspectorView(store: store, selection: store.chats.diffNote)
                     case .lead:
                         LeadThreadView(store: store)
+                    case .session:
+                        SessionInfoPaneView(store: store).id(store.sessionConnection)
                     }
                 }
                 .background(ToolrollPalette.paper)
@@ -56,18 +60,24 @@ public struct InspectorView: View {
     }
 
     private func tabBar(showsNames: Bool) -> some View {
-        HStack(spacing: 3) {
-            ForEach(InspectorTab.allCases) { tab in
+        HStack(spacing: 4) {
+            ForEach(store.visibleInspectorTabs) { tab in
                 let active = store.inspectorTab == tab
                 Button {
-                    if tab == .terminal { store.toggleInspector(tab: tab) } else { store.inspectorTab = tab }
+                    if tab == .terminal {
+                        if store.inspectorTab != .terminal {
+                            store.toggleInspector(tab: tab)
+                        }
+                    } else {
+                        store.inspectorTab = tab
+                    }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: icon(for: tab))
-                            .font(.system(size: 10.5))
+                            .font(DesignTokens.typeCallout)
                         if showsNames {
                             Text(tab.rawValue)
-                                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
+                                .font(DesignTokens.typeCallout.weight(.medium))
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                         }
@@ -80,12 +90,14 @@ public struct InspectorView: View {
                     }
                     .foregroundStyle(active ? ToolrollPalette.ink : ToolrollPalette.muted)
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .toolrollHoverSurface(cornerRadius: 4, isSelected: active)
+                    .frame(minWidth: 32, minHeight: 28)
+                    .contentShape(Rectangle())
+                    .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: active)
                 }
                 .buttonStyle(.plain)
                 .help(tab.rawValue)
                 .accessibilityLabel(tab.rawValue)
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
             Spacer(minLength: 0)
         }
@@ -97,6 +109,7 @@ public struct InspectorView: View {
         case .terminal: return "terminal"
         case .diff: return "doc.text.magnifyingglass"
         case .lead: return "text.bubble"
+        case .session: return "info.circle"
         }
     }
 }
@@ -113,6 +126,8 @@ struct LiveTerminalPaneView: View {
     var paneId: UUID? = nil
     var isFocused = true
     var onActivate: (() -> Void)? = nil
+    @Environment(\.colorScheme) private var scheme
+    @State private var compactHeader = false
     @State private var program = "shell"
     @State private var chosenProject: String?
     @State private var starting = false
@@ -193,7 +208,7 @@ struct LiveTerminalPaneView: View {
             }
             return false
         }) { store.focusPane(id: pane.id) }
-        else { store.paneWorkspace.focusPrimaryWork() }
+        else if !store.paneWorkspace.isPrimaryWorkFocused { store.paneWorkspace.focusPrimaryWork() }
     }
 
     var body: some View {
@@ -242,7 +257,7 @@ struct LiveTerminalPaneView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(ToolrollPalette.terminal.terminalBackground)
+        .background(TerminalAppearance.shared.background(scheme))
         .onAppear {
             if !inMainPane, task != nil { program = store.drawerProgram }
         }
@@ -301,7 +316,7 @@ struct LiveTerminalPaneView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: compactHeader ? 4 : 8) {
             if standalone && !isSplitSecondary {
                 Button("Back", systemImage: "chevron.left") { store.leaveStandaloneTerminal() }
                     .labelStyle(.iconOnly)
@@ -318,10 +333,9 @@ struct LiveTerminalPaneView: View {
             } else {
                 title
             }
-            if id != nil, (!ended || session?.isRendering == true), let project, !project.isEmpty {
-                Text(URL(fileURLWithPath: project).lastPathComponent)
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                    .help(project)
+            if id != nil, !ended || session?.isRendering == true {
+                TerminalTitleDetail(session: session, project: project, ended: ended)
+                    .id(id)
             }
             Spacer(minLength: 0)
             if let session, session.connectionState == .connected, !session.isControlling, !session.takeoverArmed, !ended {
@@ -332,7 +346,7 @@ struct LiveTerminalPaneView: View {
                 .controlSize(.small)
                 .fixedSize()
             }
-            if let session, session.isRendering {
+            if !compactHeader, let session, session.isRendering {
                 Button("Find", systemImage: "magnifyingglass") {
                     activate()
                     session.showFindBar()
@@ -341,11 +355,19 @@ struct LiveTerminalPaneView: View {
                 .foregroundStyle(.secondary)
                 .help("Find (⌘F)")
             }
-            if standalone && !isSplitSecondary && id != nil {
+            if !compactHeader && standalone && !isSplitSecondary && id != nil {
                 Button("Split", systemImage: "rectangle.split.2x1") { store.toggleThreadSplitMode() }
                     .labelStyle(.iconOnly)
                     .foregroundStyle(.secondary)
                     .help("Split terminal (⌥⌘T)")
+            }
+            if !compactHeader, let zoomed = store.paneWorkspace.zoomedPaneId,
+               zoomed == paneId || (standalone && !isSplitSecondary) {
+                Button("Restore pane", systemImage: "arrow.down.right.and.arrow.up.left") {
+                    store.toggleZoomPane(id: zoomed)
+                }
+                .labelStyle(.iconOnly)
+                .help("Restore pane (⌥⌘Z)")
             }
             actions
             if let paneId {
@@ -365,10 +387,17 @@ struct LiveTerminalPaneView: View {
         .buttonStyle(.borderless)
         .padding(.horizontal, 12).frame(minHeight: 34)
         .background(ToolrollPalette.paper)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 380 } action: { compactHeader = $0 }
     }
 
     private var actions: some View {
         Menu {
+            if compactHeader, let session, session.isRendering {
+                Button("Find") { activate(); session.showFindBar() }
+            }
+            if compactHeader && standalone && !isSplitSecondary && id != nil {
+                Button(store.isTerminalSplitOpen ? "Close split" : "Split terminal") { store.toggleThreadSplitMode() }
+            }
             if isSplitSecondary || !inMainPane {
                 let candidates = store.drawerCandidates.filter { $0.id != id }
                 if !candidates.isEmpty {
@@ -546,221 +575,324 @@ struct LiveTerminalPaneView: View {
 }
 
 
-private struct DiffInspectorView: View {
-    @Bindable var store: WorkbenchStore
-    @State private var quoteOld = false
-    @State private var selectionFilePath: String? = nil
-    @State private var selectionStartLine: Int? = nil
-    @State private var selectionEndLine: Int? = nil
-    @State private var commentDraft: String = ""
-    @State private var isBatchListExpanded: Bool = false
+@MainActor @Observable
+final class DiffNoteDraft {
+    var quoteOld = false
+    var selectionFilePath: String? = nil
+    var selectionStartLine: Int? = nil
+    var selectionEndLine: Int? = nil
 
-    private func normalizedRange(for filePath: String) -> ClosedRange<Int>? {
+    func normalizedRange(for filePath: String) -> ClosedRange<Int>? {
         guard selectionFilePath == filePath, let start = selectionStartLine else { return nil }
         let end = selectionEndLine ?? start
         return min(start, end)...max(start, end)
     }
 
-    private func handleLineSelect(filePath: String, line: Int, old: Bool) {
-        if old != quoteOld { clearSelection(); quoteOld = old }
-        let shiftHeld = NSEvent.modifierFlags.contains(.shift)
-        if shiftHeld, selectionFilePath == filePath, let anchor = selectionStartLine {
-            selectionEndLine = line
-            if selectionEndLine == anchor {
-                selectionEndLine = nil
-            }
+    func handleLineSelect(filePath: String, line: DiffRowLine, targetOld: Bool, shiftHeld: Bool) {
+        if shiftHeld, selectionFilePath == filePath, let anchor = selectionStartLine,
+           let sameSideLine = line.targetLine(forOldSide: quoteOld) {
+            selectionEndLine = (sameSideLine == anchor) ? nil : sameSideLine
             return
         }
-        if selectionFilePath == filePath && selectionStartLine == line && selectionEndLine == nil {
-            selectionFilePath = nil
-            selectionStartLine = nil
-            selectionEndLine = nil
-            commentDraft = ""
+        guard let targetNumber = line.targetLine(forOldSide: targetOld) else { return }
+        if targetOld != quoteOld {
+            clearSelection()
+            quoteOld = targetOld
+        }
+        if selectionFilePath == filePath && selectionStartLine == targetNumber && selectionEndLine == nil && quoteOld == targetOld {
+            clearSelection()
         } else {
             selectionFilePath = filePath
-            selectionStartLine = line
+            selectionStartLine = targetNumber
             selectionEndLine = nil
-            commentDraft = ""
         }
     }
 
-    private func clearSelection() {
+    func clearSelection() {
         selectionFilePath = nil
         selectionStartLine = nil
         selectionEndLine = nil
-        commentDraft = ""
+    }
+}
+
+private struct DiffInspectorView: View {
+    @Bindable var store: WorkbenchStore
+    @AppStorage("toolroll.mac.diffDisplayMode") private var displayModeRaw: String = DiffDisplayMode.unified.rawValue
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    let selection: DiffNoteDraft
+    @State private var saving = false
+    @State private var sendingBatch = false
+    @State private var isBatchListExpanded: Bool = false
+
+    @State private var isFindOpen: Bool = false
+    @State private var findQuery: String = ""
+    @State private var activeMatchIndex: Int = 0
+    @FocusState private var findFocused: Bool
+    @State private var activeHunkIndex: Int = -1
+    @State private var scrollTargetID: String? = nil
+    @State private var scrollTick: Int = 0
+
+    @State private var activeUnfolded: Set<String> = []
+    @State private var activeKnownContext: [Int: String] = [:]
+    @State private var activeLineCount: Int?
+    @State private var loadingGapIDs: Set<String> = []
+    @State private var gapProblem: String?
+    @State private var cachedRows: [DiffRow] = []
+    @State private var cachedSideBySideRows: [DiffSideBySideRow] = []
+
+    private var displayMode: DiffDisplayMode {
+        get { DiffDisplayMode(rawValue: displayModeRaw) ?? .unified }
+        nonmutating set { displayModeRaw = newValue.rawValue }
+    }
+
+    private var reviewKey: String { store.diffReviewKey ?? "" }
+
+    private var queuedTaskComments: [InlineDiffComment] {
+        guard !reviewKey.isEmpty else { return [] }
+        return store.chats.pendingTaskComments(for: reviewKey)
+    }
+
+    private var savedTaskComments: [InlineDiffComment] {
+        guard !reviewKey.isEmpty else { return [] }
+        return store.chats.savedTaskComments(for: reviewKey)
+    }
+
+    private var currentFileKey: String {
+        "\(reviewKey):\(store.isShowingLiveRunDiff):\(store.selectedDiffPath ?? "")"
+    }
+
+    private var matchIDs: [String] {
+        if displayMode == .sideBySide {
+            return DiffReviewLayout.matchingRowIDs(in: cachedSideBySideRows, query: findQuery)
+        }
+        return DiffReviewLayout.matchingRowIDs(in: cachedRows, query: findQuery)
+    }
+
+    private var activeMatchRowID: String? {
+        let ids = matchIDs
+        guard !ids.isEmpty else { return nil }
+        return ids[min(max(0, activeMatchIndex), ids.count - 1)]
+    }
+
+    private var hunkAnchors: [String] {
+        if displayMode == .sideBySide {
+            return DiffReviewLayout.hunkAnchorIDs(in: cachedSideBySideRows)
+        }
+        return DiffReviewLayout.hunkAnchorIDs(in: cachedRows)
+    }
+
+    private var renderedDiffLines: [DiffLine] {
+        cachedRows.compactMap { row in
+            guard case .line(let line) = row else { return nil }
+            return DiffLine(kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine)
+        }
+    }
+
+    private func resetLayout() {
+        activeUnfolded = []
+        activeKnownContext = [:]
+        activeLineCount = nil
+        gapProblem = nil
+        activeHunkIndex = -1
+        activeMatchIndex = 0
+        rebuildLayout()
+    }
+
+    private func rebuildLayout() {
+        guard let file = store.selectedDiffFile else {
+            cachedRows = []
+            cachedSideBySideRows = []
+            return
+        }
+        let entry = store.effectiveDiffResponse?.files.first(where: { $0.path == file.path })
+        let body = ResultDiffFileBody(
+            file: entry?.fileIndex ?? 0, path: file.path,
+            meta: entry?.status == "deleted" ? ["+++ /dev/null"] : file.meta,
+            hunks: file.hunks, lineCount: file.lineCount
+        )
+        let rows = DiffReviewLayout.rows(
+            body: body,
+            complete: !file.linesTruncated,
+            unfolded: activeUnfolded,
+            known: activeKnownContext,
+            length: activeLineCount
+        )
+        cachedRows = rows
+        cachedSideBySideRows = DiffReviewLayout.sideBySideRows(from: rows)
+    }
+
+    private func jumpToRow(_ id: String) {
+        scrollTargetID = id
+        scrollTick &+= 1
+    }
+
+    private func stepMatch(delta: Int) {
+        let ids = matchIDs
+        guard !ids.isEmpty else { return }
+        activeMatchIndex = (activeMatchIndex + delta + ids.count) % ids.count
+        jumpToRow(ids[activeMatchIndex])
+    }
+
+    private func stepHunk(delta: Int) {
+        let anchors = hunkAnchors
+        guard !anchors.isEmpty else { return }
+        if activeHunkIndex < 0 {
+            activeHunkIndex = delta >= 0 ? 0 : anchors.count - 1
+        } else {
+            activeHunkIndex = (activeHunkIndex + delta + anchors.count) % anchors.count
+        }
+        jumpToRow(anchors[activeHunkIndex])
+    }
+
+    private func stepFile(in files: [DiffFileEntry], delta: Int) {
+        guard files.count > 1 else { return }
+        let currentIndex = files.firstIndex(where: { $0.path == store.selectedDiffPath }) ?? 0
+        let nextIndex = (currentIndex + delta + files.count) % files.count
+        selection.clearSelection()
+        activeHunkIndex = -1
+        Task { await store.selectDiffFile(path: files[nextIndex].path) }
+    }
+
+    private func expandGap(_ gap: DiffGap, for file: ResultDiffFileResponse, isLiveWorktree: Bool) {
+        guard !loadingGapIDs.contains(gap.id), let client = store.client, !store.activeProfile.isDemo else { return }
+        let fileKey = currentFileKey
+        guard let diff = store.effectiveDiffResponse, let runId = diff.run,
+              let fileIndex = diff.files.first(where: { $0.path == file.path })?.fileIndex else { return }
+        loadingGapIDs.insert(gap.id)
+        gapProblem = nil
+        Task {
+            defer { loadingGapIDs.remove(gap.id) }
+            do {
+                let context: ResultDiffContext
+                if isLiveWorktree {
+                    context = try await client.fetchLiveRunDiffContext(
+                        runId: runId,
+                        fileIndex: fileIndex,
+                        from: gap.from,
+                        count: gap.count
+                    )
+                } else {
+                    context = try await client.fetchDiffContext(
+                        taskId: diff.task,
+                        fileIndex: fileIndex,
+                        runId: runId,
+                        from: gap.from,
+                        count: gap.count
+                    )
+                }
+                guard store.client === client, currentFileKey == fileKey, store.selectedDiffFile == file else { return }
+                guard context.task == diff.task, context.file == fileIndex, context.run == runId, context.from == gap.from,
+                      context.lines.allSatisfy({ $0.newLine >= gap.from && $0.newLine - gap.from < gap.count }),
+                      context.problem == nil, !context.lines.isEmpty || context.lineCount != nil else {
+                    gapProblem = context.problem ?? "More context isn't available for this file."
+                    return
+                }
+                for item in context.lines { activeKnownContext[item.newLine] = item.text }
+                if let total = context.lineCount { activeLineCount = total }
+                rebuildLayout()
+            } catch {
+                guard store.client === client, currentFileKey == fileKey, store.selectedDiffFile == file else { return }
+                gapProblem = "More context isn't available for this file."
+            }
+        }
+    }
+
+    private func saveInlineComment(_ comment: InlineDiffComment, draft: Binding<String>) {
+        let key = reviewKey
+        let sender = store.sender
+        let original = draft.wrappedValue
+        let fileKey = currentFileKey
+        let anchor = selection.selectionStartLine
+        guard !saving, !key.isEmpty else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            guard await store.saveReviewComment(comment, from: sender, scope: key), draft.wrappedValue == original else { return }
+            draft.wrappedValue = ""
+            if store.still(sender) != nil, currentFileKey == fileKey, selection.selectionStartLine == anchor, selection.quoteOld == comment.old {
+                selection.clearSelection()
+            }
+        }
     }
 
     var body: some View {
+        let commentIndex = MacDiffCommentIndex(saved: savedTaskComments, queued: queuedTaskComments)
         VStack(spacing: 0) {
             if let diff = store.effectiveDiffResponse, !diff.files.isEmpty {
                 let isLiveWorktree = store.isShowingLiveRunDiff || (diff.live == true)
-                HStack(spacing: 8) {
-                    if isLiveWorktree {
-                        StatusChip(tone: .running, label: "Live worktree")
-                    }
-                    if let totals = diff.totals {
-                        Text("\(totals.files) files")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.ink)
-                        Text("+\(totals.added)")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.success)
-                        Text("-\(totals.removed)")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.danger)
-                    } else {
-                        Text(diff.files.count == 1 ? "1 file" : "\(diff.files.count) files")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.ink)
-                    }
-                    Spacer()
-                    if store.availableDiffRuns.count > 1 {
-                        HStack(spacing: 2) {
-                            Button {
-                                Task { await store.selectDiffRun(nil) }
-                            } label: {
-                                Text("Branch")
-                                    .font(.system(size: 10.5, weight: store.selectedDiffRunId == nil ? .semibold : .regular))
-                                    .foregroundStyle(store.selectedDiffRunId == nil ? ToolrollPalette.ink : ToolrollPalette.muted)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(store.selectedDiffRunId == nil ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: 4))
-                            }
-                            .buttonStyle(.plain)
+                topSummaryBar(diff: diff, isLiveWorktree: isLiveWorktree)
+                HairlineDivider()
+                fileStrip(diff: diff, commentIndex: commentIndex)
+                HairlineDivider()
 
-                            Menu {
-                                ForEach(store.availableDiffRuns.reversed(), id: \.self) { runId in
-                                    Button {
-                                        Task { await store.selectDiffRun(runId) }
-                                    } label: {
-                                        if store.selectedDiffRunId == runId {
-                                            Label("Run #\(runId)", systemImage: "checkmark")
-                                        } else {
-                                            Text("Run #\(runId)")
-                                        }
+                if isFindOpen {
+                    MacDiffFindBar(
+                        query: $findQuery,
+                        matchCount: matchIDs.count,
+                        activeIndex: activeMatchIndex,
+                        isFocused: $findFocused,
+                        onPrevious: { stepMatch(delta: -1) },
+                        onNext: { stepMatch(delta: 1) },
+                        onClose: {
+                            isFindOpen = false
+                            findQuery = ""
+                        }
+                    )
+                    HairlineDivider()
+                }
+
+                if let file = store.selectedDiffFile {
+                    fileHeaderBar(file: file)
+                    HairlineDivider()
+
+                    ScrollViewReader { proxy in
+                        GeometryReader { geo in
+                            Group {
+                                if displayMode == .sideBySide {
+                                    ScrollView(.vertical) {
+                                        diffCodeContent(file: file, commentIndex: commentIndex, isLiveWorktree: isLiveWorktree)
+                                            .frame(width: geo.size.width, alignment: .leading)
+                                            .padding(.bottom, 16)
+                                    }
+                                } else {
+                                    ScrollView([.vertical, .horizontal]) {
+                                        diffCodeContent(file: file, commentIndex: commentIndex, isLiveWorktree: isLiveWorktree)
+                                            .frame(minWidth: geo.size.width, alignment: .leading)
+                                            .padding(.bottom, 16)
                                     }
                                 }
-                            } label: {
-                                HStack(spacing: 3) {
-                                    Text(store.selectedDiffRunId.map { "Run #\($0)" } ?? "Turn")
-                                        .font(.system(size: 10.5, weight: store.selectedDiffRunId != nil ? .semibold : .regular))
-                                    Image(systemName: "chevron.down")
-                                        .font(.system(size: 8, weight: .semibold))
-                                }
-                                .foregroundStyle(store.selectedDiffRunId != nil ? ToolrollPalette.ink : ToolrollPalette.muted)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(store.selectedDiffRunId != nil ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: 4))
                             }
-                            .menuStyle(.borderlessButton)
-                            .fixedSize()
+                            .background(ToolrollPalette.codeBg)
                         }
-                        .padding(2)
-                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
-                    } else if let run = diff.run {
-                        Text("Run #\(run)")
-                            .font(.system(size: 11, design: .monospaced))
+                        .onChange(of: scrollTick) { _, _ in
+                            guard let target = scrollTargetID else { return }
+                            withAnimation(reduceMotion ? nil : .snappy(duration: DesignTokens.motionFast, extraBounce: 0)) {
+                                proxy.scrollTo(target, anchor: .center)
+                            }
+                        }
+                    }
+                } else if store.diffFileFailed, let path = store.selectedDiffPath {
+                    ContentUnavailableView {
+                        Label("Couldn’t load changes", systemImage: "doc")
+                    } actions: {
+                        Button("Try again") { Task { await store.selectDiffFile(path: path) } }
+                    }
+                } else if store.selectedDiffPath != nil {
+                    VStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("Loading changes…")
+                            .font(.callout)
                             .foregroundStyle(ToolrollPalette.muted)
                     }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(ToolrollPalette.raised)
-
-                HairlineDivider()
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(diff.files) { file in
-                            let selected = store.selectedDiffPath == file.path
-                            let queuedInFile = store.chats.pendingTaskReviewComments.filter { $0.path == file.path }.count
-                            Button {
-                                clearSelection()
-                                Task { await store.selectDiffFile(path: file.path) }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Text((file.path as NSString).lastPathComponent)
-                                        .font(.system(size: 11, weight: selected ? .semibold : .regular, design: .monospaced))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                    if let a = file.added, a > 0 {
-                                        Text("+\(a)")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.success)
-                                    }
-                                    if let r = file.removed, r > 0 {
-                                        Text("-\(r)")
-                                            .font(.system(size: 10, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.danger)
-                                    }
-                                    if queuedInFile > 0 {
-                                        Text("\(queuedInFile)")
-                                            .font(.callout.weight(.medium))
-                                            .foregroundStyle(Color.accentColor)
-                                            .accessibilityLabel("\(queuedInFile) queued")
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .toolrollHoverSurface(cornerRadius: 4, isSelected: selected)
-                                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(selected ? ToolrollPalette.ink.opacity(0.4) : ToolrollPalette.line, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                }
-                .background(ToolrollPalette.ground)
-
-                HairlineDivider()
-
-                GeometryReader { geo in
-                    ScrollView([.vertical, .horizontal]) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            if let file = store.selectedDiffFile {
-                                HStack(spacing: 8) {
-                                    Text(file.path)
-                                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                    Spacer()
-                                    Text("Click + on a line · Shift-click to select range")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(ToolrollPalette.secondary(0.8))
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.top, 10)
-
-                                ForEach(file.hunks) { hunk in
-                                    VStack(alignment: .leading, spacing: 0) {
-                                        Text(hunk.header)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(ToolrollPalette.muted)
-                                            .padding(.horizontal, 12)
-                                            .padding(.vertical, 5)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                            .background(ToolrollPalette.raised)
-
-                                        ForEach(hunk.lines) { line in
-                                            diffLineRow(line, filePath: file.path, hunkLines: hunk.lines)
-                                        }
-                                    }
-                                    .overlay(
-                                        Rectangle()
-                                            .strokeBorder(ToolrollPalette.line, lineWidth: 0.5)
-                                    )
-                                }
-                            }
-                        }
-                        .frame(minWidth: geo.size.width, alignment: .leading)
-                        .padding(.bottom, 16)
-                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(ToolrollPalette.codeBg)
                 }
 
-                if !store.chats.pendingTaskReviewComments.isEmpty {
+                if !queuedTaskComments.isEmpty {
                     HairlineDivider()
-                    taskReviewBatchBar
+                    taskReviewBatchBar(queued: queuedTaskComments)
+                        .disabled(sendingBatch)
                 }
             } else {
                 ContentUnavailableView {
@@ -771,37 +903,346 @@ private struct DiffInspectorView: View {
                 .background(ToolrollPalette.codeBg)
             }
         }
+        .onChange(of: store.selectedDiffFile, initial: true) { _, _ in resetLayout() }
+        .onChange(of: currentFileKey) { _, _ in
+            selection.clearSelection()
+            resetLayout()
+        }
+        .onChange(of: findQuery) { _, _ in
+            activeMatchIndex = 0
+            if let first = matchIDs.first { jumpToRow(first) }
+        }
     }
 
-    private var taskReviewBatchBar: some View {
-        let queued = store.chats.pendingTaskReviewComments
-        let fileCount = Set(queued.map(\.path)).count
-        return VStack(alignment: .leading, spacing: 6) {
+    private func topSummaryBar(diff: ResultDiffResponse, isLiveWorktree: Bool) -> some View {
+        HStack(spacing: 8) {
+            if isLiveWorktree {
+                StatusChip(tone: .running, label: "Live worktree")
+            }
+            if let totals = diff.totals {
+                Text("\(totals.files) \(totals.files == 1 ? "file" : "files")")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+                Text("+\(totals.added)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ToolrollPalette.success)
+                Text("−\(totals.removed)")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(ToolrollPalette.danger)
+            } else {
+                Text(diff.files.count == 1 ? "1 file" : "\(diff.files.count) files")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.ink)
+            }
+
+            Spacer(minLength: 4)
+
+            if !store.activeProfile.isDemo, store.availableDiffRuns.count > 1 {
+                HStack(spacing: 2) {
+                    Button {
+                        Task { await store.selectDiffRun(nil) }
+                    } label: {
+                        Text("Branch")
+                            .font(.system(size: 10.5, weight: store.selectedDiffRunId == nil ? .semibold : .regular))
+                            .foregroundStyle(store.selectedDiffRunId == nil ? ToolrollPalette.ink : ToolrollPalette.muted)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(store.selectedDiffRunId == nil ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .buttonStyle(.plain)
+
+                    Menu {
+                        ForEach(store.availableDiffRuns.reversed(), id: \.self) { runId in
+                            Button {
+                                Task { await store.selectDiffRun(runId) }
+                            } label: {
+                                if store.selectedDiffRunId == runId {
+                                    Label("Run #\(runId)", systemImage: "checkmark")
+                                } else {
+                                    Text("Run #\(runId)")
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(store.selectedDiffRunId.map { "Run #\($0)" } ?? "Turn")
+                                .font(.system(size: 10.5, weight: store.selectedDiffRunId != nil ? .semibold : .regular))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .semibold))
+                        }
+                        .foregroundStyle(store.selectedDiffRunId != nil ? ToolrollPalette.ink : ToolrollPalette.muted)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(store.selectedDiffRunId != nil ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: 4))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+                .padding(2)
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            } else if let run = diff.run {
+                Text("Run #\(run)")
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+
+            HStack(spacing: 2) {
+                ForEach(DiffDisplayMode.allCases) { mode in
+                    let active = displayMode == mode
+                    Button {
+                        displayMode = mode
+                    } label: {
+                        Image(systemName: mode == .unified ? "rectangle.grid.1x2" : "rectangle.split.2x1")
+                            .font(.system(size: 10.5, weight: active ? .semibold : .regular))
+                            .foregroundStyle(active ? ToolrollPalette.ink : ToolrollPalette.muted)
+                            .frame(width: 24, height: 20)
+                            .background(active ? ToolrollPalette.ground : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(mode.title)
+                    .accessibilityLabel(mode.title)
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                }
+            }
+            .padding(2)
+            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+
+            Button {
+                isFindOpen = true
+                findFocused = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(ToolrollIconButtonStyle(size: 22))
+            .keyboardShortcut("f", modifiers: [.command])
+            .help("Find in diff (⌘F)")
+            .accessibilityLabel("Find in diff")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(ToolrollPalette.raised)
+    }
+
+    private func fileStrip(diff: ResultDiffResponse, commentIndex: MacDiffCommentIndex) -> some View {
+        HStack(spacing: 6) {
+            if diff.files.count > 1 {
+                Button {
+                    stepFile(in: diff.files, delta: -1)
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(ToolrollIconButtonStyle(size: 22))
+                .keyboardShortcut("[", modifiers: [.command, .option, .shift])
+                .help("Previous file (⇧⌥⌘[)")
+                .accessibilityLabel("Previous file")
+
+                Button {
+                    stepFile(in: diff.files, delta: 1)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(ToolrollIconButtonStyle(size: 22))
+                .keyboardShortcut("]", modifiers: [.command, .option, .shift])
+                .help("Next file (⇧⌥⌘])")
+                .accessibilityLabel("Next file")
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(diff.files) { file in
+                        let selected = store.selectedDiffPath == file.path
+                        let queuedInFile = commentIndex.queuedCount(for: file.path)
+                        Button {
+                            selection.clearSelection()
+                            Task { await store.selectDiffFile(path: file.path) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text((file.path as NSString).lastPathComponent)
+                                    .font(.system(size: 11, weight: selected ? .semibold : .regular, design: .monospaced))
+                                    .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
+                                if let a = file.added, a > 0 {
+                                    Text("+\(a)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(ToolrollPalette.success)
+                                }
+                                if let r = file.removed, r > 0 {
+                                    Text("−\(r)")
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(ToolrollPalette.danger)
+                                }
+                                if queuedInFile > 0 {
+                                    Text("\(queuedInFile)")
+                                        .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                        .foregroundStyle(ToolrollPalette.tint)
+                                        .accessibilityLabel("\(queuedInFile) queued")
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(selected ? ToolrollPalette.raised : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+                            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: selected)
+                        }
+                        .buttonStyle(.plain)
+                        .help(file.path)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(ToolrollPalette.ground)
+    }
+
+    private func fileHeaderBar(file: ResultDiffFileResponse) -> some View {
+        return HStack(spacing: 6) {
+            Text(file.path)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundStyle(ToolrollPalette.muted)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+
+            if file.linesTruncated {
+                Text("Partial diff").font(.caption)
+            }
+
+            Spacer(minLength: 4)
+
+            if !hunkAnchors.isEmpty {
+                Button {
+                    stepHunk(delta: -1)
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(ToolrollIconButtonStyle(size: 22))
+                .keyboardShortcut("[", modifiers: [.command, .option])
+                .help("Previous change (⌥⌘[)")
+                .accessibilityLabel("Previous change")
+
+                Button {
+                    stepHunk(delta: 1)
+                } label: {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 10, weight: .semibold))
+                }
+                .buttonStyle(ToolrollIconButtonStyle(size: 22))
+                .keyboardShortcut("]", modifiers: [.command, .option])
+                .help("Next change (⌥⌘])")
+                .accessibilityLabel("Next change")
+            }
+
+            MacDiffFileActions(store: store, project: store.selectedRow?.project, path: file.path)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(ToolrollPalette.paper)
+    }
+
+    private func diffCodeContent(
+        file: ResultDiffFileResponse,
+        commentIndex: MacDiffCommentIndex,
+        isLiveWorktree: Bool
+    ) -> some View {
+        let activeRange = selection.normalizedRange(for: file.path)
+        let draft = store.chats.reviewDraft(scope: reviewKey, path: file.path, old: selection.quoteOld, anchor: selection.selectionStartLine)
+        let quoteText = activeRange.flatMap { DiffReviewEngine.messageQuote(path: file.path, range: $0, old: selection.quoteOld, lines: renderedDiffLines) }
+        let canExpand = store.client != nil && !store.activeProfile.isDemo && store.effectiveDiffResponse?.run != nil
+        func comment(_ text: String) -> InlineDiffComment? {
+            let note = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let range = activeRange, let quoteText, !note.isEmpty else { return nil }
+            return InlineDiffComment(path: file.path, line: range.lowerBound, endLine: range.upperBound,
+                                     snippet: quoteText, text: note, old: selection.quoteOld, scope: .branch)
+        }
+        return MacDiffCodeView(
+            rows: cachedRows,
+            sideBySideRows: cachedSideBySideRows,
+            displayMode: displayMode,
+            quoteOld: selection.quoteOld,
+            selectedRange: activeRange,
+            commentDraft: draft,
+            comments: commentIndex,
+            searchQuery: isFindOpen ? findQuery : "",
+            activeMatchRowID: isFindOpen ? activeMatchRowID : nil,
+            loadingGapIDs: loadingGapIDs,
+            gapProblem: gapProblem,
+            compact: false,
+            canSaveInline: canExpand || store.activeProfile.isDemo,
+            primaryQueueButton: true,
+            canQuoteSelection: activeRange == nil || quoteText != nil,
+            selectionWarning: activeRange != nil && quoteText == nil ? "Select consecutive lines in one change." : nil,
+            onSelectLine: { line, old, shift in
+                selection.handleLineSelect(filePath: file.path, line: line, targetOld: old, shiftHeld: shift)
+            },
+            onUnfold: { foldID in
+                activeUnfolded.insert(foldID)
+                rebuildLayout()
+            },
+            onExpandGap: canExpand ? { gap in
+                expandGap(gap, for: file, isLiveWorktree: isLiveWorktree)
+            } : nil,
+            onQuote: {
+                guard let id = store.selectedTaskId, let quote = quoteText else {
+                    store.notice = WorkbenchNotice(kind: .info, message: "Select consecutive lines in one change.")
+                    return
+                }
+                let draft = store.chats.taskSteerDrafts[id]?.text ?? ""
+                store.chats.taskSteerDrafts[id, default: ComposerDraft()].text = draft.isEmpty ? quote : draft + "\n\n" + quote
+                store.composerFocusTick &+= 1
+                selection.clearSelection()
+            },
+            onQueueComment: { text in
+                guard let item = comment(text) else { return }
+                store.chats.queueTaskComment(item, for: reviewKey)
+                draft.wrappedValue = ""
+                selection.clearSelection()
+            },
+            onSaveComment: { text in
+                if let item = comment(text) { saveInlineComment(item, draft: draft) }
+            },
+            onCancelComment: {
+                draft.wrappedValue = ""
+                selection.clearSelection()
+            },
+            onRemoveQueued: { id in
+                store.chats.removeTaskComment(id: id, for: reviewKey)
+            }
+        )
+        .disabled(saving)
+    }
+
+    private func taskReviewBatchBar(queued: [InlineDiffComment]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             if isBatchListExpanded {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(queued) { item in
                             HStack(alignment: .top, spacing: 6) {
-                                Text("\((item.path as NSString).lastPathComponent):\(item.lineRangeLabel)")
-                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.live)
-                                Text(item.text)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                    .lineLimit(2)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: item.snippet ?? item.locationLabel)
+                                        .font(.caption.monospaced())
+                                    Text(verbatim: item.text)
+                                        .font(.body)
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
                                 Spacer()
                                 Button {
-                                    store.removeTaskReviewComment(id: item.id)
+                                    store.chats.removeTaskComment(id: item.id, for: reviewKey)
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 9, weight: .semibold))
                                         .foregroundStyle(ToolrollPalette.muted)
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Remove comment")
                             }
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
-                            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 4))
+                            .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                     }
                 }
@@ -810,14 +1251,14 @@ private struct DiffInspectorView: View {
 
             HStack(spacing: 8) {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.14)) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: DesignTokens.motionFast)) {
                         isBatchListExpanded.toggle()
                     }
                 } label: {
                     HStack(spacing: 5) {
                         Image(systemName: isBatchListExpanded ? "chevron.down" : "chevron.up")
                             .font(.system(size: 9, weight: .semibold))
-                        Text("\(queued.count) review \(queued.count == 1 ? "note" : "notes") · \(fileCount) \(fileCount == 1 ? "file" : "files")")
+                        Text(queued.count == 1 ? "1 comment" : "\(queued.count) comments")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundStyle(ToolrollPalette.ink)
@@ -827,251 +1268,28 @@ private struct DiffInspectorView: View {
                 Spacer()
 
                 Button("Clear") {
-                    store.clearTaskReviewComments()
+                    store.chats.clearTaskComments(for: reviewKey)
                     isBatchListExpanded = false
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
 
-                Button("Send Batch (⌘⏎)") {
-                    isBatchListExpanded = false
-                    let sender = store.sender
-                    Task { await store.sendQueuedTaskReviewBatch(from: sender) }
+                Button("Send comments") {
+                    guard !sendingBatch else { return }
+                    sendingBatch = true
+                    Task { [sender = store.sender, key = reviewKey] in
+                        defer { sendingBatch = false }
+                        await store.sendQueuedTaskReviewBatch(from: sender, scope: key)
+                    }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .keyboardShortcut(.return, modifiers: .command)
+                .disabled(store.busyLabel != nil || store.activeProfile.isDemo)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(ToolrollPalette.raised)
-    }
-
-    private func diffLineRow(_ line: DiffLine, filePath: String, hunkLines: [DiffLine]) -> some View {
-        let targetLine = line.newLine ?? line.oldLine
-        let activeRange = (line.isDeletion == quoteOld || (!line.isDeletion && !line.isAddition)) ? normalizedRange(for: filePath) : nil
-        let isInSelectedRange = targetLine.map { ln in activeRange?.contains(ln) ?? false } ?? false
-        let isComposerAnchor = targetLine != nil && activeRange?.upperBound == targetLine
-
-        let savedComments = targetLine.map { ln in
-            store.chats.inlineDiffComments.filter { $0.path == filePath && $0.line == ln }
-        } ?? []
-        let queuedComments = targetLine.map { ln in
-            store.chats.pendingTaskReviewComments.filter { $0.path == filePath && ($0.endLine ?? $0.line) == ln }
-        } ?? []
-
-        return DiffLineRowView(
-            line: line,
-            isSelectedInRange: isInSelectedRange,
-            isCommenting: isComposerAnchor,
-            activeRangeLabel: activeRange.map { r in r.lowerBound == r.upperBound ? "L\(r.lowerBound)" : "L\(r.lowerBound)-\(r.upperBound)" },
-            commentDraft: $commentDraft,
-            existingComments: savedComments,
-            queuedComments: queuedComments,
-            onToggleComment: {
-                guard let ln = targetLine else { return }
-                handleLineSelect(filePath: filePath, line: ln, old: line.isDeletion)
-            },
-            onQuote: {
-                guard let id = store.selectedTaskId, let range = activeRange,
-                      let quote = DiffReviewEngine.messageQuote(path: filePath, range: range, old: quoteOld, lines: hunkLines) else {
-                    store.notice = WorkbenchNotice(kind: .info, message: "Select consecutive lines in one change.")
-                    return
-                }
-                let draft = store.chats.taskSteerDrafts[id]?.text ?? ""
-                store.chats.taskSteerDrafts[id, default: ComposerDraft()].text = draft.isEmpty ? quote : draft + "\n\n" + quote
-                store.composerFocusTick &+= 1
-                clearSelection()
-            },
-            onQueueComment: { text in
-                guard let range = activeRange else { return }
-                let snippet = DiffReviewEngine.extractSnippet(from: hunkLines, startLine: range.lowerBound, endLine: range.upperBound)
-                store.queueTaskReviewComment(
-                    path: filePath,
-                    startLine: range.lowerBound,
-                    endLine: range.lowerBound == range.upperBound ? nil : range.upperBound,
-                    snippet: snippet,
-                    text: text
-                )
-                clearSelection()
-            },
-            onSaveComment: { text in
-                guard let ln = activeRange?.lowerBound ?? targetLine else { return }
-                clearSelection()
-                let sender = store.sender
-                Task { await store.addInlineDiffComment(path: filePath, line: ln, text: text, from: sender) }
-            },
-            onRemoveQueued: { id in
-                store.removeTaskReviewComment(id: id)
-            }
-        )
-    }
-}
-
-private struct DiffLineRowView: View {
-    let line: DiffLine
-    let isSelectedInRange: Bool
-    let isCommenting: Bool
-    let activeRangeLabel: String?
-    @Binding var commentDraft: String
-    let existingComments: [InlineDiffComment]
-    let queuedComments: [InlineDiffComment]
-    let onToggleComment: () -> Void
-    let onQuote: () -> Void
-    let onQueueComment: (String) -> Void
-    let onSaveComment: (String) -> Void
-    let onRemoveQueued: (UUID) -> Void
-    @State private var isHovered: Bool = false
-
-    var body: some View {
-        let isAdd = line.isAddition
-        let isDel = line.isDeletion
-        let isMeta = line.isMeta
-        let prefix = isAdd ? "+" : (isDel ? "-" : " ")
-        let rowBg: Color = isSelectedInRange
-            ? ToolrollPalette.live.opacity(0.16)
-            : (isAdd
-                ? ToolrollPalette.success.opacity(0.14)
-                : (isDel ? ToolrollPalette.danger.opacity(0.14) : (isHovered ? ToolrollPalette.raised.opacity(0.55) : .clear)))
-        let stripeColor: Color = isSelectedInRange
-            ? ToolrollPalette.live
-            : (isAdd ? ToolrollPalette.success : (isDel ? ToolrollPalette.danger : .clear))
-        let gutterFg: Color = isAdd
-            ? ToolrollPalette.success.opacity(0.8)
-            : (isDel ? ToolrollPalette.danger.opacity(0.8) : ToolrollPalette.muted.opacity(0.75))
-        let signFg: Color = isAdd
-            ? ToolrollPalette.success
-            : (isDel ? ToolrollPalette.danger : ToolrollPalette.muted.opacity(0.45))
-        let codeFg: Color = isAdd
-            ? ToolrollPalette.success
-            : (isDel ? ToolrollPalette.danger : (isMeta ? ToolrollPalette.muted : ToolrollPalette.ink.opacity(0.88)))
-        let targetLine = line.newLine ?? line.oldLine
-        let hasNotes = !existingComments.isEmpty || !queuedComments.isEmpty
-
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                Rectangle()
-                    .fill(stripeColor)
-                    .frame(width: 2.5)
-
-                Group {
-                    if let ln = targetLine, isHovered || isCommenting || isSelectedInRange || hasNotes {
-                        Button(action: onToggleComment) {
-                            Image(systemName: hasNotes ? "text.bubble.fill" : "plus")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(isCommenting || isSelectedInRange || hasNotes ? ToolrollPalette.live : ToolrollPalette.ink)
-                                .frame(width: 16, height: 16)
-                                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 3))
-                                .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(ToolrollPalette.line, lineWidth: 0.75))
-                        }
-                        .buttonStyle(.plain)
-                        .help("Comment on line \(ln) (Shift-click to select range)")
-                    } else {
-                        Color.clear.frame(width: 16, height: 16)
-                    }
-                }
-                .padding(.leading, 4)
-
-                Text(line.oldLine.map(String.init) ?? "")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(gutterFg)
-                    .frame(width: 30, alignment: .trailing)
-
-                Text(line.newLine.map(String.init) ?? "")
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(gutterFg)
-                    .frame(width: 30, alignment: .trailing)
-                    .padding(.leading, 4)
-
-                Text(prefix)
-                    .font(.system(size: 11.5, weight: (isAdd || isDel) ? .bold : .regular, design: .monospaced))
-                    .foregroundStyle(signFg)
-                    .frame(width: 14, alignment: .center)
-                    .padding(.leading, 4)
-
-                Text(line.text)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(codeFg)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .textSelection(.enabled)
-
-                Spacer(minLength: 16)
-            }
-            .padding(.trailing, 10)
-            .padding(.vertical, 2)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(rowBg)
-            .onHover { isHovered = $0 }
-
-            if isCommenting {
-                Button("Quote in message", action: onQuote).keyboardShortcut("'", modifiers: [.command])
-                HStack(spacing: 6) {
-                    Text(activeRangeLabel ?? "L\(targetLine ?? 0)")
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.live)
-                    TextField("Add review note for batch…", text: $commentDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.ink)
-                        .onSubmit {
-                            let trimmed = commentDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty { onQueueComment(commentDraft) }
-                        }
-                    Button("Queue") {
-                        onQueueComment(commentDraft)
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Save") {
-                        onSaveComment(commentDraft)
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    .disabled(commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(ToolrollPalette.raised)
-            }
-
-            ForEach(queuedComments) { note in
-                HStack(spacing: 6) {
-                    Image(systemName: "clock.badge.checkmark")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(ToolrollPalette.live)
-                    Text("Queued L\(note.lineRangeLabel): \(note.text)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Spacer()
-                    Button {
-                        onRemoveQueued(note.id)
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5)
-                .background(ToolrollPalette.live.opacity(0.08))
-            }
-
-            ForEach(existingComments) { note in
-                HStack(spacing: 6) {
-                    Image(systemName: "text.bubble.fill")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(ToolrollPalette.live)
-                    Text("L\(note.lineRangeLabel): \(note.text)")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Spacer()
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 5)
-                .background(ToolrollPalette.raised)
-            }
-        }
     }
 }
 
@@ -1097,6 +1315,7 @@ private struct LeadThreadView: View {
             MacLiveShelf(store: store, pane: shelf).equatable().padding(.horizontal, 10)
 
             VStack(alignment: .leading, spacing: 8) {
+                LeadComposerControls(store: store, draft: \.leadTab)
                 LeadSendRecovery(store: store)
                 if store.leadChat.canSend || store.activeProfile.isDemo, let problem = draft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)

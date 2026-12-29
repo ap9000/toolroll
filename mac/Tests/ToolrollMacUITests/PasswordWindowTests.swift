@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ToolrollSharedUI
 import Testing
 @testable import ToolrollCore
 @testable import ToolrollApp
@@ -33,6 +34,18 @@ final class Screen {
         let name = [read(node, "accessibilityLabel"), read(node, "accessibilityTitle")].lazy.compactMap { $0 as? String }.first { !$0.isEmpty }
         let own = read(node, "accessibilityRole") as? String == NSAccessibility.Role.button.rawValue ? [(name ?? "", node)] : []
         return own + (read(node, "accessibilityChildren") as? [Any] ?? []).flatMap { buttons(in: $0) }
+    }
+
+    func exposes(_ words: String) -> Bool {
+        func contains(_ node: Any?) -> Bool {
+            guard let node = node as? NSObject else { return false }
+            for key in ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"] {
+                if (read(node, key) as? String)?.contains(words) == true { return true }
+            }
+            return (read(node, "accessibilityChildren") as? [Any] ?? []).contains(where: contains)
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return contains(window.contentView)
     }
 
     func control(_ identifier: String) -> AnyObject? {
@@ -78,7 +91,85 @@ final class Screen {
 }
 
 @MainActor
+private final class CountedClicks: NSObject {
+    private(set) var count = 0
+
+    func press(_ screen: Screen, _ name: String) throws {
+        count += 1
+        try #require(screen.press(name))
+    }
+
+    func pickHigh(_ control: AnyObject) throws {
+        let button = try #require((control as? NSCell)?.controlView as? NSControl)
+        NotificationCenter.default.addObserver(self, selector: #selector(pick), name: NSMenu.didBeginTrackingNotification, object: nil)
+        defer { NotificationCenter.default.removeObserver(self) }
+        count += 1
+        button.performClick(nil)
+    }
+
+    @objc private func pick(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu else { return }
+        perform(#selector(choose), with: menu, afterDelay: 0, inModes: [.eventTracking])
+    }
+
+    @objc private func choose(_ menu: NSMenu) {
+        defer { menu.cancelTrackingWithoutAnimation() }
+        guard let index = menu.items.firstIndex(where: {
+            $0.isEnabled && !$0.isHidden && ($0 as AnyObject).accessibilityIdentifier?() == "lead.pick.codex-subscription.gpt-6.3-astra.high"
+        }) else { return }
+        count += 1
+        menu.performActionForItem(at: index)
+    }
+}
+
+@MainActor
 extension AccountSwitchTests {
+    @Test("The Lead composer uses the saved effort and starts the selected workflow")
+    func composerChoices() async throws {
+        let store = WorkbenchStore(demoMode: true)
+        let saved = LeadSettings.sample("persistent")
+        func menuHeight(loaded: Bool, unavailable: Bool = false) -> CGFloat {
+            let menu = LeadModelMenu(loaded ? saved.catalog.map { .init($0.provider, $0.label, $0.options) } : [],
+                                     digest: saved.digest, current: loaded ? LeadSettings.sample(unavailable ? nil : "persistent").selection : nil,
+                                     unavailable: unavailable, working: false) { _ in }
+            return NSHostingView(rootView: menu.frame(width: 260)).fittingSize.height
+        }
+        #expect(menuHeight(loaded: false) == menuHeight(loaded: true))
+        #expect(menuHeight(loaded: false) == menuHeight(loaded: true, unavailable: true))
+        let composer = Screen(LeadComposerControls(store: store))
+        defer { composer.close() }
+        try await until("Lead model") { composer.exposes("GPT-6.3 Astra") }
+        let firstHeight = composer.window.contentView?.fittingSize.height
+        let clicks = CountedClicks()
+        let menu = try #require(composer.control("lead.model"))
+        try clicks.pickHigh(menu)
+        try #require(clicks.count == 2)
+        try await until("Saved effort") { composer.exposes("GPT-6.3 Astra, High") }
+        #expect(store.sampleLeadEffort == "high")
+        #expect(!composer.exposes("Open on your Mac"))
+        store.homeDraft.wrappedValue.text = "Keep the filter when switching tabs"
+        #expect(composer.window.contentView?.fittingSize.height == firstHeight)
+        store.leadSettings.remember(.sample("medium"), scope: "another project")
+        let cached = try await store.leadSettings.read(store.accountMark.uuidString + "installation") {
+            Issue.record("Typing must keep the saved settings")
+            return LeadSettings.sample(nil)
+        }
+        #expect(cached.effort == "high")
+        let start = clicks.count
+        try clicks.press(composer, "New task")
+        try #require(store.isNewTaskSheetOpen)
+        let sheet = Screen(NewTaskSheet(store: store))
+        defer { sheet.close() }
+        try await until("Project workflows") { sheet.containsIdentifier("workflow.pick.bug-fix") }
+        #expect(store.chats.newTask.title.text == "Keep the filter when switching tabs")
+        try clicks.press(sheet, "Bug Fix")
+        try await until("Start") { sheet.exposes("Start") }
+        try clicks.press(sheet, "Start")
+        #expect(clicks.count - start <= 3)
+        try await until("Started workflow") { store.notice?.message == "Started Bug Fix (demo)." }
+        #expect(!sheet.exposes("Open on your Mac"))
+    }
+
     @Test("A password window opens only on the connection where its button was pressed",
           arguments: ["card", "card waiting", "banner", "merge", "merge waiting", "task"], ["same", "alice", "sam"])
     func passwordWindowOpens(place: String, account: String) async throws {
@@ -231,5 +322,81 @@ extension AccountSwitchTests {
         case "task": try await until("the plan again") { store.approvalCard?.problem == "Enter your password to approve." }
         default: #expect(!store.showPasswordNudge)
         }
+    }
+
+    @Test("A new ship preview requires review before authentication, even with the same filenames", arguments: [true, false])
+    func directChatShipSubstantiveChangeBlocksAuth(filesChanged: Bool) async throws {
+        var initial = preview
+        initial["title"] = "Totals "
+        var updated = initial
+        updated["termsDigest"] = "d2"
+        if filesChanged { updated["changedFiles"] = ["a.swift", "b.swift"] }
+        let merge = chatPath + "/ship"
+        let store = opened([merge + "-preview": initial, merge: ["ok": true, "said": "Shipped."]])
+        store.approvalSecuritySettings = .init(requireConfirmation: true)
+        await store.openChatShipSheet(threadId: chat)
+        AccountEngine.with { $0.replies[merge + "-preview"] = updated }
+        let screen = Screen(DirectChatShipSheet(store: store))
+        defer { screen.close() }
+        try await until("Merge changes") { screen.press("Merge changes") }
+        try await until("updated preview") { store.chatShipPreview?.termsDigest == "d2" }
+        try await until("review notice") { store.chatShipError != nil }
+        #expect(screen.password == nil)
+        #expect(sentBy(merge).isEmpty)
+        try await until("reviewed changes") { screen.press("Merge changes") }
+        try await until("password prompt") { screen.password != nil }
+        try await until("password") { screen.type(typed) }
+        try await until("shipped") { !store.isChatShipSheetOpen }
+        let posts = AccountEngine.with { $0.posts.filter { $0.path == merge } }
+        #expect(posts.count == 1 && posts.first?.raw.contains("termsDigest=d2") == true)
+    }
+
+    @Test("An unavailable Touch ID prompt falls back to the password confirmation sheet", arguments: ["merge", "banner", "task"])
+    func touchIDCancelFallsBackToPassword(place: String) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let database = folder.appendingPathComponent("orders.db").path
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let digest = String(repeating: "a", count: 32)
+        let setting = #"{"mode":"allowlist","hosts":["api.example.com","cdn.example.com"],"loopback":"any"}"#
+        let terms = #"{"id":"r1","repo":"/shop","digest":"\#(digest)","words":["Allow"],"change":{"add":["api.example.com","cdn.example.com"],"remove":[]},"before":\#(setting),"after":\#(setting)}"#
+        let page = "<div data-agent-request=\"r1\" data-agent-request-digest=\"\(digest)\" data-agent-request-terms=\"\(terms.replacingOccurrences(of: "\"", with: "&quot;"))\"></div>"
+        let settings = "/settings/project", allow = settings + "/network", merge = chatPath + "/ship", setup = "/control/setup-approve"
+        AgentRequestStore.appendForTesting(databasePath: database, request: AgentRequest(
+            id: "r1", kind: .network, repo: "/shop", projectName: "Shop", requester: "Claude", summary: "s", why: "w",
+            params: .init(hosts: ["api.example.com", "cdn.example.com"])))
+        let store = opened([settings: ["html": page], allow: ["ok": true, "words": "Saved."], merge + "-preview": preview,
+                            merge: ["ok": true, "said": "Shipped."], setup: ["ok": true, "words": "Saved."],
+                            "/control/setup-preview": ["html": #"<input name="nonce" value="n"><input name="fingerprint" value="f">"#]], database: database)
+        store.approvalSecuritySettings = .init(requireConfirmation: true)
+        store.approvalKeychain = .init(available: { true }, contains: { _, _ in true }, save: { _, _, _ in }, remove: { _, _ in })
+        store.refreshTouchIDState()
+        try #require(store.isTouchIDEnabled)
+        let screen: Screen, button: String
+        switch place {
+        case "banner":
+            store.refreshAgentRequests(notifyNew: false)
+            (screen, button) = (Screen(AgentRequestsBannerView(store: store)), "Allow")
+        case "task":
+            try FileManager.default.createDirectory(at: folder.appendingPathComponent("Shop"), withIntermediateDirectories: true)
+            store.projectsRead = ProjectsResponse(canAdd: true, projects: [.init(name: "Shop", path: folder.appendingPathComponent("Shop").path)])
+            store.workRowsResponse = try JSONDecoder().decode(WorkRowsResponse.self, from: Data(#"{"rows":[{"id":"tax","title":"Tax","status":"running","project":"Shop"}]}"#.utf8))
+            store.selectedTaskId = "tax"
+            store.stepCards = try JSONDecoder().decode(StepCardsResponse.self, from: Data(#"{"version":1,"task":{"id":"tax","title":"Tax","state":"running"},"cards":[{"key":"build","label":"Build","state":"now","mark":"dot","sentence":"Building","needsYou":false,"inChain":true,"runs":[7]}]}"#.utf8))
+            store.selectedLiveRunId = 7
+            store.liveRunRecords = [LiveAgentRecord(k: "text", at: "2026-12-01T10:00:00Z", textLines: ["getaddrinfo ENOTFOUND registry.npmjs.org"])]
+            (screen, button) = (Screen(TaskCockpitView(store: store)), "Approve setup")
+        default:
+            await store.openChatShipSheet(threadId: chat)
+            (screen, button) = (Screen(DirectChatShipSheet(store: store)), "Merge changes")
+        }
+        defer { screen.close() }
+        if place == "banner" {
+            try await until("hosts and local access before Allow") {
+                screen.exposes("api.example.com") && screen.exposes("cdn.example.com") && screen.exposes("Local services on this Mac")
+            }
+        }
+        try await until(button) { screen.press(button) }
+        try await until("password fallback sheet") { screen.password != nil }
+        #expect(screen.password != nil)
     }
 }
