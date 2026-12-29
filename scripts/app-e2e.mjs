@@ -1115,7 +1115,7 @@ async function reviewFromHome(id) {
 }
 async function openPlan(id) {
   await watchHydration(page);
-  await page.goto(`${base}/t/${id}`);
+  await gotoSettled(page, `${base}/t/${id}`);
   await untilHydrated(page);
 }
 async function approveOnPage(id, effort = null) {
@@ -1385,7 +1385,7 @@ await journey("task", SCRIPTED, "Send it back asking for more than the plan allo
   const scope = rows(`SELECT goal, acceptance_json FROM task_scope WHERE task_id = '${child}'`)[0];
   if (!/multiply/i.test(`${scope.goal}\n${scope.acceptance_json}`)) throw new Error(`the updated plan leaves multiply out: ${scope.goal.slice(0, 300)}`);
   // What a person reviews: the change to the plan and why, on desktop and on a phone.
-  await page.goto(`${base}/t/${child}`);
+  await gotoSettled(page, `${base}/t/${child}`);
   const review = page.locator("summary", { hasText: /Approve plan|Review plan|Updated approval terms/ }).first();
   if (await review.count() > 0) await review.click();
   const amended = page.locator("#contract-amendment");
