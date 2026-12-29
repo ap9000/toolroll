@@ -16,8 +16,8 @@ final class SmokeUITests: XCTestCase {
                 app.launch()
                 let action = app.buttons[button].firstMatch
                 XCTAssertTrue(action.waitForExistence(timeout: 15))
-                if !action.isHittable { app.swipeUp() }
-                XCTAssertTrue(action.isHittable)
+                if !action.wait(for: \.isHittable, toEqual: true, timeout: 5) { app.swipeUp() }
+                XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 5))
                 keep(app, "fixture-" + state + "-" + scheme)
                 if state == "live-question" {
                     XCTAssertFalse(action.isEnabled)

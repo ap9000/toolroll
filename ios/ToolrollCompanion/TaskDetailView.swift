@@ -1863,7 +1863,9 @@ struct TaskDetailView: View {
             }
             Text(verbatim: ask.text).font(DesignTokens.typeTitle2).accessibilityAddTraits(.isHeader)
             TextField("Your answer", text: $liveDraft, axis: .vertical)
-                .lineLimit(2...6).textFieldStyle(.roundedBorder)
+                .lineLimit(2...6).textFieldStyle(.plain)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .accessibilityIdentifier("question.answer")
                 .disabled(sendingAnswer)
             if answer.utf16.count > 1500 {
