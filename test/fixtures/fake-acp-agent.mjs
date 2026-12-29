@@ -37,8 +37,15 @@ process.stdin.on("data", chunk => {
     if (message.method === "initialize") {
       if (mode === "silent-init") continue;
       const caps = mode === "no-load-session" ? { sessionCapabilities: { close: {} } } : { loadSession: true, sessionCapabilities: { close: {} } };
-      send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: caps, authMethods: [] } });
+      const authMethods = process.env.FAKE_ACP_GOOGLE ? [{ id: "oauth-personal", name: "Log in with Google" }] : [];
+      send({ id: message.id, result: { protocolVersion: 1, agentInfo: { name: "FakeCode", version: mode === "wrong-version" ? "9.9.9" : "1.0.0" }, agentCapabilities: caps, authMethods } });
+    } else if (message.method === "authenticate" && process.env.FAKE_ACP_GOOGLE && message.params.methodId === "oauth-personal") {
+      send({ id: message.id, result: {} });
     } else if (message.method === "session/new") {
+      if (mode === "auth-required") {
+        send({ id: message.id, error: { code: -32000, message: "Authentication required" } });
+        continue;
+      }
       cwd = message.params.cwd;
       loaded = false;
       if (Array.isArray(message.params.mcpServers) && message.params.mcpServers.length > 0) writeFileSync(join(cwd, "mcp.servers.json"), JSON.stringify(message.params.mcpServers));
@@ -57,6 +64,7 @@ process.stdin.on("data", chunk => {
       send({ id: message.id, result: { sessionId, configOptions: [{ id: "model", name: "Model", type: "select", currentValue: "fake/default", options: [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }] }] } });
     } else if (message.method === "session/set_config_option") {
       const current = mode === "refuse-model" ? "fake/default" : message.params.value;
+      if (mode === "effort-variant" && process.env.FAKE_ACP_HANDOFF === "1") log(`model:${current}`);
       const modelChoices = mode === "effort-variant"
         ? [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }, { value: "fake/model-high", name: "Fake (High)" }]
         : [{ value: "fake/default", name: "Default" }, { value: "fake/model", name: "Fake" }];
@@ -65,6 +73,11 @@ process.stdin.on("data", chunk => {
       prompt = message.id;
       log(`prompt:${message.params.prompt[0].text}`);
       const asked = message.params.prompt[0].text, lastLine = asked.split("\n").at(-1) ?? "";
+      if (mode === "effort-variant" && process.env.FAKE_ACP_HANDOFF === "1") {
+        update({ sessionUpdate: "tool_call", toolCallId: "cmd", title: "npm test", kind: "execute", status: "in_progress", rawInput: { command: "npm test" } });
+        update({ sessionUpdate: "tool_call_update", toolCallId: "cmd", status: "completed",
+          content: [{ type: "content", content: { type: "text", text: "Tests passed" } }] });
+      }
       const delayMatch = /\bdelay\s+(\d+)\b/.exec(lastLine);
       const pulseMatch = /\bpulse\s+(\d+)\s+(\d+)\b/.exec(lastLine);
       if (mode === "auto") mode = asked.includes("sleep 120") ? "slow" : lastLine.includes("ask permission") ? "permission" : lastLine.includes("bad permission") ? "bad-permission" : lastLine.includes("wait for go") ? "wait-go" : delayMatch !== null ? "delay" : pulseMatch !== null ? "pulse" : lastLine.includes("stall silently") ? "stall" : "ok";
@@ -159,7 +172,7 @@ process.stdin.on("data", chunk => {
         }
         update({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" });
         update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: loaded ? "Resumed and fixed done.txt." : prev === "built\n" ? "Fixed done.txt in fresh session." : "Initial build transcript marker: wrote done.txt." } });
-        send({ id: prompt, result: { stopReason: "end_turn" } });
+        send({ id: prompt, result: { stopReason: "end_turn", ...(mode === "effort-variant" && process.env.FAKE_ACP_HANDOFF === "1" ? { usage: { inputTokens: 12, outputTokens: 3, totalTokens: 15 } } : {}) } });
         continue;
       }
       update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "write done.txt", kind: "edit", status: "pending", locations: [{ path: join(cwd, "done.txt") }] });

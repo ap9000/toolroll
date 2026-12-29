@@ -17,6 +17,14 @@ A native macOS desktop workbench for Toolroll's central multiplayer Engine — b
   - **Menu Bar Extra**: live `Needs you` counter with instant activation.
   - **Native Browser-Assisted Pairing** (`PairWorkspaceSheet.swift`): pairs via `/api/connect/pair/start` + `/api/connect/pair/poll` or manual Bearer token.
 
+## Lead settings
+
+Settings → Agents & Lead reads the subscription choices from `GET /engine/models?lead=1&scope=installation`.
+A project uses its returned ID as the scope. The optional `lead` object includes its own digest, current selection,
+project overrides and model options with supported efforts. A save posts `scope`, that digest, `lead=provider|model`
+and `lead-effort` (a listed level or `auto`) to `/settings/models/agent` with the usual operator proof.
+A project reset sends `lead=clear` without effort. The web Lead form posts `effort` to `/chat/config`.
+
 ## Build, Test & Package
 
 ```bash

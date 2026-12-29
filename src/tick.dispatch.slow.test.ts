@@ -8,6 +8,7 @@
  * was given and answers in the CLI's output envelope.
  */
 
+import { fakePid } from "../test/fake-pid.js";
 import { cliApprover } from "../test/cli-world.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
@@ -64,13 +65,14 @@ describe("tick, against real git", () => {
 
   const git = (args: string[], cwd = repo) => exec("git", args, { cwd });
 
-  const run = (argv: string[], runner: Runner = agent, now: Date = T0) => {
+  const run = (argv: string[], runner: Runner = agent, now: Date = T0, setupRunner?: Runner) => {
     const [command = "", ...rest] = argv;
     lines = [];
     return runOperate(command, rest, line => lines.push(line), {
       databaseFile: db,
       now,
       agentRunner: runner,
+      ...(setupRunner === undefined ? {} : { setupRunner }),
     });
   };
 
@@ -632,7 +634,8 @@ describe("tick, against real git", () => {
     expect(payload().runs[0]).toMatchObject({ outcome: "failed", reason: "auth-expired" });
     expect(payload().dispatch).toMatchObject({ code: "signed-out", summary: "Claude needs you to sign in again" });
     await run(["task", "show", failedId]);
-    expect(lines.join("\n")).toContain("dispatch: Claude needs you to sign in again. Run `claude auth login`, then it starts again by itself.");
+    expect(lines.join("\n")).toContain("dispatch: Claude needs you to sign in again.");
+    expect(lines.join("\n")).not.toContain("claude auth login");
     const store = allowWhereUnfenced(openStore(db));
     try {
       expect(store.lookupRef(failedId)?.strikes).toBe(0);
@@ -647,10 +650,10 @@ describe("tick, against real git", () => {
 
     // status and ready say it plainly, first.
     await run(["status"]);
-    expect(lines.join("\n").split("\n")[0]).toBe("Claude needs you to sign in again — run `claude /login`. Its tasks wait until then.");
+    expect(lines.join("\n").split("\n")[0]).toBe("Claude needs you to sign in again.");
     expect(lines.join("\n")).toContain("t-1 (Claude needs you to sign in again)");
     await run(["ready"]);
-    expect(lines.join("\n").split("\n")[0]).toContain("Claude needs you to sign in again. Run `claude /login` on this computer");
+    expect(lines.join("\n").split("\n")[0]).toBe("Claude needs you to sign in again.");
     await run(["ready", "--json"]);
     expect(payload().signIn).toMatchObject([{ provider: "claude" }]);
     expect((payload().tasks as { id: string }[]).map(one => one.id).sort()).toEqual(["t-1", "t-2"]);
@@ -672,7 +675,7 @@ describe("tick, against real git", () => {
     const after = allowWhereUnfenced(openStore(db));
     try {
       expect(after.handle.prepare("SELECT subject FROM notification WHERE kind IN ('auth-expired', 'auth-restored') ORDER BY id").all().map(one => one["subject"]))
-        .toEqual(["Claude needs you to sign in again", "Claude is signed in again, 1 task resumed"]);
+        .toEqual(["Claude needs you to sign in again.", "Claude is signed in again, 1 task resumed"]);
     } finally { after.close(); }
   });
 
@@ -821,6 +824,48 @@ describe("tick, against real git", () => {
     expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "built" }]);
   });
 
+  test("a failed setup returns the sign-in trial to another task, even across passes", async () => {
+    const { runnerToken, approverToken } = await credentials();
+    const store = allowWhereUnfenced(openStore(db));
+    try {
+      store.setWorktreeSetup({ repo, command: "npm ci", timeoutMs: 60_000, approvedBy: "alex" }, T0);
+      await queueApproved("fern", approverToken);
+      const fern = store.refFor("built-in", "fern").id;
+      const pause = pauseForAuth(store, { provider: "claude", authMode: "subscription", runId: 0, taskRef: fern, now: T0 }).pause;
+      const trial = () => store.handle.prepare("SELECT last_trial_at FROM provider_auth_pause WHERE id=?").get(pause.id)?.["last_trial_at"];
+      const due = new Date(T0.getTime() + AUTH_TRIAL_MS);
+      const setup: Runner = async (_file, _args, options) => {
+        expect(options?.beforeSpawn?.()).toBe(true);
+        options?.onSpawn?.(fakePid());
+        return { ...OK, code: 1, stderr: [
+          'npm warn Unknown env config "devdir"', "npm error code E404",
+          "npm error Package missing at https://bot:private@registry.invalid/fern?token=hidden " + "x".repeat(300),
+          "npm notice New version available", "",
+        ].join("\r\n") };
+      };
+      await run(tickArgs(runnerToken), agent, due, setup);
+      const failed = store.runsFor(fern)[0];
+      expect(failed).toMatchObject({ outcome: "failed", providerStartedAt: null });
+      expect(agentRan).toEqual([]);
+      expect(authPauseOf(store, "claude")).toEqual(pause);
+      expect(trial()).toBeNull();
+      const detail = failed?.handoff;
+      expect(detail).toContain("npm error Package missing");
+      expect(detail).toContain("[redacted]");
+      expect(detail).not.toMatch(/devdir|notice|bot:private|hidden|x{201}/);
+
+      // After the normal setup backoff this task is ready again. It still cannot monopolize the trial.
+      const next = new Date(due.getTime() + 150_000);
+      await run(tickArgs(runnerToken), agent, next, async () => OK);
+      expect(agentRan).toEqual([]);
+      await queueApproved("maple", approverToken);
+      await run(tickArgs(runnerToken), agent, next, async () => OK);
+      expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "maple", outcome: "built" }));
+      expect(agentRan).toHaveLength(1);
+      expect(authPauseOf(store, "claude")).toBeNull();
+    } finally { store.close(); }
+  });
+
   test("every task the sign-in gate skips says so in the work index, planners and configured providers included", async () => {
     const { runnerToken, approverToken } = await credentials();
     await queueApproved("t-built", approverToken);
@@ -839,11 +884,14 @@ describe("tick, against real git", () => {
     const after = allowWhereUnfenced(openStore(db));
     try {
       const items = workIndexPage(after, T0, { principal: "operator", repos: null, includeUnplaced: true }).items;
-      const words = "Claude needs you to sign in again. Run `claude auth login`, then it starts again by itself.";
+      const words = "Claude needs you to sign in again.";
       const held = items.filter(one => skipped.includes(one.activeTaskId ?? ""));
       // One sign-in holds both: one row asks for it and names every task it holds, the other waits with the same reason.
       expect(held.map(one => one.status.label).sort()).toEqual(["Needs you", "Waiting"]);
-      for (const one of held) expect(one.status.detail).toContain(words);
+      for (const one of held) {
+        expect(one.status.detail).toContain(words);
+        expect(one.status.detail).not.toContain("claude auth login");
+      }
       const asks = held.find(one => one.status.label === "Needs you")!;
       expect(asks.blocker?.count).toBe(2);
       expect([...asks.blocker!.tasks].sort()).toEqual(["t-built", "t-plan"]);

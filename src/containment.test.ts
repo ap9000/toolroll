@@ -345,6 +345,15 @@ describe("the shared transports under a required policy", () => {
     expect(seen.fd3).toBe("closed");
     expect(seen.input).toBe("");
 
+    if (process.platform === "darwin") {
+      const check = await run(process.execPath, ["-e", `
+        const fd = Number(process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR);
+        if (fd !== 4 || process.env.CLAUDE_CODE_OAUTH_TOKEN) process.exit(1);
+        if (require("node:fs").readFileSync(fd, "utf8") !== ["alder", "fixture"].join("-")) process.exit(2);
+      `], { processGroup: true, own: { agent: "claude" }, env: { CLAUDE_CODE_OAUTH_TOKEN: "alder-fixture" } });
+      expect(check.code).toBe(0);
+    }
+
     // stdin through the streaming transport, same object road: the target
     // writes what it read to a file, since the codex transport retains only
     // load-bearing JSONL lines.

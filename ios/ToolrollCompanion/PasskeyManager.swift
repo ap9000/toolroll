@@ -121,8 +121,9 @@ final class PasskeyManager: NSObject {
 // cleared right after.
 extension PasskeyManager: ASAuthorizationControllerDelegate {
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        let finished = ObjectIdentifier(controller)
         MainActor.assumeIsolated {
-            guard controller === self.activeController else { return }
+            guard self.activeController.map(ObjectIdentifier.init) == finished else { return }
             self.activeController = nil
             if let reg = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
                 guard let attestationObject = reg.rawAttestationObject else {
@@ -172,8 +173,9 @@ extension PasskeyManager: ASAuthorizationControllerDelegate {
     }
 
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        let finished = ObjectIdentifier(controller)
         MainActor.assumeIsolated {
-            guard controller === self.activeController else { return }
+            guard self.activeController.map(ObjectIdentifier.init) == finished else { return }
             self.activeController = nil
             let mapped: Error
             if let authErr = error as? ASAuthorizationError, authErr.code == .canceled {

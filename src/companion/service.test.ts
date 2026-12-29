@@ -917,7 +917,7 @@ test("direct and hosted terminal watches share four slots, reject extra credit a
   const p = { kind: "paired-device", deviceId: phone.deviceId, accountName: "owner", workspaceId: identity.id,
     recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false } as const;
   const route = service.paths().find(path => path.kind === "hosted")!.url;
-  terminal.enable(route);
+  terminal.enable(route, "owner");
   terminal.change(p, "watch");
   const { id } = await terminal.host.start({ name: "owner", generation: generationOf(store) }, terminal.repo, "shell");
   const old = await connectPhone(phone, direct);

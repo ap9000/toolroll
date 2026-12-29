@@ -144,7 +144,7 @@ export const LEAD_TOOL_INPUTS = {
     image: id.nullable().optional().describe("Screenshot artifact id from get_result_images; attaches the exact verified image to this feedback. null leaves off the screenshot a reply targets."),
   }),
   recap: z.strictObject({ since: text("recapSince").optional() }),
-  list_repos: z.strictObject({}),
+  list_repos: z.strictObject({ offset: offset.optional() }),
   find_tools: z.strictObject({ query: z.string().min(1).max(200).describe("Tool names (\"get_flows, propose_flow\"), or what you want to do in a few words (\"add a subagent\").") }),
   get_project_tools: z.strictObject({ repo: repoId }),
   get_flows: z.strictObject({ repo: repoId.optional(), flow: id.optional(), card: id.optional() }),
@@ -189,11 +189,11 @@ export const LEAD_TOOL_INPUTS = {
   ask_owner: z.strictObject({ question: text("ownerQuestion").min(3), options: z.array(text("ownerOption").min(1)).min(2).max(4) }),
   search_project_memory: z.strictObject({ query: text("memorySearch").min(2), repo: repoId.optional() }),
   get_models: z.strictObject({}),
-  list_tasks: z.strictObject({ repo: repoId.optional(), state: z.enum(LISTED_TASK_STATES).optional(), limit: z.int().min(1).max(50).optional(), search: text("taskSearch").optional() }),
+  list_tasks: z.strictObject({ offset: offset.optional(), repo: repoId.optional(), state: z.enum(LISTED_TASK_STATES).optional(), limit: z.int().min(1).max(50).optional(), search: text("taskSearch").optional() }),
   tidy_preview: z.strictObject({ days: z.int().min(1).max(365).optional() }),
   get_task: z.strictObject({ task: taskRef }),
   get_agents: z.strictObject({ task: taskRef }),
-  list_decisions: z.strictObject({}),
+  list_decisions: z.strictObject({ offset: offset.optional() }),
   get_decision: z.strictObject({ decision: id }),
   queue: z.strictObject({ repo: repoId }),
   propose_task: z.strictObject({
@@ -256,6 +256,7 @@ export const LEAD_TOOL_INPUTS = {
     notifications: z.strictObject({ asks: z.boolean().optional(), finished: z.boolean().optional(), failed: z.boolean().optional() }).optional(),
   }),
   list_direct_chats: z.strictObject({
+    offset: offset.optional(),
     repo: repoId.optional(),
     include_archived: z.boolean().optional(),
     limit: z.int().min(1).max(40).optional(),
@@ -339,7 +340,7 @@ export const LEAD_TOOL_INPUTS = {
     acceptance: acceptance.optional(),
     ...handoffIntentCommon,
   }),
-  page_list: z.strictObject({ repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
+  page_list: z.strictObject({ offset: offset.optional(), repo: repoId.optional(), thread_id: z.string().regex(/^[a-f0-9]{32}$/).optional(), task_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/).optional(), }),
   page_read: z.strictObject({ repo: repoId.optional(), slug: z.string().min(1).max(80), sectionId: pageDigest.optional(), offset: offset.optional() }),
   page_create: z.strictObject({
     repo: repoId.optional(), slug: z.string().min(1).max(80), title: z.string().min(1).max(200).optional(),
@@ -541,7 +542,7 @@ export const LEAD_TOOL_OUTPUTS = {
   ask_owner: z.looseObject({ asked: str, options: z.array(str), shown: str }),
   search_project_memory: z.looseObject({ hits: list, notice: str }),
   get_models: z.looseObject({ roles: rows({ role: str }), tools: list, newModels: list, change: str }),
-  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, fileOverlap: str.optional(), ageHours: z.number(), strikes: int }), truncated: z.boolean() }),
+  list_tasks: z.looseObject({ tasks: rows({ repo: str, task: str, execution: str, title: str, state: str, fileOverlap: str.optional(), ageHours: z.number(), strikes: int }), truncated: z.boolean(), nextOffset: int.optional() }),
   tidy_preview: z.looseObject({ count: int, days: int, groups: rows({ label: str }), digest: str, apply: str }),
   get_task: z.looseObject({
     repo: str, task: str, root: str, currentExecution: str, title: str, state: str, fileOverlap: str.optional(), deliverable: str, scope: str,

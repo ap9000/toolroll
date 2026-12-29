@@ -29,6 +29,7 @@ export type Taken = {
   readonly taskRef: number;
   readonly taskId: string;
   readonly lease: string;
+  readonly settleTrial: SignInGate["settle"];
   /** Gives back what the claim spent, inside the transaction that hands it back. */
   readonly refund: (now: Date) => void;
   /** `disposable`: this attempt's alone (a scout's), so it goes too when no agent ran in it. */
@@ -69,9 +70,9 @@ export function takeTask(
         store.handle.prepare("UPDATE quota SET state = 'half-open', reset_at = ? WHERE runner = ? AND provider = ? AND scope = ? AND auth_mode = ? AND credential_fp = '' AND state = 'exhausted' AND reset_at IS ?")
           .run(now.toISOString(), ...quotaKey, probe.resetAt);
       }
-      task.trial?.giveBack();
+      if (!task.trial?.settle) task.trial?.giveBack();
     };
-    return { taken: { taskRef: task.taskRef, taskId: task.taskId, lease: claimed.claim.leaseId, refund, checkout: null, run: null } };
+    return { taken: { taskRef: task.taskRef, taskId: task.taskId, lease: claimed.claim.leaseId, settleTrial: task.trial?.settle ?? null, refund, checkout: null, run: null } };
   });
 }
 
@@ -120,7 +121,7 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       const why = error instanceof Error ? error.message : String(error);
       // What an agent used stays spent.
       const agentRan = run !== null && run.providerStartedAt !== null;
-      if (!agentRan) taken.refund(now);
+
       const back = () => {
         if (run !== null && run.outcome === null) finalize(store, taken.lease, { kind: "hand-back", runId: run.id, taskId: taken.taskId, message: "", now });
         else release(store, taken.lease, now);
@@ -128,6 +129,10 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
       // A person's stop ends the attempt as theirs: it's no failure of the task's.
       if ((busy && !agentRan) || (run !== null && store.applicableStopFor(run.id) !== null)) back();
       else failLaunch(store, { taskRef: taken.taskRef, taskId: taken.taskId, reason: agentRan ? "unsaved" : "error", message: agentRan && busy ? "its database stayed busy" : why, lease: taken.lease }, back, now);
+      if (!agentRan) {
+        taken.refund(now);
+        taken.settleTrial?.(taken.run, now);
+      }
     }), budgetMs === undefined ? {} : { budgetMs });
     return given.ok;
   } catch (problem) {

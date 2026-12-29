@@ -359,6 +359,7 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   "spawn-failed": "the agent process could not start",
   "provider-protocol": "the agent's reply could not be read",
   "tool-denied": "the agent's own settings blocked a tool it needed",
+  "auth-refused": "the agent refused the sign-in for this task",
   "auth-expired": "the agent's sign-in expired",
   "budget-unenforceable": "its spending limit could not be enforced",
   "stale-source": "the request changed while the plan was being made",

@@ -13,6 +13,7 @@ import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.ForYouFolds
 import struct ToolrollShared.LeadPage
+import struct ToolrollShared.LeadSelection
 import class ToolrollShared.LiveShelfFeed
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
@@ -534,7 +535,15 @@ public final class WorkbenchStore {
     public private(set) var touchIDSystemImage: String = TouchIDVault.biometrySystemImage()
     public private(set) var isTouchIDEnabled: Bool = false
     private(set) var usesSavedLogin = false
+    private(set) var hasKeychainPassword: Bool?
     private var promptedAtLaunch = false
+    struct ApprovalKeychain {
+        var available = TouchIDVault.isAuthenticationAvailable
+        var contains = TouchIDVault.hasStoredPassword
+        var save = TouchIDVault.savePassword
+        var remove = TouchIDVault.deletePassword
+    }
+    @ObservationIgnored var approvalKeychain = ApprovalKeychain()
     private let savedLogin: SavedLogin
     private var loginTarget: LocalConsoleDescriptor? {
         guard isLocalSession, !activeProfile.isDemo, activeProfile.name == "local",
@@ -618,6 +627,9 @@ public final class WorkbenchStore {
     public var modelPasswordPrompt: String?
     public var modelChangeError: String?
     public var isCheckingModelCatalog: Bool = false
+    var changingLead = false
+    var sampleLeadEffort: String?
+    var leadSettingsRevision = 0
     private var pendingModelFields: (fields: [String: String], digest: String?, pressed: Pressed)?
     public private(set) var candidatesResponse: CandidatesListResponse?
     public private(set) var diffResponse: ResultDiffResponse?
@@ -884,6 +896,7 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                if changingLead { cancelModelChange() }
                 shelfFeed.reset()
                 directReads.reset()
                 usageTiles = []
@@ -995,6 +1008,7 @@ public final class WorkbenchStore {
     }
 
     private func useSampleWorkspace() {
+        sampleLeadEffort = nil
         preferredOrchestrationMode = "lead"
         cancelModelChange()
         localReconnectTask?.cancel()
@@ -2994,7 +3008,7 @@ public final class WorkbenchStore {
     }
 
     private func maybePromptBackgroundOnFirstChat() {
-        guard !activeProfile.isDemo, isLocalSession, !directChatBackgroundOn else { return }
+        guard canManageBackgroundService, !directChatBackgroundOn else { return }
         let key = "toolroll.dismissedBackgroundBannerV1"
         guard !UserDefaults.standard.bool(forKey: key) else { return }
         showBackgroundServiceBanner = true
@@ -4284,6 +4298,7 @@ public final class WorkbenchStore {
         guard let client, !activeProfile.isDemo, !isCheckingModelCatalog else { return }
         isCheckingModelCatalog = true
         modelChangeError = nil
+        changingLead = false
         defer { isCheckingModelCatalog = false }
         do {
             _ = try await client.checkModelCatalog()
@@ -4293,10 +4308,21 @@ public final class WorkbenchStore {
         }
     }
 
+    func saveLead(_ read: LeadSettings, selection: LeadSelection?, from sender: Sender) async {
+        guard still(sender) != nil, modelsRead.canChange, busyLabel == nil, modelPasswordPrompt == nil else { return }
+        var fields = ["scope": read.scope, "lead": "clear"]
+        if let selection {
+            fields["lead"] = selection.provider + "|" + selection.model
+            fields["lead-effort"] = selection.effort
+        }
+        await submitModelFields(fields, friendlyLabel: "Lead", digest: read.digest, from: sender)
+    }
+
     func cancelModelChange() {
         pendingModelFields = nil
         modelPasswordPrompt = nil
         modelChangeError = nil
+        changingLead = false
     }
 
     public func retryPendingModelChange(password: String) async {
@@ -4314,6 +4340,7 @@ public final class WorkbenchStore {
         busyLabel = "Dismissing…"
         defer { busyLabel = nil }
         modelChangeError = nil
+        changingLead = false
         do {
             try await client.dismissReviewSuggestion()
             guard still(sender) != nil else { return }
@@ -4328,11 +4355,18 @@ public final class WorkbenchStore {
 
     private func submitModelFields(_ fields: [String: String], friendlyLabel: String, password: String = "", digest: String? = nil, from sender: Sender) async {
         guard let sender = still(sender) else { return }
+        changingLead = fields["lead"] != nil
         busyLabel = "Switching to \(friendlyLabel)…"
         modelChangeError = nil
         defer { busyLabel = nil }
 
         if activeProfile.isDemo {
+            if fields["lead"] != nil {
+                sampleLeadEffort = fields["lead-effort"] == "auto" ? nil : fields["lead-effort"]
+                cancelModelChange()
+                leadSettingsRevision += 1
+                return
+            }
             let updatedRoles = modelsRead.roles.map { role -> ModelRoleSummary in
                 guard let nextVal = fields[role.key] else { return role }
                 let nextLabel = role.choices.flatMap(\.models).first(where: { $0.value == nextVal })?.label ?? friendlyLabel
@@ -4342,9 +4376,7 @@ public final class WorkbenchStore {
                 version: modelsRead.version, canChange: modelsRead.canChange, digest: modelsRead.digest,
                 problem: nil, defaultAgent: modelsRead.defaultAgent, roles: updatedRoles, presets: modelsRead.presets
             )
-            modelPasswordPrompt = nil
-            modelChangeError = nil
-            pendingModelFields = nil
+            cancelModelChange()
             notice = WorkbenchNotice(kind: .info, message: "Switched to \(friendlyLabel).")
             return
         }
@@ -4357,10 +4389,9 @@ public final class WorkbenchStore {
             }
             let reply = try await client.updateModels(digest: digest ?? modelsRead.digest, fields: fields, password: password)
             guard self.client === client else { return }
-            modelPasswordPrompt = nil
-            modelChangeError = nil
-            pendingModelFields = nil
+            cancelModelChange()
             notice = WorkbenchNotice(kind: .info, message: reply)
+            if fields["lead"] != nil { leadSettingsRevision += 1 }
             if let refreshed = try? await client.fetchModels(), self.client === client {
                 modelsRead = refreshed
             }
@@ -4624,8 +4655,8 @@ public final class WorkbenchStore {
                 pendingLocalConsole = nil
                 isSignInSheetOpen = false
                 await adoptConnectedLocalSession(creds, silent: false)
-                if saveToTouchID && isTouchIDAvailable {
-                    _ = enableTouchID(password: password)
+                if saveToTouchID && isTouchIDAvailable, loginTarget == pending {
+                    _ = saveVerifiedPassword(password)
                 }
                 return true
             } catch {
@@ -4667,7 +4698,7 @@ public final class WorkbenchStore {
             passwordSet = upgraded.passwordSet ?? true
             var touchMsg = ""
             if saveToTouchID && isTouchIDAvailable {
-                let saved = enableTouchID(password: password)
+                let saved = saveVerifiedPassword(password)
                 if saved.ok {
                     touchMsg = " \(touchIDLabel) enabled."
                 }
@@ -4749,7 +4780,7 @@ public final class WorkbenchStore {
         }
         var touchMsg = ""
         if saveToTouchID && isTouchIDAvailable && accountMark == pressed {
-            let saved = enableTouchID(password: password)
+            let saved = saveVerifiedPassword(password)
             if saved.ok {
                 touchMsg = " \(touchIDLabel) approvals enabled."
             }
@@ -5022,6 +5053,7 @@ public final class WorkbenchStore {
     }
 
     public func switchProfile(name: String) async {
+        cancelModelChange()
         savedLogin.clear()
         if name == "local" {
             _ = await connectToLocalConsoleIfAvailable(silent: false)
@@ -5066,6 +5098,7 @@ public final class WorkbenchStore {
     public func savePairedProfile(_ profile: ConnectionProfile) async {
         do {
             try profileStore.save(profile: profile, makeActive: true)
+            cancelModelChange()
             sseTask?.cancel()
             sseTask = nil
             sseConnected = false
@@ -8485,36 +8518,61 @@ public final class WorkbenchStore {
 
     public func refreshTouchIDState() {
         usesSavedLogin = false
+        hasKeychainPassword = nil
         guard let target = loginTarget else { isTouchIDEnabled = false; return }
-        isTouchIDAvailable = TouchIDVault.isAuthenticationAvailable()
+        isTouchIDAvailable = approvalKeychain.available()
         touchIDLabel = TouchIDVault.biometryLabel()
         touchIDSystemImage = TouchIDVault.biometrySystemImage()
         usesSavedLogin = savedLogin.available(target)
-        isTouchIDEnabled = isTouchIDAvailable && (usesSavedLogin ||
-            (!savedLogin.wasRefused(target) && TouchIDVault.hasStoredPassword(account: target.account, origin: target.origin)))
+        hasKeychainPassword = try? approvalKeychain.contains(target.account, target.origin)
+        isTouchIDEnabled = isTouchIDAvailable && (usesSavedLogin || hasKeychainPassword == true)
     }
 
-    @discardableResult
-    public func enableTouchID(password: String) -> (ok: Bool, message: String) {
-        guard let target = loginTarget, !savedLogin.available(target) else { return (false, "Use the login saved on this Mac.") }
-        let trimmed = password
-        guard !trimmed.isEmpty else {
-            return (false, "Enter your Toolroll password to enable \(touchIDLabel).")
-        }
+    func enableTouchID(password: String) async -> (ok: Bool, message: String) {
+        guard let target = loginTarget, let client, !password.isEmpty, !savedLogin.available(target),
+              case .localSession(let session) = await client.transport, session.account == target.account,
+              session.databasePath == target.databasePath, session.origin == target.origin,
+              self.client === client, loginTarget == target, !signInBusy else { return (false, Self.reconnectedWords) }
+        signInBusy = true
+        defer { signInBusy = false }
         do {
-            try TouchIDVault.savePassword(trimmed, account: activeProfile.account, origin: activeProfile.origin)
-            refreshTouchIDState()
-            return (true, "\(touchIDLabel) enabled for quick approvals.")
+            let login = try await client.signInWithPassword(account: target.account, password: password, expectedOrigin: target.origin)
+            guard self.client === client, loginTarget == target, login.passwordSet == true, !Task.isCancelled else {
+                return (false, Self.reconnectedWords)
+            }
+            savedLogin.clear()
+            adoptRenewedSession(login)
+            return saveVerifiedPassword(password)
         } catch {
             return (false, error.localizedDescription)
         }
     }
 
-    public func disableTouchID() {
-        guard let target = loginTarget, !savedLogin.available(target) else { return }
-        TouchIDVault.deletePassword(account: activeProfile.account, origin: activeProfile.origin)
-        refreshTouchIDState()
-        notice = WorkbenchNotice(kind: .info, message: "\(touchIDLabel) password removed from Keychain.")
+    private func saveVerifiedPassword(_ password: String) -> (ok: Bool, message: String) {
+        guard let target = loginTarget, !savedLogin.available(target), approvalKeychain.available() else {
+            return (false, "Couldn’t enable approvals on this Mac.")
+        }
+        do {
+            try approvalKeychain.save(password, target.account, target.origin)
+            refreshTouchIDState()
+            guard hasKeychainPassword == true else { return (false, "Couldn’t confirm the password was saved.") }
+            return (true, "Password saved in Keychain.")
+        } catch {
+            refreshTouchIDState()
+            return (false, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func disableTouchID() -> String? {
+        guard let target = loginTarget else { return Self.reconnectedWords }
+        defer { refreshTouchIDState() }
+        do {
+            try approvalKeychain.remove(target.account, target.origin)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     public func unlockPasswordWithTouchID(reason: String) async -> String? {
@@ -8537,6 +8595,8 @@ public final class WorkbenchStore {
         } catch TouchIDVaultError.cancelled {
             return nil
         } catch {
+            guard loginTarget == target else { return nil }
+            refreshTouchIDState()
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
             return nil
         }
@@ -8692,14 +8752,19 @@ public final class WorkbenchStore {
         notice = WorkbenchNotice(kind: .info, message: "Declined request from \(request.requester).")
     }
 
+    var canManageBackgroundService: Bool { client != nil && loginTarget != nil }
+
     public func refreshBackgroundServiceStatus() async {
-        guard !activeProfile.isDemo else { return }
-        backgroundServiceStatus = await BackgroundServiceBridge.fetchStatus(databasePath: resolvedLocalDatabasePath)
+        guard canManageBackgroundService, let target = loginTarget else { return }
+        let status = await BackgroundServiceBridge.fetchStatus(databasePath: target.databasePath)
+        guard canManageBackgroundService, loginTarget == target else { return }
+        backgroundServiceStatus = status
     }
 
     @discardableResult
     public func setBackgroundServiceEnabled(_ enabled: Bool) async -> (ok: Bool, message: String) {
-        guard !activeProfile.isDemo else { return (false, "Connect a workspace to change background settings.") }
+        guard canManageBackgroundService, let target = loginTarget else { return (false, "Connect to Toolroll on this Mac.") }
+        let current = client
         isUpdatingBackgroundService = true
         defer { isUpdatingBackgroundService = false }
         if enabled, let child = managedLocalEngineProcess, child.isRunning {
@@ -8710,15 +8775,16 @@ public final class WorkbenchStore {
             }
             managedLocalEngineProcess = nil
         }
-        let res = await BackgroundServiceBridge.setEnabled(enabled, databasePath: resolvedLocalDatabasePath)
+        guard client === current, loginTarget == target else { return (false, Self.reconnectedWords) }
+        let res = await BackgroundServiceBridge.setEnabled(enabled, databasePath: target.databasePath)
         await refreshBackgroundServiceStatus()
+        guard client === current, loginTarget == target else { return res }
         if res.ok {
             directChatBackgroundOn = enabled
             if enabled {
                 showBackgroundServiceBanner = false
-            }
-            if enabled {
                 for _ in 0..<10 {
+                    guard client === current, loginTarget == target else { return res }
                     if await connectToLocalConsoleIfAvailable(silent: true) {
                         await refreshDirectChats(pushed: true)
                         break

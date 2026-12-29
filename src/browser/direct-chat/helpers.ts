@@ -76,11 +76,6 @@ export function chatAgentsOf(
   }));
 }
 
-/** An effort level as a person reads it: "Extra high", never "xhigh". */
-export function effortWords(effort: string): string {
-  return effort === "xhigh" ? "Extra high" : effort.charAt(0).toUpperCase() + effort.slice(1);
-}
-
 export function agentLabel(agents: readonly BrowserDirectChatAgent[], id: string): string {
   return agents.find(a => a.id === id)?.label ?? id;
 }

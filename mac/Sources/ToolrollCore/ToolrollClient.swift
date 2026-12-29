@@ -1124,7 +1124,9 @@ public actor ToolrollClient {
         var url = URLComponents()
         url.path = "/engine/agents"
         if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
-        return try await send(try makeRequest(path: url.string ?? "/engine/agents"), as: AgentsReadResponse.self)
+        var request = try makeRequest(path: url.string ?? "/engine/agents")
+        if transport.isLocalSession { request.setValue("1", forHTTPHeaderField: "X-Toolroll-Diagnostics") }
+        return try await send(request, as: AgentsReadResponse.self)
     }
 
     public func checkAgents(project: String? = nil) async throws -> AgentsReadResponse {
@@ -1135,7 +1137,7 @@ public actor ToolrollClient {
         var url = URLComponents()
         url.path = "/engine/agents/check"
         if let project, !project.isEmpty { url.queryItems = [URLQueryItem(name: "project", value: project)] }
-        let req = try makeRequest(
+        var req = try makeRequest(
             path: url.string ?? "/engine/agents/check",
             method: "POST",
             body: Data(body.utf8),
@@ -1143,6 +1145,7 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
+        req.setValue("1", forHTTPHeaderField: "X-Toolroll-Diagnostics")
         return try await send(req, as: AgentsReadResponse.self)
     }
 
@@ -1227,6 +1230,16 @@ public actor ToolrollClient {
         throw ToolrollClientError.refused("Could not start agent \(kind) (HTTP \(status)).")
     }
 
+    public func fetchLead(scope: String) async throws -> LeadSettings {
+        struct Read: Decodable { let lead: LeadSettings? }
+        let query = Self.formEncoded([("lead", "1"), ("scope", scope)])
+        let response = try await send(try makeRequest(path: "/engine/models?" + query), as: Read.self)
+        guard let lead = response.lead, lead.scope == scope else {
+            throw ToolrollClientError.refused("Lead settings are unavailable. Reload or update Toolroll.")
+        }
+        return lead
+    }
+
     public func fetchModels() async throws -> ModelsReadResponse {
         try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1"), as: ModelsReadResponse.self)
     }
@@ -1238,10 +1251,10 @@ public actor ToolrollClient {
     public func updateModels(digest: String, fields: [String: String], password: String = "") async throws -> String {
         var formFields: [(String, String)] = [
             ("digest", digest),
-            ("scope", "installation"),
+            ("scope", fields["scope"] ?? "installation"),
             ("password", password),
         ]
-        for (k, v) in fields.sorted(by: { $0.key < $1.key }) {
+        for (k, v) in fields.filter({ $0.key != "scope" }).sorted(by: { $0.key < $1.key }) {
             formFields.append((k, v))
         }
         return try await sendFormAct(
@@ -1401,7 +1414,8 @@ public actor ToolrollClient {
         public let networkOpen: Bool
         public let networkLocalAny: Bool
         public let networkHosts: String
-        public let concurrency: Int
+        public let canEditNetwork: Bool
+        public let concurrency: Int?
         public let suggestedSetupCommand: String
         /// Pending agent network requests with the server's own terms (never the request file's words).
         public let networkRequests: [AgentNetworkRequestTerms]
@@ -1414,7 +1428,8 @@ public actor ToolrollClient {
             networkOpen: Bool,
             networkLocalAny: Bool,
             networkHosts: String,
-            concurrency: Int,
+            canEditNetwork: Bool = false,
+            concurrency: Int?,
             suggestedSetupCommand: String,
             turbo: TurboSettings? = nil,
             networkRequests: [AgentNetworkRequestTerms] = []
@@ -1427,6 +1442,7 @@ public actor ToolrollClient {
             self.networkOpen = networkOpen
             self.networkLocalAny = networkLocalAny
             self.networkHosts = networkHosts
+            self.canEditNetwork = canEditNetwork
             self.concurrency = concurrency
             self.suggestedSetupCommand = suggestedSetupCommand
             self.networkRequests = networkRequests
@@ -1893,41 +1909,23 @@ public actor ToolrollClient {
             }
         }
 
-        func inputIsChecked(id: String) -> Bool {
-            let pat = #"<input[^>]*id=""# + id + #""[^>]*>"#
-            guard let re = try? NSRegularExpression(pattern: pat),
-                  let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-                  let r = Range(m.range(at: 0), in: html) else {
-                return false
-            }
-            let tag = String(html[r]).lowercased()
-            return tag.contains(" checked") || tag.contains("checked=")
+        let network = html.matches(of: #/<form\b[^>]*\saction="/settings/project/network"[^>]*>([\s\S]*?)</form>/#)
+            .first { $0.1.contains(#"id="network-local""#) }?.1
+        let local = network?.firstMatch(of: #/<input\b[^>]*\sid="network-local"[^>]*>/#)?.0
+        let open = network?.firstMatch(of: #/<input\b[^>]*\sid="network-open"[^>]*>/#)?.0
+        let hosts = network?.firstMatch(of: #/(<textarea\b[^>]*\sid="network-hosts"[^>]*>)([\s\S]*?)</textarea>/#)
+        let canEditNetwork = [local, open, hosts?.1].allSatisfy { tag in
+            guard let tag else { return false }
+            return !tag.contains(#/\s(?:disabled|readonly)\b/#)
         }
-
-        let networkLocalAny = inputIsChecked(id: "network-local")
-        let networkOpen = inputIsChecked(id: "network-open")
-
-        var networkHosts = ""
-        if let re = try? NSRegularExpression(pattern: #"<textarea[^>]*id="network-hosts"[^>]*>([\s\S]*?)</textarea>"#),
-           let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           m.numberOfRanges > 1,
-           let r = Range(m.range(at: 1), in: html) {
-            networkHosts = String(html[r])
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-                .replacingOccurrences(of: "&quot;", with: "\"")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        var concurrency = 1
-        if let re = try? NSRegularExpression(pattern: #"<input[^>]*id="builds-at-once-n"[^>]*value="(\d+)""#),
-           let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           m.numberOfRanges > 1,
-           let r = Range(m.range(at: 1), in: html),
-           let val = Int(html[r]) {
-            concurrency = val
-        }
+        let networkHosts = String(hosts?.2 ?? "")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let builds = html.firstMatch(of: #/<input\b[^>]*\sid="builds-at-once-n"[^>]*>/#)?.0
+        let concurrency = builds?.firstMatch(of: #/\svalue="(\d+)"/#).flatMap { Int($0.1) }
 
         let projName = (repo as NSString).lastPathComponent
         let suggested = LocalWorkspaceDiscovery.suggestSetupCommand(forRepoPath: repo) ?? "pnpm install --frozen-lockfile"
@@ -1936,9 +1934,10 @@ public actor ToolrollClient {
             projectName: projName,
             liveCommandsShown: liveCommandsShown,
             liveViewNonce: liveViewNonce,
-            networkOpen: networkOpen,
-            networkLocalAny: networkLocalAny,
+            networkOpen: open?.contains(#/\schecked\b/#) == true,
+            networkLocalAny: local?.contains(#/\schecked\b/#) == true,
             networkHosts: networkHosts,
+            canEditNetwork: canEditNetwork,
             concurrency: concurrency,
             suggestedSetupCommand: suggested,
             turbo: nativeTurbo ? TurboSettings.parse(html, repo: repo) : nil,

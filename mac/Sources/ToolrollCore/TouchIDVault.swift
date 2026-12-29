@@ -16,7 +16,7 @@ public enum TouchIDVaultError: LocalizedError, Sendable {
         case .cancelled:
             return "Authentication was cancelled."
         case .notStored:
-            return "No password is saved for Touch ID yet. Enable Touch ID in Project Settings."
+            return "No password is saved in Keychain. Set up approvals in Settings → General."
         case .keychainFailure(let status):
             return "Keychain error (\(status))."
         case .authenticationFailed(let message):
@@ -52,7 +52,7 @@ public enum TouchIDVault {
         biometryLabel() == "Touch ID" ? "touchid" : "lock.shield"
     }
 
-    public static func hasStoredPassword(account: String, origin: String) -> Bool {
+    public static func hasStoredPassword(account: String, origin: String) throws -> Bool {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -62,7 +62,9 @@ public enum TouchIDVault {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        return status == errSecSuccess
+        if status == errSecItemNotFound { return false }
+        guard status == errSecSuccess else { throw TouchIDVaultError.keychainFailure(status) }
+        return true
     }
 
     public static func savePassword(_ password: String, account: String, origin: String) throws {
@@ -93,13 +95,14 @@ public enum TouchIDVault {
         }
     }
 
-    public static func deletePassword(account: String, origin: String) {
+    public static func deletePassword(account: String, origin: String) throws {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: itemAccount(account: account, origin: origin),
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else { throw TouchIDVaultError.keychainFailure(status) }
         deleteLegacyItem(account: account)
     }
 
@@ -114,7 +117,7 @@ public enum TouchIDVault {
     }
 
     public static func unlockPassword(account: String, origin: String, reason: String) async throws -> String {
-        guard hasStoredPassword(account: account, origin: origin) else {
+        guard try hasStoredPassword(account: account, origin: origin) else {
             throw TouchIDVaultError.notStored
         }
         try await authenticate(reason: reason)

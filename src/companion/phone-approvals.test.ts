@@ -316,7 +316,8 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
       const ask = await a.approvalChallenge(phone, { verb: "flow", action: "finding.close", ...fields }) as { challenge: string; sessionEligible?: boolean };
       expect(ask.sessionEligible).not.toBe(true);
       const change = { ...fields, challenge: ask.challenge, idempotencyKey: KEY(index + 1) };
-      await expect(w.call(phone, "finding.close", { ...change, assertion: { useFreshSession: true } })).rejects.toMatchObject({ code: "passkey_failed" });
+      await expect(w.call(phone, "finding.close", { ...change, assertion: { useFreshSession: true } })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      expect(getPasskeyChallenge(store.handle, ask.challenge)?.consumedAt).toBeFalsy();
       const signed = { ...change, assertion: assertionPayload(key, ask.challenge, handle()) };
       await expect(w.call(phone, "finding.close", { ...signed, note: "Different note." })).rejects.toMatchObject({ code: "passkey_failed" });
       expect(await w.call(phone, "finding.close", signed)).toMatchObject({ ok: true });
@@ -851,6 +852,48 @@ describe("one terminal approval per writer", () => {
       expect(() => access.read(f.p, null, f.project())).toThrow();
       expect(() => access.change(f.p, { ...beforeMove, device: f.p.deviceId, level: "control", relay: null,
         exceptions: { [f.project()]: "inherit" } }, () => true)).toThrow();
+    } finally { await f.stop(); }
+  });
+
+  test("saving the choices already in force succeeds, writes nothing and still refuses an old review", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const rows = () => store.handle.prepare("SELECT (SELECT count(*) FROM terminal_grant) AS grants, (SELECT count(*) FROM terminal_audit) AS audits").get();
+      f.enable();
+      const first = access.options(f.p)[0]!;
+      const same = { ...first, device: f.p.deviceId, level: first.before as "watch", relay: first.previousRelay };
+      const asked: boolean[] = [];
+      access.change(f.p, same, wider => { asked.push(wider); return true; });
+      expect(asked).toEqual([false]);
+      expect(rows()).toEqual({ grants: 0, audits: 0 });
+      expect(() => access.change(f.p, same, () => false)).toThrow();
+      access.change(f.p, { ...same, level: "off" }, wider => !wider);
+      const saved = rows();
+      expect(() => access.change(f.p, same, () => true)).toThrow();
+      f.change(f.p, "off");
+      const settled = rows();
+      f.change(f.p, "off");
+      expect(rows()).toEqual(settled);
+      expect(saved).toMatchObject({ grants: 1 });
+    } finally { await f.stop(); }
+  });
+
+  test("saving away-from-home access off again also clears a project whose folder is missing", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const relay = "wss://relay.example.test";
+      f.enable(relay);
+      const off = () => access.change(f.p, { ...access.options(f.p)[0]!, device: f.p.deviceId, level: "watch", relay: null }, () => true);
+      off();
+      f.change(f.p, "watch", relay);
+      expect(access.read(f.p, relay, f.project()).level).toBe("watch");
+      renameSync(f.repo, f.repo + "-away");
+      off();
+      renameSync(f.repo + "-away", f.repo);
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+      expect(access.read(f.p, null, f.project()).level).toBe("watch");
     } finally { await f.stop(); }
   });
 

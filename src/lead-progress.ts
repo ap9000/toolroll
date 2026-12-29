@@ -117,9 +117,12 @@ export function leadToolLabel(name: string): string {
   return name.startsWith("propose_") ? "Preparing a card for you to confirm" : "Working on it";
 }
 
+export const LEAD_FOLDER_UNAVAILABLE = "This project's folder didn't answer. Try again in a moment.";
+
 /** Tool errors instruct the model how to retry. Only known, fixed copy belongs
  * in the live UI; never echo arguments, redaction placeholders or exceptions. */
 const TOOL_FAILURE_REASONS = new Map<string, string>([
+  [LEAD_FOLDER_UNAVAILABLE, LEAD_FOLDER_UNAVAILABLE],
   ["Choose a project from list_repos.", "That project isn't available."],
   ["Choose an available project from list_repos.", "That project isn't available."],
   ["repo must be one of the ids from list_repos", "That project isn't available."],

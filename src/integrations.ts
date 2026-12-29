@@ -39,14 +39,17 @@ import { targetOf } from "./monitoring.js";
 import { youiyouxState } from "./youiyoux-intake.js";
 
 
-export type IntegrationState = "connected" | "not-set-up" | "broken";
+import { CONNECTION_WORDS, connectionState, SIGN_IN_NEXT, type ConnectionState } from "./tool-connection.js";
+import { oneClickOf } from "./mcp-connect.js";
+
+export type IntegrationState = ConnectionState | "not-set-up" | "broken";
 export type IntegrationGroup = "chat" | "code" | "mail" | "tools" | "monitoring" | "agents";
 /** Where a person goes (or what they run) to set something up or fix it. */
 type IntegrationPlace = { href: string | null; command: string | null };
 type IntegrationAction =
   | ({ kind: "setup"; label: "Set up" } & IntegrationPlace)
   | { kind: "test"; label: "Check connection" }
-  | ({ kind: "fix"; label: "Fix"; words: string } & IntegrationPlace)
+  | ({ kind: "fix"; label: "Fix" | "Sign in again" | "Connect"; words: string; reconnect?: { repo: string; service: string } } & IntegrationPlace)
   /** A project's youiyoux requests: one switch, and the problem to fix when it is Broken. */
   | { kind: "switch"; label: "Turn off" | "Turn on"; repo: string; on: boolean; words: string | null };
 
@@ -73,7 +76,7 @@ export type Integration = {
   credentials?: string;
 };
 
-export const STATE_WORDS: Record<IntegrationState, string> = { connected: "Connected", "not-set-up": "Not set up", broken: "Broken" };
+export const STATE_WORDS: Record<IntegrationState, string> = { ...CONNECTION_WORDS, "not-set-up": "Not set up", broken: "Broken" };
 
 export type ProbeResult =
   | { outcome: "ok"; account?: string | null; detail?: string | null }
@@ -104,6 +107,7 @@ type Activity = { okAt: string | null; error: string | null; errorAt: string | n
 const NO_ACTIVITY: Activity = { okAt: null, error: null, errorAt: null, failing: false };
 
 type Target = {
+  connection?: { state: ConnectionState; repo: string; reconnect: boolean; checkedAt: string | null };
   key: string;
   group: IntegrationGroup;
   name: string;
@@ -113,7 +117,7 @@ type Target = {
   fix: IntegrationPlace;
   usedBy: string[];
   activity: Activity;
-  probe: ((io: IntegrationIo) => Promise<ProbeResult>) | null;
+  probe: ((io: IntegrationIo & { clock: () => Date }) => Promise<ProbeResult | null>) | null;
   custom?: true;
   credentials?: string;
 };
@@ -123,27 +127,8 @@ const AGENTS: readonly ProviderId[] = ["claude", "codex"];
 
 // ---------------------------------------------------------------- secrets
 
-/** Token shapes that must never reach a page, a log line or --json, whatever an upstream error message says. */
-const SECRET_SHAPES: readonly RegExp[] = [
-  /\b\d{5,}:[A-Za-z0-9_-]{30,}\b/g,               // Telegram bot token
-  /\bx(?:ox[abposr]|app)-[A-Za-z0-9-]{8,}\b/g,     // Slack tokens
-  /\blin_(?:api|oauth)_[A-Za-z0-9]{12,}\b/g,        // Linear keys
-  /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g,               // GitHub tokens
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\bsk-[A-Za-z0-9_-]{16,}\b/g,                    // provider API keys
-  /\bBearer\s+[A-Za-z0-9._~+/-]{8,}=*/gi,
-  /\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{20,}\b/g, // Discord bot token, JWTs
-  /\/\/[^/\s:@]+:[^/\s@]+@/g,                      // user:password@ in an address
-];
-
-/** Remove every known secret value and anything shaped like a token; keep it to one short line. */
-export function scrubIntegrationText(text: string, secrets: readonly (string | null | undefined)[] = []): string {
-  let out = text;
-  for (const secret of secrets) if (secret !== null && secret !== undefined && secret.length >= 6) out = out.split(secret).join("[hidden]");
-  for (const shape of SECRET_SHAPES) out = out.replace(shape, match => (match.startsWith("//") ? "//[hidden]@" : "[hidden]"));
-  out = out.replace(/[\p{Cc}\s]+/gu, " ").trim();
-  return out.length > 240 ? `${out.slice(0, 239).trimEnd()}…` : out;
-}
+import { scrubIntegrationText } from "./integration-text.js";
+export { scrubIntegrationText };
 
 // ---------------------------------------------------------------- history
 
@@ -456,16 +441,20 @@ function targets(io: IntegrationIo): Target[] {
       const test = tool.lastTest;
       // Which secrets are set, by name only: no value is read to say how runs get them.
       let credentials: string | undefined;
-      try { credentials = credentialModeOf(tool.spec, secretsSetFor(repo, tool.spec, toolHome))?.words; } catch { credentials = undefined; }
+      let names: string[] = [];
+      try { names = secretsSetFor(repo, tool.spec, toolHome); credentials = credentialModeOf(tool.spec, names)?.words; } catch { credentials = undefined; }
+      const state = connectionState(tool, names);
       list.push({
+        ...(state ? { connection: { state, repo, reconnect: oneClickOf(tool.name)?.url === tool.spec.url, checkedAt: test?.at ?? null } } : {}),
         key: `mcp:${repo}:${tool.name}`, group: "tools", name: tool.name, configured: true, account: basename(repo), ...(tool.source === "custom" ? { custom: true as const } : {}), ...(credentials === undefined ? {} : { credentials }),
         setup: place(href), fix: place(href), usedBy: [`Tasks in ${basename(repo)}`],
-        activity: test === null ? NO_ACTIVITY : test.ok ? { okAt: test.at, error: null, errorAt: null, failing: false } : { okAt: null, error: test.problem, errorAt: test.at, failing: false },
+        activity: test === null ? NO_ACTIVITY : test.ok ? { okAt: test.at, error: null, errorAt: null, failing: false } : { okAt: test.lastSuccessAt ?? null, error: test.problem, errorAt: test.at, failing: true },
         probe: async check => {
-          const missing = missingSecrets(tool.spec, readToolSecrets(repo, tool.name, toolHome));
-          if (missing.length > 0) return { outcome: "failed", problem: `${tool.name} needs ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} in Settings → Tools.` };
-          const tested = await testToolOf(check.store, repo, tool.name, (check.clock ?? (() => new Date()))(), { home: toolHome, omitEnv: ALL_CREDENTIAL_ENV, timeoutMs: 15_000 });
-          if (tested === null) return { outcome: "failed", problem: `${tool.name} is no longer on this project.` };
+          const missing = state ? [] : missingSecrets(tool.spec, readToolSecrets(repo, tool.name, toolHome));
+          if (!state && missing.length > 0) return { outcome: "failed", problem: `${tool.name} needs ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} in Settings → Tools.` };
+          const tested = await testToolOf(check.store, repo, tool.name, check.clock(), { home: toolHome, ...(check.fetch ? { fetcher: check.fetch } : {}), omitEnv: ALL_CREDENTIAL_ENV, timeoutMs: 15_000 });
+          // A renewal or a new sign-in overtook this check, or the tool is gone: neither is a failure to record.
+          if (tested === null) return null;
           return tested.ok ? { outcome: "ok", account: basename(repo), detail: plural(tested.tools.length, "tool") } : { outcome: "failed", account: basename(repo), problem: `${tool.name} didn't start: ${scrubIntegrationText(tested.problem ?? "no answer")}` };
         },
       });
@@ -515,17 +504,25 @@ function combine(target: Target, row: CheckRow | undefined): Integration {
   const lastError = target.activity.error !== null && (activityNewer || checkError === null) ? scrubIntegrationText(target.activity.error) : checkError;
   const lastErrorAt = lastError === null ? null : later(checkErrorAt, target.activity.errorAt);
   const common = { account: row?.account ?? target.account, detail: row?.detail ?? null, checked, checkedAt: row?.checkedAt ?? null, lastSuccessAt, lastError, lastErrorAt };
+  if (target.connection) {
+    const { state, repo, reconnect, checkedAt } = target.connection;
+    const action: IntegrationAction = state === "sign-in" || state === "not-connected"
+      ? { kind: "fix", label: state === "sign-in" ? "Sign in again" : "Connect", words: state === "sign-in" ? SIGN_IN_NEXT : "Connect on the Integrations page", ...(reconnect ? { reconnect: { repo, service: target.name } } : {}), ...target.fix }
+      : { kind: "test", label: "Check connection" };
+    return { ...base, ...common, state, action, checkedAt, checked: checkedAt !== null, account: target.account,
+      detail: null, lastError: target.activity.error === null ? null : scrubIntegrationText(target.activity.error), lastErrorAt: target.activity.errorAt };
+  }
   if (!target.configured || row?.outcome === "absent") {
     return { ...base, ...common, account: null, detail: row?.outcome === "absent" ? row.problem : null, state: "not-set-up", action: { kind: "setup", label: "Set up", ...target.setup } };
   }
   // Broken: the last check failed, or deliveries are failing and no successful check has come since.
-  const failing = row?.outcome === "failed" ? row.problem
+  const failing = row?.outcome === "failed" && (target.group !== "tools" || (target.activity.okAt ?? "") <= row.checkedAt) ? row.problem ?? "The last check failed."
     : target.activity.failing && (row === undefined || (target.activity.errorAt ?? "") >= row.checkedAt) ? target.activity.error ?? "Deliveries are failing."
     : null;
   if (failing !== null) {
     return { ...base, ...common, state: "broken", action: { kind: "fix", label: "Fix", words: scrubIntegrationText(failing ?? "The last check failed."), ...target.fix } };
   }
-  return { ...base, ...common, state: "connected", action: { kind: "test", label: "Check connection" } };
+  return { ...base, ...common, state: checked || lastSuccessAt ? "connected" : "unchecked", action: { kind: "test", label: "Check connection" } };
 }
 
 /**
@@ -561,7 +558,7 @@ export function integrationsNow(io: IntegrationIo): Integration[] {
   const list = targets(io).map(target => combine(target, rows.get(target.key)));
   const linear = list.findIndex(one => one.key === "linear");
   list.splice(linear + 1, 0, ...youiyouxIntegrations(io));
-  return list;
+  return list.sort((a, b) => Number(b.state === "sign-in") - Number(a.state === "sign-in"));
 }
 
 /** Run the checks (all, or the named ones), record each answer, and return the list. */
@@ -569,9 +566,9 @@ export async function checkIntegrations(io: IntegrationIo, keys?: readonly strin
   const clock = io.clock ?? (() => new Date());
   const wanted = targets(io).filter(one => one.probe !== null && (keys === undefined || keys.includes(one.key)));
   await Promise.all(wanted.map(async target => {
-    let result: ProbeResult;
-    try { result = await target.probe!(io); } catch { result = { outcome: "failed", problem: "The check stopped unexpectedly. Try again." }; }
-    await saveCheck(io.store, target.key, result, clock());
+    let result: ProbeResult | null;
+    try { result = await target.probe!({ ...io, clock }); } catch { result = { outcome: "failed", problem: "The check stopped unexpectedly. Try again." }; }
+    if (result !== null) await saveCheck(io.store, target.key, result, clock());
   }));
   return integrationsNow(io);
 }
@@ -587,10 +584,24 @@ export function agentsSignedOutLines(list: readonly Integration[]): string[] {
 
 /** The one line `status` and `onboard` add when something is Broken; null when nothing is. */
 export function integrationsBrokenLine(list: readonly Integration[]): string | null {
-  const broken = list.filter(one => one.state === "broken").map(one => one.name);
-  if (broken.length === 0) return null;
-  const names = broken.length <= 3 ? broken.join(", ") : `${broken.slice(0, 3).join(", ")} and ${broken.length - 3} more`;
-  return `Broken integration${broken.length === 1 ? "" : "s"}: ${names}. See \`toolroll integrations\` or Settings → Integrations.`;
+  const names = (state: IntegrationState) => [...new Set(list.filter(one => one.state === state).map(one => one.name))];
+  const words = (items: string[]) => items.length <= 3 ? items.join(", ") : `${items.slice(0, 3).join(", ")} and ${items.length - 3} more`;
+  const refused = names("sign-in"), offline = names("unreachable"), broken = names("broken");
+  const lines = [];
+  if (refused.length) lines.push(`Sign in again to ${words(refused)} in Settings → Integrations.`);
+  if (offline.length) lines.push(`Can't reach ${words(offline)}. Check again in Settings → Integrations.`);
+  if (broken.length) lines.push(`Broken integration${broken.length === 1 ? "" : "s"}: ${words(broken)}. See \`toolroll integrations\` or Settings → Integrations.`);
+  return lines.join(" ") || null;
+}
+
+export function integrationSummary(state: IntegrationState): "connected" | "not-set-up" | "broken" {
+  if (state === "unchecked" || state === "not-connected") return "not-set-up";
+  return state === "sign-in" || state === "unreachable" ? "broken" : state;
+}
+
+export function integrationJson(one: Integration) {
+  const state = integrationSummary(one.state);
+  return state === one.state && one.state !== "connected" ? one : { ...one, state, connectionState: one.state };
 }
 
 const whenText = (at: string | null) => (at === null ? "never" : `${at.slice(0, 16).replace("T", " ")} UTC`);

@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import type { BrowserMessage } from "../browser-workspace.js";
-import { advanceHistory, finishHistory, type ThreadHistory, mergeThreadItems, threadItemsOf, ThreadView, unreadStartsAt, type ThreadItem } from "./thread-view.js";
+import { advanceHistory, atReadMark, finishHistory, type ThreadHistory, mergeThreadItems, threadItemsOf, ThreadView, unreadStartsAt, type ThreadItem } from "./thread-view.js";
 
 const at = (s: number) => new Date(Date.UTC(2026, 11, 13, 9, 0, s)).toISOString();
 const message = (id: number, who: "alex" | "lead", s: number, text = `m${id}`): ThreadItem => ({ kind: "message", key: `lm:${id}`, at: at(s), text, origin: "toolroll",
@@ -73,6 +73,12 @@ test("the unread hairline sits after the read mark, by key or by time, and never
   expect(unreadStartsAt(items, { key: "lm:2", at: at(10) })).toBe(2);
   expect(unreadStartsAt(items, { key: "lm:99", at: at(12) })).toBe(2);
   expect(unreadStartsAt(items, { key: "lm:3", at: at(20) })).toBe(-1);
+  const waiting = message(2, "alex", 21), old = { key: waiting.key, at: at(10) };
+  const reordered = [message(1, "lead", 0), message(3, "lead", 20), waiting];
+  expect(unreadStartsAt(reordered, old)).toBe(1);
+  expect(unreadStartsAt(reordered, { ...old, at: at(20) })).toBe(1);
+  expect(atReadMark(waiting, old)).toBe(false);
+  expect(atReadMark(waiting, { ...old, at: waiting.at })).toBe(true);
   render({ items, readMark: { key: "lm:2", at: at(10) } });
   const hairline = host.querySelector("[data-unread]")!;
   expect(hairline.closest("[data-item]")!.getAttribute("data-item")).toBe("aside:1");

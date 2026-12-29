@@ -204,7 +204,8 @@ export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, met
   const verify = () => {
     if (bound) {
       const challenge = params.challenge;
-      if (once || typeof challenge !== "string" || verb !== `flow.${binding.action}` || (useWindow && live))
+      if (useWindow && live) throw new BoundProofRequired();
+      if (once || typeof challenge !== "string" || verb !== `flow.${binding.action}`)
         throw new EngineError("passkey_failed", "Confirm this change with your passkey.");
       const result = verifyBoundPhoneAction(store, { ...scope, verb: "flow", expectedBinding: binding, ...(preview && { preview: true }),
         proof: useWindow ? { kind: "lease", deviceId, sessionId: sessionId ?? "", challenge }

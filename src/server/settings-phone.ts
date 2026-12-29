@@ -168,8 +168,11 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     }
   };
 
+  // Only takes access away, so the operator may end anyone's session.
+  const endsAnySession = (who: CookieWho) => who.authority === "full" && store.isInstanceOperator(who.name);
+
   function unlockedPhones(who: CookieWho, now: Date) {
-    return listPhones(store, { accountName: who.name }, now).flatMap(phone => {
+    return listPhones(store, endsAnySession(who) ? {} : { accountName: who.name }, now).flatMap(phone => {
       const { deviceId, accountName, name } = phone;
       const open = standingPasskeyLease(store, deviceId, accountName, now);
       if (!open) return [];
@@ -187,7 +190,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       if (!account || account.revokedAt !== null || account.generation !== who.session.generation || account.role !== "approver" ||
           !device || !session || form.getAll("device").length !== 1 || form.getAll("session").length !== 1) return false;
       const phone = getPairedDevice(store.handle, device);
-      if (!phone || phone.accountName !== who.name) return false;
+      if (!phone || (phone.accountName !== who.name && !endsAnySession(who))) return false;
       if (standingPasskeyLease(store, device, phone.accountName, runtime.clock())?.id !== session) return false;
       clearPasskeyLeases(store, phone.accountName, device);
       return true;

@@ -981,7 +981,7 @@ struct WorkHomeView: View {
                 }
                 .buttonStyle(.plain)
                 .background(ToolrollPalette.paper, in: Circle())
-                .accessibilityLabel("Live fleet").help("Live fleet")
+                .accessibilityLabel("Agents").help(store.agentsHelp)
             }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(active) { row in
@@ -1187,7 +1187,7 @@ struct LeadSendRecovery: View {
     @ViewBuilder private func actions(_ recovery: String) -> some View {
         switch recovery {
         case "projects": Button("Open projects") { store.openInBrowser(path: "/projects") }
-        case "lead": Button("Lead settings") { store.openInBrowser(path: "/settings/lead") }
+        case "lead": Button("Lead settings") { store.showSettings(.agents) }
         case "people": Button("People") { store.openInBrowser(path: "/people") }
         case "demo": Button("Start Toolroll") { store.openInBrowser(path: "/chat") }
         default: Button("Open chat") { store.openInBrowser(path: "/chat") }

@@ -10,6 +10,38 @@ the older format.
 ### New
 
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
+- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
+
+### Changed
+
+- **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases and secrets still ask.
+  End a session in Settings → Phone on your Mac.
+- **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
+  If the build finished first, open the result and send it back with your answer.
+
+### Fixed
+
+- **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
+- **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
+  Resolved requests and workflow decisions clear across devices.
+- **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
+- **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
+- **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
+  and a question stays with its answer.
+- **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages, tries a slow project folder
+  again and carries on after a bad tool call.
+- **Claude can plan tasks again.** Read-only tasks on Mac use the current sign-in. If setup fails, another task
+  can check the sign-in right away. Setup errors show the last error instead of an npm warning.
+
+## 0.9.262 — 2026-12-28
+
+Watch terminals from your iPhone without setting anything up, follow live work above the message box, and archive
+several threads at once.
+
+### New
+
 - **Archive several threads.** On iPhone, hold a row in For you or Threads, select more, then tap Archive.
   The old hold menu moved to More when one row is selected. Find archived chats in Threads → More → Show archived.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
@@ -17,23 +49,13 @@ the older format.
 
 ### Changed
 
-- **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
-  If the build finished first, open the result and send it back with your answer.
-- **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases and secrets still ask.
-  End a session in Settings → Phone on your Mac.
 - **Terminals on iPhone.** Watch is on by default for paired operator phones with no saved terminal choices.
   In Settings → Terminals, turn access off or use a passkey to allow typing.
+- **Simpler Mac settings.** Find Touch ID approvals and the background service in Settings → General.
+  Project settings now hide unsupported network controls and no longer change agent defaults for all projects.
 
 ### Fixed
 
-- **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
-- **End iPhone sessions.** In Settings → Phone on Mac, you can end a session even while the app is in the background
-  or the phone is disconnected.
-- **Confirm iPhone changes.** Protected workflow steps and task revisions require a live passkey. Lead replies
-  need an unlock, and an expired session prompts you again without losing your answer.
-
-- **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
-  Resolved requests and workflow decisions clear across devices.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a

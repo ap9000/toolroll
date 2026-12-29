@@ -94,7 +94,7 @@ const remaining = [
   "canvas.ts 120@xKYT3sOWBJfc 144@HT4nHP_Z7In1 255@zSQYhdOesvp9 279@8txgdegWZDp2 503@jzcvKT5agI2g",
   "chat.ts 290@emgWvLW0N_S0 306@4kWM5ZyhjyTm 436@PdHJ9N0FfWeh 479@X6yfJnJUhiNc 635@C5hNvddvmZjU 726@uU6c9GsnDCU4 781@1ekc1VKms_lk 811@bS-kS8aIV6af 825@UMw1aEMTxCPQ 1135@RYGGmc5Vqt2U",
   "daemon.ts 1708@3HKEvCWE1bUB 1711@yQYUlQWkPDpI 1771@CERlAshiwpM1",
-  "direct-chat.ts 561@oeNSjXTlgR0T 569@AOQ2hOlen1OU 623@oeNSjXTlgR0T 700@oeNSjXTlgR0T",
+  "direct-chat.ts 561@oeNSjXTlgR0T 623@oeNSjXTlgR0T 700@oeNSjXTlgR0T",
   "flow-card.ts 84@pj9SOt2L40b- 98@CpNwoi5qbO0F 109@3dUPuiD2JOQY",
   "passkey-gate.ts 194@ELgHCaW1_pU1",
   "push.ts 231@36ACWa1gw0Rv",

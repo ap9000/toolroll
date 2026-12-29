@@ -364,7 +364,11 @@ describe("chat.proposal.confirm and dismiss", () => {
     const receipt = card("unhold", { task: "t-1", holdId: 1 });
     expect(store.casLeadProposal(receipt, "pending", "confirmed", who.name, { said: "Released internal hold" }, T0)).toBe(true);
     const workflow = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check receipt" }]) });
-    const ids = [archive, cancel, receipt, workflow];
+    // Neither names a task that exists yet, or acts on one: a proposed task, and buttons that only open a page.
+    const proposed = card("task", { repo: REPO, repoId: "r1", title: "Internal totals", goal: "Internal totals", not: null, touches: [], acceptance: [], planning: "skip", report: false });
+    const button = card("control", { control: "task", task: "t-1", taskTitle: "Internal totals" });
+    const tools = card("control", { control: "tools", task: "", taskTitle: "", project: REPO });
+    const ids = [archive, cancel, receipt, workflow, proposed, button, tools];
     const selected = () => cardsOf(chat, phone).filter(one => ids.includes(one.id));
     expect(selected().map(one => one.id)).toEqual(ids);
     repos.pop();

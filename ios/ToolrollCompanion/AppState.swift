@@ -579,6 +579,11 @@ final class CompanionAppState {
         return try await fetch { try await $0.appearance(value, migrate: migrate) }
     }
 
+    func saveSampleLead(_ change: ModelChange) async throws -> AgentSettings {
+        guard isDemoMode, change.role == "lead" else { throw OfflineError() }
+        return try await demoSource.saveSampleLead(change)
+    }
+
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings {
         try await fetch { try await $0.agentSettings(project: project, check: check) }
     }

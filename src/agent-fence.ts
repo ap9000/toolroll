@@ -16,7 +16,7 @@ import { ensurePrivateStateFolder, ensureRunnerProcessFolder, RUNNER_PROCESS_DIR
 import { DEPS_FOLDER, linkedKey, readyCopy, sharedCopies } from "./shared-deps.js";
 import type { LoopbackMode, NetworkProfile } from "./egress.js";
 import type { ExecutionProfile } from "./scope.js";
-import { HOME_PERSISTENCE, PROTECTED_DIRS, PROTECTED_FILES, resolvedPath } from "./startup-files.js";
+import { HOME_PERSISTENCE, PROTECTED_DIRS, PROTECTED_FILES, namesOf, resolvedPath } from "./startup-files.js";
 import { guardAvailable, GUARD_REFUSAL, guardCommand, RUN_FOLDER_PREFIXES, type GuardPaths } from "./toolroll-guard.js";
 import { storagePath } from "./storage-path.js";
 import { protectedStorageDenies, protectedStorageNames, type ProtectedStorage } from "./protected-storage.js";
@@ -1199,17 +1199,38 @@ export function linuxFenceAvailable(platform: NodeJS.Platform = process.platform
   return platform === "linux" && probe();
 }
 
+function denyOnMac(launch: { args: string[] }, rules: string): void {
+  const profile = launch.args.indexOf("/usr/bin/sandbox-exec") + 2;
+  if (profile < 2 || launch.args[profile - 1] !== "-p" || !launch.args[profile]?.startsWith("(version 1)")) throw Error(GUARD_REFUSAL);
+  launch.args[profile] += "\n" + rules;
+}
+
 /** A launch must name the supervisor's database. Recheck pinned files before passing them to the guard. */
 export function sandboxedSpawn(file: string, args: readonly string[], _fence: readonly string[], grants: FenceGrants = NO_GRANTS) {
   if (promisedLimit({ grants })) throw Error(APPROVE_AGAIN);
   if (!grants.guard) throw Error(GUARD_REFUSAL);
   const valid = exactFileReads(grants);
   if (grants.exactRegular?.some(path => !valid.includes(path))) throw new ExactFileChanged("A file changed before launch.");
-  return guardCommand(file, args, {
+  const launch = guardCommand(file, args, {
     ...grants.guard,
+    // Naming Claude for web search must not let it rewrite the person's account or tool-server settings.
+    ...(grants.guard.agent === "claude" && !grants.guard.keychain && grants.guard.checkout == null ? { agent: null } : {}),
     lookup: grants.guard.lookup?.filter(p => grants.lookup.includes(p)) ?? [],
     ...(grants.runFolders ? { runFolders: grants.runFolders } : {}),
   });
+  // Hide just the obsolete file. Claude still needs its project transcripts to resume a planning correction.
+  if (process.platform === "darwin" && grants.guard.agent === "claude" && !grants.guard.keychain) {
+    const dir = resolvedPath(join(grants.guard.home ?? homedir(), ".claude"));
+    const names = namesOf(join(dir, ".credentials.json"));
+    for (const [at, name] of names.entries()) {
+      const file = lstatSync(name, { throwIfNoEntry: false });
+      if (file && !file.isSymbolicLink() && (!file.isFile() || file.nlink !== 1)) throw Error(GUARD_REFUSAL);
+      // A link on the way there may be a shared folder: keep it readable, but never repointed.
+      const rules = at === 0 || at === names.length - 1 ? "file-read* file-write*" : "file-write*";
+      denyOnMac(launch, "(deny " + rules + " (literal " + JSON.stringify(name) + "))");
+    }
+  }
+  return launch;
 }
 
 /** What a `sign-ins` check reads and writes beyond its fence (check-access.ts): its exact sign-in files, its own Claude

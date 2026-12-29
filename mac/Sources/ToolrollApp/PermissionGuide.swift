@@ -79,7 +79,7 @@ enum MacPermission: String, CaseIterable, Identifiable {
             guard let name else {
                 return self == .disk
                     ? ["Connect to Toolroll on this Mac.", "Return here to see which app to add."]
-                    : ["Open the installed Toolroll app.", "Choose Settings → Permissions."]
+                    : ["Open the installed Toolroll app.", "Choose Settings → Notifications → Manage permissions…"]
             }
             return [
                 "In \(rawValue), click + below the list if \(name) isn’t there.",

@@ -628,7 +628,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const named = card.kind === "control" ? null : change?.state["task"] ?? proposal?.payload["task"];
           const namedRef = destinations.taskRef(named);
           const unavailable = () => ({ id: card.id, kind: card.kind, state: "expired", label: "Task unavailable", lines: [], task: null, said: null, note: null });
-          if ((change?.repo && !repos.includes(change.repo)) || (named && !namedRef)) return unavailable();
+          // Any project a card names, whatever its kind: a new task has no task to check yet, and a button may name only a project.
+          const projects = [change?.repo, proposal?.payload["repo"], proposal?.payload["project"]].filter(one => one);
+          if (projects.some(one => !repos.includes(String(one))) || (named && !namedRef)) return unavailable();
           if (card.state === "pending" && workflowOperation(change?.operation)) return {
             id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
             label: change.operation === "flow_create" ? "Create workflow" : "Start workflow",

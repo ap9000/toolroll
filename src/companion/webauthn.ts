@@ -116,7 +116,7 @@ export type VerbChallengeBinding =
   | { verb: "policy"; minutes: number }
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
-  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; repairFollowed: RepairPreview[] }
+  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; effort?: string; repairFollowed: RepairPreview[] }
   // A single-use challenge, covered by a change session except for protected waivers.
   | { verb: "flow"; action: "task.archive" | "task.scope" | "finding.close"; taskId: string; sawDigest: string; exception: boolean }
   | { verb: "flow"; action: "task-reply" | "release-hold"; taskId: string; runId: number | null; target: number; sawDigest: string; noteHash: string }
@@ -231,7 +231,8 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`
           : `${binding.title}: use ${binding.provider} · ${binding.model} for ${binding.role}`;
-        return [choice, ...binding.repairFollowed.map(row =>
+        const effort = binding.effort === "xhigh" ? "Extra high" : binding.effort;
+        return [effort ? choice + " · Effort: " + effort.charAt(0).toUpperCase() + effort.slice(1) : choice, ...binding.repairFollowed.map(row =>
           `${row.tier === "strong" ? "Strong" : "Routine"} repair: ${row.clear ? "reset to" : "use"} ${row.provider} · ${row.model ?? "default"}`)].join("\n");
       }
       return "ownerMode" in binding

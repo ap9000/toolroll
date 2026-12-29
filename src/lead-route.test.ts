@@ -7,9 +7,10 @@ import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { subscriptionCredentialKey } from "./converse.js";
 import { LEAD_FAILURE_COPY, leadFailureText, runLeadTurn } from "./lead.js";
 import { PersonalQueue } from "./lead-queue.js";
-import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
+import { astra, leadModels } from "../test/lead-effort.js";
+import { LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { QUICK_READ_TOOLS, modelName, quickLeadModel, quickQuestion, quickRoute, quickStepEscalates } from "./lead-route.js";
-import type { SubscriptionLeadRequest, SubscriptionLeadRunner } from "./subscription-chat.js";
+import { performSubscriptionLeadRequest, type SubscriptionLeadRequest, type SubscriptionLeadRunner } from "./subscription-chat.js";
 import type { LeadProgress } from "./lead-progress.js";
 
 const T0 = new Date("2026-11-08T12:00:00.000Z");
@@ -127,7 +128,42 @@ describe("a routed reply", () => {
     expect(outcome.activity).toContain(`answered by ${modelName(quick)}`);
   });
 
-  test("a quick step that asks to change something: quick finishes its reply and hands off to main as a new reply (no mid-reply model/effort switch)", async () => {
+  test("a persistent Lead cannot gain tools or draft a sixth proposal", async () => {
+    leadModels();
+    const provider = "codex-subscription";
+    const tools: string[][] = [];
+    for (const effort of [null, "persistent"] as const) {
+      const live = store.getLeadSession(store.mintLeadSession({ approver: "alex", approverGeneration: who.generation,
+        credentialKey: subscriptionCredentialKey(provider), ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) }, T0))!;
+      let automatic: readonly string[] = [];
+      await runLeadTurn({ store, who, session: live, thread: thread(), config: { ...CONFIG, provider, model: astra, effort },
+        key: null, message: "Status", automatic: true, effort: "low", clock, subscriptionRunner: request =>
+          performSubscriptionLeadRequest(request, async (_, args) => {
+            automatic = args;
+            return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false };
+          }) });
+      expect(automatic).toContain(astra);
+      expect(automatic.some(arg => arg.startsWith("model_reasoning_effort="))).toBe(false);
+      const calls = Array.from({ length: 6 }, (_, i) => ({ id: "h" + i, name: "propose_hold", args: { task: "q-1", reason: "reason " + i } }));
+      const seen: SubscriptionLeadRequest[] = [];
+      const out = await runLeadTurn({ store, who, session: live, thread: thread(), config: { ...CONFIG, provider, model: astra, effort },
+        key: null, message: "Hold everything", clock, subscriptionRunner: async request => {
+          seen.push(request);
+          return seen.length === 1 ? replied("", calls.slice(0, 4)) : seen.length === 2 ? replied("", calls.slice(4)) : replied("Done.");
+        } });
+      expect(out).toMatchObject({ ok: true, proposals: LEAD_MAX_PROPOSALS_PER_TURN });
+      expect(JSON.stringify(seen[2]?.history)).toContain("already holds " + LEAD_MAX_PROPOSALS_PER_TURN + " proposals");
+      tools.push(seen.flatMap(step => step.tools.map(one => one.name)));
+      for (const [index, step] of seen.entries()) {
+        expect(step.effort ?? null).toBe(effort);
+        expect(step.system).not.toContain("must answer within");
+        if (effort) expect(step.stepBudget).toContain("4.00 minutes and " + (8 - index) + " steps");
+      }
+    }
+    expect(tools[0]).toEqual(tools[1]);
+  });
+
+  test.each([null, "high"] as const)("a quick step that asks to change something: quick finishes its reply and hands off to main as a new reply (no mid-reply model/effort switch) with %s", async effort => {
     setLeadQuickAnswers(store, true, "alex", T0);
     const quick = quickLeadModel(store);
     const seen: SubscriptionLeadRequest[] = [];
@@ -140,11 +176,11 @@ describe("a routed reply", () => {
     };
     const requestId = "a".repeat(32);
     const liveSession = session();
-    const outcome = await runLeadTurn({ store, who, session: liveSession, thread: liveThread, config: CONFIG, key: null, message: "what's running?", requestId, subscriptionRunner: runner, clock, onProgress: event => events.push(event) });
+    const outcome = await runLeadTurn({ store, who, session: liveSession, thread: liveThread, config: { ...CONFIG, effort }, key: null, message: "what's running?", requestId, subscriptionRunner: runner, clock, onProgress: event => events.push(event) });
     if (!outcome.ok || outcome.replayed) throw new Error("no answer");
     expect(seen.map(one => ({ model: one.model, effort: one.effort }))).toEqual([
       { model: quick, effort: "low" },
-      { model: "opus", effort: "medium" },
+      { model: "opus", effort: effort ?? "medium" },
     ]);
     // The discarded step left nothing behind: no proposal, no tool step shown, and the next request's history never saw its calls.
     expect(outcome.proposals).toBe(0);
@@ -397,13 +433,18 @@ describe("a failed reply saves its exact cause (v158)", () => {
 
   test.each([
     [{ ok: false as const, problem: "not-found" }, "provider-error", "not-installed", LEAD_FAILURE_COPY.notInstalled],
-    [{ ok: false as const, problem: "status-1" }, "provider-error", "sign-in", LEAD_FAILURE_COPY.signIn],
+    [{ ok: false as const, problem: "sign-in" }, "provider-error", "sign-in", LEAD_FAILURE_COPY.signIn],
+    [{ ok: false as const, problem: "status-1" }, "provider-error", null, LEAD_FAILURE_COPY.providerFailed],
+    [{ ok: false as const, problem: "session-crashed" }, "provider-error", null, LEAD_FAILURE_COPY.providerFailed],
+    [{ ok: false as const, problem: "bad-tool-call" }, "malformed-reply", null, LEAD_FAILURE_COPY.unreadable],
+    [{ ok: false as const, problem: "not-json" }, "malformed-reply", null, LEAD_FAILURE_COPY.unreadable],
     [{ ok: false as const, problem: "malformed-reply" }, "malformed-reply", null, LEAD_FAILURE_COPY.unreadable],
     [{ ok: false as const, problem: "timeout", quiet: true }, "timeout", "timeout-silent", LEAD_FAILURE_COPY.tooLong],
     [{ ok: false as const, problem: "timeout", quiet: false }, "timeout", "timeout-output", LEAD_FAILURE_COPY.tooLong],
     [{ ok: false as const, problem: "timeout" }, "timeout", null, LEAD_FAILURE_COPY.tooLong],
   ])("%j → %s / %s", async (problem, reason, detail, words) => {
-    const { turn, step } = await fails(problem);
+    const { turn, step, live } = await fails(problem);
+    expect(live).toBe(words);
     expect(turn.failureReason).toBe(reason);
     expect(turn.failureDetail).toBe(detail);
     expect(step).toBe(detail);
@@ -411,9 +452,22 @@ describe("a failed reply saves its exact cause (v158)", () => {
     expect(leadFailureText(turn.failureReason, turn.failureDetail ?? null)).toBe(words);
   });
 
-  test("a turn saved before v158 (no detail) reads as it did", () => {
-    expect(leadFailureText("provider-error")).toBe(LEAD_FAILURE_COPY.refused);
-    expect(leadFailureText("provider-error", null)).toBe(LEAD_FAILURE_COPY.refused);
+  test("subscription diagnostics keep only the fixed problem code", async () => {
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await fails({ ok: false, problem: "bad-tool-call" });
+      await fails({ ok: false, problem: "status-1 /Users/private/credentials" });
+      const lines = log.mock.calls.map(([line]) => String(line)).filter(line => line.includes("lead.subscription-failed"));
+      expect(lines).toEqual([expect.stringMatching(/problem=bad-tool-call\s*$/), expect.stringMatching(/problem=unknown\s*$/)]);
+      expect(lines.join("")).not.toContain("private");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("a failure without a saved detail makes no sign-in claim", () => {
+    expect(leadFailureText("provider-error")).toBe(LEAD_FAILURE_COPY.providerFailed);
+    expect(leadFailureText("provider-error", null)).toBe(LEAD_FAILURE_COPY.providerFailed);
   });
 });
 

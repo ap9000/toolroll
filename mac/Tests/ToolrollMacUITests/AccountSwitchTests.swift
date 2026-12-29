@@ -1,4 +1,5 @@
 import AppKit
+import os
 import SwiftUI
 import Testing
 @testable import ToolrollCore
@@ -103,6 +104,57 @@ struct AccountSwitchTests {
     var preview: [String: Any] {
         ["version": 1, "threadId": chat, "mode": "ship", "canAutoMerge": true, "termsDigest": "d", "title": "Totals", "goal": "Round", "baseSha": "b",
          "branch": "totals", "changedFiles": ["a.swift"], "mergeSummary": "Merges"]
+    }
+
+    @Test("A refused login file never hides a verified, removable Keychain password")
+    func approvalPassword() async throws {
+        let root = URL(fileURLWithPath: "/private/tmp/tr-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent(".toolroll-secrets"), file = folder.appendingPathComponent("up-login.txt")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try Data("alice old-password".utf8).write(to: file)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        let target = LocalConsoleDescriptor(origin: "http://127.0.0.1:9", databasePath: root.appendingPathComponent("orders.db").path, account: "alice")
+        let suite = UUID().uuidString, prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let id = try #require(LoginFile.inspect(target)?.id)
+        prefs.set([id], forKey: "toolroll.refusedLoginFileIDs")
+        let store = WorkbenchStore(profileStore: ProfileStore(fileURL: root.appendingPathComponent("profiles")), demoMode: false, preferences: prefs)
+        let item = OSAllocatedUnfairLock(initialState: String?.none)
+        var stored: String? { item.withLock { $0 } }
+        store.approvalKeychain = .init(available: { true }, contains: { _, _ in item.withLock { $0 != nil } },
+            save: { value, _, _ in item.withLock { $0 = value } }, remove: { _, _ in item.withLock { $0 = nil } })
+        store.isLocalSession = true
+        connect(store, as: target.account, database: target.databasePath)
+        store.refreshTouchIDState()
+        AccountEngine.with { $0 = .init(replies: ["/login": ["status": 403, "error": "Wrong password"]]) }
+        let refused = await store.enableTouchID(password: "wrong")
+        #expect(!refused.ok && stored == nil)
+        AccountEngine.with { $0.replies["/login"] = ["version": 1, "account": "alice", "cookie": ["name": "s", "value": "fresh"], "key": "k", "csrf": "c", "epoch": "e"] }
+        let saved = await store.enableTouchID(password: typed)
+        #expect(saved.ok && stored == typed)
+        #expect(!store.usesSavedLogin && store.isTouchIDEnabled && store.hasKeychainPassword == true)
+        store.approvalKeychain.available = { false }
+        store.refreshTouchIDState()
+        #expect(!store.isTouchIDEnabled && store.hasKeychainPassword == true)
+        let remove = store.approvalKeychain.remove
+        store.approvalKeychain.remove = { _, _ in throw TouchIDVaultError.cancelled }
+        #expect(store.disableTouchID() != nil && store.hasKeychainPassword == true)
+        store.approvalKeychain.remove = remove
+        #expect(store.disableTouchID() == nil)
+        #expect(store.hasKeychainPassword == false && stored == nil)
+        #expect(SavedLogin(preferences: prefs).wasRefused(target))
+    }
+
+    @Test("Only a connected local workspace can manage this Mac’s background service")
+    func localService() {
+        let store = opened()
+        #expect(store.canManageBackgroundService)
+        store.client = nil
+        #expect(!store.canManageBackgroundService)
+        connect(store, as: "sam")
+        store.isLocalSession = false
+        #expect(!store.canManageBackgroundService)
     }
 
     @Test("Merging a chat sends the password only where its window was opened", arguments: ["alice", "sam"], ["preview", "typing"])

@@ -22,10 +22,14 @@ import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { parseHandoff } from "./decision.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { needsPerson } from "./notification-rows.js";
+import { phoneNeedsCount } from "./companion/counts.js";
 import { run as execRun } from "./exec.js";
 import {
   HARNESS_PROBLEM_KIND,
   harnessProblemPrefix,
+  quietOwnToolAlerts,
+  toolDiagnostics,
   harnessProblemRecoveryHint,
   openHarnessProblems,
   recordHarnessProblems,
@@ -711,6 +715,97 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     expect(second.body).toMatchObject({ recorded: false, deduplicated: true });
     expect(openHarnessProblems(store)).toHaveLength(1);
     expect(openHarnessProblems(store)[0]!.body).toContain("Reported by Lead in turn #12 (task t-hp-lead):");
+  });
+
+  test("registry tools stay in diagnostics, including old alerts, without changing the badge or hiding ambiguous targets", () => {
+    store.upsertProject(repo, "Orchard", T0);
+    expect(addApprover(store, "orchard", T0, { name: "operator", token: approverToken }).ok).toBe(true);
+    function turn(account: string, at: Date) {
+      const generation = store.accountOf(account)!.generation;
+      const verified = verifyApproverStanding(store, account, generation, [repo]);
+      if (!verified.ok) throw Error("identity");
+      const ceilingDigest = verified.who.ceilingDigest, credentialKey = "fixture";
+      const session = store.activeLeadSession(account)?.id ?? store.mintLeadSession({ approver: account, approverGeneration: generation,
+        credentialKey, ceilingMicrousd: 1000, ceilingDigest, termsDigest: "fixture" }, at);
+      const thread = store.openLeadThread(account, ceilingDigest, at, { kind: "project", key: repo }).thread.id;
+      const opened = store.openLeadTurn({ approver: account, session, thread, credentialKey,
+        reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 1000, deadlineMs: 60_000 }, at);
+      if (!opened.ok) throw Error(opened.reason);
+      const started = store.startLeadTurn(opened.id, at);
+      if (!started.ok) throw Error("turn");
+      return { id: opened.id, finish: () => expect(store.finalizeLeadTurn(opened.id, started.generation,
+        { state: "answered", tokensIn: 0, tokensOut: 0, settledMicrousd: 0 }, at)).toBe(true) };
+    }
+    const first = turn("operator", T0), second = turn("orchard", T0);
+    const report = (target: string, turnId = first.id, alert = true) => recordHarnessProblems(store, { agentRole: "lead", turnId, now: T0,
+      source: { project: repo }, alert, problems: [{ kind: "tool-failure", target, summary: "Refused", detail: "No result for this turn" }] });
+    const diagnostics = (account: string) => toolDiagnostics(store, account, () => true, null, T0);
+    const asksOf = (account: string) => harnessProblemAsks(store, null, true, () => true, true, T0, account);
+    const badge = (account: string) => phoneNeedsCount(store, account, T0);
+    const before = badge("operator");
+    report("get_task");
+    report("get_task");
+    report("get_project_knowledge");
+    report("mcp__toolroll__get_task", second.id);
+    const saved = openHarnessProblems(store);
+    expect(saved).toHaveLength(3);
+    expect(saved.every(row => store.notificationById(row.id)?.pushClass === null)).toBe(true);
+    expect(saved.some(row => needsPerson(store.notificationById(row.id)!))).toBe(false);
+    expect(saved.some(row => store.pingAllowed(store.notificationById(row.id)!, "operator"))).toBe(false);
+    const key = harnessProblemPrefix("project-legacy", { kind: "tool-failure", target: "mcptoolrollget_task", summary: "Refused" }) + ":legacy";
+    store.enqueueNotification({ kind: "harness-problem", subject: "Tool failure", pushClass: "attention", source: { project: repo }, dedupeKey: key,
+      body: `Reported by Lead in turn #${second.id}:\n> Refused · Target: mcptoolrollget_task · Detail: Legacy failure\nReports folded: 4\nRecovery: Check the tool configuration and logs under Tools or Settings, verify it starts cleanly, then retry.` }, T0);
+    quietOwnToolAlerts(store);
+    const legacy = openHarnessProblems(store).find(one => one.dedupeKey === key)!;
+    expect(store.notificationById(legacy.id)?.pushClass).toBeNull();
+    expect(badge("operator")).toBe(before);
+    expect(asksOf("orchard")).toHaveLength(0);
+    for (let i = 0; i < 55; i++) {
+      store.enqueueNotification({ kind: "harness-problem", dedupeKey: `harness-problem:fixture:tool-failure:${i}:sample`, source: { project: repo },
+        subject: "External tool", body: "Reported by builder:\n> Refused · Target: orchard" }, T0);
+    }
+    expect(diagnostics("operator")).toHaveLength(2);
+    expect(diagnostics("operator").find(one => one.tool === "get_task")).toMatchObject({
+      count: 2, source: expect.stringContaining(`turn #${first.id}`), error: expect.stringContaining("No result for this turn"),
+    });
+    expect(diagnostics("orchard").map(row => row.count)).toEqual([4, 1]);
+    expect(toolDiagnostics(store, "operator", () => false, null, T0)).toEqual([]);
+    report("search_web", second.id, false);
+    report("search_web", second.id);
+    const promoted = openHarnessProblems(store, { account: "orchard", needsOwner: true });
+    expect(promoted).toHaveLength(1);
+    expect(store.notificationById(promoted[0]!.id)?.recipient).toBe("orchard");
+    expect(asksOf("operator")).toHaveLength(0);
+    expect(asksOf("orchard")).toHaveLength(1);
+    expect(badge("orchard")).toBe(before + 1);
+    report("mcp:orchard:get_task");
+    report("unknown_tool");
+    recordHarnessProblems(store, { agentRole: "lead", source: { project: repo }, now: T0, problems: [
+      { kind: "sandbox-refusal", target: "get_task", summary: "Missing permission" },
+      { kind: "missing-file", target: "orchard-cli", summary: "Missing program" },
+      { kind: "tool-failure", summary: "get_task" },
+    ] });
+    const asks = asksOf("operator");
+    expect(asks).toHaveLength(5);
+    expect(asks.some(one => one.line?.includes("permissions"))).toBe(true);
+    expect(asks.some(one => one.line?.includes("program"))).toBe(true);
+    const home = homeView({ store, now: T0, project: null, asks: { ...NO_HOME_ASKS, harnessProblems: asks },
+      access: { principal: "operator", repos: [repo] }, projects: [{ path: repo, name: "Orchard" }], chat: false, canAnswer: true, closedDoor: () => null, evidenceRoot: evidence, approver: true });
+    expect(home.groups.flatMap(group => group.rows).filter(row => row.id.startsWith("harness-problem:"))).toHaveLength(5);
+    first.finish();
+    second.finish();
+    expect(diagnostics("operator")).toHaveLength(2);
+    turn("operator", new Date(T0.getTime() + 1_000)).finish();
+    expect(diagnostics("operator")).toEqual([]);
+    expect(asksOf("operator")).toHaveLength(0);
+    expect(diagnostics("orchard")).toHaveLength(2);
+    expect(asksOf("orchard")).toHaveLength(1);
+    turn("orchard", new Date(T0.getTime() + 2_000)).finish();
+    expect(badge("orchard")).toBe(before);
+    expect(diagnostics("orchard")).toEqual([]);
+    recordHarnessProblems(store, { agentRole: "builder", now: T0, alert: true, source: { project: repo },
+      problems: ["status", "list_files", "get_task", "read_github", "get_person"].map(target => ({ kind: "tool-failure", target, summary: "Refused" })) });
+    expect(harnessProblemAsks(store, repo, true)).toHaveLength(5);
   });
 
   test("open harness problems surface in Needs-you on Home for admitted approvers and clear when resolved", () => {
