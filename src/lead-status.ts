@@ -4,7 +4,7 @@ import { phaseOf as runPhase } from "./activity-line.js";
  * this module never opens a repository, retained evidence, or a live log. */
 import { familyCompleted } from "./result-completion.js";
 import { windowLabel, type LimitWindow } from "./provider-limits.js";
-import { openAuthPauses, signInCommand, signInReason } from "./provider-auth.js";
+import { openAuthPauses, pauseCommand, signInReason } from "./provider-auth.js";
 import { BUILT_IN, checkSuitesOf, unmetEdgeSql, type RunCheckSuite, type Store } from "./store.js";
 import { workIndexPage, workReadyForReview } from "./work-index.js";
 import { homeFiguresLine, homeFiguresOf, type HomeFigures } from "./home-groups.js";
@@ -307,7 +307,7 @@ export function installationStatus(store: Store, now: Date, viewer: string | nul
         reached: Number(row["reached"]) === 1,
         observedAt: String(row["observed_at"]),
       })),
-    signIn: pauses.map(one => ({ provider: one.provider, reason: signInReason(one), command: signInCommand(one), since: one.openedAt })),
+    signIn: pauses.map(one => ({ provider: one.provider, reason: signInReason(one), command: pauseCommand(one), since: one.openedAt })),
     tasks: index.items.map(one => ({ task: one.rootId, title: one.title, headline: one.status.label, sentence: one.status.detail })),
     figures: homeFiguresOf(index.totals),
     lead: repos !== null ? null : (() => {
@@ -322,7 +322,8 @@ export function installationStatus(store: Store, now: Date, viewer: string | nul
 export function renderInstallationStatus(status: InstallationStatus, limited = false): string[] {
   const lines: string[] = [];
   // A paused provider comes first: it is the one thing a person must do.
-  for (const one of status.signIn) lines.push(`${one.reason} — run \`${one.command}\`. Its tasks wait until then.`);
+  for (const one of status.signIn) lines.push(!one.command
+    ? `${one.reason}.` : `${one.reason} — run \`${one.command}\`. Its tasks wait until then.`);
   // Then Home's figures, the same words and counts as Home.
   lines.push(homeFiguresLine(status.figures));
   if (status.lead != null) lines.push(status.lead.line);

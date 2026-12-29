@@ -36,6 +36,7 @@ import { spawn } from "node:child_process";
 import { accessSync, closeSync, constants, existsSync, lstatSync, mkdtempSync, openSync, readSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isAuthFailure } from "./exhaustion.js";
 import type { ExecResult, RunOptions } from "./exec.js";
 import { agentNamed, ownCommand } from "./toolroll-guard.js";
 import { personEnv, personPath } from "./program-folders.js";
@@ -390,15 +391,37 @@ export function ownStart(found: { file: string; args: string[]; env: Record<stri
   return ownCommand(found.file, [...found.args, ...args], { ...options, env: found.env, agent: agentNamed(found.args[0] ?? found.file) });
 }
 
-/** The worker and the in-process checker use the same launch path and refusal codes. */
-export function statusProbe(options: StatusProbeOptions & {
+type ProbeOptions = StatusProbeOptions & {
   deadline?: number;
   /** The command's group as it starts, then 0 once it is reaped, and whether its deadline ended it. */
   group?: (pid: number, cwd: string, timedOut?: boolean) => void;
   signal?: AbortSignal;
   admit?: () => Promise<boolean>;
   unchanged?: (before: string[]) => Promise<boolean>;
-} = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
+};
+
+export const CLAUDE_RENEWAL_MS = 30_000;
+
+/** Status is local. Only a request makes Claude renew, and only the subsequent keychain read can prove it did. */
+export async function renewClaudeLogin(signal: AbortSignal, store?: Store,
+  standIn?: (signal: AbortSignal, args: readonly string[]) => Promise<void | ExecResult>): Promise<boolean> {
+  const { CLAUDE_NO_TOOLS_ARGS } = await import("./claude-print.js");
+  if (signal.aborted) return false;
+  const args = ["-p", "OK", "--model", "haiku", "--max-turns", "1", "--restricted", "--disable-slash-commands",
+    "--no-chrome", "--setting-sources", "", "--settings", '{"disableAllHooks":true}', ...CLAUDE_NO_TOOLS_ARGS];
+  const env = statusInputs(process.env);
+  delete env["CLAUDE_CONFIG_DIR"];
+  const timeoutMs = CLAUDE_RENEWAL_MS;
+  const probe = statusProbe({ env, signal, timeoutMs, ...(store ? { store } : {}) });
+  const result = await (standIn ? standIn(signal, args) : probe("claude", args, { timeoutMs }));
+  if (!result || signal.aborted || result.timedOut || result.notFound || result.signal || result.stoppedByPlane
+      || result.code <= 0 || result.code >= 124) return false;
+  const reply = result.stderr + "\n" + result.stdout;
+  return isAuthFailure(reply) && !/offline|network|timed? out|ECONN|ENOTFOUND|EAI_AGAIN|rate limit|usage limit|plan limit|\b429\b/i.test(reply);
+}
+
+/** The worker and the in-process checker use the same launch path and refusal codes. */
+export function statusProbe(options: ProbeOptions = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
   return async (file, args, runOptions) => {
     const deadline = options.deadline ?? Date.now() + Math.min(runOptions?.timeoutMs ?? STATUS_TIMEOUT_MS, options.timeoutMs ?? STATUS_TIMEOUT_MS);
     const source = options.env ?? process.env;

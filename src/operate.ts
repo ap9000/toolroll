@@ -515,6 +515,7 @@ export type OperateOptions = {
    * missing `claude` binary rather than quietly building something.
    */
   agentRunner?: CommandRunner;
+  setupRunner?: CommandRunner;
   gitRunner?: CommandRunner;
   /** Injected by tests: the Telegram Bot API. Production dials the real one. */
   telegramTransport?: TelegramTransport;
@@ -1725,7 +1726,7 @@ const LEAD_COMMANDS: ReadonlySet<string> = new Set(["read", "wait", "plugin", "t
 
 /** The injected seams (OperateOptions) every command reads as they were given. */
 const SEAMS = [
-  "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "gitRunner", "telegramTransport",
+  "tempRoots", "desktopIdentity", "inferProjectFromCwd", "additionalProjectRepos", "agentRunner", "setupRunner", "gitRunner", "telegramTransport",
   "telegramEnv", "publishExec", "dispatchAdapter", "flowTriggerIo", "flowStepIo", "flowEveryMs", "reviewEveryMs", "watchHeartbeatMs", "watchRenewalNow", "watchShutdownWriteMs", "loopRelaunchMs",
   "platform", "fenceAvailable", "flowFetch", "integrationIo", "shouldStop", "shouldPauseAdmission", "leadSeams", "waitSleep", "waitSignal", "releaseIo", "installBin",
   "onboardSeams", "upSeams", "laptopSeams", "easySeams", "upRole", "folderLook", "underAgent", "nodeSqlite",
@@ -3133,7 +3134,12 @@ async function tickCommand(
   // gateway re-checks freshly at spawn; this cache only keeps a skipped
   // queue from probing once per task.
   const attestedThisPass = new Map<ProviderId, AttestOutcome | null>();
+  const settleTrial = async (claim: Taken) => {
+    const settle = claim.settleTrial;
+    if (settle !== null) await writeOrWait(store, () => settle(claim.run, clock()));
+  };
   for (const ref of ready) {
+    if (taken !== null) await settleTrial(taken);
     taken = null;
     settleFinished();
     flushSkips();
@@ -4199,6 +4205,7 @@ async function tickCommand(
         ...(spec.model === null ? {} : { model: spec.model }),
         ...(repairModel === undefined ? {} : { repairModel }),
         ...(turns === undefined ? {} : { maxTurns: Number(turns) }),
+        ...(context.setupRunner === undefined ? {} : { setup: context.setupRunner }),
         ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
         ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
         // The stop fence rides into the builder (audit IV-1): re-proved at
@@ -4282,6 +4289,8 @@ async function tickCommand(
           reason: disposition.sealed
             ? disposition.disposition === "auth-expired"
               ? "auth-expired — requeued, sign-in needed"
+              : disposition.disposition === "auth-refused"
+              ? "Sign-in refused for this task"
               : disposition.disposition === "fallback"
               ? `out of plan — moved to the next approved agent`
               : disposition.disposition === "out-of-quota"
@@ -4316,6 +4325,7 @@ async function tickCommand(
     // The attempt's ending is saved: the task's run of launch failures, if any, is over.
     if (disposition.kind !== "invariant" && disposition.kind !== "skipped") await writeOrWait(store, () => clearLaunchFailures(store, ref.id, clock()));
   }
+  if (taken !== null) await settleTrial(taken);
   taken = null;
   untakenTrial?.giveBack();
   untakenTrial = null;
@@ -15198,7 +15208,7 @@ function upBuildIdentity(): string {
  * child process can't receive them, so `up` keeps both of its roles in this process rather than drop them. */
 function upNeedsOneProcess(options: OperateOptions): boolean {
   return options.openDatabase !== undefined || options.desktopIdentity !== undefined || options.additionalProjectRepos !== undefined ||
-    options.agentRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
+    options.agentRunner !== undefined || options.setupRunner !== undefined || options.gitRunner !== undefined || options.telegramTransport !== undefined || options.telegramEnv !== undefined ||
     options.publishExec !== undefined || options.dispatchAdapter !== undefined || options.flowTriggerIo !== undefined || options.flowStepIo !== undefined ||
     options.flowEveryMs !== undefined || options.reviewEveryMs !== undefined || options.watchHeartbeatMs !== undefined || options.watchRenewalNow !== undefined || options.watchShutdownWriteMs !== undefined || options.loopRelaunchMs !== undefined || options.platform !== undefined || options.fenceAvailable !== undefined || options.flowFetch !== undefined ||
     options.integrationIo !== undefined || options.shouldStop !== undefined || options.leadSeams !== undefined || options.waitSleep !== undefined ||

@@ -41,7 +41,7 @@ await copyFile(resolve(root, "src", "chrome-launch-config.json"), resolve(root, 
 // Shared npm release metadata & direct-HTTPS transport helper (used by both dist/release-tarball.js and scripts/npm-cdn-wait.mjs).
 await copyFile(resolve(root, "src", "npm-release-shared.mjs"), resolve(root, "dist", "npm-release-shared.mjs"));
 // Runtime capabilities read by toolroll update on restore/rollback to decide whether the target dist adopts live run hosts.
-await writeFile(resolve(root, "dist", "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, runHostProtocol: [1] }, null, 2) + "\n");
+await writeFile(resolve(root, "dist", "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, claudePipe: true, runHostProtocol: [1] }, null, 2) + "\n");
 // The published build emits no declarations (tsconfig.build.json); an older build's stay in dist until removed here, or
 // they would ship and leave this dist unlike a clean build's.
 for (const name of await readdir(resolve(root, "dist"), { recursive: true })) {

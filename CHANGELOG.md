@@ -30,6 +30,8 @@ the older format.
 - **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages and continues after a bad tool call.
   Automatic crew updates stay quiet when there’s nothing new to report.
 - **Project reads in Lead chat.** If a project folder misses a check, Lead tries again once and tells you if the folder still doesn't answer.
+- **Claude can plan tasks again.** Read-only tasks on Mac use the current sign-in. If setup fails, another task
+  can check the sign-in right away. Setup errors show the last error instead of an npm warning.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
