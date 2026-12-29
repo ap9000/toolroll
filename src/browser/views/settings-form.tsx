@@ -10,6 +10,7 @@ import {
   KFacts,
   KFormRow,
   KIcon,
+  RowStatusGlyph,
   KInfoLine,
   KInput,
   KLinkButton,
@@ -825,6 +826,7 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
                   {...(rec.backupState ? { "data-backup-state": rec.backupState } : {})}
                   title={
                     <>
+                      {rec.badgeTone === "needs" ? <RowStatusGlyph tone="needs" /> : null}
                       {rec.mono ? <span className="k-mono">{rec.title}</span> : rec.title}{" "}
                       {rec.badge ? <KChip word={rec.badge} tone={rec.badgeTone === "ok" ? "done" : rec.badgeTone === "bad" ? "failed" : ""} /> : null}
                     </>

@@ -1,5 +1,6 @@
 import { INSTALLATION_SCOPE, resolvePhaseAgent } from "../agentconfig.js";
 import { isSubscriptionChatProvider } from "../converse.js";
+import { toolDiagnostics } from "../harness-problems.js";
 import { agentsReadOf } from "../engine-reads.js";
 import { deviceActors, onlyKeys, refuse, sha256, stringOf } from "../engine-service.js";
 import { applyModelChoices, browserWords, rowAt, SLOTS, stateDigest, withRepairFollowing } from "../model-choices.js";
@@ -77,7 +78,8 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     });
     const catalog = canChange ? catalogOf(p, scope) : [];
     const offer = canChange ? reviewSuggestion(runtime, p.accountName, repo, runtime.clock()) : undefined;
-    return { version: 1, project, projects, canChange, digest,
+    const reports = gate.as(p, () => toolDiagnostics(store, p.accountName, path => path === null ? runtime.visible(null) : gate.canSee(p, path), repo));
+    return { version: 1, project, projects, canChange, digest, ...(reports.length ? { toolDiagnostics: reports } : {}),
       agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state })), checkedAt: inventory.checkedAt,
       roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null, overridden: projectLead(store, repo) !== null }],
       catalog, ...(offer && catalog.some(group => group.provider === offer.provider && group.roles.includes("review") &&

@@ -24,7 +24,7 @@ import { launchStorage, storageRefusalOf, type ProtectedStorage } from "./protec
 import { personEnv } from "./program-folders.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { toolRefusal } from "./policy.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { isProtectedEnvName } from "./protected-storage.js";
 import { isLeadTokenEnvName } from "./names.js";
@@ -54,9 +54,15 @@ import { HEADER_NAME, SECRET_NAME, TOOL_NAME as NAME, TOOL_SPEC_LIMITS as LIMITS
 import { canonicalJson } from "./canonical-json.js";
 import { chromeLaunchArgs, playwrightMcpEnv } from "./chrome-launch.js";
 
+import { KEY_REFUSED, normalizeCheck, SIGN_IN_NEXT, type ConnectionState } from "./tool-connection.js";
+export { toolStanding } from "./tool-connection.js";
 export type { ToolSecret, ToolSpec };
 
-export type ToolTest = { at: string; ok: boolean; tools: string[]; problem: string | null;
+export type ToolTest = {
+  connection?: ConnectionState;
+  lastSuccessAt?: string;
+  renewalFailedAt?: string;
+  at: string; ok: boolean; tools: string[]; problem: string | null;
   /** Of its tools, those that say they only read (`readOnlyHint`). Missing: last tested before these were kept. */
   reads?: string[] };
 
@@ -582,7 +588,8 @@ function toolNames(result: unknown): string[] {
 
 type McpRequest = { method: string; params: unknown; doing: string };
 /** `unanswered`: the request itself went out and nothing came back, so it may have been carried out all the same. */
-type McpAnswer = { ok: true; result: unknown } | { ok: false; problem: string; unanswered?: true };
+type McpFailure = { ok: false; problem: string; unanswered?: true; refused?: true };
+type McpAnswer = { ok: true; result: unknown } | McpFailure;
 
 /** JSON-RPC's own errors for a request that never began: not a request, no such method, wrong input. */
 const NEVER_BEGAN: readonly unknown[] = [-32600, -32601, -32602];
@@ -603,7 +610,7 @@ export function neverReached(error: unknown): boolean {
 }
 
 /** Start the server once, ask for its tools, and stop it: the proof a build can use it. */
-export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[]; reads: string[] } | { ok: false; problem: string }> {
+export async function testTool(spec: ToolSpec, values: Record<string, string>, options: { fetcher?: typeof fetch; timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<{ ok: true; tools: string[]; reads: string[] } | McpFailure> {
   const answer = await exchange(spec, values, { method: "tools/list", params: {}, doing: "listing its tools" }, options);
   return answer.ok ? { ok: true, tools: toolNames(answer.result), reads: toolActions(answer.result).filter(one => one.readOnly).map(one => one.name) } : answer;
 }
@@ -646,14 +653,14 @@ export async function callProjectTool(spec: ToolSpec, values: Record<string, str
   return { ok: true, text, isError: result.isError === true };
 }
 
-async function exchange(spec: ToolSpec, values: Record<string, string>, request: McpRequest, options: { timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<McpAnswer> {
+async function exchange(spec: ToolSpec, values: Record<string, string>, request: McpRequest, options: { fetcher?: typeof fetch; timeoutMs?: number; env?: NodeJS.ProcessEnv; omitEnv?: readonly string[]; server: ToolServer | Promise<ToolServer> }): Promise<McpAnswer> {
   // The server's fence may still be on its way (toolServerFor): an answer that isn't used is never an unhandled failure.
   const served = Promise.resolve(options.server);
   served.catch(() => undefined);
   const missing = missingSecrets(spec, values);
   if (missing.length > 0) return { ok: false, problem: `Set ${missing.join(", ")} first.` };
   const timeoutMs = options.timeoutMs ?? 60_000;
-  if (spec.transport === "http") return exchangeHttp(spec, values, timeoutMs, request);
+  if (spec.transport === "http") return exchangeHttp(spec, values, timeoutMs, request, options.fetcher);
   // A local server starts only in the server fence its caller made (toolServerFor), never bare.
   const server = await served;
   if ("problem" in server) return { ok: false, problem: server.problem };
@@ -739,14 +746,14 @@ function exchangeStdio(spec: ToolSpec, values: Record<string, string>, timeoutMs
   });
 }
 
-async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, timeoutMs: number, request: McpRequest): Promise<McpAnswer> {
+async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, timeoutMs: number, request: McpRequest, fetcher = fetch): Promise<McpAnswer> {
   const headers: Record<string, string> = { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": PROTOCOL };
   if (spec.bearer !== null && values[spec.bearer]) headers["authorization"] = `Bearer ${values[spec.bearer]}`;
   for (const [header, secret] of Object.entries(spec.headerSecrets)) if (values[secret]) headers[header] = values[secret]!;
   const signal = AbortSignal.timeout(timeoutMs);
   // Never followed: a redirect would carry the sign-in headers to wherever it points.
   const call = async (body: unknown, session: string | null): Promise<{ status: number; session: string | null; message: { result?: unknown; error?: McpError } | null }> => {
-    const response = await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
+    const response = await fetcher(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(session === null ? {} : { "mcp-session-id": session }) }, body: JSON.stringify(body), signal });
     const text = (await response.text()).slice(0, 2_000_000);
     const json = (response.headers.get("content-type") ?? "").includes("text/event-stream")
       ? text.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trim()).find(line => line.startsWith("{")) ?? ""
@@ -755,15 +762,18 @@ async function exchangeHttp(spec: ToolSpec, values: Record<string, string>, time
     try { message = json === "" ? null : JSON.parse(json) as { result?: unknown; error?: McpError }; } catch { message = null; }
     return { status: response.status, session: response.headers.get("mcp-session-id") ?? session, message };
   };
+  const refused = (): McpFailure => signedIn(spec) ? { ok: false, refused: true, problem: SIGN_IN_NEXT } : { ok: false, problem: KEY_REFUSED };
   let asked = false;
   try {
     const opened = await call(initialize(1), null);
-    if (opened.status === 401 || opened.status === 403) return { ok: false, problem: "It refused the sign-in. Check the secret's value." };
+    if (opened.status === 401 || opened.status === 403) return refused();
     if (opened.status >= 400 || opened.message === null) return { ok: false, problem: `It did not start a session (HTTP ${opened.status}).` };
     if (opened.message.error !== undefined) return { ok: false, problem: `It refused to start a session: ${safeLine(String(opened.message.error.message ?? "error"), values)}.` };
-    await fetch(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
+    await fetcher(spec.url!, { method: "POST", redirect: "error", headers: { ...headers, ...(opened.session === null ? {} : { "mcp-session-id": opened.session }) }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }), signal }).then(r => r.body?.cancel()).catch(() => undefined);
     asked = true;
     const answered = await call({ jsonrpc: "2.0", id: 2, method: request.method, params: request.params }, opened.session);
+    if (answered.status === 401 || answered.status === 403) return refused();
+    if (answered.status >= 500) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, unanswered: true };
     if (answered.message === null) return { ok: false, problem: `It did not answer ${request.doing} (HTTP ${answered.status}).`, ...(answered.status >= 400 && answered.status < 500 && answered.status !== 408 ? {} : { unanswered: true as const }) };
     if (answered.message.error !== undefined) return troubled(answered.message.error, request.doing, values, answered.status);
     return { ok: true, result: answered.message.result };
@@ -907,7 +917,7 @@ export function projectToolsOf(store: ToolRows, repo: string): ProjectTool[] {
       const spec = validateToolSpec(JSON.parse(row.specJson) as Record<string, unknown>);
       let lastTest: ToolTest | null = null;
       try { lastTest = row.lastTestJson === null ? null : JSON.parse(row.lastTestJson) as ToolTest; } catch { lastTest = null; }
-      return [{ id: row.id, repo: row.repo, name: row.name, spec, digest: row.digest, source: row.source, createdAt: row.createdAt, createdBy: row.createdBy, lastTest }];
+      return [{ id: row.id, repo: row.repo, name: row.name, spec, digest: row.digest, source: row.source, createdAt: row.createdAt, createdBy: row.createdBy, lastTest: normalizeCheck(lastTest, spec) }];
     } catch {
       return [];
     }
@@ -1268,34 +1278,54 @@ export function addToolTo(store: ToolWrites, repo: string, input: ToolSpec, sour
   return { ok: true, spec };
 }
 
+// Each affected project points to the same notice until the last one recovers.
+export function signInNotice(store: Store, tool: ProjectTool, needed: boolean, now: Date): void {
+  const prefix = "tool-sign-in:" + createHash("sha256").update(JSON.stringify([tool.createdBy, tool.name])).digest("hex") + ":";
+  const key = prefix + tool.id;
+  const previous = store.serviceCursor(key);
+  if (needed === (previous !== 0)) return;
+  if (!needed) store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(key);
+  const other = store.handle.prepare("SELECT value FROM service_cursor WHERE key >= ? AND key < ? LIMIT 1").get(prefix, prefix + ";");
+  if (!needed) {
+    if (!other) store.handle.prepare("UPDATE notification SET resolved_at = ? WHERE id = ? AND kind = 'tool-sign-in' AND resolved_at IS NULL").run(now.toISOString(), previous);
+    return;
+  }
+  let notice = Number(other?.["value"]);
+  if (!other) {
+    const dedupeKey = prefix + randomUUID();
+    store.enqueueNotification({ dedupeKey, kind: "tool-sign-in", pushClass: "attention", source: { project: tool.repo },
+      recipient: tool.createdBy, subject: `Sign in again to ${tool.name}`, body: SIGN_IN_NEXT, link: "/settings/integrations" }, now);
+    notice = Number(store.handle.prepare("SELECT id FROM notification WHERE dedupe_key = ?").get(dedupeKey)?.["id"]);
+  }
+  store.setServiceCursor(key, notice, now);
+}
+
 /** Take one tool away from every build now, with its stored secrets. */
-export function removeToolFrom(store: ToolWrites, repo: string, name: string, by: string, now: Date, home?: string): boolean {
-  if (!store.removeProjectTool(repo, name, by, now)) return false;
+export function removeToolFrom(store: Store, repo: string, name: string, by: string, now: Date, home?: string): boolean {
+  const removed = store.transact(() => {
+    const tool = projectToolsOf(store, repo).find(one => one.name === name);
+    if (!store.removeProjectTool(repo, name, by, now)) return false;
+    if (tool && signedIn(tool.spec)) signInNotice(store, tool, false, now);
+    return true;
+  });
+  if (!removed) return false;
   try { clearToolSecrets(repo, name, home); } catch { /* the row is gone; an orphan file is never read */ }
   return true;
 }
 
 /** Test one tool of a project and keep the answer on it. */
-export async function testToolOf(store: ToolWrites & ToolServerStore, repo: string, name: string, now: Date, options: { home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean;
+export async function testToolOf(store: Store, repo: string, name: string, now: Date, options: { fetcher?: typeof fetch; home?: string | undefined; timeoutMs?: number; omitEnv?: readonly string[]; available?: () => boolean;
   /** Looked at in passing: a failure is not kept, so the tool stands as it stood. */
   inPassing?: true } = {}): Promise<ToolTest | null> {
   const tool = projectToolsOf(store, repo).find(one => one.name === name);
   if (tool === undefined) return null;
+  if (signedIn(tool.spec)) return (await import("./mcp-connect.js")).checkSignIn(store, tool, now, options);
   const server = toolServerFor(store, repo, { ...(options.home === undefined ? {} : { home: options.home }), ...(options.available === undefined ? {} : { available: options.available }) });
   const outcome = await testTool(tool.spec, readToolSecrets(repo, name, options.home), { server, ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }), ...(options.omitEnv === undefined ? {} : { omitEnv: options.omitEnv }) });
   const test: ToolTest = outcome.ok ? { at: now.toISOString(), ok: true, tools: outcome.tools, reads: outcome.reads, problem: null }
     : { at: now.toISOString(), ok: false, tools: [], ...(tool.lastTest?.reads === undefined ? {} : { reads: tool.lastTest.reads }), problem: outcome.problem };
   if (test.ok || options.inPassing !== true) store.recordProjectToolTest(repo, name, JSON.stringify(test));
   return test;
-}
-
-/** Where a tool stands, in a few words: what a person reads first. */
-export function toolStanding(tool: ProjectTool, secretsSet: readonly string[]): { ready: boolean; words: string } {
-  const missing = tool.spec.secrets.filter(one => !one.optional && !secretsSet.includes(one.name)).map(one => one.name);
-  if (missing.length > 0) return { ready: false, words: `Needs ${missing.join(", ")}` };
-  if (tool.lastTest === null) return { ready: true, words: "Not tested yet" };
-  if (!tool.lastTest.ok) return { ready: false, words: "Last test failed" };
-  return { ready: true, words: `Working · ${tool.lastTest.tools.length} tool${tool.lastTest.tools.length === 1 ? "" : "s"}` };
 }
 
 /** How a tool's runs get its credentials, in the words Settings and `toolroll integrations` share. */

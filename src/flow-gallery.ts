@@ -518,8 +518,11 @@ function zonesUsing(definition: FlowDefinition, id: string): string[] {
 }
 
 /** A template's tools, each with its state in a project's connections (connectionsOf), or none without a project. */
-export function galleryToolsOf(template: GalleryTemplate, definition: FlowDefinition, connections: readonly { id: string; state: "connected" | "open" | "taken" }[] | null): GalleryTool[] {
-  return (template.tools ?? []).map(id => ({ id, label: galleryToolLabel(id) ?? id, state: connections === null ? null : connections.find(one => one.id === id)?.state ?? "open", zones: zonesUsing(definition, id) }));
+export function galleryToolsOf(template: GalleryTemplate, definition: FlowDefinition, connections: readonly { id: string; state: import("./tool-connection.js").ConnectionState | "open" | "taken" }[] | null): GalleryTool[] {
+  return (template.tools ?? []).map(id => {
+    const state = connections?.find(one => one.id === id)?.state;
+    return { id, label: galleryToolLabel(id) ?? id, state: connections === null ? null : state === "unreachable" ? "connected" : state === "connected" || state === "taken" ? state : "open", zones: zonesUsing(definition, id) };
+  });
 }
 
 export type GalleryAnswers = Record<string, string>;

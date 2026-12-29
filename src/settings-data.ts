@@ -475,7 +475,7 @@ export type SuggestedView = {
 export type ToolsView = {
   repo: string;
   project: string;
-  connections: { id: string; label: string; about: string; state: "connected" | "open" | "taken"; local?: true; research?: string }[];
+  connections: { id: string; label: string; about: string; state: import("./tool-connection.js").ConnectionState | "open" | "taken"; local?: true; research?: string }[];
   kit: string | null;
   wanted: string | null;
   tools: { tool: ProjectTool; secretsSet: string[] }[];

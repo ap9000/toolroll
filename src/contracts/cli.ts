@@ -115,7 +115,7 @@ const integrationRow = z.looseObject({
   key: str,
   group: z.enum(["chat", "code", "mail", "tools", "monitoring", "agents"]),
   name: str,
-  state: z.enum(["connected", "not-set-up", "broken"]),
+  state: z.enum(["connected", "sign-in", "unreachable", "not-connected", "not-set-up", "broken"]),
   account: nullable(str),
   detail: nullable(str),
   checked: z.boolean(),

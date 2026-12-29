@@ -1999,6 +1999,7 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
     public let agents: [AgentRow]
     public let firstTask: FirstTaskAgent?
     public let lines: [String]
+    public let toolDiagnostics: [ToolDiagnostic]?
 
     public init(version: Int = 1, checkedAt: String? = nil, agents: [AgentRow] = [], firstTask: FirstTaskAgent? = nil, lines: [String] = []) {
         self.version = version
@@ -2006,6 +2007,7 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
         self.agents = agents
         self.firstTask = firstTask
         self.lines = lines
+        toolDiagnostics = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -2015,6 +2017,7 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
         agents = try c.decodeIfPresent([AgentRow].self, forKey: .agents) ?? []
         firstTask = try c.decodeIfPresent(FirstTaskAgent.self, forKey: .firstTask)
         lines = try c.decodeIfPresent([String].self, forKey: .lines) ?? []
+        toolDiagnostics = try c.decodeIfPresent([ToolDiagnostic].self, forKey: .toolDiagnostics)
     }
 }
 

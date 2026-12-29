@@ -214,7 +214,7 @@ export type SettingsBlockItem =
         sub?: string;
         when?: string;
         badge?: string;
-        badgeTone?: "ok" | "bad" | "neutral";
+        badgeTone?: "ok" | "bad" | "neutral" | "needs";
         backupState?: "ok" | "failed";
         form?: SettingsFormSpec;
         links?: ReadonlyArray<{

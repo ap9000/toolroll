@@ -11309,7 +11309,7 @@ async function integrationsCommand(positional: readonly string[], flags: Map<str
   const io = await integrationIoFor(context);
   const list = flag(flags, "saved") ? integrationsNow(io) : await checkIntegrations(io);
   const counts = { connected: 0, "not-set-up": 0, broken: 0 };
-  for (const one of list) counts[one.state] += 1;
+  for (const one of list) counts[one.state === "not-connected" ? "not-set-up" : one.state === "unreachable" || one.state === "sign-in" ? "broken" : one.state] += 1;
   const secrets = toolSecretStorage();
   return succeed(context.write, context.json, command, { integrations: list, counts, secrets: { kind: secrets.kind, words: secrets.words, ...(secrets.problem === undefined ? {} : { problem: secrets.problem }) } }, () => renderIntegrations(list, secrets));
 }

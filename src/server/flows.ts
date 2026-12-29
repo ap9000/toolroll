@@ -1258,7 +1258,7 @@ export function newFlowViewData(input: {
   projects: { path: string; name: string }[];
   canUse: boolean;
   group: string;
-  connections: readonly { id: string; state: "connected" | "open" | "taken" }[] | null;
+  connections: readonly { id: string; state: import("../tool-connection.js").ConnectionState | "open" | "taken" }[] | null;
   ask: { value: string; error: string | null };
   recipes: BrowserNewFlowView["recipes"];
   starters: BrowserNewFlowView["starters"];

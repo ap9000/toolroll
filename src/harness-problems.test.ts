@@ -22,10 +22,14 @@ import { PLAN_MODEL_SCHEMA } from "./contracts/plan.js";
 import { parseHandoff } from "./decision.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { needsPerson } from "./notification-rows.js";
+import { withActor } from "./actor.js";
 import { run as execRun } from "./exec.js";
 import {
   HARNESS_PROBLEM_KIND,
   harnessProblemPrefix,
+  quietOwnToolAlerts,
+  toolDiagnostics,
   harnessProblemRecoveryHint,
   openHarnessProblems,
   recordHarnessProblems,
@@ -711,6 +715,47 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     expect(second.body).toMatchObject({ recorded: false, deduplicated: true });
     expect(openHarnessProblems(store)).toHaveLength(1);
     expect(openHarnessProblems(store)[0]!.body).toContain("Reported by Lead in turn #12 (task t-hp-lead):");
+  });
+
+  test("registry tools stay in diagnostics, including old alerts, without changing the badge or hiding ambiguous targets", () => {
+    const report = (target: string) => recordHarnessProblems(store, { agentRole: "lead", turnId: 21, now: T0,
+      source: { project: repo }, alert: true, problems: [{ kind: "tool-failure", target, summary: "Refused", detail: "No result for this turn" }] });
+    report("get_task");
+    report("get_task");
+    report("get_project_knowledge");
+    expect(harnessProblemAsks(store, null, true)).toHaveLength(0);
+    const saved = openHarnessProblems(store);
+    expect(saved).toHaveLength(2);
+    expect(saved.every(row => store.notificationById(row.id)?.pushClass === null)).toBe(true);
+    expect(saved.some(row => needsPerson(store.notificationById(row.id)!))).toBe(false);
+    store.handle.prepare("UPDATE notification SET push_class = 'attention' WHERE id = ?").run(saved[0]!.id);
+    expect(harnessProblemAsks(store, null, true)).toHaveLength(0);
+    quietOwnToolAlerts(store);
+    expect(store.notificationById(saved[0]!.id)?.pushClass).toBeNull();
+    const diagnostics = toolDiagnostics(store, "operator", () => true, null);
+    expect(diagnostics.find(one => one.tool === "get_task")).toMatchObject({
+      count: 2, source: expect.stringContaining("turn #21"), error: expect.stringContaining("No result for this turn"),
+    });
+    expect(toolDiagnostics(store, "operator", () => false, null)).toEqual([]);
+    expect(toolDiagnostics(store, "outsider", () => true, null)).toEqual([]);
+    expect(addApprover(store, "orchard", T0, { name: "operator", token: approverToken }).ok).toBe(true);
+    withActor({ account: "orchard", lead: true }, () => report("mcp__toolroll__get_task"));
+    expect(toolDiagnostics(store, "operator", () => true, null)).toHaveLength(2);
+    expect(toolDiagnostics(store, "orchard", () => true, null).some(one => one.tool === "get_task" && one.count === 1)).toBe(true);
+    report("mcp:orchard:get_task");
+    report("unknown_tool");
+    recordHarnessProblems(store, { agentRole: "lead", source: { project: repo }, now: T0, problems: [
+      { kind: "sandbox-refusal", target: "get_task", summary: "Missing permission" },
+      { kind: "missing-file", target: "orchard-cli", summary: "Missing program" },
+      { kind: "tool-failure", summary: "get_task" },
+    ] });
+    const asks = harnessProblemAsks(store, repo, true);
+    expect(asks).toHaveLength(5);
+    expect(asks.some(one => one.line?.includes("permissions"))).toBe(true);
+    expect(asks.some(one => one.line?.includes("program"))).toBe(true);
+    const home = homeView({ store, now: T0, project: null, asks: { ...NO_HOME_ASKS, harnessProblems: asks },
+      access: { principal: "operator", repos: [repo] }, projects: [{ path: repo, name: "Orchard" }], chat: false, canAnswer: true, closedDoor: () => null, evidenceRoot: evidence, approver: true });
+    expect(home.groups.flatMap(group => group.rows).filter(row => row.id.startsWith("harness-problem:"))).toHaveLength(5);
   });
 
   test("open harness problems surface in Needs-you on Home for admitted approvers and clear when resolved", () => {

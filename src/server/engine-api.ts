@@ -69,6 +69,7 @@ import type { PlanContractView, RevisionView } from "../task-projection.js";
 import { matchTaskPath, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
+import { toolDiagnostics } from "../harness-problems.js";
 import { agentInventoryOf } from "./welcome.js";
 import { acpModelsHere } from "../welcome-facts.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
@@ -819,8 +820,11 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   const agentsAnswer = (response: JsonResponse, who: Who, project: string | null): void => {
     const view = agentInventoryOf(who, store);
     const repo = project === null ? null : runtime.managedRepos().find(repo => runtime.visible(repo) && store.accountCanAccess(who.name, repo) && (repo === project || projectName(repo).toLowerCase() === project.toLowerCase())) ?? null;
-    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
-      view === "full" ? { ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) } : {}));
+    const inventory = agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
+      view === "full" ? { ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) } : {});
+    const reports = who.via === "cookie" && who.role === "approver" && (!project || repo)
+      ? toolDiagnostics(store, who.name, runtime.visible, repo) : [];
+    return sendChecked(response, 200, "agents", reports.length ? { ...inventory, toolDiagnostics: reports } : inventory);
   };
   /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
    * refused one has its refusal sent, and the read sends nothing it read. */

@@ -5,7 +5,8 @@ import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../
 import { RECOMMENDED_PLUGINS } from "../../recommended-plugins.js";
 import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
-import type { ProjectTool, ToolSpec } from "../../project-tools.js";
+import { CONNECTION_WORDS, toolStanding } from "../../tool-connection.js";
+import type { ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";
 import { money } from "../../settings-shared.js";
 import type { AcpCheckSectionView, ApprovalRulesView, AutoFinishView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
@@ -19,6 +20,7 @@ import {
   KField,
   KFormRow,
   KIcon,
+  RowStatusGlyph,
   KInfoLine,
   KInput,
   KLinkButton,
@@ -997,14 +999,6 @@ function toolCmdLine(spec: ToolSpec): string {
   return [spec.command, ...spec.args].map((part) => (/^[A-Za-z0-9@%+=:,./_-]+$/.test(part ?? "") ? part : JSON.stringify(part))).join(" ");
 }
 
-function toolStandingView(tool: ProjectTool, secretsSet: readonly string[]): { ready: boolean; words: string } {
-  const missing = tool.spec.secrets.filter((one) => !one.optional && !secretsSet.includes(one.name)).map((one) => one.name);
-  if (missing.length > 0) return { ready: false, words: `Needs ${missing.join(", ")}` };
-  if (tool.lastTest === null) return { ready: true, words: "Not tested yet" };
-  if (!tool.lastTest.ok) return { ready: false, words: "Last test failed" };
-  return { ready: true, words: `Working · ${tool.lastTest.tools.length} tool${tool.lastTest.tools.length === 1 ? "" : "s"}` };
-}
-
 function credentialModeView(
   spec: ToolSpec,
   secretsSet: readonly string[],
@@ -1067,7 +1061,8 @@ export function ToolsPageView({
           <div className="k-srecs">
             {view.tools.map((one) => {
               const { tool, secretsSet } = one;
-              const standing = toolStandingView(tool, secretsSet);
+              const standing = toolStanding(tool, secretsSet);
+              const reconnect = view.connections.find(c => c.id === tool.name && c.state === "sign-in");
               const mode = credentialModeView(tool.spec, secretsSet);
               const research = view.connections.find((c) => c.id === tool.name && c.state === "connected")?.research ?? null;
               const tested = tool.lastTest?.ok
@@ -1081,7 +1076,8 @@ export function ToolsPageView({
                   data-ready={String(standing.ready)}
                   title={
                     <>
-                      <span>{tool.name}</span> <KChip word={standing.words} tone={standing.ready ? "done" : ""} />
+                      {reconnect ? <RowStatusGlyph tone="needs" /> : null}
+                      <span>{tool.name}</span> {manage && reconnect ? null : <KChip word={standing.words} tone={standing.ready ? "done" : ""} />}
                     </>
                   }
                   sub={
@@ -1096,13 +1092,20 @@ export function ToolsPageView({
                     </>
                   }
                   action={
-                    manage ? (
+                    manage && reconnect ? (
+                      <SettingsSectionForm form={{
+                        id: `renew-${tool.name}`, proof: "tools-connect", action: "/settings/tools/connect", native: true,
+                        hidden: { ...base, service: tool.name, ...(view.kit ? { kit: view.kit } : {}) },
+                        save: { label: CONNECTION_WORDS["sign-in"], variant: "tinted" },
+                        confirm: `Sign in to ${reconnect.label} again for ${view.project}`, fields: [],
+                      }} />
+                    ) : manage ? (
                       <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: tool.name }} aria-label={`Test ${tool.name} in ${view.project}`} label="Test" />
                     ) : null
                   }
                 >
                   <>
-                    {tool.lastTest !== null && !tool.lastTest.ok ? <KNotice>{tool.lastTest.problem ?? "The last test failed."}</KNotice> : null}
+                    {!reconnect && tool.lastTest !== null && !tool.lastTest.ok ? <KNotice>{tool.lastTest.problem ?? "The last test failed."}</KNotice> : null}
                     {research !== null ? (
                       <>
                         <KInfoLine>{research}</KInfoLine>
@@ -1194,8 +1197,9 @@ export function ToolsPageView({
             {ordered.map((conn) => {
               const connected = conn.state === "connected";
               if (conn.state === "taken") { return <KSettingsRecord key={conn.id} id={`connect-${conn.id}`} data-state={conn.state} title={conn.label} sub="Added another way" />; }
-              const label = connected ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
-              const confirm = connected && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
+              const needs = conn.state === "sign-in";
+              const label = conn.state === "unreachable" ? "Check connection" : connected || needs ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
+              const confirm = (connected || needs) && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
               return (
                 <KSettingsRecord
                   key={conn.id}
@@ -1203,11 +1207,13 @@ export function ToolsPageView({
                   data-state={conn.state}
                   title={
                     <>
-                      <span>{conn.label}</span> {connected ? <KChip word="Connected" tone="done" /> : null}
+                      {needs ? <RowStatusGlyph tone="needs" /> : null}
+                      <span>{conn.label}</span> {conn.state === "unreachable" || conn.state === "not-connected" ? <KChip word={CONNECTION_WORDS[conn.state]} /> : connected ? <KChip word="Connected" tone="done" /> : null}
                     </>
                   }
-                  sub={connected ? "" : conn.about}
+                  sub={needs ? view.project : connected || conn.state === "unreachable" ? "" : conn.about}
                   action={
+                    conn.state === "unreachable" ? <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: conn.id }} label={label} /> :
                     <SettingsSectionForm
                       form={{
                         id: `connect-${conn.id}-form`,

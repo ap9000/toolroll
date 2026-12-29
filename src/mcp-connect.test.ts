@@ -12,19 +12,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
-import { addToolTo, catalogTool, prepareRunTools, projectToolsOf, readToolSecrets, removeToolFrom, secretToolRefusal, setToolSecrets, setToolSecretsAsync } from "./project-tools.js";
+import { addToolTo, catalogTool, prepareRunTools, projectToolsOf, readToolSecrets, removeToolFrom, secretToolRefusal, testTool, testToolOf, toolStanding, setToolSecrets, setToolSecretsAsync } from "./project-tools.js";
 import { CONNECT_CALLBACK, ONE_CLICK, connectedSpec, connectionsOf, discoverSignIn, finishConnect, grantOf, oneClickServices, readOnlyGrant, refreshConnections, readsOnly, researchToolsOf, scopeList, startConnect } from "./mcp-connect.js";
 import { scoutProxyEnv } from "./scout.js";
 
 const T0 = new Date("2026-09-26T23:00:00.000Z");
 /** A Claude build behind the macOS sandbox: the one containment where a tool with secrets starts. */
 const FENCED = { platform: "darwin", fence: "macos-sandbox" } as const;
-let dir: string, repo: string, store: Store;
+let dir: string, repo: string, store: Store, password: string;
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-connect-")));
   repo = join(dir, "shop");
   store = openStore(join(dir, "orders.db"));
-  if (!addApprover(store, "alex", T0).ok) throw new Error("bootstrap");
+  const account = addApprover(store, "alex", T0);
+  if (!account.ok) throw new Error("bootstrap");
+  password = account.token;
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -71,7 +73,7 @@ test("the code becomes tokens in the tool's secrets file, never the database, an
   store.close();
   for (const file of ["orders.db", "orders.db-wal"].map(one => join(dir, one)).filter(existsSync)) expect(readFileSync(file).includes("refresh-1")).toBe(false);
   store = openStore(join(dir, "orders.db"));
-  expect(connectionsOf(store, repo).find(one => one.id === "stripe")?.state).toBe("connected");
+  expect(connectionsOf(store, repo, dir).find(one => one.id === "stripe")?.state).toBe("connected");
   // Signing in again keeps the one tool and replaces its tokens.
   const again = await startConnect({ service: "stripe", repo, by: "alex", origin: "http://127.0.0.1:4180" }, stripe(() => ({ access_token: "access-2" })).fetcher, T0.getTime());
   if (!again.ok) throw new Error(again.said);
@@ -90,6 +92,144 @@ test("a tool of the same name set up another way is never overwritten", async ()
   expect(said).toEqual({ ok: false, said: "This project already has a tool called sentry, set up another way. Remove it on this page to connect Sentry by signing in." });
   expect(asked).toBe(0);
   expect(projectToolsOf(store, repo)[0]!.spec.transport).toBe("stdio");
+});
+
+test("a check between worker passes renews before using an expired sign-in and shares rotation with the worker", async () => {
+  addToolTo(store, repo, connectedSpec("stripe")!, "fixture", "alex", T0, { home: dir });
+  setToolSecrets(repo, "stripe", { OAUTH_ACCESS_TOKEN: "old", OAUTH_REFRESH_TOKEN: "first", OAUTH_CLIENT_ID: "client",
+    OAUTH_TOKEN_URL: "https://orchard.invalid/renew", OAUTH_EXPIRES_AT: T0.toISOString() }, dir);
+  let renewals = 0, stale = 0, reused = 0;
+  const service: typeof fetch = async (url, init) => {
+    if (String(url).endsWith("/renew")) {
+      if ((init?.body as URLSearchParams).get("refresh_token") !== (renewals ? "second" : "first")) reused++;
+      renewals++;
+      return Response.json({ access_token: "fresh", refresh_token: "second", expires_in: 3600 });
+    }
+    if (new Headers(init?.headers).get("authorization") !== "Bearer fresh") {
+      stale++;
+      return new Response(null, { status: 401 });
+    }
+    return Response.json({ result: { tools: [{ name: "list_pears" }] } });
+  };
+  const check = () => testToolOf(store, repo, "stripe", T0, { home: dir, fetcher: service });
+  const first = await check();
+  expect({ stale, renewals, ok: first?.ok }).toEqual({ stale: 0, renewals: 1, ok: true });
+  setToolSecrets(repo, "stripe", { OAUTH_EXPIRES_AT: T0.toISOString() }, dir);
+  await Promise.all([check(), check(), refreshConnections(store, [repo], T0, { home: dir, fetcher: service })]);
+  expect({ stale, renewals, reused }).toEqual({ stale: 0, renewals: 2, reused: 0 });
+  expect(toolStanding(projectToolsOf(store, repo)[0]!, ["OAUTH_ACCESS_TOKEN"]).words).toBe("Connected");
+});
+
+test("signed-in tool checks agree across HTTP, the Lead and saved state, with one alert until every project recovers", async () => {
+  const { serverRequest } = await import("../test/server-request.js");
+  const { createDecisionServer } = await import("./serve.js");
+  const { checkIntegrations, integrationsNow } = await import("./integrations.js");
+  const { capabilitiesOf } = await import("./lead-capabilities.js");
+  const { recordHarnessProblems } = await import("./harness-problems.js");
+  const { agentsReadSchema } = await import("./contracts/engine-api.js");
+  const other = join(dir, "orchard");
+  const repos = [repo, other];
+  for (const path of repos) {
+    store.upsertProject(path, path === repo ? "Shop" : "Orchard", T0);
+    addToolTo(store, path, connectedSpec("stripe")!, "fixture", "alex", T0, { home: dir });
+    setToolSecrets(path, "stripe", { OAUTH_ACCESS_TOKEN: "fixture", OAUTH_CLIENT_ID: "client", OAUTH_REFRESH_TOKEN: "first",
+      OAUTH_TOKEN_URL: "https://orchard.invalid/renew" }, dir);
+  }
+  let status = 200, renewal = 400, attempts = 0, now = T0;
+  const service: typeof fetch = async url => {
+    if (String(url).endsWith("/renew")) {
+      attempts++;
+      return Response.json({ error: "invalid_grant" }, { status: renewal });
+    }
+    if (status === 0) throw new Error("offline");
+    return Response.json({ result: { tools: [{ name: "list_pears" }] } }, { status });
+  };
+  const io = { store, dir, env: {}, telegramTokenFile: null, repos, toolHome: dir, fetch: service, clock: () => now };
+  const check = (path: string) => testToolOf(store, path, "stripe", now, { home: dir, fetcher: service });
+  const notices = () => store.listNotifications("all").filter(one => one.kind === "tool-sign-in");
+  const key = `mcp:${repo}:stripe`;
+  const integration = () => integrationsNow(io).find(one => one.key === key)!;
+  store.recordProjectToolTest(repo, "stripe", JSON.stringify({ at: T0.toISOString(), ok: false, tools: [],
+    problem: "It refused the sign-in. Check the secret's value." }));
+  expect(integration().state).toBe("sign-in");
+  expect(integration().lastError?.includes("secret")).toBe(false);
+  await check(repo);
+  for (status of [0, 503]) {
+    now = new Date(T0.getTime() + 1_000);
+    await check(repo);
+    expect(integration()).toMatchObject({ state: "unreachable", lastSuccessAt: T0.toISOString(), action: { kind: "test" } });
+  }
+  expect(notices()).toHaveLength(0);
+  status = 401;
+  const typed = { ...connectedSpec("stripe")!, bearer: "PEAR_KEY", secrets: [{ name: "PEAR_KEY", optional: false }] };
+  const refused = await testTool(typed, { PEAR_KEY: "fixture" }, { server: { fence: null }, fetcher: service });
+  expect(!refused.ok && refused.problem.includes("Check the secret's value")).toBe(true);
+  renewal = 503;
+  await check(repo);
+  expect(integration().state).toBe("unreachable");
+  expect(notices()).toHaveLength(0);
+  renewal = 400;
+  await checkIntegrations(io, [key]);
+  await Promise.all(repos.map(check));
+  expect(attempts).toBe(3);
+  expect(notices()).toHaveLength(1);
+  expect(notices()[0]?.recipient).toBe("alex");
+  expect(connectionsOf(store, repo, dir)[0]).toMatchObject({ id: "stripe", state: "sign-in" });
+  expect(integration()).toMatchObject({ state: "sign-in", action: { label: "Sign in again", reconnect: { service: "stripe", repo } } });
+  const capabilities = () => capabilitiesOf(store, { repos, toolHome: dir, admitted: repos, actor: "alex", integrations: [integration()], now });
+  const lead = capabilities();
+  for (const entry of [lead.projects[0]!.tools[0], lead.integrations[0]]) {
+    expect(entry).toMatchObject({ state: "Sign in again", next: "Sign in again on the Integrations page", ok: false });
+  }
+  expect(JSON.stringify(lead).includes("secret's value")).toBe(false);
+  const report = recordHarnessProblems(store, { source: { project: repo }, agentRole: "lead", turnId: 18, now,
+    problems: [{ kind: "tool-failure", target: "mcp:stripe", summary: "Service refused the sign-in" }] });
+  expect(report.hints).toEqual(["Sign in again on the Integrations page."]);
+  recordHarnessProblems(store, { source: { project: repo }, agentRole: "lead", turnId: 18, now,
+    problems: [{ kind: "tool-failure", target: "get_task", summary: "Read refused", detail: "Task unavailable" }] });
+  const server = createDecisionServer({ store, repos, configDir: dir, toolHome: dir, evidenceRoot: join(dir, "evidence"),
+    clock: io.clock, connectFetch: stripe().fetcher, integrationIo: io, readWorkers: 0 });
+  const host = "127.0.0.1:59481";
+  server.address = () => ({ address: "127.0.0.1", family: "IPv4", port: 59481 });
+  try {
+    const login = await serverRequest(server, "/login", { host, "content-type": "application/x-www-form-urlencoded" }, { method: "POST", body: new URLSearchParams({ name: "alex", token: password }).toString() });
+    expect(login.status).toBe(303);
+    const cookie = login.headers.getSetCookie().map(line => line.split(";")[0]!).find(line => line.startsWith("standing-orders_session="))!;
+    const headers = { host, cookie };
+    const read = async (url: string) => {
+      const result = await serverRequest(server, url, headers);
+      expect(result.status).toBe(200);
+      return result.body;
+    };
+    const agents = agentsReadSchema.parse(JSON.parse(await read("/engine/agents")));
+    expect(agents.toolDiagnostics?.[0]).toMatchObject({ tool: "get_task", source: expect.stringContaining("turn #18"), error: expect.stringContaining("Task unavailable") });
+    for (const url of ["/settings/integrations", "/settings/tools?repo=" + encodeURIComponent(repo)]) {
+      const html = await read(url);
+      expect(html.includes("Sign in again")).toBe(true);
+      expect(html.includes("Check the secret")).toBe(false);
+      const form = html.match(/<form[^>]*action="\/settings\/tools\/connect"[^>]*>[\s\S]*?<\/form>/)?.[0] ?? "";
+      const fields = Object.fromEntries([...form.matchAll(/<input[^>]*type="hidden"[^>]*name="([^"]+)"[^>]*value="([^"]*)"/g)].map(m => [m[1]!, m[2]!]));
+      expect(fields["repo"] === repo && fields["shown"] === repo && fields["service"] === "stripe").toBe(true);
+      const post = (proof: string) => serverRequest(server, "/settings/tools/connect",
+        { ...headers, origin: "http://" + host, "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams({ ...fields, password: proof }).toString() });
+      expect((await post("incorrect")).headers.has("set-cookie")).toBe(false);
+      const start = await post(password);
+      expect(start.status).toBe(200);
+      expect(start.body.includes("access.stripe.com")).toBe(true);
+    }
+    status = 200;
+    await check(repo);
+    expect(integration()).toMatchObject({ state: "connected", lastError: null });
+    expect(capabilities().projects[0]!.tools[0]?.state).toBe("Connected");
+    expect(connectionsOf(store, repo, dir).find(one => one.id === "stripe")?.state).toBe("connected");
+    expect(notices()[0]?.resolvedAt).toBeNull();
+    await check(other);
+    expect(notices()[0]?.resolvedAt).toBe(now.toISOString());
+    status = 401;
+    await check(repo);
+    expect(notices()).toHaveLength(2);
+  } finally { server.close(); }
 });
 
 test("the worker renews a sign-in that runs out within ten minutes, and tries a revoked one only every five", async () => {

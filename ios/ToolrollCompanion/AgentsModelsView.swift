@@ -85,6 +85,7 @@ struct AgentsModelsView: View {
                     }
                 } else if let settings, settings.project == project {
                     scopePicker(settings).id("scope")
+                    if chat == nil { ToolDiagnosticsSection(settings.toolDiagnostics) }
                     if chat?.thread.taskId == nil { roleRows(settings) }
                     if leadOnly {
                         Section {

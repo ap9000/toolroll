@@ -94,6 +94,7 @@ struct WorkbenchSettings: View {
             AppearanceSettings(store: store)
         case .agents:
             WorkspaceForm {
+                ToolDiagnosticsSection(store.agentsRead.toolDiagnostics)
                 SetupRefusal(store: store)
                 SetupSections(store: store)
                     .id(store.client.map(ObjectIdentifier.init))

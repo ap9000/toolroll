@@ -81,7 +81,7 @@ export function otherAsks(store: Store, now: Date, job: Pick<Common, "access" | 
       if (!visible(repo) || !store.accountCanAccess(name,repo)) return [];
       return [{ id:"turbo:" + String(r["id"]),repo,title:"Allow this step?",line:"Claude Direct Chat",href,at:String(r["created_at"]),action:{ label:"Open chat",href } }];
     }),
-    harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(name, repo), store.accountOf(name)?.projects === null, now),
+    harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(name, repo), store.accountOf(name)?.projects === null, now, name),
   };
 }
 

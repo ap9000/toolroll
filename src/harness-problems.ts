@@ -10,7 +10,11 @@
  * Reports are strictly non-blocking: ingesting them never fails or alters the run outcome.
  */
 
-import { createHash } from "node:crypto";
+import { TOOL_NAMES } from "./contracts/tool-names.js";
+import { currentActor } from "./actor.js";
+import { ACCESS } from "./oauth-names.js";
+import { KEY_REFUSED, SIGN_IN_NEXT } from "./tool-connection.js";
+import { createHash, randomUUID } from "node:crypto";
 import {
   HARNESS_PROBLEM_KINDS,
   harnessProblemIdentityText,
@@ -80,6 +84,7 @@ export type OpenHarnessProblem = {
   recoveryHint: string;
   /** Number of reports folded into this open item (>= 1). */
   reportCount: number;
+  tool: string | null;
   link: string | null;
   project: string | null;
   taskRef: number | null;
@@ -104,16 +109,42 @@ export function harnessProblemTitle(kind: HarnessProblemKind): string {
 }
 
 const RECOVERY_HINTS: Readonly<Record<HarnessProblemKind, string>> = {
-  credential: "Check the credential or sign-in in Settings -> Integrations or Tools, refresh it if expired, then retry.",
-  "missing-file": "Confirm the expected file exists in the repository or project setup, then retry.",
-  "tool-failure": "Check the tool configuration and logs under Tools or Settings, verify it starts cleanly, then retry.",
-  "sandbox-refusal": "Review the project's fence or grant settings if this access is intended, or adjust the task to stay inside the workspace.",
-  other: "Inspect the run log and environment setup, fix the underlying harness issue, then retry if needed.",
+  credential: "Check the sign-in in Settings → Integrations.",
+  "missing-file": "Restore the missing file or program.",
+  "tool-failure": "Test the tool in Settings → Tools.",
+  "sandbox-refusal": "Review the project’s permissions in Settings.",
+  other: "Open the report to see what failed.",
 };
 
 /** Plain-English recovery hint for a harness problem kind. */
 export function harnessProblemRecoveryHint(kind: HarnessProblemKind): string {
   return RECOVERY_HINTS[kind];
+}
+
+function ownTool(problem: Pick<HarnessProblem, "kind" | "target">): string | null {
+  if (problem.kind !== "tool-failure" || !problem.target) return null;
+  const name = problem.target.replace(/^(?:toolroll[.:]|lead[.:])/, "");
+  return Object.hasOwn(TOOL_NAMES, name) ? name : null;
+}
+
+const DIAGNOSTIC_HINT = "Recorded in Settings under Tool diagnostics.";
+
+// The quote is free text. Trust the target marker only when the stored identity also matches.
+function reportedTool(key: string, quote: string): string | null {
+  const target = quote.split(" · Target: ");
+  if (target.length !== 2) return null;
+  const name = target[1]!.split(" · Detail: ")[0]!;
+  const tool = ownTool({ kind: kindFromDedupeKey(key), target: name });
+  if (!tool) return null;
+  const prefix = harnessProblemPrefix(key.split(":")[1]!, { kind: "tool-failure", target: name, summary: "" });
+  return key.startsWith(prefix + ":") ? tool : null;
+}
+
+function turnOwner(store: Store, attribution: string): string | null {
+  const turn = /^Reported by Lead in turn #(\d+)\b/.exec(attribution)?.[1];
+  if (!turn) return null;
+  const row = store.handle.prepare("SELECT approver FROM mate_turn WHERE id = ?").get(Number(turn));
+  return row ? String(row["approver"]) : null;
 }
 
 /** Whether a report is the owner's to act on now: a sign-in, or one no run stands behind. A run that meets anything else
@@ -186,13 +217,15 @@ function parseNotificationBody(
   dedupeKey: string,
 ): { kind: HarnessProblemKind; agentRole: HarnessProblemAgentRole | null; attribution: string; quotedText: string; recoveryHint: string; reportCount: number } {
   const kind = kindFromDedupeKey(dedupeKey);
-  const recoveryHint = harnessProblemRecoveryHint(kind);
+  let recoveryHint = harnessProblemRecoveryHint(kind);
   const lines = body.split("\n");
   const first = lines[0]?.trim() ?? "";
   const second = lines[1] ?? "";
   if (first.startsWith("Reported by ") && first.endsWith(":") && second.startsWith("> ")) {
     const attribution = first;
     const quotedText = stripUntrustedHarnessMarkup(second.slice(2));
+    if (reportedTool(dedupeKey, quotedText)) recoveryHint = DIAGNOSTIC_HINT;
+    else if (lines.includes(`Recovery: ${SIGN_IN_NEXT}.`)) recoveryHint = `${SIGN_IN_NEXT}.`;
     let reportCount = 1;
     for (const line of lines.slice(2)) {
       const countMatch = /^Reports folded:\s*(\d+)$/.exec(line.trim());
@@ -246,7 +279,8 @@ function hashHex(input: string, length: number): string {
  * Uses 16 hex chars (never 32+) so Lead view redaction does not scrub it as a `[digest]`.
  */
 export function harnessProblemPrefix(scopeKey: string, problem: Pick<HarnessProblem, "kind" | "target" | "summary">): string {
-  const identity = harnessProblemIdentityText(problem);
+  const text = harnessProblemIdentityText(problem);
+  const identity = problem.kind === "tool-failure" && !problem.target ? "summary:" + text : text;
   const fp = hashHex(`${problem.kind}\0${identity}`, 16);
   return `${HARNESS_PROBLEM_KIND}:${scopeKey}:${problem.kind}:${fp}`;
 }
@@ -264,7 +298,7 @@ function nextEpisodeSuffix(store: Store, prefix: string, base: string): string {
       return next;
     }
   }
-  return `${base}-${hashHex(`${prefix}:${base}:${Date.now()}`, 8)}`;
+  return `${base}-${randomUUID()}`;
 }
 
 /** Increment the folded report count on an existing open harness-problem notification row. */
@@ -314,7 +348,10 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
   const turnId = input.turnId ?? null;
   const link = taskId !== null ? `/t/${encodeURIComponent(taskId)}` : "/system";
   const stamp = input.now.toISOString();
-  const scopeHead = `${HARNESS_PROBLEM_KIND}:${scope.scopeKey}:`;
+  const attribution = formatAgentQuoteAttribution(input.agentRole, runId, turnId, taskId);
+  const owner = turnOwner(store, attribution) ?? currentActor()?.account ?? null;
+  const scopeKey = owner === null ? scope.scopeKey : `${scope.scopeKey}-${hashHex(owner, 12)}`;
+  const scopeHead = `${HARNESS_PROBLEM_KIND}:${scopeKey}:`;
   const windowStart = new Date(input.now.getTime() - HARNESS_PROBLEMS_WINDOW_MS).toISOString();
 
   return store.transact(() => {
@@ -337,28 +374,37 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
         ...(target !== undefined && target !== "" ? { target } : {}),
         ...(detail !== undefined && detail !== "" ? { detail } : {}),
       };
-      const prefix = harnessProblemPrefix(scope.scopeKey, problem);
+      const internal = ownTool(problem);
+      const prefix = harnessProblemPrefix(scopeKey, problem);
       const prefixHead = `${prefix}:`;
-      const hint = harnessProblemRecoveryHint(problem.kind);
+      const service = !internal && scope.project && problem.target && (problem.kind === "credential" || problem.kind === "tool-failure")
+        && store.handle.prepare(`SELECT CASE WHEN json_valid(last_test_json) THEN
+             json_extract(last_test_json, '$.connection') = 'sign-in' OR json_extract(last_test_json, '$.problem') = ? END AS refused
+           FROM project_tool WHERE repo = ? AND name = ? AND state = 'active' AND json_valid(spec_json)
+             AND json_extract(spec_json, '$.transport') = 'http' AND json_extract(spec_json, '$.bearer') = ? LIMIT 1`)
+          .get(KEY_REFUSED, scope.project, problem.target.replace(/^mcp:/, ""), ACCESS);
+      const signIn = service && (problem.kind === "credential" || service["refused"] === 1);
+      const hint = internal ? DIAGNOSTIC_HINT : signIn ? `${SIGN_IN_NEXT}.` : harnessProblemRecoveryHint(problem.kind);
 
       // Reports for the owner and quiet ones have their own quotas and fold only among their own, so a quiet one can't
       // absorb or crowd out an alert. The push class keeps them apart: the same problem reported for the owner raises a
       // quiet row to an alert, and nothing lowers one.
-      const forOwner = input.alert ?? needsOwner(problem.kind, runId);
+      const forOwner = !internal && (input.alert ?? needsOwner(problem.kind, runId));
       const sameClass = forOwner ? "push_class IS NOT NULL" : "push_class IS NULL";
 
       // 1. Exact open episode match: deduplicate and fold into existing open item's reportCount.
       const existingExact = store.handle.prepare(
         `SELECT id, dedupe_key, body FROM notification
-         WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?
-         ORDER BY id DESC LIMIT 1`,
-      ).get(HARNESS_PROBLEM_KIND, prefixHead.length, prefixHead) as { id: number; dedupe_key: string; body: string } | undefined;
+         WHERE kind = ? AND resolved_at IS NULL AND dedupe_key >= ? AND dedupe_key < ?
+         ORDER BY dedupe_key DESC LIMIT 1`,
+      ).get(HARNESS_PROBLEM_KIND, prefixHead, prefix + ";") as { id: number; dedupe_key: string; body: string } | undefined;
       if (existingExact !== undefined) {
         foldIntoOpenNotification(store, {
           id: Number(existingExact.id),
           dedupeKey: String(existingExact.dedupe_key),
           body: String(existingExact.body),
         }, { stamp, runId });
+        if (internal) store.handle.prepare("UPDATE notification SET push_class = NULL WHERE id = ? AND push_class IS NOT NULL").run(existingExact.id);
         if (forOwner) store.handle.prepare("UPDATE notification SET push_class = 'attention' WHERE id = ? AND push_class IS NULL").run(existingExact.id);
         deduplicated += 1;
         keys.push(prefix);
@@ -415,7 +461,6 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
 
       // 3. Under all quotas: insert a fresh episode notification.
       const subject = harnessProblemTitle(problem.kind);
-      const attribution = formatAgentQuoteAttribution(input.agentRole, runId, turnId, taskId);
       const quoteParts = [
         summary,
         ...(problem.target === undefined ? [] : [`Target: ${problem.target}`]),
@@ -434,6 +479,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
         {
           source: input.source,
           kind: HARNESS_PROBLEM_KIND,
+          ...(owner && forOwner ? { recipient: owner } : {}),
           ...(forOwner ? { pushClass: "attention" as const } : {}),
           link,
           subject,
@@ -473,12 +519,16 @@ function isExpiredRow(
 /** Open (unresolved) harness-problem Needs-you notifications, newest first. When `now` is given, hides expired rows without writing. */
 export function openHarnessProblems(
   store: Store,
-  options: { project?: string | null; taskRef?: number; limit?: number; now?: Date; retentionMs?: number; needsOwner?: boolean } = {},
+  options: { project?: string | null; taskRef?: number; limit?: number; now?: Date; retentionMs?: number; needsOwner?: boolean; account?: string; diagnostics?: boolean } = {},
 ): OpenHarnessProblem[] {
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
   const retentionMs = options.retentionMs ?? HARNESS_PROBLEM_RETENTION_MS;
-  const clauses = ["n.kind = ?", "n.resolved_at IS NULL", ...(options.needsOwner === true ? ["n.push_class IS NOT NULL"] : [])];
+  const clauses = ["n.kind = ?", options.diagnostics ? "n.dedupe_key GLOB 'harness-problem:*:tool-failure:*'" : "n.resolved_at IS NULL", ...(options.needsOwner === true ? ["n.push_class IS NOT NULL"] : [])];
   const params: (string | number)[] = [HARNESS_PROBLEM_KIND];
+  if (options.account) {
+    clauses.push("(n.recipient IS NULL OR n.recipient = ?)");
+    params.push(options.account);
+  }
   if (options.taskRef !== undefined) {
     clauses.push("n.task_ref = ?");
     params.push(options.taskRef);
@@ -492,7 +542,7 @@ export function openHarnessProblems(
      FROM notification n
      LEFT JOIN run r ON r.id = n.source_run
      WHERE ${clauses.join(" AND ")}
-     ORDER BY n.created_at DESC, n.id DESC
+     ORDER BY ${options.diagnostics ? "n.id DESC" : "n.created_at DESC, n.id DESC"}
      LIMIT ?`,
   ).all(...params, options.now === undefined ? limit : Math.min(500, limit * 4));
   const out: OpenHarnessProblem[] = [];
@@ -510,7 +560,14 @@ export function openHarnessProblems(
     const dedupeKey = String(row["dedupe_key"]);
     const rawBody = String(row["body"]);
     const parsed = parseNotificationBody(rawBody, dedupeKey);
+    const tool = reportedTool(dedupeKey, parsed.quotedText);
+    if ((options.needsOwner && tool) || (options.diagnostics && !tool)) continue;
+    if (options.account) {
+      const owner = turnOwner(store, parsed.attribution) ?? store.notificationActor(Number(row["id"]))?.account;
+      if (owner && owner !== options.account) continue;
+    }
     out.push({
+      tool,
       id: Number(row["id"]),
       dedupeKey,
       kind: parsed.kind,
@@ -531,6 +588,31 @@ export function openHarnessProblems(
     if (out.length >= limit) break;
   }
   return out;
+}
+
+export function toolDiagnostics(store: Store, account: string, visible: (project: string | null) => boolean, repo: string | null) {
+  if (store.accountOf(account)?.role !== "approver" || (repo !== null && (!visible(repo) || !store.accountCanAccess(account, repo)))) return [];
+  return openHarnessProblems(store, { project: repo, account, diagnostics: true, limit: 50 })
+    .filter(row => visible(row.project) && store.accountCanAccess(account, row.project))
+    .slice(0, 10).map(row => ({ id: row.id, tool: row.tool!, error: row.quotedText, source: row.attribution, count: row.reportCount }));
+}
+
+// Old reports only retained the fingerprint and the attributed quote. Keep both and their count.
+export function quietOwnToolAlerts(store: Store): void {
+  let after = "harness-problem:";
+  const page = store.handle.prepare(`SELECT id, dedupe_key, body FROM notification
+    WHERE dedupe_key > ? AND dedupe_key < 'harness-problem;' AND kind = 'harness-problem'
+      AND push_class IS NOT NULL AND resolved_at IS NULL ORDER BY dedupe_key LIMIT 100`);
+  for (;;) {
+    const rows = page.all(after);
+    for (const row of rows) {
+      after = String(row["dedupe_key"]);
+      if (reportedTool(after, parseNotificationBody(String(row["body"]), after).quotedText)) {
+        store.handle.prepare("UPDATE notification SET push_class = NULL WHERE id = ? AND dedupe_key = ? AND resolved_at IS NULL").run(Number(row["id"]), after);
+      }
+    }
+    if (rows.length < 100) break;
+  }
 }
 
 /** Resolve open harness-problem notifications by exact dedupeKey or episode prefix. */
@@ -577,6 +659,11 @@ export function dismissHarnessProblem(
     if (row === undefined) {
       return { ok: false, status: 404, message: "That harness problem was not found." };
     }
+    const notice = store.notificationById(input.id);
+    if (!notice || (notice.recipient && notice.recipient !== input.actor)) return { ok: false, status: 404, message: "That harness problem was not found." };
+    const report = parseNotificationBody(notice.body, notice.dedupeKey);
+    const owner = turnOwner(store, report.attribution) ?? store.notificationActor(input.id)?.account;
+    if ((owner && owner !== input.actor) || reportedTool(notice.dedupeKey, report.quotedText)) return { ok: false, status: 404, message: "That harness problem was not found." };
     const project = row.project == null ? null : String(row.project);
     const allowed = project === null ? input.allowUnscoped : input.canAccessProject(project);
     if (!allowed) {
@@ -628,6 +715,8 @@ export function autoResolveHarnessProblemsOnSuccess(
       const dedupeKey = String(row.dedupe_key);
       const parsed = parseNotificationBody(String(row.body), dedupeKey);
       if (parsed.agentRole !== input.agentRole) continue;
+      const owner = turnOwner(store, parsed.attribution) ?? store.notificationActor(Number(row.id))?.account;
+      if (owner && owner !== currentActor()?.account) continue;
       if (input.excludeKinds?.has(parsed.kind)) continue;
       total += resolveHarnessProblem(store, dedupeKey, input.now);
     }

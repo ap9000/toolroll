@@ -39,6 +39,7 @@ public struct AgentSettings: Decodable, Sendable {
     public let catalog: [Group]
     public let notice: String?
     public let checkedAt: String?
+    public var toolDiagnostics: [ToolDiagnostic]?
 
     public var scopeLabel: String? {
         project == "all" ? "All projects" : projects.first { $0.id == project }?.name
