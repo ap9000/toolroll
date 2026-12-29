@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,26 +10,6 @@ import { png } from "../test/canvas-fixture.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
-
-test("prepared proof refuses Windows reads, linked folders and changed screenshots", () => {
-  const repo = mkdtempSync(join(tmpdir(), "so-prepared-"));
-  dirs.push(repo);
-  const path = "a.png", bytes = png(640, 480, [40, 90, 200], true);
-  writeFileSync(join(repo, path), bytes);
-  const parsed = parseProofAsWritten(JSON.stringify({ version: 1, screenshots: [{ path, caption: "Preview" }] }));
-  if (!parsed.ok) throw new Error("invalid fixture");
-  const files = [{ path, sha256: createHash("sha256").update(bytes).digest("hex"), cap: bytes.length }];
-  const inventory = { ...parsed, files };
-  expect(() => writePreparedEvidence(repo, "proof.json", inventory, "win32")).toThrow(/Windows/);
-  expect(readInCheckout(repo, path, bytes.length, "win32")).toEqual({ ok: false, missing: false, problem: expect.stringMatching(/Windows/) });
-  const link = join(repo, "linked");
-  symlinkSync(repo, link, "junction");
-  expect(readInCheckout(link, path, bytes.length)).toMatchObject({ ok: false });
-  bytes.writeUInt8(0, 0);
-  writeFileSync(join(repo, path), bytes);
-  expect(() => writePreparedEvidence(repo, "proof.json", inventory)).toThrow();
-  expect(existsSync(join(repo, "proof.json"))).toBe(false);
-});
 
 test("a picture is found only by the name its list gives it, and the refusal shows no key", () => {
   const repo = realpathSync(mkdtempSync(join(tmpdir(), "so-prepared-"))), git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { encoding: "utf8" }).trim();
@@ -49,8 +28,24 @@ test("a picture is found only by the name its list gives it, and the refusal sho
   expect(said).toContain("[redacted: long-value].png is not committed");
   expect(said).not.toContain(half);
   // The same long name is found once it is committed.
-  writeFileSync(join(repo, `${half}.png`), png(640, 480, [40, 90, 200], true));
-  expect(readPreparedEvidence(repo, commit(`${half}.png`), true)?.files.map(one => one.path)).toEqual([PREPARED_EVIDENCE_FILE, `${half}.png`]);
+  const path = `${half}.png`, bytes = png(640, 480, [40, 90, 200], true);
+  writeFileSync(join(repo, path), bytes);
+  const inventory = readPreparedEvidence(repo, commit(path), true)!;
+  expect(inventory.files.map(one => one.path)).toEqual([PREPARED_EVIDENCE_FILE, path]);
+  for (const platform of ["win32", "freebsd"] as const) {
+    const problem = writePreparedEvidence(repo, "proof.json", inventory, platform);
+    expect(problem).toMatch(/screenshots.*run.*Mac.*Linux/i);
+    expect(readInCheckout(repo, path, bytes.length, platform)).toEqual({ ok: false, missing: false, problem });
+    expect(existsSync(join(repo, "proof.json"))).toBe(false);
+  }
+  const link = join(repo, "linked");
+  symlinkSync(repo, link, "junction");
+  expect.soft(readInCheckout(link, path, bytes.length).ok).toBe(true);
+  expect(readInCheckout(link, `linked/${path}`, bytes.length).ok).toBe(false);
+  bytes.writeUInt8(0, 0);
+  writeFileSync(join(repo, path), bytes);
+  expect(() => writePreparedEvidence(link, "proof.json", inventory)).toThrow(`${path} no longer matches`);
+  expect(existsSync(join(repo, "proof.json"))).toBe(false);
 });
 
 test("a key in a part of the list that reading drops still takes its other half out of what is kept", () => {

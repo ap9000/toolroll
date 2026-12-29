@@ -15,7 +15,8 @@ the older format.
 
 ### Fixed
 
-- **Screenshots on Windows.** Toolroll now explains when it cannot safely read screenshots from the project folder.
+- **Builds without screenshots.** On Windows and other systems where Toolroll cannot safely read screenshots,
+  prepared builds still run their checks. The result explains how to include the missing images.
 - **Build updates in Lead.** After a retry, Lead gets one update for the saved result. A stopped build no longer reports success.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.

@@ -1,4 +1,7 @@
 import { attemptFile, doneFrom } from "../test/build-checkout.js";
+import { png } from "../test/canvas-fixture.js";
+import { PREPARED_EVIDENCE_FILE } from "./prepared-evidence.js";
+import { proofBundleView } from "./result-projection.js";
 import * as revisionContext from "./builder-revision.js";
 import { checkRepairOfRun, routeFailedCheck } from "./check-repair.js";
 import { askFailingFirst, failingFirstOf } from "./failing-first.js";
@@ -263,7 +266,10 @@ describe("the builder's gates", () => {
     expect(store.handle.prepare("SELECT note FROM run_note WHERE run = ?").all(req.runId as number).some(row => String(row["note"]).includes(`Prepared candidate ${candidate} checked out; no agent ran.`))).toBe(true);
   });
 
-  test.each(['clean', 'tracked edit', 'untracked addition'] as const)("prepared setup reads the candidate manifests, preserves its base, and rejects setup drift: %s", async drift => {
+  test.each([
+    ['clean', undefined], ['tracked edit', undefined], ['untracked addition', undefined],
+    ['clean', 'win32'], ['clean', 'freebsd'],
+  ] as const)("prepared setup preserves the candidate and runs checks only on its exact tree (%s, %s)", async (drift, screenshotPlatform) => {
     const { execFileSync } = await import('node:child_process');
     const { mkdirSync, readFileSync } = await import('node:fs');
     const { run } = await import('./exec.js');
@@ -271,19 +277,26 @@ describe("the builder's gates", () => {
       ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@x', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@x',
     } }).trim();
     const manifest = '{"dependencies":{"candidate-only":"2"}}\n';
-    const { base, candidate } = fromTemplate('prepared', (git, dir) => {
+    const preview = screenshotPlatform === 'win32';
+    const { base, candidate } = fromTemplate(screenshotPlatform ?? 'prepared', (git, dir) => {
       git('init', '-q', '-b', 'main'); git('config', 'user.name', 't'); git('config', 'user.email', 't@x');
       writeSync2(join2(dir, '.gitignore'), '.evidence/\nnode_modules/\n');
       writeSync2(join2(dir, 'package.json'), '{"dependencies":{"base":"1"}}\n');
       writeSync2(join2(dir, 'package-lock.json'), 'base lock\n');
       git('add', '.'); git('commit', '-q', '-m', 'base'); const base = git('rev-parse', 'HEAD');
       git('checkout', '-q', '-b', 'prepared');
+      if (screenshotPlatform) {
+        const screenshots = preview ? [{ path: 'preview.png', caption: 'Preview' }] : [];
+        if (preview) writeSync2(join2(dir, 'preview.png'), png(640, 480, [40, 90, 200], true));
+        writeSync2(join2(dir, PREPARED_EVIDENCE_FILE), JSON.stringify({ version: 1, screenshots }));
+      }
       writeSync2(join2(dir, 'package.json'), manifest); writeSync2(join2(dir, 'package-lock.json'), 'candidate lock\n');
       git('add', '.'); git('commit', '-q', '-m', 'candidate'); const candidate = git('rev-parse', 'HEAD');
       git('checkout', '-q', '-b', 'feat/a', base);
       return { base, candidate };
     }) as { base: string; candidate: string };
-    propose(store, { taskId: 't-1', goal: 'Check the exact prepared commit', candidate, now: T0 });
+    propose(store, { taskId: 't-1', goal: 'Check the exact prepared commit', candidate, now: T0,
+      acceptance: preview ? [{ id: 'preview', statement: 'Show the preview', how: null, evidence: ['screenshot'] }] : [] });
     approve(store, 't-1', 'alex', T0, store.getScope('t-1')!.digest, approverToken); claimIt();
     const setup = store.setWorktreeSetup({ repo: REPO, command: 'npm ci', timeoutMs: 60_000, approvedBy: 'alex' }, T0);
     // A cache hit on the base cannot establish dependencies for this candidate.
@@ -294,7 +307,7 @@ describe("the builder's gates", () => {
       if (options?.cwd === REPO && args.includes('symbolic-ref')) return { ...OK, stdout: 'main\n' };
       return run(file, args, options?.cwd === REPO ? { ...options, cwd: wt } : { ...options });
     };
-    const req = request({ git: actualGit, setup: (async () => {
+    const req = request({ git: actualGit, screenshotPlatform, setup: (async () => {
       setups++;
       expect(readFileSync(join2(wt, 'package.json'), 'utf8')).toBe(manifest);
       expect(readFileSync(join2(wt, 'package-lock.json'), 'utf8')).toBe('candidate lock\n');
@@ -315,6 +328,15 @@ describe("the builder's gates", () => {
     if (drift === 'clean') {
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true, committed: true });
       expect(checks).toBe(1); expect(sh('rev-parse', 'HEAD^{tree}')).toBe(sh('rev-parse', `${candidate}^{tree}`));
+      if (screenshotPlatform) {
+        const run = store.getRun(req.runId)!;
+        expect(store.runCheckFor(run.id)?.status).toBe('passed');
+        expect(run.handoff).toMatch(/screenshots.*Mac.*Linux/);
+        const proof = proofBundleView(store, run, store.artifactsFor(run.id), req.evidenceRoot)!;
+        expect(proof).toMatchObject({ screenshots: [], uncapturedScreenshots: [], proof: null });
+        expect(proof.reasons.join(' ')).toMatch(/screenshots.*Mac.*Linux/);
+        if (preview) expect(proof).toMatchObject({ verdict: 'short', matrix: [{ state: 'missing', answered: [], assessment: { evidenceState: 'missing' } }] });
+      }
     } else {
       expect(result).toMatchObject({ ok: false, reason: drift === 'tracked edit' ? 'setup' : 'commit-failure' });
       expect(checks).toBe(0); expect(sh('rev-parse', 'HEAD')).toBe(base);

@@ -47,7 +47,7 @@ import { knowledgeContext } from "./project-knowledge.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
 import { flowGoalCuts } from "./flow-engine.js";
 import { readCodingHandoff, verifyCodingHandoffBase } from "./agent-thread/coding-compat.js";
-import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, preparedWords, readInCheckout, readPreparedEvidence, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
+import { PREPARED_EVIDENCE_FILE, preparedEvidenceGit, preparedScreenshotMatches, preparedWords, readInCheckout, readPreparedEvidence, screenshotReadProblem, writePreparedEvidence, type PreparedEvidence } from "./prepared-evidence.js";
 /**
  * The first thing here that runs an agent.
  *
@@ -332,6 +332,7 @@ export type BuildRequest = {
   onProviderSpawn?: (pid: number) => void;
   /** Where evidence files live. Defaults to ~/.toolroll/evidence (or an older ~/.standing-orders/evidence). */
   evidenceRoot?: string;
+  screenshotPlatform?: NodeJS.Platform;
   /** A draft preserved from an interrupted predecessor. The fresh attempt
    * still reviews it and writes its own nonce-bound handoff. */
   recoveredDraftRun?: number;
@@ -1240,6 +1241,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // nothing in the worktree touched.
   const preparedCandidate = scope?.candidate ?? null;
   let preparedEvidence: PreparedEvidence | null = null;
+  let skippedScreenshots: string | null = null;
   if (preparedCandidate !== null) {
     // Nothing has run yet: no setup, no check, no agent. Said in the ledger here, at the only place it is true, because a
     // release's gate reads it (check-failure.ts ranNoCheck): this attempt is no check failure of the commit.
@@ -1257,8 +1259,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       return refusedUnrun(`The committed screenshot inventory could not be inspected (${gitFailureWords(listed)}). Restore the saved candidate before review.`);
     }
     const required = scope?.acceptance.some(criterion => criterion.evidence.includes("screenshot")) ?? false;
-    try { if (required || listed.stdout.length > 0) preparedEvidence = readPreparedEvidence(worktree, preparedCandidate, required); }
-    catch (error) { return refusedUnrun(error instanceof Error ? error.message : "The committed screenshots could not be verified."); }
+    if (required || listed.stdout.length > 0) {
+      skippedScreenshots = screenshotReadProblem(request.screenshotPlatform);
+      try { if (!skippedScreenshots) preparedEvidence = readPreparedEvidence(worktree, preparedCandidate, required); }
+      catch (error) { return refusedUnrun(error instanceof Error ? error.message : "The committed screenshots could not be verified."); }
+    }
   }
   const adopting = request.adoptRunHost !== undefined;
   const adoptBuilder = request.adoptRunHost?.context?.builder;
@@ -2069,7 +2074,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       if (exact.code !== 0) return { ok: false, reason: "setup", message: exact.code === 1
         ? "The approved setup changed the prepared candidate's tracked files. The checkout is preserved; no candidate was committed or checked."
         : "The prepared candidate could not be verified after setup. The checkout is preserved." };
-      try { if (preparedEvidence) writePreparedEvidence(worktree, proof, preparedEvidence); }
+      try { if (preparedEvidence) skippedScreenshots = writePreparedEvidence(worktree, proof, preparedEvidence, request.screenshotPlatform); }
       catch (error) { return { ok: false, reason: "no-op", message: error instanceof Error ? preparedWords(preparedEvidence!, error.message) : "The checked-out screenshots no longer match the saved result." }; }
       const sinceHead = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", "HEAD", prepared], { cwd: worktree });
       const sinceBase = await git(GIT, ["--no-optional-locks", "diff", "--name-only", "-z", "--no-renames", pinned, prepared], { cwd: worktree });
@@ -2079,7 +2084,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
         version: 2,
         status: unchanged ? "no-change" : "completed",
         outcome: "succeeded",
-        conclusion: `Prepared candidate ${prepared} was checked out by the machine; no agent ran. ${unchanged ? "The branch already matched it." : "The sealed diff spans this task's base to that candidate."}`,
+        conclusion: `Prepared candidate ${prepared} was checked out by the machine; no agent ran. ${unchanged ? "The branch already matched it." : "The sealed diff spans this task's base to that candidate."}${skippedScreenshots ? ` ${skippedScreenshots}` : ""}`,
         changes: sinceBase.stdout.split("\0").filter(Boolean).slice(0, HANDOFF_LIST_CAP).map(path => ({ path, summary: "included in prepared candidate" })),
         verification: [],
         followUps: [],
@@ -2088,7 +2093,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
       const captured: CapturedBuild = {
         store, request, agent, git, worktree, branch, baseRevision, taskId, taskRef,
         runner, provider, scope, effective, answers, timeoutMs, root, mailbox, done, proof, rubric,
-        ...(preparedEvidence ? { preparedEvidence } : {}),
+        ...(skippedScreenshots ? { skippedScreenshots } : preparedEvidence ? { preparedEvidence } : {}),
         clock, fenced: () => fencedMidBuild,
         plan: { proposal: revisable === null ? null : proposal, revision: planRevisionNumber, authority, progress: progressState },
       };
@@ -2396,6 +2401,7 @@ type CapturedBuild = {
    * the agent to write, read the same way as the handoff once it finishes. */
   proof: string;
   preparedEvidence?: PreparedEvidence;
+  skippedScreenshots?: string;
   /** What every version of this attempt's handoff held so far (structured-json.ts Answer). */
   held?: Held;
   rubric?: string;
@@ -3446,8 +3452,9 @@ async function settleProof(
   // 1. Read the proof file, exactly like the handoff: never let it reach
   // the diff (the commit already ran; this is belt-and-suspenders — the
   // git-add pathspec already excludes every STANDING-ORDERS-* name).
-  const original = readMailbox(join(worktree, proofFile), PROOF_LIMITS.payload);
-  if (captured.preparedEvidence && (!original.ok || !original.raw.equals(Buffer.from(serializeProof(captured.preparedEvidence.proof))))) {
+  // No receipt was issued on this system. A file in the checkout cannot stand in for one.
+  const original = captured.skippedScreenshots ? null : readMailbox(join(worktree, proofFile), PROOF_LIMITS.payload);
+  if (captured.preparedEvidence && (!original?.ok || !original.raw.equals(Buffer.from(serializeProof(captured.preparedEvidence.proof))))) {
     store.saveProofVerdict(runId, "refuted", ["The prepared screenshot receipt changed before capture. Inspect the saved candidate and capture the required images again."], now());
     return;
   }
@@ -3464,7 +3471,7 @@ async function settleProof(
   // Receipts are retained as submitted. Packaging never starts another agent.
   const read = original;
   try {
-    unlinkSync(join(worktree, proofFile));
+    if (original) unlinkSync(join(worktree, proofFile));
   } catch {
     // Missing or unremovable — the file was never staged either way.
   }
@@ -3472,8 +3479,8 @@ async function settleProof(
   let proofParse: ReturnType<typeof parseProofAsWritten> | null = null;
   // Judged by its own words, and saved without the keys in them.
   let keep = <T,>(said: T): T => agentValueWithoutKeys(said);
-  let proofArtifactPresent = read.ok;
-  if (read.ok) {
+  let proofArtifactPresent = read?.ok ?? false;
+  if (read?.ok) {
     const answer = answerOf(read.raw.toString("utf8"), heldTogether(captured.held ?? NOTHING_HELD, captured.preparedEvidence?.held ?? NOTHING_HELD));
     proofParse = parseProofAsWritten(answer);
     if (proofParse.ok) {
@@ -3510,7 +3517,7 @@ async function settleProof(
   const screenshots: ScreenshotOutcome[] =
     proofParse !== null && proofParse.ok
       ? proofParse.proof.screenshots.map(shot => {
-          const found = readInCheckout(worktree, shot.path, SCREENSHOT_BYTE_CAP);
+          const found = readInCheckout(worktree, shot.path, SCREENSHOT_BYTE_CAP, request.screenshotPlatform);
           if (!found.ok) {
             return { path: shot.path, ok: false, problem: found.missing ? "the file does not exist" : found.problem };
           }
@@ -4095,7 +4102,8 @@ async function settleProof(
   }
   const { verdict, reasons, matrix, machineVerdict } = judged;
   // What was signed is the person's, word for word.
-  store.saveProofVerdict(runId, verdict, keep(reasons), now(), matrix.map(row => ({ ...keep(row), id: row.id, statement: row.statement })), machineVerdict);
+  const savedReasons = captured.skippedScreenshots ? [captured.skippedScreenshots, ...reasons] : reasons;
+  store.saveProofVerdict(runId, verdict, keep(savedReasons), now(), matrix.map(row => ({ ...keep(row), id: row.id, statement: row.statement })), machineVerdict);
   // v40: a repair attempt that reaches verified/attested closes its chain
   // right here — a review can only ever lower this verdict, never raise
   // it, so this structural save is the one place "resolved" can fire.

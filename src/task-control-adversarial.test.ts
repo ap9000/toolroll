@@ -7,7 +7,7 @@ import { openStore, type Store } from "./store.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { disposeBuildOutcome } from "./dispose.js";
-import { InputsChanged } from "./prepared-reads.js";
+import { InputsChanged, PreparedReads } from "./prepared-reads.js";
 import { readWorkerDoneReceiptsAfter } from "./worker-receipt.js";
 import { run, runOwnerTag } from "./exec.js";
 import { requestTaskStop, resumeTaskStop, taskControlOf, underStopWatch } from "./task-control.js";
@@ -205,10 +205,16 @@ describe("operator review: cancellation cannot cross custody boundaries", () => 
       else other.recordOutcomeFacts(f.id, { headRevision: "b".repeat(40) });
     });
     try {
-      const disposition = disposeBuildOutcome({ store: f.store, policy: "tick", leaseId: f.leaseId,
+      const finish = () => disposeBuildOutcome({ store: f.store, policy: "tick", leaseId: f.leaseId,
         runId: f.id, taskId: "draft", taskRef: f.ref, runner: "worker", repo: f.root,
         branch: "draft", origin: "ours", provider: "claude", model: null, worktreePath: f.root, clock: () => f.now },
       { ok: true, committed: true, branch: "draft", summary: "Done" });
+      const disposition = ending === "stopped" ? finish() : new PreparedReads().write(f.store, writing => {
+        if (!writing) return null;
+        const result = finish();
+        expect(readWorkerDoneReceiptsAfter(f.store, 0, [f.root]).receipts).toEqual([]);
+        return result;
+      })!;
       expect(retried).toBe(true);
       expect(disposition.kind).toBe(ending);
       expect(readWorkerDoneReceiptsAfter(other, 0, [f.root]).receipts).toMatchObject(ending === "stopped" ? [] :
