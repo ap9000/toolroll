@@ -20,7 +20,7 @@ import { PersistentSessions, SESSION_COOKIE } from "../server/session.js";
 import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
 import { addApprover, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
-import { decideDeckSchema, resultDiffSchema, taskResultSchema, type ResultEvidenceSummary, type StepCards, type WorkRows } from "../contracts/engine-api.js";
+import { decideDeckSchema, taskResultSchema, type ResultEvidenceSummary, type StepCards, type WorkRows } from "../contracts/engine-api.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
