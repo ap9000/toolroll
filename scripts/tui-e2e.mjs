@@ -51,6 +51,14 @@ export function childEnv({ bin, home, tmp, db, xdg, git }) {
   };
 }
 
+/** The throwaway home's own login profiles: they put PATH back as `env` has it. A login shell first runs the system's
+ * profile, which puts the computer's folders (/etc/paths.d: often /opt/homebrew/bin) before the stand-ins.
+ * @param {{ HOME: string, PATH: string }} env
+ */
+export function writeProfiles(env) {
+  for (const name of [".profile", ".bash_profile", ".zprofile"]) writeFileSync(join(env.HOME, name), `PATH='${env.PATH.replace(/'/g, "'\\''")}'\nexport PATH\n`);
+}
+
 /** The shells asked: a plain one, and login shells (which run the system's profile, e.g. macOS path_helper adding
  * /etc/paths and /etc/paths.d folders). Only the ones this computer has. */
 export const LOOKUP_SHELLS = [["/bin/sh", "-c"], ["/bin/zsh", "-lc"], ["/bin/bash", "-lc"]].filter(([shell]) => existsSync(shell));
@@ -206,6 +214,7 @@ async function main() {
 
   // The child environment: exactly these names, nothing copied from this process (childEnv); then the pre-flight.
   const env = childEnv({ bin, home, tmp, db, xdg, git: gitNames });
+  writeProfiles(env);
   const preflight = preflightOf(env, { bin, realHome });
   console.log(`pre-flight: ${JSON.stringify(preflight)}`);
   report.preflight = preflight;

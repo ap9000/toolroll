@@ -7,12 +7,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { browserNavigationOf, type BrowserHomeRow, type BrowserTaskRow, type BrowserTasksView, type BrowserWorkView } from "../browser-workspace.js";
 import { WorkView } from "./views/work-view.js";
 import { ForYou } from "./views/for-you.js";
 import type { ForYouGroup } from "../for-you.js";
 import { FormToken } from "./ui/index.js";
+import { WORKSPACE_NUDGE } from "./live-task.js";
 import { rank } from "./commands/rank.js";
 import { paletteRows } from "./commands/rows.js";
 import { CORE_COMMANDS } from "../commands/core.js";
@@ -861,6 +862,26 @@ test("a pending answer survives paging and a refusal returns to that question", 
   expect(pane().querySelector('[role="alert"]')?.textContent).toContain("Already answered.");
   expect(pane().querySelector<HTMLInputElement>("input:checked")?.value).toBe("fixed");
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+test("leaving the page right after an answer re-reads Work once and leaves no timer behind", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.mocked(fetch).mockImplementation(async () => new Response("", { status: 200 }));
+    await mount(view());
+    await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
+    await act(async () => pane().querySelector<HTMLInputElement>('[value="fixed"]')!.click());
+    await act(async () => pane().querySelector<HTMLButtonElement>(".k-acts button")!.click());
+    expect(document.querySelector("[data-work-said]")).not.toBeNull();
+    let reads = 0;
+    const nudged = () => { reads++; };
+    window.addEventListener(WORKSPACE_NUDGE, nudged);
+    onTestFinished(() => window.removeEventListener(WORKSPACE_NUDGE, nudged));
+    await act(async () => root!.unmount()); root = null;
+    expect(reads).toBe(1);
+    vi.runAllTimers();
+    expect(reads).toBe(1);
+  } finally { vi.useRealTimers(); }
 });
 
 test("a late answer leaves a new question on the same task open", async () => {

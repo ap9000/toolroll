@@ -36,11 +36,19 @@ jobs:
       pull-requests: read
     with:
       macos_lane: all
+      # GitHub's Macs stay free for pull requests: these shards run on the self-hosted Mac mini, one at a time (but the
+      # sixth, one file on GitHub's own Mac), and its other runner stays free for the iPhone jobs. Same switch as
+      # ios.yml (IOS_RUNNER), which says how to turn it off.
+      mac_runner: &mac-runner ${{ vars.IOS_RUNNER == 'mac-mini' && github.repository == 'ap9000/toolroll' && github.actor == 'ap9000' && github.triggering_actor == 'ap9000' && 'toolroll-mac' || '' }}
+  # After the other Node version, passed or not: both at once would take the Mac mini's two runners.
   release-candidate:
     name: nightly floor
+    needs: ci
+    if: ${{ !cancelled() }}
     uses: ./.github/workflows/release-candidate.yml
     with:
       macos_lane: all
+      mac_runner: *mac-runner
 
   # Only publish estimates after both Node 22 joins verified this run. No repository writes.
   shard-timings:

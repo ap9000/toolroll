@@ -291,6 +291,14 @@ that commit through completion and both deployment gates. Deployment, CLI links,
 GitHub, npm publication and Homebrew are simulated. For projects tracking GitHub
 Nightly, a failure holds releases until a later nightly passes that lane on main.
 
+Its five macOS test parts run on the self-hosted Mac mini, one at a time, so they
+take almost no GitHub Mac from a pull request. The `IOS_RUNNER` variable turns that
+off, as it does for the iPhone jobs (`ios.yml`). The Mac mini has macOS 15; pull
+requests still test on GitHub's newer macOS. On macOS 15 Chrome stops at launch for
+the restricted account the tests run under (an ordinary account is fine), so
+`src/scout-browser.test.ts` runs in a sixth job on GitHub's newer macOS. The join
+needs all six reports and every test file exactly once.
+
 Only the jobs listed in
 `src/ci-workflow.test.ts` carry an `if:`, and that test holds the workflows
 to the check names `toolroll release` waits for.

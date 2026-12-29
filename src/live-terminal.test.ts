@@ -238,10 +238,12 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
       expect(received - held).toBeLessThan(256 * 1024);
       expect(flowHost.mirrorPending(started.id)).toBeLessThanOrEqual(MIRROR_PAUSE_CHARS + 1024 * 1024);
       // Drained: it resumes, and with a page that keeps up the stream flows while the mirror stays bounded.
-      backlog = 0;
-      await until(() => !flowHost.paused(started.id));
+      // More than one full mark arrives only if it resumed; a look at `paused` can miss it, as the page fills again at once.
       let peak = 0;
+      const resumed = received;
+      backlog = 0;
       const drain = setInterval(() => { backlog = 0; peak = Math.max(peak, flowHost.mirrorPending(started.id)); }, 5);
+      await until(() => received - resumed > 2 * VIEWER_PAUSE_BYTES).catch(error => { clearInterval(drain); throw error; });
       const before = received;
       await new Promise(resolve => setTimeout(resolve, 400));
       clearInterval(drain);
