@@ -81,7 +81,7 @@ export function cardAct(kind: string, operation: unknown, question?: unknown): A
 
 export function phoneAct(method: string, params: Params): Act {
   if (!Object.hasOwn(routes, method)) throw Object.assign(Error("Not allowed."), { code: "route_not_allowed" });
-  if (method === "task.create" && typeof params.preset === "string" && params.preset.trim().startsWith("saved-")) return "workflow";
+  if (method === "task.create" && typeof params.preset === "string" && params.preset.trim() !== "") return "workflow";
   if (method === "workflow.change") {
     const change = params.change as Params | undefined;
     if (change && (change.act === "option" || change.act === "pause" || change.act === "wait-to-merge")) return "workflow.tap";

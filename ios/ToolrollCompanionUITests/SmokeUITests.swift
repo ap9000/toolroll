@@ -37,6 +37,23 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    func testNewTaskReloads() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--screen", "skill:reload"]
+        app.launch()
+        let retry = app.buttons["Try again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        retry.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["preset.pipeline.new-feature"].waitForExistence(timeout: 5))
+        let settings = app.buttons["New task"]
+        settings.tap()
+        XCTAssertTrue(app.buttons["newTask.new-feature"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Add a project first."].waitForExistence(timeout: 5))
+    }
+
     func testTaskQuestionsAndHold() {
         continueAfterFailure = false
         for scheme in ["light", "dark"] {

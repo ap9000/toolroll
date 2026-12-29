@@ -129,7 +129,7 @@ public struct NewTaskSheet: View {
 
     private var ready: Bool { project.isEmpty ? store.taskSource.projects.isEmpty : workflows.ready(project) }
     private var preset: WorkflowPresetSummary? { project.isEmpty ? nil : workflows.preset }
-    private var canCustomize: Bool { ready && (store.activeProfile.isDemo || store.client?.canConfirmWorkflow == true) }
+    private var canCustomize: Bool { ready && (store.activeProfile.isDemo || store.hasFullLocalSession) }
 
     private func loadPresets() async {
         guard !project.isEmpty else { return }
@@ -163,7 +163,8 @@ extension WorkbenchStore {
             guard self.accountMark == account else { throw CancellationError() }
             return result
         }, save: { [client] change, password in
-            guard self.accountMark == account, let client, client.canConfirmWorkflow else { throw CancellationError() }
+            guard let client, await client.canConfirmWorkflow, self.client === client,
+                  self.accountMark == account, self.hasFullLocalSession else { throw CancellationError() }
             let data = try JSONSerialization.data(withJSONObject: ["all": change.all, "starts": change.starts])
             let json = String(decoding: data, as: UTF8.self)
             do {

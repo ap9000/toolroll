@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
 import { EngineError } from "./engine-error.js";
-import { flowDefinitionOf, startPresetWorkflow } from "./flow-engine.js";
+import { flowDefinitionOf, recentPresetFlow, startPresetWorkflow } from "./flow-engine.js";
 import { reachableWithout } from "./flow-reach.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import type { FlowRow, Store } from "./store.js";
-import { WORKFLOW_PRESETS, workflowPresetOf } from "./workflow-presets.js";
+import { WORKFLOW_PRESETS, approvalWarning, workflowPresetOf, workflowPresetSummaries } from "./workflow-presets.js";
 import { unsafeOnPhone } from "./workflow-secrets.js";
 import { phoneDrawing } from "./workflow-edit.js";
 
@@ -37,13 +37,6 @@ function setting(store: Store, actor: string, repo: string) {
   return { all: all.ids, project: project.ids, digest: hash([actor, repo, all.raw, project.raw]) };
 }
 
-// Only unchanged, unconnected copies can stand in for a built-in. A name alone never authorizes a start.
-function recent(store: Store, repo: string, name: string) {
-  const row = store.handle.prepare(`SELECT id FROM (SELECT id, repo, state, name, updated_at FROM flow ORDER BY id DESC LIMIT 100)
-    WHERE repo=? AND state='active' AND name=? ORDER BY updated_at DESC, id DESC LIMIT 1`).get(repo, name);
-  return row ? store.getFlow(Number(row.id)) : null;
-}
-
 type Resolved = { flow: FlowRow | null; terms?: unknown };
 function choice(store: Store, who: VerifiedApprover, repo: string, id: string, result?: Resolved): Choice {
   if (id === "single") return { id, name: "Single task", summary: "", start: id };
@@ -52,18 +45,15 @@ function choice(store: Store, who: VerifiedApprover, repo: string, id: string, r
   if (preset) {
     const summary = preset.steps.map(step => step.skillName === "mock-abc" ? "options" :
       step.title === "Grill Me" ? "questions for you" : step.title.toLowerCase()).join(", ");
-    const copy = recent(store, repo, preset.name);
-    const flow = copy && copy.owner === who.name && copy.revision === 1 && copy.definitionJson === JSON.stringify(preset.definition)
-      && !store.handle.prepare(`SELECT 1 FROM flow_trigger WHERE flow=?
-        UNION ALL SELECT 1 FROM flow_browser_grant WHERE flow=? AND revoked_at IS NULL
-        UNION ALL SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL LIMIT 1`).get(copy.id, copy.id, copy.id) ? copy : null;
+    const { copy, unchanged } = recentPresetFlow(store, repo, preset);
+    const flow = unchanged && copy?.owner === who.name ? copy : null;
     if (result) result.flow = flow;
     return { id, name: preset.name, summary, start: bind(preset.definition, flow?.id), ...(flow && { workflow: String(flow.id) }) };
   }
   const missing = { id, name: "Unavailable workflow", summary: "", problem: unavailable };
   const number = Number(saved.exec(id)?.[1]);
   const flow = Number.isSafeInteger(number) && store.getFlow(number);
-  if (!flow || flow.repo !== repo || flow.state !== "active" || unsafeOnPhone(flow.name)) return missing;
+  if (!flow || flow.repo !== repo || flow.state !== "active" || unsafeOnPhone([flow.name, flow.owner])) return missing;
   const definition = flowDefinitionOf(flow);
   if (!definition || definition.stages.some(s => s.repo && (!who.repos.includes(s.repo) || !store.accountCanAccess(who.name, s.repo)))) return missing;
   const name = ["Single task", ...WORKFLOW_PRESETS.map(p => p.name)].includes(flow.name) ? flow.name + " #" + number : flow.name;
@@ -84,10 +74,21 @@ function choice(store: Store, who: VerifiedApprover, repo: string, id: string, r
     if (result) { result.flow = flow; result.terms = exact; }
     const titles = stages.filter(s => s.kind !== "done").map(s => s.title);
     const steps = titles.join(", ");
+    const warning = approvalWarning(definition);
     return { id, name, summary: steps.length > 200 ? steps.slice(0, 199) + "…" : steps,
-      ...(!stages.some(s => s.kind === "approval") && { warning: "No approval step" }),
+      ...(warning && { warning }),
       start: bind(flow.createdAt, flow.revision, flow.name, flow.owner, exact) };
-  } catch { return reject("Review this workflow in Workflows first."); }
+  } catch { return unsafeOnPhone(definition) ? missing : reject("Review this workflow in Workflows first."); }
+}
+
+export function legacyWorkflowPresets(store: Store, who: VerifiedApprover, repo: string) {
+  if (!repo || !who.repos.includes(repo)) return workflowPresetSummaries();
+  access(store, who, repo);
+  return workflowPresetSummaries(WORKFLOW_PRESETS.flatMap(preset => {
+    const { copy } = recentPresetFlow(store, repo, preset);
+    if (!copy || !choice(store, who, repo, "saved-" + copy.id).start) return [];
+    return [{ id: copy.id, name: copy.name, definition: flowDefinitionOf(copy) }];
+  }));
 }
 
 export function newTaskWorkflows(store: Store, who: VerifiedApprover, repo: string, before: unknown = Number.MAX_SAFE_INTEGER) {
@@ -104,14 +105,16 @@ export function newTaskWorkflows(store: Store, who: VerifiedApprover, repo: stri
   const original = defaults.map((id, i) => {
     const preset = workflowPresetOf(id);
     if (!preset || choices[i]?.workflow || state.all.length || state.project.length) return id;
-    const own = recent(store, repo, preset.name);
+    const { copy: own } = recentPresetFlow(store, repo, preset);
     if (!own) return id;
     const savedId = "saved-" + own.id;
-    if (!ids.has(savedId)) choices.push(choice(store, who, repo, savedId));
+    const replacement = choices.find(one => one.id === savedId) ?? choice(store, who, repo, savedId);
+    if (!replacement.start) return id;
+    if (!ids.has(savedId)) choices.push(replacement);
     return savedId;
   });
   return { ...state, defaults: original, canChange, choices: choices.filter(row => row.problem !== unavailable ||
-    original.includes(row.id) || state.all.includes(row.id) || state.project.includes(row.id)), next, limit };
+    state.all.includes(row.id) || state.project.includes(row.id)), next, limit };
 }
 
 export function saveTaskWorkflows(store: Store, who: VerifiedApprover, repo: string, all: unknown, digest: unknown, starts: unknown, now: Date) {
@@ -146,11 +149,13 @@ export function taskPreset(raw: string) {
 export function startTaskWorkflow(store: Store, who: VerifiedApprover, repo: string, pick: NonNullable<ReturnType<typeof taskPreset>>,
   title: string, description: string, now: Date, authorize?: (terms: unknown) => void) {
   const input = { repo, title, description };
-  if (pick.legacy) return startPresetWorkflow(store, { ...input, preset: pick.legacy }, who.name, now);
   access(store, who, repo);
   const resolved: Resolved = { flow: null };
-  if (choice(store, who, repo, pick.id, resolved).start !== pick.start) return { ok: false as const, message: changed };
-  const preset = workflowPresetOf(pick.id);
+  const prior = pick.legacy && recentPresetFlow(store, repo, pick.legacy);
+  const id = prior?.copy && (!prior.unchanged || prior.copy.owner !== who.name) ? "saved-" + prior.copy.id : pick.id;
+  const shown = choice(store, who, repo, id, resolved);
+  if (!shown.start || (!pick.legacy && shown.start !== pick.start)) return { ok: false as const, message: changed };
+  const preset = workflowPresetOf(id);
   if (resolved.terms) authorize?.(resolved.terms);
   return startPresetWorkflow(store, { ...input, preset, exact: resolved.flow }, who.name, now);
 }

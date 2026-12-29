@@ -229,6 +229,9 @@ describe("presets", () => {
     const second = startPresetWorkflow(store, { repo, preset, title: "Another" }, "sam", T0);
     expect(second).toMatchObject({ ok: true, flowId: first.flowId });
     const saved = { id: first.flowId, name: "Bug Fix", definition: flowFromSteps([{ id: "fix", title: "Just fix it", kind: "task", instructions: "Fix {{card.title}}" }], null) };
+    expect(store.saveFlow(first.flowId, { name: saved.name, by: "alex", definitionJson: JSON.stringify(saved.definition), sawRevision: 1 }, T0)).toBe(true);
+    expect(startPresetWorkflow(store, { repo, preset, title: "Unverified" }, "sam", T0)).toMatchObject({ ok: false });
+    expect(store.flowCards(first.flowId, false)).toHaveLength(2);
     expect(workflowPresetSummaries([saved]).find(one => one.id === "bug-fix")).toMatchObject({ workflow: String(first.flowId), about: "Runs your saved workflow of this name. It has no approval step.", steps: [{ id: "fix", title: "Just fix it", kind: "task" }] });
   });
 

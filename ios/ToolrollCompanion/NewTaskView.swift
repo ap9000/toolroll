@@ -471,7 +471,7 @@ extension CompanionAppState {
                 let read = try await self.chatFetch(scope: scope) { try await $0.taskWorkflows(project: project, before: before) }
                 return WorkflowPresetsResponse(presets: [], newTask: read)
             }
-            return WorkflowPresetsResponse(presets: await self.workflowPresets(project: project) ?? [])
+            return try await self.workflowPresets(project: project, scope: scope)
         }, save: { change, _ in
             do { try await self.chatFetch(scope: scope) { try await $0.saveTaskWorkflows(change) } }
             catch let error as CompanionRPCError { throw WorkflowEditError(said: error.message) }
@@ -481,23 +481,31 @@ extension CompanionAppState {
 
 struct PhoneTaskSettings: View {
     let app: CompanionAppState
+    let load: () async throws -> [WorkProject]
     @State private var showing = false
+
+    var body: some View {
+        Button("New task") { showing = true }
+            .sheet(isPresented: $showing) { PhoneTaskSettingsSheet(app: app, load: load) }
+    }
+}
+
+private struct PhoneTaskSettingsSheet: View {
+    let app: CompanionAppState
+    let load: () async throws -> [WorkProject]
     @State private var projects: [WorkProject]?
     @State private var failed = false
 
     var body: some View {
-        Button("New task") { showing = true }
-            .sheet(isPresented: $showing) {
-                if let projects {
-                    NewTaskSettings(source: app.taskSource(projects))
-                } else if failed {
-                    Button("Retry loading projects") { failed = false }
-                } else {
-                    ProgressView().task {
-                        do { projects = try await app.chatFetch { try await $0.workProjects() }.projects }
-                        catch { failed = true }
-                    }
-                }
+        if let projects {
+            NewTaskSettings(source: app.taskSource(projects))
+        } else if failed {
+            Button("Retry loading projects") { failed = false }
+        } else {
+            ProgressView().task {
+                do { projects = try await load() }
+                catch { if !Task.isCancelled { failed = true } }
             }
+        }
     }
 }

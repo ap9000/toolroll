@@ -29,7 +29,7 @@ import ToolrollShared
     var unavailable = false
     var selected: String?
     private var loaded: String?
-    private var requested: String?
+    private var lastLoaded: String?
     private var request = UUID()
     public init(_ initial: String? = nil) { selected = initial }
 
@@ -48,8 +48,7 @@ import ToolrollShared
         failed = false
         let ticket = UUID()
         request = ticket
-        let previous = requested
-        requested = project
+        let previous = lastLoaded
         loaded = nil
         do {
             let reply = try await source.read(project, nil)
@@ -64,6 +63,7 @@ import ToolrollShared
             }
             options = read
             legacy = reply.presets
+            lastLoaded = project
             loaded = project
         } catch { if request == ticket, !Task.isCancelled { failed = true } }
     }
@@ -97,7 +97,7 @@ public struct TaskWorkflowField: View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
             if selection.failed {
                 Text("Couldn’t load workflows.")
-                Button("Try again") { Task { await selection.load(source, project: project, reset: true) } }
+                Button("Try again") { Task { await selection.load(source, project: project) } }
             } else if !selection.showing(project) {
                 ProgressView()
             } else if let options = selection.options {

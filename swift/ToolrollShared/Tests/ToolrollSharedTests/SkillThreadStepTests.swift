@@ -86,6 +86,18 @@ struct SkillThreadStepTests {
         let legacy = TaskWorkflowSource(projects: [], read: { _, _ in old }, save: { _, _ in throw CancellationError() })
         await state.load(legacy, project: "older")
         #expect(state.ready("older") && state.preset == nil)
+        let offline = TaskWorkflowSource(projects: [], read: { _, _ in throw URLError(.notConnectedToInternet) }, save: legacy.save)
+        await state.load(offline, project: "one")
+        #expect(state.failed && !state.ready("one"))
+        await state.load(source, project: "one")
+        #expect(state.ready("one") && state.preset?.id == "new-feature")
+        let presets = TaskWorkflowSource(projects: [], read: { _, _ in .init(presets: WorkflowPresetSummary.builtInPresets) }, save: legacy.save)
+        await state.load(presets, project: "older")
+        state.selected = "bug-fix"
+        await state.load(offline, project: "older")
+        #expect(state.failed && !state.ready("older"))
+        await state.load(presets, project: "older")
+        #expect(state.ready("older") && state.preset?.id == "bug-fix")
     }
 
     @Test("The demo opens each preset with its own steps")

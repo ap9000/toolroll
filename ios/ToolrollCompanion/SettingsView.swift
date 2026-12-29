@@ -396,7 +396,12 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var general: some View {
-        if appState.offersTaskWorkflows { PhoneTaskSettings(app: appState).id(appState.chatScope).id("newTask") }
+        if appState.offersTaskWorkflows {
+            let scope = appState.chatScope
+            PhoneTaskSettings(app: appState) {
+                try await appState.chatFetch(scope: scope) { try await $0.workProjects() }.projects
+            }.id(scope).id("newTask")
+        }
         Toggle("Keep images at full resolution", isOn: $fullResolution)
         Section {
             Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)

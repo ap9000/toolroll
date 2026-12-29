@@ -218,7 +218,7 @@ struct WorkbenchSettings: View {
 
     private var general: some View {
         WorkspaceForm {
-            if store.activeProfile.isDemo || store.client?.canConfirmWorkflow == true {
+            if store.activeProfile.isDemo || store.hasFullLocalSession {
                 Button("New task") { taskSettings = true }
                     .sheet(isPresented: $taskSettings) { NewTaskSettings(source: store.taskSource).id(store.accountMark) }
             }
