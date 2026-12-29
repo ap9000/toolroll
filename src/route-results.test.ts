@@ -98,8 +98,8 @@ const stateOf = (id: string, now: Date) => { const one = record(id, now); return
 
 describe("the execution class", () => {
   test("is kept from the raw reason before normalization; anything unlisted, or a missing write, is the model's", () => {
-    expect(["timeout", "agent", "agent-reported", "no-op", "no-handoff", "moved-head", "moved-branch", "commit-failure"].map(one => execClassOf(one, null))).toEqual(Array(8).fill("model"));
-    expect(["git", "setup", "provider-init", "provider-unattested", "provider-protocol", "stopped"].map(one => execClassOf(one, null))).toEqual(Array(6).fill("infrastructure"));
+    expect(["timeout", "agent", "agent-reported", "no-op", "no-handoff", "moved-head", "moved-branch", "commit-failure", "environment-blocked"].map(one => execClassOf(one, null))).toEqual(Array(9).fill("model"));
+    expect(["git", "setup", "provider-init", "provider-unattested", "provider-protocol", "stopped", "tool-denied"].map(one => execClassOf(one, null))).toEqual(Array(7).fill("infrastructure"));
     expect(execClassOf("revision-brief", null)).toBe("model");
     expect(execClassOf("something-new", null)).toBe("model");
     expect(execClassOf("agent", "auth-expired")).toBe("infrastructure");

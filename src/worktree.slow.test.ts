@@ -666,7 +666,7 @@ describe("the pool, against real git", () => {
     expect(existsSync(join(resumed.worktree.path, "partial.ts"))).toBe(true);
   });
 
-  test("work left by an attempt that stopped before its handoff is saved to evidence and never reset (run 2085)", async () => {
+  test.each(["no-handoff", "environment-blocked"])("work left by an attempt that ended before handing it in (%s) is saved to evidence and never reset (run 2085)", async reason => {
     const pool = new WorktreePool(store, { root: join(base, "pool") });
     const evidence = join(base, "evidence");
     store.createTask({ id: "t-handoff", title: "keep unhanded work" }, T0);
@@ -677,7 +677,7 @@ describe("the pool, against real git", () => {
     const runId = store.startRun({ taskRef: ref, leaseId: "gone-lease", runner: "builder-1", branch: "feat/handoff", worktree: first.worktree.path, ...bareLegacy("build", "claude", null), now: T0 });
     await writeFile(join(first.worktree.path, "README.md"), "hello\nrenamed eighty-five files\n");
     await writeFile(join(first.worktree.path, "renamed.ts"), "export const toolroll = true;\n");
-    store.finishRun(runId, { outcome: "failed", reason: "no-handoff", now: later(1_000) });
+    store.finishRun(runId, { outcome: "failed", reason, now: later(1_000) });
     expect(await pool.release(first.worktree.path, later(2_000))).toMatchObject({ ok: false, reason: "dirty" });
 
     const retry = await pool.lease({ repo, branch: "feat/handoff", runner: "builder-1", taskRef: ref, now: later(3_000), reclaim: { evidenceRoot: evidence } });
@@ -691,6 +691,9 @@ describe("the pool, against real git", () => {
     // And never reset: the retry continues from the same work.
     expect(await import("node:fs/promises").then(fs => fs.readFile(join(retry.worktree.path, "README.md"), "utf8"))).toContain("renamed eighty-five files");
     expect(existsSync(join(retry.worktree.path, "renamed.ts"))).toBe(true);
+    // The retry's own row may take that work over.
+    expect(store.admitRecoveredBuilder({ taskRef: ref, leaseId: "retry-lease", runner: "builder-1", branch: "feat/handoff", worktree: retry.worktree.path, provider: "claude",
+      recoveredFrom: runId, ...bareLegacy("build", "claude", null), now: later(3_100) })).toMatchObject({ ok: true });
   });
 
   /** Attempt one stops before its handoff; attempt two inherits its work and ends as `ending` says. */

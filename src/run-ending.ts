@@ -15,6 +15,12 @@ export function cutOff(run: { outcome: unknown; reason?: unknown }): boolean {
   return endedInterrupted(run) || (run.outcome === "failed" && run.reason === "usage-exhausted");
 }
 
+/** Ended before its work could be handed in, though nothing went wrong with the work: the agent stopped without a result,
+ * or something on this computer stopped it. Its changes stay in the checkout, and the next attempt continues from them. */
+export function leftItsWork(run: { outcome: unknown; reason?: unknown }): boolean {
+  return run.outcome === "failed" && (run.reason === "no-handoff" || run.reason === "environment-blocked");
+}
+
 /**
  * The spelling written today, and only it. The roads that hand an interrupted attempt's draft to the next attempt
  * (salvage in the checkout, the recovery grant, the check a run never reached) ask this one: they were built for the

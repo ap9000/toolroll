@@ -3,6 +3,7 @@
  * result waiting for review or its task unfinished, only when nothing is lost, and every act a person has left still
  * works afterwards. Real git; only the agent is a stub.
  */
+import { attemptFile } from "../test/build-checkout.js";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
@@ -229,7 +230,7 @@ describe("after an idle folder is removed, every act still works", () => {
   /** Parks without touching a file: a clean folder with a decision waiting on a person. */
   const parking: Runner = async (_file, args, options) => {
     const prompt = args[args.indexOf("-p") + 1] ?? "";
-    const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)![0];
+    const mailbox = attemptFile(prompt, "PARK")!;
     await writeFile(join(options?.cwd ?? "", mailbox), JSON.stringify({ urgency: "blocking", recap: "The guard can fail open or closed.", question: "Open or closed?",
       options: [{ id: "open", label: "Open", consequence: "Bad payouts slip.", reversible: true }, { id: "closed", label: "Closed", consequence: "Payouts pause.", reversible: true }], recommendation: "closed" }));
     return { ...OK, stdout: JSON.stringify({ result: "parked" }) };

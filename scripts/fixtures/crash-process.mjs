@@ -1,5 +1,5 @@
 /** Deterministic external processes for the real CLI crash harness. Never calls a model. */
-import { renameSync, appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { renameSync, appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline";
@@ -82,10 +82,11 @@ if (phase === "plan") {
     process.exit(0);
   }
   await checkpoint("building", true);
-  const rubricFile = /STANDING-ORDERS-RUBRIC-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
-  const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));
-  const proofFile = /STANDING-ORDERS-PROOF-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
+  // The brief names one file. An older one also named the proof's, which shares its nonce, and the criteria's, which doesn't.
   const doneFile = /STANDING-ORDERS-DONE-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
+  const rubricFile = readdirSync(".").find(name => name.startsWith("STANDING-ORDERS-RUBRIC-"));
+  const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));
+  const proofFile = doneFile.replace("-DONE-", "-PROOF-");
   // An honest agent says no-change when an earlier attempt already committed this exact file.
   const committed = spawnSync(config.git, ["show", `HEAD:${path}`], { encoding: "utf8" }).stdout === "recovered\n";
   writeFileSync(proofFile, JSON.stringify({ version: 1, criteria: rubric.map(one => ({ id: one.id, statement: one.statement, verdict: "met", how: "Fixture result and approved check.", evidence: one.evidence.map(kind => ({ kind, ref: kind === "check" ? config.check : path })) })), checks: [{ command: config.check, exitCode: 0, summary: "Fixture expectation; the worker independently runs this command." }], changed: [path], screenshots: [], caveats: [] }));

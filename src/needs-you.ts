@@ -320,6 +320,7 @@ export const CODE_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(O
 export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   agent: "the agent failed",
   "agent-reported": "the agent reported it could not finish",
+  "environment-blocked": "something on this computer or in the project's setup stopped it",
   "no-op": "nothing changed when something should have",
   handoff: "the agent found nothing to change",
   "usage-exhausted": "the agent ran out of its plan, so its work moved to the next approved agent",
@@ -431,6 +432,7 @@ const STOP_SUGGESTIONS: Readonly<Record<string, string>> = {
   "no-op": "Say exactly which files or behaviour should change.",
   agent: "Say what to do differently this time, or name the part to try first.",
   "agent-reported": "Answer what the agent said it was missing, or narrow the task.",
+  "environment-blocked": "Fix what the agent reported, then retry.",
   "provider-init": "Check the agent is signed in and installed, then retry.",
   "spawn-failed": "Check the agent is signed in and installed, then retry.",
   "auth-expired": "Sign the agent in again, then retry.",

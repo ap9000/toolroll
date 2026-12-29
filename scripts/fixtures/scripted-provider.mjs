@@ -520,15 +520,16 @@ async function perform(role, answer, context) {
       if (answer.stream) await builderStream(answer.stream, context);
       const done = DONE_FILE.exec(prompt)?.[1];
       if (answer.park !== undefined) {
+        // A question is one of the result file's endings; an older brief names a file of its own for it.
         const park = PARK_FILE.exec(prompt.replace(DONE_FILE, ""))?.[1];
-        if (park === undefined) throw new Error("the builder's brief names no park file");
-        writeWhole(join(cwd, park), JSON.stringify(decision(answer.park), null, 2));
+        if (park === undefined && done === undefined) throw new Error("the builder's brief names no file for a question");
+        writeWhole(join(cwd, park ?? done), JSON.stringify(park === undefined ? { version: 2, status: "needs-decision", decision: decision(answer.park) } : decision(answer.park), null, 2));
         return { text: "I asked the operator.", mcp };
       }
       if (done === undefined) throw new Error("the builder's brief names no handoff file");
       for (const [path, text] of Object.entries(answer.files ?? {})) writeWhole(resolve(cwd, path), text);
       const status = answer.status ?? (Object.keys(answer.files ?? {}).length > 0 ? "completed" : "no-change");
-      writeWhole(join(cwd, done), JSON.stringify({ version: 2, status, conclusion: answer.conclusion ?? "Made the change, with a test." }));
+      writeWhole(join(cwd, done), JSON.stringify({ version: 2, status, conclusion: answer.conclusion ?? "Made the change, with a test.", ...(answer.harnessProblems === undefined ? {} : { harnessProblems: answer.harnessProblems }) }));
       return { text: "Done; the handoff is written.", mcp };
     }
     // An interactive thread's message: the scripted words.
