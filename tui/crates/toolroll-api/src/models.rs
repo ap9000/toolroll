@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3";
+    "880bfba21ab529373a3f3084374633d13b14f5b9439631fd7f9cb57492180c22";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -635,6 +635,8 @@ pub struct ProviderLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRows {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert_badge: Option<i64>,
     pub version: u32,

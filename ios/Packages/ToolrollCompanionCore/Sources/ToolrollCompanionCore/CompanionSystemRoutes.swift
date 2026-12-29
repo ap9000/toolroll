@@ -4,6 +4,7 @@ import Foundation
 /// Every route only navigates: none approves, sends or changes anything, and each one lands behind the app's unlock
 /// cover when that is on.
 public enum CompanionSystemRoute: Equatable, Sendable {
+    case alert(id: Int, scope: String)
     case threads
     case direct(String)
     case needsYou
@@ -38,7 +39,7 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         case .direct(let id):
             c.host = "threads"
             if Self.validChat(id) { c.path = "/" + id }
-        case .needsYou: c.host = "needs-you"
+        case .needsYou, .alert: c.host = "needs-you"
         case .running: c.host = "running"
         case .task(let id):
             c.host = "task"

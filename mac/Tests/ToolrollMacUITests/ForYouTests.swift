@@ -81,11 +81,24 @@ private final class QueueConsole: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     override func startLoading() {
-        let url = request.url!, reply = #"{"version":1,"needsCount":0,"needs":[],"rows":[{"id":"secret","title":"Quiet merger","rank":2}]}"#
+        let url = request.url!
+        var reply = #"{"version":1,"needsCount":0,"needs":[],"rows":[{"id":"secret","title":"Quiet merger","rank":2}]}"#
         let send = { [self] (status: Int) in
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: Data(reply.utf8))
             client?.urlProtocolDidFinishLoading(self)
+        }
+        if request.value(forHTTPHeaderField: "Cookie") == "session=one" {
+            if url.path == "/work/rows", url.query == "alert=7" {
+                reply = #"{"id":7,"place":"workflow","flow":3,"card":6}"#
+                return send(200)
+            }
+            if url.path == "/flows/3" {
+                let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                    .appendingPathComponent("ToolrollCoreTests/Fixtures/flow-view-demo.json")
+                reply = (try? String(contentsOf: fixture, encoding: .utf8)) ?? ""
+                return send(200)
+            }
         }
         guard url.query?.contains("view=queued") == true else {
             return send(url.path == "/work/rows" && request.value(forHTTPHeaderField: "Cookie") == "session=late" ? 200 : 404)
@@ -117,6 +130,10 @@ func accountChangeForgetsWork() async throws {
     func cleared() -> Bool { !store.isQueueOpen && store.forYouFolds == ForYouFolds() && store.stepCards?.task.id != "far" }
 
     await join("one")
+    let alert: [AnyHashable: Any] = ["scope": store.bannerScope, "alertId": 7]
+    await store.openNotification(.init(alert, scope: store.bannerScope))
+    #expect(store.flowDecision?.flow.id == 3 && store.flowDecision?.card.id == 6)
+    store.flowDecision = nil
     try fill()
     await store.selectTask("broken")
     await store.selectTask("far")
@@ -127,6 +144,7 @@ func accountChangeForgetsWork() async throws {
     _ = await asked.next()
 
     await join("two")
+    #expect(DesktopNotifier.Selection(alert, scope: store.bannerScope) == .home)
     #expect(cleared() && !store.canGoBack && store.workRowsResponse.rows.isEmpty && store.workRowsResponse.forYou == nil)
     QueueConsole.answer()
     await loading.value

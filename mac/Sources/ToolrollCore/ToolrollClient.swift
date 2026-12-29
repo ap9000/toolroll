@@ -521,7 +521,7 @@ public actor ToolrollClient {
             let target = location.flatMap { URL(string: $0, relativeTo: http.url) } ?? http.url
             let task = Self.filedTaskId(landedAt: http.url, location: location)
             let sent = target.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: true) }?.queryItems?.first { $0.name == "sent" }?.value
-            let started = fields.contains { $0.0 == "preset" } && flowCardRef(href: target?.absoluteString) != nil
+            let started = fields.contains { $0.0 == "preset" } && flowCardRef(href: target.map { $0.path + "?" + ($0.query ?? "") }) != nil
             let confirmed = taskNote ? http.statusCode == 303 && location == String(path.dropLast("/steer".count)) :
                 path == "/tasks/add" ? task != nil || started :
                 task.map { "/t/\($0)/steer" } == path && sent != nil && sent == fields.first { $0.0 == "key" }?.1
@@ -557,9 +557,17 @@ public actor ToolrollClient {
         return (nil, nil)
     }
 
+    public func alertTarget(_ id: Int) async throws -> AlertTarget? {
+        guard id > 0 else { return nil }
+        let target = try await send(try makeRequest(path: "/work/rows?alert=\(id)"), as: AlertTarget.self, allowRedirects: false)
+        return target.id == id ? target : nil
+    }
+
     public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
         await renewAfterRestart()
-        let first = try await send(try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: nil)), as: WorkRowsResponse.self)
+        var request = try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: nil))
+        if view == nil { request.setValue("1", forHTTPHeaderField: "X-Toolroll-Alerts") }
+        let first = try await send(request, as: WorkRowsResponse.self)
         guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
         var waiting: [WorkRow] = []
         var cursor: String? = nil

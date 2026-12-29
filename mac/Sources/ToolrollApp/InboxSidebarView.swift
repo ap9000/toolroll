@@ -170,7 +170,7 @@ public struct InboxSidebarView: View {
                                 SidebarHoverPeekTaskRow(store: store, row: row, group: store.group(for: row.id))
                             }
                             ForEach(asks, id: \.id) { ask in
-                                NeedAskRow(need: ask) { store.openWorkHome() }
+                                NeedAskRow(need: ask) { store.openAsk(ask) }
                             }
                         }
                     } header: {

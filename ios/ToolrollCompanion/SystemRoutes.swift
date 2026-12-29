@@ -24,11 +24,21 @@ private struct RootSystemRoutes: ViewModifier {
     let chat: LeadChatModel
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable private var router = SystemRouter.shared
+    @State private var settings: SettingsLink?
+    @State private var workflows = false
 
     func body(content: Content) -> some View {
         content
             .onAppear(perform: handle)
             .onChange(of: router.generation) { _, _ in handle() }
+            .sheet(item: $settings) { link in
+                SettingsView(appState: app, initialLink: link)
+            }
+            .sheet(isPresented: $workflows) {
+                PhoneWorkflowSheet(app: app, onMac: nil, onOpenRun: { href in
+                    Task { if let error = await app.openFlowDecision(href: href) { app.notice = error } }
+                })
+            }
             .confirmationDialog("Which Mac is this message for?", isPresented: Binding(
                 get: { !router.choosingMac.isEmpty },
                 set: { if !$0 { router.choosingMac = [] } }
@@ -140,12 +150,52 @@ private struct RootSystemRoutes: ViewModifier {
         }
         let opened = router.take {
             switch $0 {
-            case .direct, .threads: return true
+            case .alert, .direct, .threads: return true
             case .task: return sizeClass != .regular
             default: return false
             }
         }
         switch latest {
+        case .alert(let id, let scope):
+            dismissKeyboard()
+            chat.tab = .work
+            if !app.isDemoMode {
+                guard let mac = app.macs.first(where: { CompanionPushWithdrawal.scope(device: $0.record.deviceId, id: id) == scope })
+                else { router.route(.needsYou); return }
+                if mac.id != app.activeMacID {
+                    app.switchMac(to: mac.id, then: latest)
+                    return
+                }
+            }
+            let generation = router.generation
+            let workspace = app.chatScope
+            Task {
+                let target = await app.alertTarget(id)
+                guard generation == router.generation, workspace == app.chatScope else { return }
+                guard let target else { router.route(.needsYou); return }
+                switch target.place {
+                case .workflow:
+                    if let path = target.cardPath {
+                        if let error = await app.openFlowDecision(href: path), workspace == app.chatScope {
+                            router.route(.needsYou)
+                            app.notice = error
+                        }
+                    } else if app.editsWorkflows || app.macFeatures?.contains("workflows.v1") == true {
+                        workflows = true
+                    } else { router.route(.needsYou) }
+                case .lead: router.route(.lead(draft: nil))
+                case .projects, .project, .sync, .integrations: settings = SettingsLink(.projects)
+                case .models:
+                    settings = target.project.map { SettingsLink(.projects, project: $0) } ?? SettingsLink(.agents)
+                case .providers, .checkAgent: settings = SettingsLink(.agents, nil, "check")
+                case .spend: settings = SettingsLink(.agents)
+                case .sessions, .backups, .storage: settings = SettingsLink(.security)
+                case .updates:
+                    if app.supportsUpdates { app.openUpdateRoute(.updates) }
+                    else { settings = SettingsLink(.general) }
+                case .system, .board: router.route(.needsYou)
+                }
+            }
         case .lead: chat.tab = .lead
         case .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: chat.tab = .roadmap
         case .updates, .macUpdates: break
@@ -260,7 +310,7 @@ private struct InboxSystemRoutes: ViewModifier {
         let route = router.take {
             switch $0 {
             case .needsYou, .running: return true
-            case .direct, .threads, .task: return false
+            case .alert, .direct, .threads, .task: return false
             case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
@@ -271,7 +321,7 @@ private struct InboxSystemRoutes: ViewModifier {
         case .running:
             filter = .running
             path = []
-        case .direct, .threads, .task: break
+        case .alert, .direct, .threads, .task: break
         case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates, .none:
             break
         }

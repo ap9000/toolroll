@@ -7,8 +7,20 @@ import UserNotifications
 @MainActor
 public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotificationCenterDelegate {
     public static let shared = DesktopNotifier()
-    public var onSelectTask: ((String) -> Void)?
-    public var onSelectChatThread: ((String) -> Void)?
+    enum Selection: Equatable {
+        case alert(Int), task(String), chat(String), requests, home
+
+        init(_ info: [AnyHashable: Any], scope: String) {
+            guard info["scope"] as? String == scope else { self = .home; return }
+            if let id = info["alertId"] as? Int, id > 0 { self = .alert(id) }
+            else if let id = info["chatThreadId"] as? String { self = .chat(id) }
+            else if let id = info["taskId"] as? String { self = .task(id) }
+            else if info["requests"] as? Bool == true { self = .requests }
+            else { self = .home }
+        }
+    }
+
+    var onSelect: (([AnyHashable: Any]) -> Void)?
 
     private var isBundledApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app" && Bundle.main.bundleIdentifier != nil
@@ -30,6 +42,18 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
 
     public func updateDockBadge(count: Int) {
         NSApplication.shared.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+    }
+
+    func notifyAlert(id: Int?, scope: String, playSound: Bool = true) {
+        guard isBundledApp else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Toolroll"
+        content.body = id == nil ? "Approval requested" : "Toolroll needs your attention"
+        content.sound = playSound ? .default : nil
+        content.userInfo = ["scope": scope]
+        if let id { content.userInfo["alertId"] = id }
+        else { content.userInfo["requests"] = true }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
     }
 
     public func notify(taskId: String, title: String, subtitle: String, body: String, playSound: Bool = true, scope: String? = nil) {
@@ -93,14 +117,8 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let info = response.notification.request.content.userInfo
-        if let chatId = info["chatThreadId"] as? String {
-            NSApp.activate(ignoringOtherApps: true)
-            onSelectChatThread?(chatId)
-        } else if let taskId = info["taskId"] as? String {
-            NSApp.activate(ignoringOtherApps: true)
-            onSelectTask?(taskId)
-        }
+        NSApp.activate(ignoringOtherApps: true)
+        onSelect?(response.notification.request.content.userInfo)
     }
 }
 

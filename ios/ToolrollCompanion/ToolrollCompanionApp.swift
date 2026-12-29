@@ -48,6 +48,11 @@ struct ToolrollCompanionApp: App {
                 // an AddToRoadmapIntent / Share extension draft (opens pre-filled sheet; never silent-submits).
                 .task {
                     let args = ProcessInfo.processInfo.arguments
+                    if appState.isDemoMode && args.contains("--demo-alert") {
+                        SystemRouter.shared.route(CompanionPushWithdrawal.route(from: [
+                            "notificationId": "7", "url": "/?alert=7", "alertScope": CompanionPushWithdrawal.scope(device: "demo", id: 7)
+                        ]))
+                    }
                     if let i = args.firstIndex(of: "--siri-draft"), i + 1 < args.count,
                        case .success(let text) = CompanionLeadDraft.validate(args[i + 1]) {
                         SystemRouter.shared.route(.lead(draft: text))

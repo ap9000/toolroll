@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3"
+    public static let engineContractDigest = "880bfba21ab529373a3f3084374633d13b14f5b9439631fd7f9cb57492180c22"
     public static let engineAPIVersion = 1
 }
 
@@ -1183,6 +1183,7 @@ public struct ProviderLimit: Codable, Equatable, Sendable {
 }
 
 public struct WorkRows: Codable, Equatable, Sendable {
+    public let alerts: [Int]?
     public let alertBadge: Int?
     public let version: Int
     public let project: String?
@@ -1197,7 +1198,8 @@ public struct WorkRows: Codable, Equatable, Sendable {
     public let spend: SpendSummary?
     public let limits: [ProviderLimit]?
 
-    public init(alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+    public init(alerts: [Int]? = nil, alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+        self.alerts = alerts
         self.alertBadge = alertBadge
         self.version = version
         self.project = project

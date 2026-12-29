@@ -15,6 +15,8 @@ the older format.
 
 ### Fixed
 
+- **Open alerts directly.** Tap an alert on iPhone, Mac or web to open its workflow card, project or settings
+  when available on that device.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
 - **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,

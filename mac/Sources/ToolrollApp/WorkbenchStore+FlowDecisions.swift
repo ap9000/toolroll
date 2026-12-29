@@ -14,15 +14,18 @@ extension WorkbenchStore {
             notice = WorkbenchNotice(kind: .info, message: "Workflow decisions open in a connected workspace.")
             return
         }
+        let owner = sender
         do {
             let view = try await client.fetchFlowDecisionView(flowId: ref.flow)
-            guard let card = view.cards.first(where: { $0.id == ref.card }) else {
+            guard still(owner)?.client === client else { return }
+            guard view.flow.id == ref.flow, let card = view.cards.first(where: { $0.id == ref.card }) else {
                 notice = WorkbenchNotice(kind: .info, message: "That card has moved on.")
                 await refreshWorkList()
                 return
             }
             flowDecision = FlowDecisionSession(flow: view.flow, card: card)
         } catch {
+            guard still(owner)?.client === client else { return }
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }
     }

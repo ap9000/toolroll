@@ -1,3 +1,4 @@
+import struct ToolrollShared.AlertTarget
 import Foundation
 
 public struct FlowDecisionView: Decodable, Equatable, Sendable {
@@ -122,9 +123,5 @@ extension ToolrollClient {
 }
 
 public func flowCardRef(href: String?) -> (flow: Int, card: Int)? {
-    guard let href, let components = URLComponents(string: href) else { return nil }
-    let parts = components.path.split(separator: "/")
-    guard parts.count == 2, parts[0] == "flows", let flow = Int(parts[1]),
-          let card = components.queryItems?.first(where: { $0.name == "card" })?.value.flatMap(Int.init) else { return nil }
-    return (flow, card)
+    AlertTarget.cardReference(href)
 }

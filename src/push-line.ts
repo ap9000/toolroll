@@ -1,6 +1,7 @@
 /** The words and link a push says (web push and APNs both use these), kept in a leaf module so src/push.ts and
  * src/companion/push.ts share them without importing each other. */
 
+import { alertPlace } from "./alert-place.js";
 import type { Notification } from "./store.js";
 import { isCheckProgressLine } from "./check-progress.js";
 import { RELEASE_PUSH_WORDS } from "./release-approval.js";
@@ -30,7 +31,8 @@ const DIRECT_CHAT_LINK = /^\/direct-chats\/[a-f0-9]{32}$/;
  * task by its stored number (/n/<n>, resolved under the viewer's own access), and a budget alert's month on Spend. Pushes
  * keep saying `/tasks?view=…` (it redirects to Work with the same view): a phone's installed worker only knows those
  * shapes, and server/pages-assets.ts PWA_WORKER carries the same list. */
-export const LINK_SHAPES: readonly RegExp[] = [/^\/next$/, /^\/review$/, /^\/system$/, /^\/routines$/, /^\/routines\/[0-9]{1,15}$/, /^\/d\/[0-9]{1,15}$/, /^\/r\/[0-9]{1,15}$/, RELEASE_LINK,
+const ALERT_LINK = /^\/\?alert=[1-9][0-9]{0,14}$/;
+export const LINK_SHAPES: readonly RegExp[] = [ALERT_LINK, /^\/next$/, /^\/review$/, /^\/system$/, /^\/routines$/, /^\/routines\/[0-9]{1,15}$/, /^\/d\/[0-9]{1,15}$/, /^\/r\/[0-9]{1,15}$/, RELEASE_LINK,
   /^\/$/, /^\/tasks\?view=ready$/, /^\/tasks\?view=board$/, /^\/n\/[1-9][0-9]{0,14}$/, /^\/spend\?month=[0-9]{4}-(0[1-9]|1[0-2])$/, DIRECT_CHAT_LINK];
 /** The fixed words a Direct Chat's own ping says, by notification kind: never the chat's title, prompt or reply. */
 const DIRECT_CHAT_WORDS: Readonly<Record<string, string>> = { "direct-chat-step": "a Direct Chat needs your permission", "direct-chat-finished": "a Direct Chat finished", "direct-chat-failed": "a Direct Chat failed" };
@@ -45,6 +47,7 @@ const CLASS_FALLBACK: Record<PushClass, string> = {
 
 /** Static words and machine-minted numbers only — re-proved at send time. */
 export function safePushLink(pushClass: PushClass, link: string | null): string {
+  if (link && ALERT_LINK.test(link)) return CLASS_FALLBACK[pushClass];
   // The release locator rides only the derived `release` class: a stored link of that shape on any other row is not one.
   if (link !== null && RELEASE_LINK.test(link)) return pushClass === "release" ? link : CLASS_FALLBACK[pushClass];
   if (link !== null && LINK_SHAPES.some(shape => shape.test(link))) return link;
@@ -62,10 +65,10 @@ const PUSH_LINES: readonly { when: (notification: Pick<Notification, "kind" | "p
 ];
 
 /** The one line a ping says, and where its tap lands. */
-export function pushLineOf(notification: Pick<Notification, "kind" | "pushClass" | "body" | "link" | "taskRef">): { body: string; url: string } {
+export function pushLineOf(notification: Pick<Notification, "kind" | "pushClass" | "body" | "link" | "taskRef" | "id" | "scope">): { body: string; url: string } {
   const pushClass = notification.pushClass as NonNullable<Notification["pushClass"]>;
   if (pushClass === "progress" && isCheckProgressLine(notification.body)) return { body: notification.body, url: safePushLink(pushClass, notification.link) };
-  const direct = DIRECT_CHAT_WORDS[notification.kind];
+  const direct = Object.hasOwn(DIRECT_CHAT_WORDS, notification.kind) ? DIRECT_CHAT_WORDS[notification.kind] : undefined;
   if (direct !== undefined && notification.taskRef === null) {
     const link = notification.link;
     return { body: direct, url: link !== null && DIRECT_CHAT_LINK.test(link) ? link : CLASS_FALLBACK[pushClass] };
@@ -75,7 +78,11 @@ export function pushLineOf(notification: Pick<Notification, "kind" | "pushClass"
     const row = PUSH_LINES.find(one => one.when(notification))!;
     return { body: row.say(number), url: `/n/${number}` };
   }
-  return { body: PUSH_WORDS[pushClass].body, url: safePushLink(pushClass, notification.link) };
+  const place = alertPlace(notification.kind);
+  const locator = `/?alert=${notification.id}`;
+  const scoped = notification.scope === "project" || notification.scope === "installation";
+  const url = place && scoped && ALERT_LINK.test(locator) ? locator : safePushLink(pushClass, notification.link);
+  return { body: PUSH_WORDS[pushClass].body, url };
 }
 
 /** The last check on a ping, the one rule every outbound message shares (outbound-privacy.ts): a line or link that

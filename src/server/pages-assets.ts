@@ -35,7 +35,7 @@ const PWA_MANIFEST = JSON.stringify({
 // browser (arc 3 finding 5).
 export const PWA_WORKER = `// Toolroll — push only; deliberately NO fetch handler (no offline cache of an authenticated console).
 // Every shape an older worker took, kept for good, then Home, Tasks' Ready and Board views, a task by its number and a budget alert's month on Spend.
-const SHAPES = [/^\\/next$/, /^\\/review$/, /^\\/system$/, /^\\/routines$/, /^\\/routines\\/[0-9]+$/, /^\\/d\\/[0-9]+$/, /^\\/r\\/[0-9]+$/, /^\\/approve\\/[0-9]+$/,
+const SHAPES = [/^\\/\\?alert=[1-9][0-9]{0,14}$/, /^\\/next$/, /^\\/review$/, /^\\/system$/, /^\\/routines$/, /^\\/routines\\/[0-9]+$/, /^\\/d\\/[0-9]+$/, /^\\/r\\/[0-9]+$/, /^\\/approve\\/[0-9]+$/,
   /^\\/$/, /^\\/tasks\\?view=ready$/, /^\\/tasks\\?view=board$/, /^\\/n\\/[1-9][0-9]{0,14}$/, /^\\/spend\\?month=[0-9]{4}-(0[1-9]|1[0-2])$/, /^\\/direct-chats\\/[a-f0-9]{32}$/];
 self.addEventListener("push", function (event) {
   var data = {};
@@ -62,7 +62,7 @@ self.addEventListener("notificationclick", function (event) {
   event.notification.close();
   if (self.registration.clearAppBadge) self.registration.clearAppBadge().catch(function () {});
   var url = event.notification.data && event.notification.data.url;
-  var target = new URL(SHAPES.some(function (s) { return s.test(url); }) ? url : "/", self.location.origin).href;
+  var target = new URL(typeof url === "string" && SHAPES.some(function (s) { return s.test(url); }) ? url : "/", self.location.origin).href;
   event.waitUntil(clients.matchAll({ type: "window" }).then(function (open) {
     for (var i = 0; i < open.length; i++) { if (open[i].url === target && open[i].focus) return open[i].focus(); }
     return clients.openWindow(target);

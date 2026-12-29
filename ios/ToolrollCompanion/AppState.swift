@@ -1,3 +1,4 @@
+import struct ToolrollShared.AlertTarget
 import Foundation
 import UserNotifications
 import LocalAuthentication
@@ -1650,6 +1651,10 @@ final class CompanionAppState {
             }
             return false
         }
+    }
+
+    func alertTarget(_ id: Int) async -> AlertTarget? {
+        try? await fetch { try await $0.alertTarget(id) }
     }
 
     // MARK: Workflow decisions (flow.card.*, CompanionFlow.swift)

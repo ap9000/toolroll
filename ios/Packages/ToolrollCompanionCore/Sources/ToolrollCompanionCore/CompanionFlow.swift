@@ -108,11 +108,7 @@ public struct FlowActResponse: Codable, Equatable, Sendable {
 
 /// `/flows/3?card=6` → the flow and card (the link every flow ask and deck card carries).
 public func flowCardRef(_ href: String?) -> (flow: Int, card: Int)? {
-    guard let href, let components = URLComponents(string: href) else { return nil }
-    let parts = components.path.split(separator: "/")
-    guard parts.count == 2, parts[0] == "flows", let flow = Int(parts[1]),
-          let card = components.queryItems?.first(where: { $0.name == "card" })?.value.flatMap(Int.init) else { return nil }
-    return (flow, card)
+    AlertTarget.cardReference(href)
 }
 
 /// The params each call sends, exactly (nil fields are omitted).

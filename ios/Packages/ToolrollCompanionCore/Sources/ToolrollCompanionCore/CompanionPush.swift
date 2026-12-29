@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 
 /// Feature flag advertised in `device.hello` when the paired Mac accepts APNs alert and Live Activity tokens.
 public enum PushFeature {
@@ -112,12 +113,23 @@ public enum CompanionPushWithdrawal {
         return out
     }
 
+    public static func scope(device: String, id: Int) -> String {
+        CompanionPushHex.hexString(from: Data(SHA256.hash(data: Data("\(device):\(id)".utf8)).prefix(12)))
+    }
+
     /// Where tapping an APNs alert should land inside the app.
     public static func route(from userInfo: [AnyHashable: Any]) -> CompanionSystemRoute {
+        if let scope = userInfo["alertScope"] as? String {
+            guard let raw = notificationId(from: userInfo), let id = Int(raw), raw == String(id),
+                  id > 0, raw.count <= 15, scope.utf8.count == 24,
+                  scope.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { return .needsYou }
+            return .alert(id: id, scope: scope)
+        }
         if let rawTask = userInfo["taskId"] as? String, let taskId = CompanionTaskId.valid(rawTask) {
             return .task(taskId)
         }
-        if let rawUrl = userInfo["url"] as? String, let taskId = CompanionTaskId.fromHref(rawUrl) {
+        if let rawUrl = userInfo["url"] as? String, let taskId = CompanionTaskId.fromHref(rawUrl), rawUrl == "/t/" + taskId {
             return .task(taskId)
         }
         if let raw = userInfo["url"] as? String {

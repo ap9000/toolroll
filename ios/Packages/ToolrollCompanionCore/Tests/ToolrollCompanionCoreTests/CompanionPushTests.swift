@@ -1,9 +1,32 @@
 import Foundation
 import Testing
+import struct ToolrollShared.AlertTarget
 @testable import ToolrollCompanionCore
 
 @Suite("CompanionPush")
 struct CompanionPushTests {
+    @Test("both apps cover the server's destinations and reject unknown places and unchecked links")
+    func alertPlaces() async throws {
+        let places = try JSONDecoder().decode([String: [String]].self, from: repoFixture("alert-places.json"))
+        #expect(Set(places.values.compactMap(\.first)) == Set(AlertTarget.Place.allCases.map(\.rawValue)))
+        let unknown = Data(#"{"id":7,"place":"future","href":"https://evil.example"}"#.utf8)
+        #expect((try? JSONDecoder().decode(AlertTarget.self, from: unknown)) == nil)
+        for url in ["//evil.example/flows/3?card=6", "https://evil.example/t/task-7", "/flows/3?card=6&next=/"] {
+            #expect(AlertTarget.cardReference(url) == nil)
+            #expect(CompanionPushWithdrawal.route(from: ["url": url]) == .needsYou)
+        }
+        let scope = CompanionPushWithdrawal.scope(device: "phone", id: 7)
+        #expect(scope == "1089188efeb348e54cca9fe2")
+        #expect(CompanionPushWithdrawal.route(from: ["notificationId": "7", "alertScope": scope]) == .alert(id: 7, scope: scope))
+        #expect(CompanionPushWithdrawal.route(from: ["notificationId": "7", "alertScope": "other"]) == .needsYou)
+        let source = DemoCompanionSource(latency: .zero)
+        let target = try await source.alertTarget(7)
+        let ref = try #require(AlertTarget.cardReference(target?.cardPath))
+        let read = try await source.flowCard(flow: ref.flow, card: ref.card)
+        #expect(read.flow.id == 3 && read.card.id == 6)
+        #expect(try await source.alertTarget(8) == nil)
+    }
+
     @Test("encodes APNs token bytes to lowercase hex")
     func hexEncoding() {
         let bytes = Data([0x00, 0x0f, 0xa5, 0xff, 0x10])

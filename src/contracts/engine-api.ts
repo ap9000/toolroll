@@ -316,6 +316,7 @@ const workRowSchema = z.object({
 
 /** `GET /work/rows`: Work's list (`/`) as data, same grouping and Needs-you facts, under the same query keys. */
 export const workRowsSchema = z.object({
+  alerts: z.array(z.number().int()).optional(),
   alertBadge: z.number().int().optional(),
   version,
   project: z.string().nullable(),

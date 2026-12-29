@@ -652,7 +652,7 @@ private struct ToolrollMenuBarContent: View {
                 ForEach(store.otherAsks.prefix(5), id: \.id) { ask in
                     Button(ask.words) {
                         showMain()
-                        store.openWorkHome()
+                        store.openAsk(ask)
                     }
                 }
             }

@@ -2590,7 +2590,7 @@ public final class WorkbenchStore {
 
     private var quietTasks = Set<String>()
 
-    private var bannerScope: String {
+    var bannerScope: String {
         Data(SHA256.hash(data: Data((activeProfile.origin + "\0" + activeProfile.account).utf8))).base64EncodedString()
     }
 
@@ -4535,15 +4535,13 @@ public final class WorkbenchStore {
         }
         #endif
         DesktopNotifier.shared.configure()
-        DesktopNotifier.shared.onSelectTask = { [weak self] taskId in
+        DesktopNotifier.shared.onSelect = { [weak self] info in
+            ToolrollWindowCoordinator.shared.showMainWindow()
             guard let self else { return }
-            self.workspaceMode = .workbench
-            Task { await self.selectTask(taskId) }
-        }
-        DesktopNotifier.shared.onSelectChatThread = { [weak self] threadId in
-            guard let self else { return }
-            self.workspaceMode = .workbench
-            self.selectChatThread(threadId)
+            let selection = DesktopNotifier.Selection(info, scope: self.bannerScope)
+            Task { [sender = self.sender] in
+                if self.still(sender) != nil { await self.openNotification(selection) }
+            }
         }
         if !activeProfile.isDemo && client == nil {
             isAutoConnectingLocal = true
@@ -7311,8 +7309,22 @@ public final class WorkbenchStore {
         }
     }
 
+    private var lastAlert: (scope: String, id: Int)?
+
     private func processTaskNotifications(_ rows: [WorkRow], before cutoff: Date) {
         updateDockBadge(for: rows)
+
+        if let alerts = workRowsResponse.alerts {
+            let scope = bannerScope
+            let previous = lastAlert?.scope == scope ? lastAlert?.id : nil
+            let settings = notificationPreferences.needsYou
+            if let previous, settings.systemNotification {
+                for id in alerts.reversed() where id > previous {
+                    DesktopNotifier.shared.notifyAlert(id: id, scope: scope, playSound: settings.sound)
+                }
+            }
+            lastAlert = (scope, max(previous ?? 0, alerts.first ?? 0))
+        }
 
         let previouslyQuiet = quietTasks
         quietTasks = Set(rows.filter {
@@ -8597,12 +8609,7 @@ public final class WorkbenchStore {
         if notifyNew {
             for req in pending where !knownAgentRequestIds.contains(req.id) {
                 if hadBaseline || isLocalSession {
-                    DesktopNotifier.shared.notify(
-                        taskId: req.id,
-                        title: "\(req.requester) · \(req.projectName)",
-                        subtitle: "Approval requested",
-                        body: req.appliedWords ?? "Wants to change what builds may reach"
-                    )
+                    DesktopNotifier.shared.notifyAlert(id: nil, scope: bannerScope)
                 }
             }
         }
