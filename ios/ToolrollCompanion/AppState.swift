@@ -5110,6 +5110,12 @@ final class CompanionAppState {
             debugPatches[task] = ["resultAsk": ask, "recovery": recovery, "findings": rows, "earlier": gone ? [id] : []]
         case "held-task":
             debugPatches["t-auth-refresh"] = ["cards": [], "releasable": ["id": 4, "reason": "Paused until the cookie settings are confirmed.", "digest": "fixture"] as [String: Any]]
+        case "blocked-task":
+            debugPatches["t-auth-refresh"] = ["recovery": [
+                "kind": "route", "task": "t-auth-refresh", "digest": "fixture",
+                "summary": "Choose a builder for this task. You’ll review the plan before it starts.",
+                "choices": [["id": "claude|claude-opus-5-6", "label": "Claude · claude-opus-5-6"]],
+            ] as [String: Any]]
         case "protected" where parts.count >= 2:
             debugPatches[parts[1], default: [:]]["passkey"] = [
                 "protectedWork": true, "release": false, "protectedPaths": ["src/companion/framing.ts"],

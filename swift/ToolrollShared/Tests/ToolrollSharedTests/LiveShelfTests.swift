@@ -108,6 +108,18 @@ final class LiveShelfTests: XCTestCase {
         XCTAssertEqual(selection.projects(in: refresh).map(\.id), ["B", "A"])
     }
 
+    func testAShelfThatRestsClosedStaysClosedWhenWorkReturns() throws {
+        let lane = try XCTUnwrap(Lane(thread: .direct("a"), title: "A", project: "A", state: "working"))
+        var page = LiveShelfModel.Selection(expanded: false, resting: false)
+        page.reconcile(LiveShelfModel([]))
+        page.reconcile(LiveShelfModel([lane]))
+        XCTAssertFalse(page.expanded)
+        var shared = LiveShelfModel.Selection()
+        shared.back()
+        shared.reconcile(LiveShelfModel([]))
+        XCTAssertTrue(shared.expanded)
+    }
+
     func testEndedAndIdleLanesNeverStartAClock() throws {
         let missing = try XCTUnwrap(Lane(thread: .task("a"), title: "Check", project: nil, state: "working",
                                          steps: [.init("Read", "active")], startedAt: "2026-11-01T11:01:00Z"))

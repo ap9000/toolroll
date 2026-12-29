@@ -194,6 +194,20 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         }
     }
 
+    func testTheShelfStaysOutOfTheWayOnABlockedTask() {
+        launch(["--demo", "--debug-state", "blocked-task", "--screen", "task:t-auth-refresh"])
+        let bar = app.buttons["shelf.summary"].firstMatch
+        let project = app.buttons["shelf.project.toolroll"].firstMatch
+        let history = waitFor("History")
+        XCTAssertTrue(app.buttons["Choose builder"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(bar.waitForExistence(timeout: 10))
+        XCTAssertFalse(project.exists)
+        XCTAssertLessThanOrEqual(history.frame.maxY, bar.frame.minY)
+        shot("shelf-blocked-task")
+        bar.tap()
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+    }
+
     func testKeyboardKeepsLastRowVisible() {
         for direct in [false, true] {
             launch(["--demo", "--sample-chat-keyboard"] + (direct ? [] : ["--lead-tab"]))

@@ -101,6 +101,15 @@ struct TaskDetailView: View {
                         stepsCurrent: steps.failure == nil)
     }
 
+    /// True from the list row alone, so the shelf doesn't open and then close while the steps load.
+    private var asksSomething: Bool {
+        switch next {
+        case .approvePlan, .answerQuestion, .reviewChanges, .unblockTask: true
+        case .watchLive, .viewChanges: false
+        case .none: steps.value == nil && row?.need != nil
+        }
+    }
+
     private var showsProgress: Bool {
         if case .watchLive = next { return true }
         return waitingToContinue
@@ -250,7 +259,8 @@ struct TaskDetailView: View {
             .scrollPauseGate(appState.scrollGate, surface: "task:\(taskId)")
             .composerBar {
                 VStack(spacing: 6) {
-                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan)).equatable()
+                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan),
+                                   folded: asksSomething).equatable()
                         .frame(maxWidth: 680)
                         .padding(.horizontal, 12)
                     if let target = sendBackTarget {
@@ -1986,6 +1996,7 @@ struct TaskDetailView: View {
                     if let finishOffer { finishDock(finishOffer) }
                 }
             }
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 8)
