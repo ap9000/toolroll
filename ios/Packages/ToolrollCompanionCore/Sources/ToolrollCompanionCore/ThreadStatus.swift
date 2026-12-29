@@ -48,7 +48,7 @@ public struct ThreadStep: Decodable, Equatable, Sendable {
     }
 }
 
-public struct ThreadLive: Decodable, Sendable {
+public struct ThreadLive: Decodable, Equatable, Sendable {
     public let state: String
     public let activity: String?
     public let startedAt: String?

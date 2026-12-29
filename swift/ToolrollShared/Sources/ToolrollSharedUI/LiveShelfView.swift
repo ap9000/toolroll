@@ -66,23 +66,14 @@ public struct LiveShelfTime<Content: View>: View {
     }
 }
 
-private struct ShelfViewport: Equatable {
-    let height: CGFloat
-    let gap: CGFloat
-
-    init(height: CGFloat, gap: CGFloat) {
-        self.height = height.rounded()
-        self.gap = min(2, max(0, gap.rounded()))
-    }
-}
-
-// Task pages and the Mac's direct chat open at the top. Only resize them from the end if it was visible.
+// Task pages and the Mac's direct chat open at the top. Only resize them from the end if the user
+// had already scrolled down to the bottom of overflowing content.
 public struct ShelfThreadScroll<Content: View>: View {
     private let proxy: ScrollViewProxy
     private let content: Content
     @Namespace private var end
     private final class History {
-        var previous: ShelfViewport?
+        var previous: ShelfScrollViewport?
     }
     @State private var history = History()
 
@@ -94,17 +85,22 @@ public struct ShelfThreadScroll<Content: View>: View {
     public var body: some View {
         if #available(iOS 18, macOS 15, *) {
             ScrollView { content.id(end) }
-                .onScrollGeometryChange(for: ShelfViewport.self) { geometry in
-                    let height = geometry.containerSize.height
-                    let offset = geometry.contentOffset.y + geometry.contentInsets.top
-                    return ShelfViewport(height: height, gap: geometry.contentSize.height - offset - height)
+                .onScrollGeometryChange(for: ShelfScrollViewport.self) { geometry in
+                    let height = Double(geometry.containerSize.height)
+                    let offset = Double(geometry.contentOffset.y + geometry.contentInsets.top)
+                    let contentHeight = Double(geometry.contentSize.height)
+                    return ShelfScrollViewport(offsetY: offset, contentHeight: contentHeight, viewportHeight: height)
                 } action: { old, new in resize(from: old, to: new) }
         } else {
             ScrollView {
                 content.id(end)
-                    .onGeometryChange(for: ShelfViewport?.self) { geometry in
+                    .onGeometryChange(for: ShelfScrollViewport?.self) { geometry in
                         guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
-                        return ShelfViewport(height: bounds.height, gap: geometry.size.height - bounds.maxY)
+                        return ShelfScrollViewport(
+                            offsetY: Double(bounds.minY),
+                            contentHeight: Double(geometry.size.height),
+                            viewportHeight: Double(bounds.height)
+                        )
                     } action: { next in
                         let previous = history.previous
                         history.previous = next
@@ -114,8 +110,8 @@ public struct ShelfThreadScroll<Content: View>: View {
         }
     }
 
-    private func resize(from old: ShelfViewport, to new: ShelfViewport) {
-        guard old.gap <= 1, new.height > 0, new.height < old.height, new.gap > 0 else { return }
+    private func resize(from old: ShelfScrollViewport, to new: ShelfScrollViewport) {
+        guard ShelfScrollResizePolicy.shouldKeepBottom(from: old, to: new) else { return }
         // A second scroll animation would trail the moving edge of the drawer.
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true

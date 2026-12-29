@@ -1,6 +1,8 @@
 import SwiftUI
 import ToolrollCompanionCore
 import enum ToolrollShared.HostBadgePolicy
+import class ToolrollShared.LiveRead
+import class ToolrollShared.ScrollPauseGate
 import enum ToolrollShared.RepoPill
 import enum ToolrollShared.ThreadBucket
 import ToolrollSharedUI
@@ -9,8 +11,13 @@ import struct ToolrollShared.LiveShelfModel
 
 extension View {
     @MainActor func runningUsage(_ app: CompanionAppState, visible: Bool) -> some View {
-        let scope = visible && !app.isOffline && !app.isDemoMode && app.liveFleetTiles.contains(where: { $0.isActive && $0.local == true }) ? app.chatScope : nil
+        let scope = visible && !app.isOffline && !app.isDemoMode && app.hasActiveLocalRun ? app.chatScope : nil
         return watchSessionUsage(scope: scope) {
+            guard !app.scrollGate.isScrolling else {
+                var readings: [Int: SessionUsage] = [:]
+                for tile in app.usageTiles where tile.isActive { readings[tile.runId] = tile.usage }
+                return readings
+            }
             await app.loadLiveFleet(usage: true)
             guard scope == app.chatScope else { return [:] }
             var readings: [Int: SessionUsage] = [:]
@@ -20,7 +27,7 @@ extension View {
     }
 }
 
-struct LiveThreadCard: View {
+struct LiveThreadCard: View, Equatable {
     let card: ThreadCard
     var defaultHost: String? = nil
     var offline = false
@@ -28,6 +35,14 @@ struct LiveThreadCard: View {
     var selecting = false
     let open: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.card == rhs.card
+            && lhs.defaultHost == rhs.defaultHost
+            && lhs.offline == rhs.offline
+            && lhs.stale == rhs.stale
+            && lhs.selecting == rhs.selecting
+    }
 
     var body: some View {
         let _ = {
@@ -215,6 +230,7 @@ struct ThreadsView: View {
     @State private var restoreFailure: String?
     private var phone: Bool { !sidebar && UIDevice.current.userInterfaceIdiom == .phone }
     @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running]
+    @State private var threadsReload = LiveRead()
     private var page: Loadable<InboxPage> { app.inbox(.all) }
     private var groupedCards: [ThreadBucket: [ThreadCard]] {
         var groups: [ThreadBucket: [ThreadCard]] = [:]
@@ -233,10 +249,19 @@ struct ThreadsView: View {
         }
         if showArchived { return groups }
         let legacy = app.macFeatures?.contains(DirectChat.liveFeature) != true
+        let overrides = app.liveFleetBucketOverrides
         for row in page.value?.rows ?? [] where legacy || row.threadAgent != nil || row.kind == .running || row.kind == .queued {
             if phone && (app.archiveVisibility.pending.contains("task:" + row.id) ||
                           (app.usesDemoData && app.lists["task:" + row.id].hidden)) { continue }
-            add(ThreadCard(row, tile: app.liveTile(for: row.id)))
+            let card = ThreadCard(row, tile: nil)
+            var bucket: ThreadBucket = card.status == .unknown ? .running : card.status.group.bucket
+            if row.kind == .running, let override = overrides[row.id] {
+                let afterBuild = ["Checking", "Reviewing"].contains(row.kind.word(for: row))
+                if override != .settled || !afterBuild {
+                    bucket = override
+                }
+            }
+            groups[bucket, default: []].append(card)
         }
         return groups
     }
@@ -329,7 +354,7 @@ struct ThreadsView: View {
                                 Section {
                                     if expandedBuckets.contains(bucket) {
                                         ForEach(rows) { card in
-                                            threadRow(card, target: target(card, tasks: tasks))
+                                            threadRow(card, target: target(card, tasks: tasks), tasks: tasks)
                                                 .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                                         }
                                     }
@@ -353,6 +378,7 @@ struct ThreadsView: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(16)
             .themedGroupedSurface()
+            .scrollPauseGate(app.scrollGate, surface: "threads")
             .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
             .modifier(ThreadSelectionBars(app: app, picker: selection, title: title, targets: targets))
             .toolbar {
@@ -378,14 +404,13 @@ struct ThreadsView: View {
             } message: { Text(restoreFailure ?? "") }
             .runningUsage(app, visible: chat.tab == .threads && chat.threadPath.isEmpty && !isStale)
             .refreshable { await reload() }
-            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(chat.threadPath.isEmpty)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
-                guard phase == .active, chat.tab == .threads, chat.threadPath.isEmpty, !app.isTerminal else { return }
-                guard app.isDemoMode || app.connection == .connected else {
-                    if !app.isOffline { app.startBackgroundReconnect() }
-                    return
+            .task(id: "\(chat.tab.rawValue)-\(chat.threadPath.isEmpty)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
+                await loadVisibleThreads()
+            }
+            .background {
+                LiveWorkTickObserver(app: app) {
+                    Task { await loadVisibleThreads() }
                 }
-                await app.loadInbox(.all, quiet: page.value != nil)
-                if !sidebar && !Task.isCancelled { await app.loadLiveFleet() }
             }
             .navigationDestination(for: ThreadPage.self) { selection in
                 switch selection {
@@ -404,6 +429,18 @@ struct ThreadsView: View {
         .discardingLinks()
     }
 
+    private func loadVisibleThreads() async {
+        guard phase == .active, chat.tab == .threads, chat.threadPath.isEmpty, !app.isTerminal else { return }
+        guard app.isDemoMode || app.connection == .connected else {
+            if !app.isOffline { app.startBackgroundReconnect() }
+            return
+        }
+        await threadsReload.request {
+            await app.loadInbox(.all, quiet: page.value != nil)
+            if !sidebar && !Task.isCancelled { await app.loadLiveFleet() }
+        }.value
+    }
+
     private func target(_ card: ThreadCard, tasks: [String: WorkRow]) -> ThreadTarget? {
         switch card.id {
         case .task(let id): tasks[id].map(ThreadTarget.task)
@@ -411,17 +448,34 @@ struct ThreadsView: View {
         }
     }
 
-    @ViewBuilder private func threadRow(_ card: ThreadCard, target: ThreadTarget?) -> some View {
+    @ViewBuilder private func threadRow(_ card: ThreadCard, target: ThreadTarget?, tasks: [String: WorkRow]) -> some View {
         if phone, let target {
             let eligible = target.item(demo: app.usesDemoData) != nil
-            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale, selecting: selection.active) { open(card) }
+            threadCardView(card, tasks: tasks, selecting: selection.active)
                 .accessibilityIdentifier(target.id)
                 .modifier(HoldToSelect(app: app, enabled: eligible && !selection.active) { selection.enter(target.id) })
                 .tag(target.id)
                 .selectionDisabled(!eligible)
                 .opacity(selection.active && !eligible ? 0.5 : 1)
         } else {
-            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+            threadCardView(card, tasks: tasks, selecting: false)
+        }
+    }
+
+    @ViewBuilder private func threadCardView(_ card: ThreadCard, tasks: [String: WorkRow], selecting: Bool) -> some View {
+        if case .task(let taskId) = card.id {
+            LiveTaskThreadRow(
+                app: app,
+                taskBox: app.taskBox(taskId),
+                fallbackRow: tasks[taskId],
+                fallbackCard: card,
+                stale: isStale,
+                selecting: selecting,
+                open: { open(card) }
+            )
+        } else {
+            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale, selecting: selecting) { open(card) }
+                .equatable()
         }
     }
 
@@ -429,6 +483,7 @@ struct ThreadsView: View {
         if case .direct(let id) = card.id {
             let key = "direct:" + id
             LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+                .equatable()
                 .accessibilityIdentifier(key)
                 .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                 .swipeActions(edge: .trailing) {
@@ -469,6 +524,28 @@ struct ThreadsView: View {
         await app.loadInbox(.all, quiet: page.value != nil)
         await app.loadLiveFleet(afterAction: true)
         await chat.readDirectList(pushed: true)
+    }
+}
+
+/// Per-task thread row observer: subscribes only to this task's `TaskItemBox` so live updates to
+/// a running build redraw only that row, not the entire `ThreadsView` list.
+private struct LiveTaskThreadRow: View {
+    let app: CompanionAppState
+    let taskBox: TaskItemBox
+    let fallbackRow: WorkRow?
+    let fallbackCard: ThreadCard
+    let stale: Bool
+    let selecting: Bool
+    let open: () -> Void
+
+    var body: some View {
+        let card: ThreadCard = if let row = taskBox.row ?? fallbackRow {
+            ThreadCard(row, tile: taskBox.liveTile)
+        } else {
+            fallbackCard
+        }
+        LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: stale, selecting: selecting, open: open)
+            .equatable()
     }
 }
 

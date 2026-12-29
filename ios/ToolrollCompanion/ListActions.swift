@@ -21,7 +21,7 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     @State private var failure: String?
     @State private var busy = false
 
-    private var pinned: Bool { app.lists[id] == .pinned }
+    private var pinned: Bool { app.listState(for: id) == .pinned }
 
     @ViewBuilder private func context(_ content: Content) -> some View {
         if let select, canFile, !archived, app.canSelectThreads {

@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import class ToolrollShared.ScrollPauseGate
 import ToolrollSharedUI
 
 /// One watch supplies Activity and read-only Output. Changes loads the same run’s diff.
@@ -20,13 +21,13 @@ struct LiveWatchView: View {
     @Environment(\.toolrollAppearance) private var appearance
 
     @State private var segment: Segment = .activity
-    @State private var records: [Entry] = []
+    @State private var feedBuilder = LiveWatchFeedBuilder()
     @State private var output = WatchOutput()
-    @State private var subRecords: [Entry] = []
+    @State private var helperBuilder = LiveWatchHelperBuilder()
+    @State private var streamBuffer = LiveWatchStreamBuffer()
     @State private var helperVisibility: [Int: Bool] = [:]
     @State private var phase: Phase = .connecting
     @State private var watchGeneration = 0
-    @State private var nextId = 0
     @State private var atBottom = true
     @State private var hasUnseen = false
     @State private var wasBackgrounded = false
@@ -55,10 +56,7 @@ struct LiveWatchView: View {
         }
     }
 
-    struct Entry: Identifiable {
-        let id: Int
-        let record: LiveRecord
-    }
+    typealias Entry = LiveWatchEntry
 
     enum Phase: Equatable {
         case connecting
@@ -67,24 +65,29 @@ struct LiveWatchView: View {
         case failed(String)
     }
 
-    private static let keep = 500
+    private static let keep = LiveWatchFeedBuilder.defaultKeep
 
     private var liveDiff: Loadable<LiveRunDiff> {
         appState.liveRunDiff(run)
     }
 
-    /// Groups consecutive step + output + `done.out` records into crisp terminal blocks, and deduplicates minute stamps.
-    private var blocks: [DisplayBlock] {
-        Self.buildBlocks(from: records)
+    private var currentRunTile: LiveFleetTile? {
+        guard let tile = appState.runBox(run).tile, tile.taskId == taskId else { return nil }
+        return tile
     }
 
-    /// Groups `file=sub` records by subagent stream id (`s`) for expandable inline Helpers disclosure rows.
+    /// Incrementally built command/output blocks with deduplicated minute stamps.
+    private var blocks: [DisplayBlock] {
+        feedBuilder.blocks
+    }
+
+    /// Incrementally grouped `file=sub` helper streams for inline Helpers disclosure rows.
     private var helperGroups: [HelperGroup] {
-        Self.buildHelperGroups(from: subRecords)
+        helperBuilder.groups
     }
 
     private var activeHelperCount: Int {
-        helperGroups.filter(\.isActive).count
+        helperBuilder.activeCount
     }
 
     var body: some View {
@@ -163,6 +166,11 @@ struct LiveWatchView: View {
             .onChange(of: appState.refreshTick) { _, _ in
                 if phase != .watching, phase != .finished { watchGeneration += 1 }
             }
+            .onAppear { streamBuffer.active = true }
+            .onDisappear {
+                streamBuffer.active = false
+                streamBuffer.clear()
+            }
             .discardingLinks()
         }
         .interactiveDismissDisabled(steerInFlight)
@@ -195,7 +203,7 @@ struct LiveWatchView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if let tile = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId }), let steps = tile.planSteps {
+                    if let tile = currentRunTile, let steps = tile.planSteps {
                         PlanProgress(steps, agent: ThreadCard.agentName(tile.provider), asking: tile.state == "needs-you",
                                      paused: tile.isPaused || appState.isOffline)
                             .padding(.horizontal, 14).padding(.vertical, 4).card()
@@ -212,8 +220,10 @@ struct LiveWatchView: View {
                                 .padding(.top, 4)
                         case .command(let cmd):
                             TerminalCommandCard(block: cmd)
+                                .equatable()
                         case .note(let note):
                             TerminalNoteRow(note: note)
+                                .equatable()
                         }
                     }
                     Color.clear.frame(height: 1)
@@ -226,8 +236,9 @@ struct LiveWatchView: View {
                 }
                 .padding(16)
             }
+            .scrollPauseGate(appState.scrollGate, surface: "live:\(run)")
             .background(ToolrollTheme.terminalBg)
-            .onChange(of: records.last?.id) { _, _ in
+            .onChange(of: feedBuilder.lastEntryId) { _, _ in
                 if atBottom {
                     withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
                 } else {
@@ -590,7 +601,7 @@ struct LiveWatchView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.terminalInk)
                 .lineLimit(2)
-            if case .watching = phase, let overlap = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId })?.fileOverlap {
+            if case .watching = phase, let overlap = currentRunTile?.fileOverlap {
                 Text(verbatim: overlap).font(.footnote).foregroundStyle(ToolrollTheme.terminalMuted)
             }
             HStack(spacing: 6) {
@@ -605,7 +616,7 @@ struct LiveWatchView: View {
                             .foregroundStyle(ToolrollTheme.terminalMuted)
                         Text("Run #\(run) paused")
                             .foregroundStyle(ToolrollTheme.terminalMuted)
-                    } else if let line = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId })?.watchLine {
+                    } else if let line = currentRunTile?.watchLine {
                         Text(verbatim: line)
                             .font(.callout)
                             .textSelection(.enabled)
@@ -637,15 +648,55 @@ struct LiveWatchView: View {
     // MARK: - Stream Loops
 
     private func replaceMain(_ window: [LiveRecord]) {
-        records = window.suffix(Self.keep).map(makeEntry)
-        output = WatchOutput(window)
+        streamBuffer.clearMain()
+        let entries = window.suffix(Self.keep).map { streamBuffer.makeEntry($0) }
+        appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+            feedBuilder.replace(with: entries)
+            output = WatchOutput(window)
+        }
+    }
+
+    private func replaceSub(_ window: [LiveRecord]) {
+        streamBuffer.clearSub()
+        let entries = window.suffix(Self.keep).map { streamBuffer.makeEntry($0) }
+        appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+            helperBuilder.replace(with: entries)
+        }
     }
 
     private func appendMain(_ record: LiveRecord) {
-        records.append(makeEntry(record))
-        if records.count > Self.keep { records.removeFirst(records.count - Self.keep) }
-        output.append(record)
-        announce(record)
+        streamBuffer.appendMain(record)
+        scheduleBufferedFlush()
+    }
+
+    private func appendSub(_ record: LiveRecord) {
+        streamBuffer.appendSub(record)
+        scheduleBufferedFlush()
+    }
+
+    private func scheduleBufferedFlush() {
+        let holdScope = appState.currentScrollScope
+        appState.scrollGate.applyOrDefer(key: "live-watch:\(run)", scope: holdScope) {
+            drainBufferedRecords()
+        }
+    }
+
+    private func drainBufferedRecords() {
+        guard streamBuffer.active else { return }
+        let main = streamBuffer.takeMain()
+        if !main.isEmpty {
+            let entries = main.map { streamBuffer.makeEntry($0) }
+            feedBuilder.append(contentsOf: entries)
+            for record in main {
+                output.append(record)
+                announce(record)
+            }
+        }
+        let sub = streamBuffer.takeSub()
+        if !sub.isEmpty {
+            let entries = sub.map { streamBuffer.makeEntry($0) }
+            helperBuilder.append(contentsOf: entries)
+        }
     }
 
     private func watch() async {
@@ -682,13 +733,12 @@ struct LiveWatchView: View {
             let opened = try await appState.openWatchAll(run: run)
             try Task.checkCancellation()
             replaceMain(opened.main)
-            subRecords = opened.sub.suffix(Self.keep).map(makeEntry)
+            replaceSub(opened.sub)
             phase = .watching
             for try await tagged in opened.stream {
                 try Task.checkCancellation()
                 if tagged.file == .sub {
-                    subRecords.append(makeEntry(tagged.record))
-                    if subRecords.count > Self.keep { subRecords.removeFirst(subRecords.count - Self.keep) }
+                    appendSub(tagged.record)
                 } else {
                     appendMain(tagged.record)
                 }
@@ -713,11 +763,10 @@ struct LiveWatchView: View {
         do {
             let opened = try await appState.openWatch(run: run, file: .sub)
             try Task.checkCancellation()
-            subRecords = opened.records.suffix(Self.keep).map(makeEntry)
+            replaceSub(opened.records)
             for try await record in opened.stream {
                 try Task.checkCancellation()
-                subRecords.append(makeEntry(record))
-                if subRecords.count > Self.keep { subRecords.removeFirst(subRecords.count - Self.keep) }
+                appendSub(record)
             }
         } catch {
             // Older Macs or runs without subagents silently omit helpers.
@@ -734,211 +783,65 @@ struct LiveWatchView: View {
         }
         if let words { AccessibilityNotification.Announcement(words).post() }
     }
-
-    private func makeEntry(_ record: LiveRecord) -> Entry {
-        defer { nextId += 1 }
-        return Entry(id: nextId, record: record)
-    }
-
-    // MARK: - Record Block Builders
-
-    private static func noteText(for record: LiveRecord) -> String {
-        switch record.kind {
-        case .say, .you: return (record.text ?? []).joined(separator: "\n")
-        case .open, .start: return "Session started"
-        case .cut: return record.dropped.map { "\($0) lines skipped to keep up" } ?? "Some lines were skipped"
-        case .cap: return "Output limit reached; later lines aren't shown"
-        case .child: return record.desc ?? "A helper agent started"
-        case .end: return "A helper agent finished"
-        case .over: return "The run finished"
-        default: return ""
-        }
-    }
-
-    private static func noteTone(for record: LiveRecord) -> NoteTone {
-        switch record.kind {
-        case .over, .end: return .done
-        case .cut, .cap: return .muted
-        default: return .plain
-        }
-    }
-
-    /// Groups records into terminal blocks, preserving `done.out` command output lines.
-    private static func buildBlocks(from records: [Entry]) -> [DisplayBlock] {
-        var result: [DisplayBlock] = []
-        var activeStep: CommandBlock?
-        var lastMinute: String?
-
-        func flushStep() {
-            if let step = activeStep {
-                result.append(.command(step))
-                activeStep = nil
-            }
-        }
-
-        func minuteStamp(for iso: String?) -> String? {
-            guard let date = RelativeTime.date(iso) else { return nil }
-            let formatted = date.formatted(date: .omitted, time: .shortened)
-            if formatted == lastMinute { return nil }
-            lastMinute = formatted
-            return formatted
-        }
-
-        for entry in records where entry.record.kind != .other {
-            let rec = entry.record
-            switch rec.kind {
-            case .step:
-                flushStep()
-                if let stamp = minuteStamp(for: rec.at) {
-                    result.append(.timestamp(id: "ts-\(entry.id)", label: stamp))
-                }
-                activeStep = CommandBlock(
-                    id: entry.id,
-                    stepId: rec.stepId,
-                    kind: rec.stepKind ?? "step",
-                    target: rec.target ?? "",
-                    lines: [],
-                    status: .running
-                )
-            case .say where activeStep != nil:
-                let lines = (rec.text ?? []).filter { !$0.isEmpty }
-                activeStep?.lines.append(contentsOf: lines)
-            case .done:
-                let outLines = (rec.out ?? []).filter { !$0.isEmpty }
-                let nextStatus: CommandBlock.Status = rec.ok == false ? .failed : .passed
-                if var step = activeStep, rec.stepId == nil || step.stepId == nil || step.stepId == rec.stepId {
-                    step.lines.append(contentsOf: outLines)
-                    step.status = nextStatus
-                    result.append(.command(step))
-                    activeStep = nil
-                } else if let targetId = rec.stepId,
-                          let idx = result.lastIndex(where: {
-                              if case .command(let cmd) = $0 { return cmd.stepId == targetId }
-                              return false
-                          }),
-                          case .command(var matched) = result[idx] {
-                    matched.lines.append(contentsOf: outLines)
-                    matched.status = nextStatus
-                    result[idx] = .command(matched)
-                } else if var step = activeStep {
-                    step.lines.append(contentsOf: outLines)
-                    step.status = nextStatus
-                    result.append(.command(step))
-                    activeStep = nil
-                } else {
-                    if let stamp = minuteStamp(for: rec.at) {
-                        result.append(.timestamp(id: "ts-\(entry.id)", label: stamp))
-                    }
-                    let summary = outLines.isEmpty
-                        ? (rec.ok == false ? "Step failed" : "Step finished")
-                        : outLines.joined(separator: "\n")
-                    result.append(.note(NoteBlock(
-                        id: entry.id,
-                        text: summary,
-                        tone: rec.ok == false ? .failed : .done
-                    )))
-                }
-            default:
-                flushStep()
-                if let stamp = minuteStamp(for: rec.at) {
-                    result.append(.timestamp(id: "ts-\(entry.id)", label: stamp))
-                }
-                let text = noteText(for: rec)
-                if !text.isEmpty {
-                    result.append(.note(NoteBlock(id: entry.id, text: text, tone: noteTone(for: rec))))
-                }
-            }
-        }
-        flushStep()
-        return result
-    }
-
-    private static func buildHelperGroups(from subRecords: [Entry]) -> [HelperGroup] {
-        var order: [Int] = []
-        var byStream: [Int: [Entry]] = [:]
-        for entry in subRecords {
-            guard let stream = entry.record.stream else { continue }
-            if byStream[stream] == nil { order.append(stream) }
-            byStream[stream, default: []].append(entry)
-        }
-        return order.map { stream in
-            let entries = byStream[stream] ?? []
-            let desc = entries.first(where: { $0.record.kind == .child })?.record.desc ?? "Helper #\(stream)"
-            let endRec = entries.last(where: { $0.record.kind == .end })?.record
-            let status: CommandBlock.Status
-            if let endRec {
-                status = endRec.ok == false ? .failed : .passed
-            } else {
-                status = .running
-            }
-            let bodyEntries = entries.filter { $0.record.kind != .child && $0.record.kind != .end }
-            let blocks = buildBlocks(from: bodyEntries)
-            let latestLine = blocks.reversed().compactMap { block -> String? in
-                switch block {
-                case .command(let cmd):
-                    return cmd.target.isEmpty ? cmd.kind : "\(cmd.kind): \(cmd.target)"
-                case .note(let note):
-                    return note.text
-                case .timestamp:
-                    return nil
-                }
-            }.first
-            return HelperGroup(
-                stream: stream,
-                desc: desc,
-                status: status,
-                latestLine: latestLine,
-                blocks: blocks
-            )
-        }
-    }
 }
 
 // MARK: - Supporting Models & Subviews
 
-private struct HelperGroup: Identifiable {
-    let stream: Int
-    let desc: String
-    let status: CommandBlock.Status
-    let latestLine: String?
-    let blocks: [DisplayBlock]
+/// Non-observable queue that accumulates incoming watch records while the user is scrolling so
+/// zero records are lost and zero SwiftUI state writes occur under a moving finger.
+@MainActor
+private final class LiveWatchStreamBuffer {
+    var active = true
+    private var nextId = 0
+    private var pendingMain: [LiveRecord] = []
+    private var pendingSub: [LiveRecord] = []
 
-    var id: Int { stream }
-    var isActive: Bool { status == .running }
-}
+    func makeEntry(_ record: LiveRecord) -> LiveWatchEntry {
+        defer { nextId += 1 }
+        return LiveWatchEntry(id: nextId, record: record)
+    }
 
-private enum DisplayBlock: Identifiable {
-    case timestamp(id: String, label: String)
-    case command(CommandBlock)
-    case note(NoteBlock)
+    func appendMain(_ record: LiveRecord) {
+        pendingMain.append(record)
+    }
 
-    var id: String {
-        switch self {
-        case .timestamp(let id, _): return id
-        case .command(let cmd): return "cmd-\(cmd.id)"
-        case .note(let note): return "note-\(note.id)"
-        }
+    func appendSub(_ record: LiveRecord) {
+        pendingSub.append(record)
+    }
+
+    func takeMain() -> [LiveRecord] {
+        guard !pendingMain.isEmpty else { return [] }
+        let out = pendingMain
+        pendingMain.removeAll(keepingCapacity: true)
+        return out
+    }
+
+    func takeSub() -> [LiveRecord] {
+        guard !pendingSub.isEmpty else { return [] }
+        let out = pendingSub
+        pendingSub.removeAll(keepingCapacity: true)
+        return out
+    }
+
+    func clearMain() {
+        pendingMain.removeAll(keepingCapacity: true)
+    }
+
+    func clearSub() {
+        pendingSub.removeAll(keepingCapacity: true)
+    }
+
+    func clear() {
+        clearMain()
+        clearSub()
     }
 }
 
-private struct CommandBlock {
-    let id: Int
-    let stepId: String?
-    let kind: String
-    let target: String
-    var lines: [String]
-    var status: Status
-
-    enum Status { case running, passed, failed }
-}
-
-private enum NoteTone { case plain, done, failed, muted }
-
-private struct NoteBlock {
-    let id: Int
-    let text: String
-    let tone: NoteTone
-}
+private typealias HelperGroup = LiveWatchHelperGroup
+private typealias DisplayBlock = LiveWatchDisplayBlock
+private typealias CommandBlock = LiveWatchCommandBlock
+private typealias NoteTone = LiveWatchNoteTone
+private typealias NoteBlock = LiveWatchNoteBlock
 
 /// Expandable inline helper disclosure row (`file=sub`).
 private struct HelperDisclosureRow: View {
@@ -992,8 +895,10 @@ private struct HelperDisclosureRow: View {
                                     .foregroundStyle(ToolrollTheme.terminalMuted)
                             case .command(let cmd):
                                 TerminalCommandCard(block: cmd)
+                                    .equatable()
                             case .note(let note):
                                 TerminalNoteRow(note: note)
+                                    .equatable()
                             }
                         }
                     }
@@ -1026,10 +931,14 @@ private struct HelperDisclosureRow: View {
 }
 
 /// Paired terminal block: `$ command` or `edit file` header, expandable `done.out` output lines, and status indicator.
-private struct TerminalCommandCard: View {
+private struct TerminalCommandCard: View, Equatable {
     let block: CommandBlock
     @State private var expanded = false
     @Environment(\.toolrollAppearance) private var appearance
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.block == rhs.block
+    }
 
     private static let previewLimit = 4
 
@@ -1111,8 +1020,12 @@ private struct TerminalCommandCard: View {
     }
 }
 
-private struct TerminalNoteRow: View {
+private struct TerminalNoteRow: View, Equatable {
     let note: NoteBlock
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.note == rhs.note
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {

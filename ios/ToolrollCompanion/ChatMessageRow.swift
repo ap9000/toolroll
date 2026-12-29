@@ -10,7 +10,7 @@ import ToolrollSharedUI
 
 /// One message: the person's in a filled bubble on the right with how it's doing, the lead's as plain text across the
 /// width with its cards. Long-press: Copy, Share, Select text.
-struct ChatMessageRow: View {
+struct ChatMessageRow: View, Equatable {
     let item: ChatTimelineItem
     let leadName: String
     let onOpenTask: (String) -> Void
@@ -52,6 +52,28 @@ struct ChatMessageRow: View {
 
     // Don't fold a reply out from under someone already reading it.
     @State private var seenHere = false
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item
+            && lhs.leadName == rhs.leadName
+            && lhs.canRetry == rhs.canRetry
+            && (lhs.onRemoveWaiting != nil) == (rhs.onRemoveWaiting != nil)
+            && lhs.loader === rhs.loader
+            && (lhs.onOpenDiff != nil) == (rhs.onOpenDiff != nil)
+            && lhs.canActOnCards == rhs.canActOnCards
+            && lhs.actingCards == rhs.actingCards
+            && (lhs.onDirect != nil) == (rhs.onDirect != nil)
+            && lhs.threads == rhs.threads
+            && lhs.offline == rhs.offline
+            && (lhs.onWorkflow != nil) == (rhs.onWorkflow != nil)
+            && lhs.cardOutcomes == rhs.cardOutcomes
+            && lhs.approvalAsksPasskey == rhs.approvalAsksPasskey
+            && lhs.askedAt == rhs.askedAt
+            && lhs.canAnswer == rhs.canAnswer
+            && lhs.cacheScope == rhs.cacheScope
+            && lhs.streaming == rhs.streaming
+            && lhs.liveRowFollows == rhs.liveRowFollows
+    }
 
     var body: some View {
         let _ = {
@@ -244,6 +266,7 @@ struct ChatMessageRow: View {
                 }
             } else {
                 LiveThreadCard(card: ThreadCard(item), offline: offline) { onDirect(id) }
+                    .equatable()
                     .padding(14)
                     .card(radius: 22)
             }

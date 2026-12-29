@@ -27,7 +27,7 @@ public struct DirectCard: Codable, Equatable, Sendable {
     }
 }
 
-public struct DirectChatSummary: Decodable, Identifiable, Sendable {
+public struct DirectChatSummary: Decodable, Equatable, Identifiable, Sendable {
     public private(set) var seen: Bool?
     public let id: String
     public let agent: String
