@@ -44,7 +44,7 @@ public struct TaskRecoveryButton: View {
                                         set: { draft.requirements?[index] = $0 }
                                     ), axis: .vertical)
                                 }
-                                if requirements != request.requirements {
+                                if draft.requirements != request.requirements {
                                     Text("You’ll check edited requirements yourself.")
                                 }
                             }

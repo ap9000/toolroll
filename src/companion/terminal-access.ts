@@ -42,16 +42,21 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
     const device = getPairedDevice(db, p.deviceId);
     requireTerminal(device && account?.role === "approver" && store.isInstanceOperator(p.accountName) &&
       admission.operatorAllowed(p.accountName, account.generation));
-    const setting = db.prepare("SELECT enabled, hosted_relay FROM companion_access WHERE singleton=1").get();
+    const setting = db.prepare("SELECT enabled, hosted_relay, changed_by FROM companion_access WHERE singleton=1").get();
     requireTerminal(setting?.["enabled"] === 1);
     const principal = digest([p.workspaceId, p.recoveryGeneration, p.accountName, account.generation, device.deviceId,
       device.phoneStaticPub.toString("hex"), device.createdAt]);
-    const approvedRelay = typeof setting["hosted_relay"] === "string" ? setting["hosted_relay"] : null;
+    // Only the relay this phone's own person turned on. Someone else's choice never reaches their terminals.
+    const approvedRelay = typeof setting["hosted_relay"] === "string" && setting["changed_by"] === p.accountName ? setting["hosted_relay"] : null;
     return { principal, generation: account.generation, approvedRelay };
   }
 
-  function grant(device: string, id: string, principal: string) {
+  function grant(device: string, id: string, principal: string, approvedRelay: string | null = null) {
     const row = db.prepare("SELECT * FROM terminal_grant WHERE device=? AND project=?").get(device, id);
+    // Older Macs saved only exceptions when the operator kept All projects off.
+    if (!row && id === ALL_PROJECTS && !db.prepare("SELECT 1 FROM terminal_grant WHERE device=? LIMIT 1").get(device))
+      return { inherited: false, revision: 0, level: "watch" as const, relay: approvedRelay };
+    requireTerminal(!row || (Number.isSafeInteger(row["revision"]) && Number(row["revision"]) > 0));
     const current = row?.["principal"] === principal;
     // A stale explicit grant fails closed, even if the phone has a more permissive default.
     const inherited = id !== ALL_PROJECTS && (!row || row["principal"] === "inherit");
@@ -67,7 +72,7 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
       const stat = statSync(repo, { bigint: true });
       requireTerminal(stat.isDirectory());
       const principal = digest([c.principal, id, String(stat.dev), String(stat.ino)]);
-      const all = grant(p.deviceId, ALL_PROJECTS, c.principal);
+      const all = grant(p.deviceId, ALL_PROJECTS, c.principal, c.approvedRelay);
       const local = grant(p.deviceId, id, principal);
       const { level, relay } = local.inherited ? all : local;
       // Both counters only advance. The sum also preserves legacy retainRevision values.
@@ -77,9 +82,15 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
     });
   }
 
-  function review(p: PairedDevicePrincipal) {
+  function settingsContext(p: PairedDevicePrincipal, route: string | null) {
     const c = context(p);
-    const all = grant(p.deviceId, ALL_PROJECTS, c.principal);
+    requireTerminal(route === null || route === c.approvedRelay);
+    return c;
+  }
+
+  function review(p: PairedDevicePrincipal, route: string | null = null) {
+    const c = settingsContext(p, route);
+    const all = grant(p.deviceId, ALL_PROJECTS, c.principal, c.approvedRelay);
     const rows: GrantOption[] = actor.as(p, () => runtime.consoleProjects()).flatMap(repo => {
       try {
         const a = project(p, projectId(repo));
@@ -95,10 +106,11 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
     return { defaults, rows, principal: c.principal };
   }
 
-  // Called only from protected Mac settings. No phone route can write a grant.
-  function change(p: PairedDevicePrincipal, edit: GrantChange, prove: (widening: boolean) => boolean) {
+  function change(p: PairedDevicePrincipal, edit: GrantChange, prove: (widening: boolean) => boolean | "pending",
+    phone?: { route: string | null }) {
     const saved = store.transact(() => {
-      const { defaults, rows, principal } = review(p);
+      const { defaults, rows, principal } = review(p, phone?.route);
+      const source = phone ? ["phone"] : [];
       const batch = edit.project === ALL_PROJECTS;
       const current = batch ? defaults : rows.find(row => row.project === edit.project);
       requireTerminal(current && edit.device === p.deviceId && current.principal === edit.principal &&
@@ -127,8 +139,13 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
         requireTerminal(!choices.size);
       } else requireTerminal(edit.exceptions === undefined);
       requireTerminal(changes.length);
+      // The first exception must not turn an untouched phone into a legacy exceptions-only phone.
+      if (defaults.revision === 0 && defaults.before === "watch" && !changes.some(change => change.row === defaults)) {
+        changes.push({ row: defaults, next: { level: defaults.before, relay: defaults.previousRelay }, inherit: false });
+      }
       // A failed password attempt must commit its lockout accounting.
-      if (!prove(widening)) return false;
+      const proof = prove(widening);
+      if (proof !== true) return proof;
       for (const { row, next, inherit } of changes) {
         // Keep a deny-only tombstone on removal so no earlier revision can ever match again.
         const revision = row.revision - (row === defaults ? 0 : defaults.revision) + 1;
@@ -139,7 +156,7 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
           .run(p.deviceId, row.project, owner, inherit ? "off" : next.level, inherit ? null : next.relay, revision);
         db.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,NULL,?)").run(p.accountName, p.deviceId,
           row.project, "grant", null, runtime.clock().getTime(),
-          canonicalJson([row.before, row.previousRelay, next.level, next.relay, revision, inherit ? "inherit" : "set"]));
+          canonicalJson([row.before, row.previousRelay, next.level, next.relay, revision, inherit ? "inherit" : "set", ...source]));
       }
       // A project that can't be read right now (a moved or unmounted folder) isn't in `rows`. The away-from-home
       // switch covers it too, so it can't come back later with a route the person turned off.
@@ -148,18 +165,23 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
           WHERE device=? AND project<>? AND relay IS NOT NULL AND relay IS NOT ? RETURNING project, revision`)
           .all(p.deviceId, ALL_PROJECTS, edit.relay);
         for (const row of missed) db.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,NULL,?)").run(p.accountName, p.deviceId,
-          String(row["project"]), "grant", null, runtime.clock().getTime(), canonicalJson(["relay cleared", Number(row["revision"])]));
+          String(row["project"]), "grant", null, runtime.clock().getTime(), canonicalJson(["relay cleared", Number(row["revision"]), ...source]));
       }
       return true;
     });
+    if (saved === "pending") return;
     requireTerminal(saved);
     for (const check of [...listeners]) check();
   }
 
+  function canWatch(a: Grant & { approvedRelay: string | null }, route: string | null) {
+    return (a.level === "watch" || a.level === "control") &&
+      (route === null || (route === a.approvedRelay && route === a.relay));
+  }
+
   function read(p: PairedDevicePrincipal, route: string | null, id: string) {
     const a = project(p, id);
-    requireTerminal((a.level === "watch" || a.level === "control") && a.revision > 0 &&
-      (route === null || (route === a.approvedRelay && route === a.relay)));
+    requireTerminal(canWatch(a, route));
     return a;
   }
 
@@ -182,10 +204,13 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
   }
 
   function list(p: PairedDevicePrincipal, route: string | null) {
-    context(p);
+    const c = context(p);
+    const all = grant(p.deviceId, ALL_PROJECTS, c.principal, c.approvedRelay);
+    let denied = !canWatch({ ...all, approvedRelay: c.approvedRelay }, route);
     const projects = actor.as(p, () => runtime.consoleProjects()).flatMap(repo => {
       try {
-        const a = read(p, route, projectId(repo));
+        const a = project(p, projectId(repo));
+        if (!canWatch(a, route)) { denied = true; return []; }
         return [{ project: a.id, name: a.name, control: a.level === "control", start: a.level === "control" && a.mayStart, revision: a.revision }];
       } catch { return []; }
     });
@@ -195,19 +220,19 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
         return [{ ...meta, ...(meta.control ? { occupied: host.writerState(t.id)?.identity != null } : {}) }];
       } catch { return []; }
     });
-    return { projects, terminals };
+    return { projects, terminals, accessOff: !projects.length && denied };
   }
 
-  function policy(p: PairedDevicePrincipal, repo: string) {
+  function policy(p: PairedDevicePrincipal, repo: string | null) {
     const keys = listActiveAccountPasskeys(db, p.workspaceId, p.accountName, p.recoveryGeneration);
     return digest([PASSKEY_RP_ID, phoneApprovalPolicyOf(store, p.deviceId), passkeyRequiredForApprovals(store, repo),
       keys.map(k => [k.credentialId, k.publicKeySpki, k.userHandle])]);
   }
 
-  function options(p: PairedDevicePrincipal) {
-    const { defaults, rows } = review(p);
+  function options(p: PairedDevicePrincipal, route: string | null = null) {
+    const { defaults, rows } = review(p, route);
     return [defaults, ...rows];
   }
-  return { project, read, change, visible, list, task, policy, subscribe, options };
+  return { project, read, change, visible, list, task, policy, subscribe, options, settingsContext };
 }
 export type TerminalAccess = ReturnType<typeof terminalAccess>;

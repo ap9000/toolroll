@@ -8,14 +8,15 @@ import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { sendFinding, escalateFindingToPerson } from "../findings.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { phoneActivity, activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
-import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
+import { activatePendingDevice, consumePasskeyChallenge, getPasskeyChallenge, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
 import { phoneTerminal } from "../../test/phone-terminal.js";
 import { TerminalConnection } from "./terminals.js";
@@ -88,6 +89,54 @@ beforeEach(() => {
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
+test("session idle, absence, dropped link, explicit lock and hard deadlines never depend on polling", async () => {
+  const phone = pairPhone("sessions"), handlers = actions(), key = simulatedPasskey();
+  await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+  const open = async () => {
+    const ch = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    expect(ch).toMatchObject({ binding: { coverage: 1, hardMinutes: 60, idleMinutes: 15 } });
+    await handlers.passkeyUnlock(phone, { coverage: 1, challenge: ch.challenge, assertion: assertionPayload(key, ch.challenge, handle()) });
+  };
+  const active = () => activePasskeyLease(store, phone.deviceId, phone.accountName, clock());
+  await open();
+  clockAt += 899_999;
+  expect(await handlers.passkeyStatus(phone)).toMatchObject({ freshUntil: clockPlus(1) });
+  function clockPlus(ms: number) { return new Date(clockAt + ms).toISOString(); }
+  clockAt++;
+  expect(active()).toBeNull();
+  for (const [left, back] of [["background", "foreground"], ["disconnected", "connected"]] as const) {
+    await open();
+    phoneActivity(store, phone, clock(), left);
+    clockAt += 119_999;
+    phoneActivity(store, phone, clock(), back);
+    expect(active()?.session).toBe(true);
+    phoneActivity(store, phone, clock(), left);
+    clockAt += 120_000;
+    phoneActivity(store, phone, clock(), back);
+    expect(active()).toBeNull();
+  }
+  await open();
+  for (let minute = 1; minute <= 60; minute++) {
+    clockAt += 60_000;
+    if (minute % 2) phoneActivity(store, phone, clock(), "touch");
+    else renewPasskeyLease(store, { ...phone, now: clock() });
+    expect(!!active()).toBe(minute < 60);
+  }
+  await open();
+  await handlers.passkeyLock(phone);
+  expect(active()).toBeNull();
+  for (const minutes of [15, 480] as const) {
+    store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes, by: "alex", via: "mac", now: clock() }));
+    const ch = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    expect(ch).toMatchObject({ binding: { hardMinutes: Math.min(minutes, 60) } });
+    await handlers.passkeyUnlock(phone, { coverage: 1, challenge: ch.challenge, assertion: assertionPayload(key, ch.challenge, handle()) });
+    clockAt += 14 * 60_000;
+    phoneActivity(store, phone, clock(), "touch");
+    clockAt += 60_000;
+    expect(active() !== null).toBe(minutes === 480);
+  }
+});
+
 describe("each phone's approvals setting, kept on the Mac", () => {
   test("a pairing from before v193 keeps the workspace's window (never loosened by the upgrade); a set one is the phone's own", () => {
     setPasskeyApprovalWindowMinutes(store, 15);
@@ -145,6 +194,38 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     expect(await codeOf(() => w.call(phone, "task.unhold", { task: "t-hold", idempotencyKey: KEY(3) }))).toBe("invalid_params");
     expect(await w.call(phone, "task.unhold", { task: "t-hold", hold: holdId, idempotencyKey: KEY(4) })).toMatchObject({ released: true });
     expect(store.activeHolds(refId, clock())).toHaveLength(0);
+    store.setTaskState("t-hold", "done", clock());
+    store.hold(refId, "Check the result", null, clock());
+    const doneHold = store.activeHolds(refId, clock())[0]!.id;
+    expect(await w.call(phone, "task.unhold", { task: "t-hold", hold: doneHold, idempotencyKey: KEY(5) })).toMatchObject({ released: true });
+    expect(store.getTask("t-hold")?.state).toBe("done");
+  });
+
+  test("blocker and protected waivers require a live passkey bound to the candidate and note even in a session", async () => {
+    const phone = pairPhone("dev-waive"), a = actions(), key = simulatedPasskey(), w = work();
+    await enrollAndUnlock(a, phone, key, handle(), { unlock: false });
+    const unlock = await a.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await a.passkeyUnlock(phone, { coverage: 1, challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });
+    for (const [index, severity] of (["HIGH", "MEDIUM"] as const).entries()) {
+      const task = "waive-" + index, { runId: run, digest } = taskWithRun(task), head = "c".repeat(40);
+      store.recordOutcomeFacts(run, { headRevision: head, handoff: "Totals updated." });
+      store.finishRun(run, { outcome: "built", committed: true, now: clock() });
+      store.setTaskState(task, "done", clock());
+      const sent = sendFinding(store, { taskId: task, source: "build-review", severity, run, by: "alex",
+        invariantClass: index ? "trust-boundary" : "functional", invariantClassOrigin: "host", summary: "Check totals." }, clock());
+      if (!sent.ok) throw Error(sent.message);
+      expect(escalateFindingToPerson(store, sent.id, "alex", "Confirm totals.", clock()).ok).toBe(true);
+      const fields = { task, run, head, digest, finding: sent.id, round: sent.round, note: "Totals match the receipt." };
+      const ask = await a.approvalChallenge(phone, { verb: "flow", action: "finding.close", ...fields }) as { challenge: string; sessionEligible?: boolean };
+      expect(ask.sessionEligible).not.toBe(true);
+      const change = { ...fields, challenge: ask.challenge, idempotencyKey: KEY(index + 1) };
+      await expect(w.call(phone, "finding.close", { ...change, assertion: { useFreshSession: true } })).rejects.toMatchObject({ code: "passkey_failed" });
+      const signed = { ...change, assertion: assertionPayload(key, ask.challenge, handle()) };
+      await expect(w.call(phone, "finding.close", { ...signed, note: "Different note." })).rejects.toMatchObject({ code: "passkey_failed" });
+      expect(await w.call(phone, "finding.close", signed)).toMatchObject({ ok: true });
+      expect(await w.call(phone, "finding.close", signed)).toMatchObject({ replayed: true });
+      expect(getPasskeyChallenge(store.handle, ask.challenge)?.consumedAt).toBeTruthy();
+    }
   });
 
   test("an irreversible answer: a forged confirm:true without the window is refused; inside it, it's answered as the phone's; reversible needs no window", async () => {
@@ -313,6 +394,32 @@ test("task filing actions need the phone window, current family and a distinct r
     expect(await w.call(phone, "task.archive", fields(n + 1))).toMatchObject({ ok: true });
   }
   expect(await codeOf(() => w.call(phone, "task.restore", fields(13)))).toBe("rate_limited");
+
+  const every = pairPhone("dev-every"), a = actions(), key = simulatedPasskey();
+  await enrollAndUnlock(a, every, key, handle(), { unlock: false });
+  await a.passkeyPolicy(every, { minutes: 0 });
+  const other = "t-later";
+  store.createTask({ id: other, title: "Next" }, clock());
+  const ref = store.lookupRef(other)!.id;
+  store.placeTask(ref, repo, {}, clock());
+  const once = async (action: string, fields: Record<string, unknown>, index: number) => {
+    const change = { task: other, ...fields };
+    const ask = await a.approvalChallenge(every, { verb: "flow", action, ...change }) as { challenge: string; sessionEligible?: boolean };
+    expect(ask.sessionEligible).toBe(true);
+    const signed = { ...change, challenge: ask.challenge, assertion: assertionPayload(key, ask.challenge, handle()), idempotencyKey: KEY(index) };
+    expect(await w.call(every, action, signed)).toMatchObject({ ok: true });
+    expect(activePasskeyLease(store, every.deviceId, "alex", clock())).toBeNull();
+  };
+  const goal = "Round totals";
+  const scope = propose(store, { taskId: other, goal, touches: ["src/" + "a".repeat(200)],
+    acceptance: [{ id: "total", statement: "Totals match", how: null, evidence: ["check"] }], now: clock() });
+  store.requestPlan(ref, clock());
+  await once("task.scope", { source: scope.digest, goal, paths: "src/", exclusions: "", requirements: ["Totals match"] }, 14);
+  const finding = sendFinding(store, { taskId: other, source: "person", by: "alex", summary: "Rounding down." }, clock());
+  if (!finding.ok) throw Error(finding.message);
+  expect(escalateFindingToPerson(store, finding.id, "alex", "Round down?", clock()).ok).toBe(true);
+  await once("finding.close", { finding: finding.id, round: finding.round, note: "Round down." }, 15);
+  await once("task.archive", { stamp: familyStamp(store, other, r => r === repo) }, 16);
 });
 
 describe("one terminal approval per writer", () => {
@@ -331,7 +438,7 @@ describe("one terminal approval per writer", () => {
     const frames: CompanionFrame[] = [], errors: string[] = [];
     const pacing = { allow: true };
     const attach = (terminal: string, operation?: string, retainRevision?: number) => {
-      const stream = connection.attach({ terminal, ...(operation ? { operation } : {}), ...(retainRevision ? { retainRevision } : {}) }, {
+      const stream = connection.attach({ terminal, ...(operation ? { operation } : {}), ...(retainRevision !== undefined ? { retainRevision } : {}) }, {
         now: () => clockAt, backlog: () => 0, abort: reason => errors.push(reason),
         wake: () => stream.pump(3, () => pacing.allow, frame => { frames.push(frame); return true; }),
       });
@@ -341,6 +448,170 @@ describe("one terminal approval per writer", () => {
     return { ...f, p, key, call, sign, connection, frames, errors, attach, pacing };
   }
 
+  test("watch requires current pairing, operator, generation, phone access and the exact approved relay", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers, relay = "wss://relay.example.test";
+      f.enable(relay);
+      const read = (p = f.p, route: string | null = null) => access.read(p, route, f.project());
+      expect(read()).toMatchObject({ level: "watch", revision: 0, inherited: true });
+      expect(read(f.p, relay).level).toBe("watch");
+      // Another operator's relay is not this phone owner's choice, and saving an exception doesn't make it so.
+      f.enable(relay, "someone-else");
+      expect(read().level).toBe("watch");
+      expect(await codeOf(() => read(f.p, relay))).toBe("not_found");
+      expect(access.options(f.p)[0]).toMatchObject({ before: "watch", previousRelay: null });
+      f.enable(relay);
+      const initial = access.options(f.p)[0]!;
+      const denied = async (p: PairedDevicePrincipal, route: string | null = null) => {
+        const connection = new TerminalConnection(f.handlers, p, route, () => clockAt, () => true);
+        const edit = { device: p.deviceId, principal: initial.principal, revision: 0, before: "watch", previousRelay: relay,
+          level: "off", relay: "", exceptions: {} };
+        expect(connection.offersSettings()).toBe(false);
+        expect(await codeOf(() => read(p, route))).toBe("not_found");
+        for (const [method, params] of [["terminal.settings.v1", {}], ["terminal.save.v1", { edit }]] as const) {
+          await expect(connection.call(method, params, () => true)).rejects.toMatchObject({ code: "not_found" });
+        }
+      };
+      await denied(f.p, relay + ".other");
+      await denied({ ...f.p, deviceId: "unknown" });
+      expect(addApprover(store, "reader", clock(), { name: "alex", token }).ok).toBe(true);
+      store.handle.prepare("UPDATE approver SET role='viewer' WHERE name='reader'").run();
+      await denied(pairPhone("reader-phone", "reader"));
+      expect(addApprover(store, "limited", clock(), { name: "alex", token }).ok).toBe(true);
+      const earlier = pairPhone("first", "limited");
+      expect(store.setAccountProjects("limited", [f.repo], "alex", clock()).ok).toBe(true);
+      await denied(pairPhone("second", "limited"));
+      expect(store.setAccountProjects("limited", null, "alex", clock()).ok).toBe(true);
+      await denied(earlier);
+      store.handle.prepare("UPDATE companion_access SET enabled=0 WHERE singleton=1").run();
+      await denied(f.p);
+      f.enable();
+      await denied(f.p, relay);
+      expect(revokePairedDeviceRecord(store.handle, f.p.deviceId, clock())).toBe(true);
+      await denied(f.p);
+      expect(store.handle.prepare("SELECT * FROM terminal_grant").get()).toBeUndefined();
+    } finally { await f.stop(); }
+  });
+
+  test("a project-only choice keeps every other project off, but a first exception preserves the new default", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers, relay = "wss://relay.example.test";
+      f.enable(relay);
+      const other = access.options(f.p)[2]!.project;
+      for (const level of ["watch", "control", "off", "inherit"] as const) {
+        const p = pairPhone("existing-" + level);
+        const row = access.project(p, f.project());
+        // Prior saves with All projects off wrote only this tuple, even when the exception was removed.
+        store.handle.prepare("INSERT INTO terminal_grant VALUES (?,?,?,?,?,?)").run(p.deviceId, row.id,
+          level === "inherit" ? "inherit" : row.principal, level === "inherit" ? "off" : level, null, level === "watch" ? 1 : 2);
+        expect(access.options(p)[0]).toMatchObject({ before: "off", previousRelay: null, revision: 0 });
+        expect(access.project(p, row.id).level).toBe(level === "inherit" ? "off" : level);
+        expect(access.list(p, relay).projects).toEqual([]);
+        expect(await codeOf(() => access.read(p, null, other))).toBe("not_found");
+      }
+      f.projects.pop();
+      expect(await codeOf(() => f.change(f.p, "control", relay, false))).toBe("not_found");
+      expect(store.handle.prepare("SELECT 1 FROM terminal_grant WHERE device=? LIMIT 1").get(f.p.deviceId)).toBeUndefined();
+      const initial = await f.call("settings", {}) as { principal: string };
+      const edit = { device: f.p.deviceId, principal: initial.principal, revision: 0, before: "watch", previousRelay: relay,
+        level: "watch", relay, exceptions: { [f.project()]: "off" } };
+      expect(await f.call("save", { edit })).toEqual({ saved: true });
+      f.projects.push(f.other);
+      expect(access.options(f.p)[0]).toMatchObject({ before: "watch", previousRelay: relay, revision: 1 });
+      for (const route of [null, relay]) {
+        expect(access.read(f.p, route, other)).toMatchObject({ level: "watch", inherited: true });
+        expect(await codeOf(() => access.read(f.p, route, f.project()))).toBe("not_found");
+      }
+      expect(store.handle.prepare("SELECT count(*) AS n FROM terminal_grant WHERE device=?").get(f.p.deviceId)).toEqual({ n: 2 });
+      f.enable("wss://new.example.test");
+      expect(await codeOf(() => access.read(f.p, "wss://new.example.test", other))).toBe("not_found");
+    } finally { await f.stop(); }
+  });
+
+  test("a fresh phone signature binds the exact change, including route, project exceptions and device", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers, relay = "wss://relay.example.test";
+      f.enable(relay);
+      const edit = (level: string, route = "", p = f.p) => {
+        const all = access.options(p)[0]!;
+        return { device: p.deviceId, principal: all.principal, revision: all.revision, before: all.before,
+          previousRelay: all.previousRelay ?? "", level, relay: route, exceptions: {} };
+      };
+      const sign = async (change: ReturnType<typeof edit>) => {
+        const result = await f.call("save", { edit: change }) as { saved: boolean; approval: { challenge: string } };
+        expect(result.saved).toBe(false);
+        const challenge = result.approval.challenge;
+        return { edit: change, challenge, assertion: assertionPayload(f.key, challenge, handle()) };
+      };
+      const save = (params: Record<string, unknown>) => f.call("save", params);
+      await save({ edit: edit("off") });
+      expect(await f.call("settings", {})).toMatchObject({ level: "off", relay: "", revision: 1 });
+      const watch = await sign(edit("watch"));
+      for (const route of [null, relay]) {
+        const replay = new TerminalConnection(f.handlers, f.p, route, () => clockAt, () => true);
+        const attempt = () => replay.call("terminal.save.v1", watch, () => true);
+        await expect(attempt()).rejects.toMatchObject({ code: "passkey_failed" });
+        // Isolate each signed field from the separate in-memory challenge check.
+        replay["pendingAccess"] = f.connection["pendingAccess"];
+        await expect(attempt()).rejects.toMatchObject({ code: "passkey_failed" });
+      }
+      f.connection["route"] = relay;
+      await expect(save(watch)).rejects.toMatchObject({ code: "passkey_failed" });
+      f.connection["route"] = null;
+      const other = pairPhone("other-device");
+      const second = new TerminalConnection(f.handlers, other, null, () => clockAt, () => true);
+      await expect(second.call("terminal.save.v1", watch, () => true)).rejects.toMatchObject({ code: "invalid_params" });
+      await expect(save({ edit: edit("off", "", other) })).rejects.toMatchObject({ code: "invalid_params" });
+      for (const altered of [edit("control"), edit("watch", relay), { ...watch.edit, exceptions: { [f.project()]: "control" } }]) {
+        await expect(save({ ...watch, edit: altered })).rejects.toMatchObject({ code: "passkey_failed" });
+      }
+      expect(access.options(f.p)[0]?.before).toBe("off");
+      clockAt += 60_000;
+      await expect(save(watch)).rejects.toMatchObject({ code: "passkey_failed" });
+      const spent = await sign(edit("watch"));
+      expect(consumePasskeyChallenge(store.handle, spent.challenge, clock())).toBe(true);
+      await expect(save(spent)).rejects.toMatchObject({ code: "passkey_failed" });
+      const good = await sign(edit("watch"));
+      await expect(save({ ...good, assertion: watch.assertion })).rejects.toMatchObject({ code: "passkey_failed" });
+      expect(await save(good)).toEqual({ saved: true });
+      expect(getPasskeyChallenge(store.handle, good.challenge)?.consumedAt).toBe(clock().toISOString());
+      await expect(save(good)).rejects.toMatchObject({ code: "not_found" });
+      const away = await sign(edit("watch", relay));
+      expect(await codeOf(() => access.read(f.p, relay, f.project()))).toBe("not_found");
+      await save(away);
+      expect(access.read(f.p, relay, f.project()).level).toBe("watch");
+      const type = await sign(edit("control", relay));
+      f.connection.lock();
+      await expect(save(type)).rejects.toMatchObject({ code: "passkey_failed" });
+      await save(await sign(edit("control", relay)));
+      expect(access.read(f.p, null, f.project()).level).toBe("control");
+      const audit = store.handle.prepare("SELECT outcome FROM terminal_audit WHERE action='grant'").all();
+      expect(audit).toHaveLength(4);
+      expect(audit.every(row => JSON.parse(String(row.outcome)).at(-1) === "phone")).toBe(true);
+      await save({ edit: edit("watch", relay) });
+      const previousRoute = await sign(edit("control", relay));
+      f.enable();
+      await expect(save(previousRoute)).rejects.toMatchObject({ code: "not_found" });
+      f.enable(relay);
+      const changedPolicy = await sign(edit("control", relay));
+      store.transact(() => setPhoneApprovalPolicy(store, { deviceId: f.p.deviceId, minutes: 0, by: "alex", via: "mac", now: clock() }));
+      await expect(save(changedPolicy)).rejects.toMatchObject({ code: "passkey_failed" });
+      const racing = await sign(edit("control", relay));
+      f.change(f.p, "off");
+      await expect(save(racing)).rejects.toMatchObject({ code: "not_found" });
+      expect(getPasskeyChallenge(store.handle, racing.challenge)?.consumedAt).toBeNull();
+      expect(access.options(f.p)[0]?.before).toBe("watch");
+      expect(await codeOf(() => access.read(f.p, null, f.project()))).toBe("not_found");
+      const staleDefault = await sign(edit("control", relay));
+      access.change(f.p, { ...access.options(f.p)[0]!, device: f.p.deviceId, level: "off", relay: null }, wider => !wider);
+      await expect(save(staleDefault)).rejects.toMatchObject({ code: "not_found" });
+      expect(access.options(f.p)[0]?.before).toBe("off");
+    } finally { await f.stop(); }
+  });
+
   test("all projects follows visibility, including new projects, and stays bound to one phone and relay", async () => {
     const f = await fixture();
     try {
@@ -348,6 +619,15 @@ describe("one terminal approval per writer", () => {
       const relay = "wss://relay.example.test";
       f.enable(relay);
       f.projects.pop();
+      const off = (p: PairedDevicePrincipal) => access.change(p, { ...access.options(p)[0]!, device: p.deviceId,
+        level: "off", relay: null }, wider => !wider);
+      off(f.p);
+      const second = pairPhone("second");
+      off(second);
+      expect(access.list(second, null).projects).toEqual([]);
+      expect(addApprover(store, "other", clock(), { name: "alex", token }).ok).toBe(true);
+      const third = pairPhone("third", "other");
+      off(third);
       const all = access.options(f.p).find(r => r.project === "all projects")!;
       const edit = { ...all, device: f.p.deviceId, level: "watch" as const, relay };
       expect(() => access.change(f.p, edit, wider => !wider)).toThrow();
@@ -357,9 +637,8 @@ describe("one terminal approval per writer", () => {
       expect(() => access.change(f.p, edit, () => true)).toThrow();
       f.projects.push(f.other);
       expect(access.list(f.p, relay).projects).toHaveLength(2);
-      expect(access.list(pairPhone("second"), null).projects).toEqual([]);
-      expect(addApprover(store, "other", clock(), { name: "alex", token }).ok).toBe(true);
-      expect(access.list(pairPhone("third", "other"), null).projects).toEqual([]);
+      expect(access.list(second, null).projects).toEqual([]);
+      expect(access.list(third, null).projects).toEqual([]);
       expect(() => access.list({ ...f.p, accountName: "other" }, null)).toThrow();
       expect(() => access.read(f.p, null, all.project)).toThrow();
       const canOpen = vi.spyOn(store, "accountCanAccess").mockImplementation((_, path) => path !== f.repo);
@@ -382,6 +661,7 @@ describe("one terminal approval per writer", () => {
       const save = (level: "control" | "watch", choice?: string, confirm = false) =>
         access.change(f.p, { ...review(), device: f.p.deviceId, level, relay: null,
           exceptions: choice ? { [f.project()]: choice } : {} }, wider => !wider || confirm);
+      access.change(f.p, { ...review(), device: f.p.deviceId, level: "off", relay: null }, wider => !wider);
       f.change(f.p, "control", relay);
       const old = access.read(f.p, relay, f.project());
       expect(access.list(f.p, null).projects).toHaveLength(1);
@@ -454,6 +734,7 @@ describe("one terminal approval per writer", () => {
       f.enable(relay);
       const save = (level: "off" | "watch", route: string | null) => access.change(f.p, {
         ...access.options(f.p)[0]!, device: f.p.deviceId, level, relay: route }, () => true);
+      save("off", null);
       save("watch", relay);
       f.change(f.p, "control", relay);
       const before = access.read(f.p, relay, f.project()).revision;
@@ -485,7 +766,9 @@ describe("one terminal approval per writer", () => {
       expect(await f.call("commit", signed)).toMatchObject({ outcome: "controlled" });
       const list = await f.connection.call("terminal.list.v1", {}, () => true);
       expect(list.valid()).toBe(true);
-      save("watch");
+      const all = access.options(f.p)[0]!;
+      expect(await f.call("save", { edit: { device: f.p.deviceId, before: all.before, previousRelay: "",
+        revision: all.revision, principal: all.principal, level: "watch", relay: "", exceptions: {} } })).toEqual({ saved: true });
       expect(list.valid()).toBe(false);
       expect(f.host.controlState(id)?.controller).toBeNull();
       expect(f.host.viewerCount(id)).toBe(0);
@@ -494,13 +777,42 @@ describe("one terminal approval per writer", () => {
     } finally { await f.stop(); }
   });
 
-  test("default off, project isolation, signed UV, duplicate receipt, resize then ordered input and replay refusal", async () => {
+  test("ending a session stops the next batch of terminal input", async () => {
+    const f = await fixture(), handlers = actions();
+    try {
+      const ch = await handlers.approvalChallenge(f.p, { verb: "unlock", coverage: 1 }) as { challenge: string };
+      await handlers.passkeyUnlock(f.p, { coverage: 1, challenge: ch.challenge, assertion: assertionPayload(f.key, ch.challenge, handle()) });
+      f.change(f.p, "control");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      const stream = f.attach(id);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      const signed = await f.sign({ action: "control", terminal: id, attachment: stream.attachment, epoch: 1 });
+      expect(await f.call("commit", { ...signed, assertion: { useFreshSession: true } })).toMatchObject({ outcome: "controlled" });
+      const send = (seq: number, kind: number, bytes: Buffer) => {
+        const header = Buffer.alloc(25);
+        header[0] = kind;
+        Buffer.from(stream.attachment, "hex").copy(header, 1);
+        header.writeBigUInt64BE(2n, 17);
+        stream.input({ type: FrameType.TERM_IN, streamId: 3, seq, payload: Buffer.concat([header, bytes]) });
+      };
+      send(1, 2, Buffer.from([0, 92, 0, 24]));
+      send(2, 1, Buffer.from("a"));
+      await handlers.passkeyLock(f.p);
+      send(3, 1, Buffer.from("b"));
+      expect(f.input).toEqual(["a"]);
+    } finally { await f.stop(); }
+  });
+
+  test("explicit off, project isolation, signed UV, duplicate receipt, resize then ordered input and replay refusal", async () => {
     const f = await fixture();
     try {
       const owner = { name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation };
       const { id } = await f.host.start(owner, f.repo, "shell");
       const other = await f.host.start(owner, f.other, "shell");
-      expect(await f.call("list", {})).toEqual({ projects: [], terminals: [] });
+      expect(await f.call("list", {})).toMatchObject({ terminals: [{ control: false }, { control: false }] });
+      f.handlers.access.change(f.p, { ...f.handlers.access.options(f.p)[0]!, device: f.p.deviceId,
+        level: "off", relay: null }, wider => !wider);
+      expect(await f.call("list", {})).toEqual({ projects: [], terminals: [], accessOff: true });
       expect(() => f.change(f.p, "control", null, false)).toThrow();
       f.change(f.p, "control");
       expect(() => f.attach(other.id)).toThrow("Terminal unavailable");
@@ -537,7 +849,6 @@ describe("one terminal approval per writer", () => {
   test("replay is one cut with geometry, held output and a concurrent exit", async () => {
     const f = await fixture();
     try {
-      f.change(f.p, "watch");
       const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
       f.output("before");
       f.attach(id);
@@ -556,11 +867,13 @@ describe("one terminal approval per writer", () => {
   test("retained exit drops the PTY viewer and loses scrollback authority immediately on revocation", async () => {
     const f = await fixture();
     try {
-      f.change(f.p, "watch");
       const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
-      expect(() => f.attach(id, undefined, 2)).toThrow();
-      const stream = f.attach(id, undefined, 1);
+      expect(() => f.attach(id, undefined, 1)).toThrow();
+      const stream = f.attach(id, undefined, 0);
       await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      await expect(f.sign({ action: "control", terminal: id, attachment: stream.attachment, epoch: 1 })).rejects.toThrow();
+      await expect(f.sign({ action: "start-and-control", project: f.project() })).rejects.toThrow();
+      expect(f.host.controlState(id)?.controller).toBeNull();
       f.exits.pop()!();
       expect(f.frames.at(-1)?.payload[0]).toBe(TerminalTag.exit);
       expect(f.host.viewerCount(id)).toBe(0);
@@ -573,7 +886,6 @@ describe("one terminal approval per writer", () => {
   test("a stalled phone overflows alone and loss of access during pacing delivers no queued bytes", async () => {
     const f = await fixture();
     try {
-      f.change(f.p, "watch");
       const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
       let seen = 0;
       const mac = { output: (b: Buffer) => { seen += b.length; }, control() {} };
@@ -636,7 +948,7 @@ describe("one terminal approval per writer", () => {
         f.change(f.p, "control", route);
         const connection = new TerminalConnection(f.handlers, f.p, route, () => clockAt, () => true);
         expect((await connection.call("terminal.list.v1", {}, () => true)).result)
-          .toMatchObject({ projects: [{ control: true, start: false }] });
+          .toMatchObject({ projects: [{ control: true, start: false }, { control: false, start: false }] });
         for (const extra of [{}, { task: "t", run: 1 }]) {
           await expect(connection.call("terminal.challenge.v1", {
             action: "start-and-control", project: f.project(), ...extra,

@@ -139,12 +139,12 @@ public struct LiveShelfModel: Equatable, Sendable {
     }
 
     public struct Selection: Equatable, Sendable {
-        public var expanded = false { didSet { if !expanded { order = [] } } }
+        public var expanded: Bool { didSet { if !expanded { order = [] } } }
         private var order: [String] = []
         public var project: String?
         public var lane: String?
 
-        public init() {}
+        public init(expanded: Bool = true) { self.expanded = expanded }
 
         public mutating func back() {
             if project == nil { expanded = false }

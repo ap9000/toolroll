@@ -244,7 +244,9 @@ final class DiffReview {
         defer { sending = false }
         do {
             let sent = request, scope = bound(app)
-            let result = try await app.chatFetch(scope: scope) { try await $0.reviseTask(sent) }
+            let result = try await app.withWorkProof {
+                try await app.chatFetch(scope: scope) { try await $0.reviseTask(sent) }
+            }
             pending = nil
             drafts = []
             overallNote = ""

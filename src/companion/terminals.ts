@@ -1,16 +1,19 @@
 import { randomBytes } from "node:crypto";
 import type { TerminalHost, StartReservation, WriterState } from "../live-terminal.js";
+import { ALL_PROJECTS, isLevel } from "../terminal-grants.js";
 import type { Store } from "../store.js";
 import { terminalLedgerState } from "../terminal-catalog.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { checkPasskeyAction, consumePasskeyAction } from "./passkey-gate.js";
+import { activePasskeyLease, renewPasskeyLease, sessionRequested, verifyBoundPhoneAction, verifyPasskeyLease } from "./passkey-gate.js";
 import { listActiveAccountPasskeys, savePasskeyChallenge } from "./store.js";
 import { digest, requireTerminal, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
 import { TerminalStream, type Authority, type TerminalSink } from "./terminal-stream.js";
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
 
 export const TERMINAL_FEATURE = "terminals.v1";
-export const TERMINAL_METHODS = new Set(["terminal.list.v1", "terminal.attach.v1", "terminal.challenge.v1", "terminal.commit.v1", "terminal.operation.v1"]);
+export const TERMINAL_SETTINGS = "terminal.settings.v1";
+export const TERMINAL_METHODS = new Set([TERMINAL_SETTINGS, "terminal.save.v1",
+  "terminal.list.v1", "terminal.attach.v1", "terminal.challenge.v1", "terminal.commit.v1", "terminal.operation.v1"]);
 export type TerminalHandlers = { access: TerminalAccess; host: TerminalHost; store: Store; label(): string; subscribe?(check: () => void): () => void };
 
 type Params = Record<string, unknown>;
@@ -36,6 +39,7 @@ type Review = { target: Target; operation: string; project: string; principal: s
 export class TerminalConnection {
   private readonly connection = randomBytes(16).toString("hex");
   private review: Review | undefined;
+  private pendingAccess: { challenge: string; at: number; deadline: number } | undefined;
   private first: { operation: string; ticket: StartReservation; authority: Authority; until: number } | undefined;
   private lockVersion = 0;
   private starting = false;
@@ -47,6 +51,7 @@ export class TerminalConnection {
 
   lock() {
     this.lockVersion++;
+    this.pendingAccess = undefined;
     this.review = undefined;
     this.first = undefined;
     this.stream?.release("locked");
@@ -202,7 +207,7 @@ export class TerminalConnection {
   private async commit(params: Params, active: () => boolean) {
     fields(params, "operation", "scopeDigest", "challenge", "assertion");
     const operation = id(params.operation);
-    const proof = assertion(params.assertion);
+    const proof = sessionRequested(params) ? null : assertion(params.assertion);
     const old = this.row(operation);
     if (old) {
       requireTerminal(old.proof === digest([params.challenge, proof]) && old.binding === params.scopeDigest);
@@ -213,14 +218,15 @@ export class TerminalConnection {
     requireTerminal(r && r.operation === operation && r.challenge === params.challenge && r.scopeDigest === params.scopeDigest);
     const { store, host } = this.handlers;
     const { deviceId, accountName } = this.p;
+    const sessionId = proof === null ? activePasskeyLease(store, deviceId, accountName, new Date(this.now()))?.id : undefined;
     const a = store.transact(() => {
       const project = this.read(r);
       const expectedBinding = this.binding(r, this.scope(r));
       const now = new Date(this.now());
       requireTerminal(active() && performance.now() < r.monotonicExpiry && expectedBinding.scopeDigest === r.scopeDigest && now.getTime() >= r.at && now.getTime() < r.at + 60_000);
-      const checked = checkPasskeyAction(store, { accountName, repo: project.repo, verb: "terminal", expectedBinding, now,
-        proof: { deviceId, challenge: r.challenge, assertion: proof } });
-      requireTerminal(checked.ok && consumePasskeyAction(store, checked, { repo: project.repo, now }).ok, "passkey_failed");
+      const checked = verifyBoundPhoneAction(store, { accountName, repo: project.repo, verb: "terminal", expectedBinding, now,
+        proof: proof === null ? { kind: "lease", deviceId, challenge: r.challenge } : { deviceId, challenge: r.challenge, assertion: proof } });
+      requireTerminal(checked.ok, proof === null ? "passkey_step_up_required" : "passkey_failed");
       this.db.prepare("INSERT INTO terminal_operation VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'reserved')")
         .run(operation, deviceId, r.principal, r.project, r.terminal, accountName, r.target.action, digest([r.challenge, proof]), r.scopeDigest, now.getTime());
       this.audit(r, "reserved", r.target.action === "control" ? r.target.writer.epoch : null);
@@ -228,7 +234,11 @@ export class TerminalConnection {
     });
     this.review = undefined;
     const authority: Authority = {
-      operation, valid: () => {
+      operation, typed: () => {
+        if (sessionId) renewPasskeyLease(store, { ...this.p, id: sessionId, now: new Date(this.now()) });
+      }, valid: () => {
+        if (proof === null && (!sessionId || !verifyPasskeyLease(store, { accountName, repo: a.repo, verb: "terminal.control",
+          now: new Date(this.now()), proof: { kind: "lease", sessionId, deviceId } }).ok)) return false;
         this.read(r);
         const row = this.row(operation);
         return row?.binding === r.scopeDigest && row.terminal === r.terminal && ["reserved", "started", "controlled"].includes(String(row.outcome));
@@ -256,11 +266,87 @@ export class TerminalConnection {
       this.finish(r, "started", null);
       if (active() && authority.valid()) this.first = { operation, ticket: t.ticket, authority, until: this.now() + 15_000 };
     }
-    return this.receipt(operation);
+    const receipt = this.receipt(operation);
+    if (receipt.outcome === "started" || receipt.outcome === "controlled") authority.typed?.();
+    return receipt;
+  }
+
+  offersSettings() {
+    try { this.handlers.access.settingsContext(this.p, this.route); return true; }
+    catch { return false; }
+  }
+
+  private settings() {
+    const [all, ...rows] = this.handlers.access.options(this.p, this.route);
+    requireTerminal(all && all.project === ALL_PROJECTS);
+    return { device: this.p.deviceId, principal: all.principal, revision: all.revision,
+      level: all.before, relay: all.previousRelay ?? "", approvedRelay: all.approvedRelay,
+      projects: rows.map(row => ({ id: row.project, name: row.name, choice: row.inherited ? "inherit" : row.before,
+        away: row.previousRelay !== null && row.previousRelay === row.approvedRelay })) };
+  }
+
+  private saveAccess(params: Params, active: () => boolean) {
+    const signed = "challenge" in params;
+    fields(params, "edit", ...(signed ? ["challenge", "assertion"] : []));
+    requireTerminal(params.edit && typeof params.edit === "object" && !Array.isArray(params.edit), "invalid_params");
+    const input = params.edit as Params;
+    fields(input, "device", "principal", "revision", "before", "previousRelay", "level", "relay", "exceptions");
+    const { device, principal, revision, before, previousRelay, level, relay, exceptions } = input;
+    requireTerminal(device === this.p.deviceId && typeof principal === "string" && typeof revision === "number" &&
+      Number.isSafeInteger(revision) && isLevel(before) && isLevel(level) && typeof previousRelay === "string" &&
+      typeof relay === "string" && exceptions && typeof exceptions === "object" && !Array.isArray(exceptions), "invalid_params");
+    const edit = { device, project: ALL_PROJECTS, principal, revision, before, previousRelay: previousRelay || null,
+      level, relay: relay || null, exceptions: exceptions as Params };
+    const { store, access } = this.handlers;
+    const { accountName, deviceId, workspaceId, recoveryGeneration } = this.p;
+    let approval: object | undefined;
+    access.change(this.p, edit, wider => {
+      requireTerminal(active() && this.connected());
+      if (!wider) {
+        requireTerminal(!signed, "invalid_params");
+        return true;
+      }
+      const at = this.now();
+      const binding = { verb: "terminal" as const, action: "access" as const,
+        scopeDigest: digest({ edit, connection: this.connection, route: this.route, lock: this.lockVersion, policy: access.policy(this.p, null) }) };
+      if (!signed) {
+        const allowCredentials = listActiveAccountPasskeys(this.db, workspaceId, accountName, recoveryGeneration)
+          .map(key => ({ id: key.credentialId, type: "public-key" }));
+        requireTerminal(allowCredentials.length, "passkey_required");
+        const { challenge, bindingJson, wording } = buildActionChallenge({ workspaceId, recoveryGeneration, accountName, deviceId, binding });
+        const expiresAt = new Date(at + 60_000).toISOString();
+        savePasskeyChallenge(this.db, { kind: "terminal", workspaceId, accountName, deviceId, recoveryGeneration, challenge, bindingJson, expiresAt });
+        this.pendingAccess = { challenge, at, deadline: performance.now() + 60_000 };
+        approval = { challenge, verb: binding.verb, wording, expiresAt, rpId: PASSKEY_RP_ID, allowCredentials, userVerification: "required" };
+        return "pending";
+      }
+      const pending = this.pendingAccess;
+      requireTerminal(pending && pending.challenge === params.challenge && at >= pending.at &&
+        at < pending.at + 60_000 && performance.now() < pending.deadline, "passkey_failed");
+      const scope = { repo: null, anyProject: true as const, now: new Date(at) };
+      const checked = verifyBoundPhoneAction(store, { ...scope, accountName, verb: "terminal", expectedBinding: binding,
+        proof: sessionRequested(params) ? { kind: "lease", deviceId, challenge: pending.challenge } : { deviceId, challenge: pending.challenge, assertion: assertion(params.assertion) } });
+      requireTerminal(checked.ok, sessionRequested(params) ? "passkey_step_up_required" : "passkey_failed");
+      return true;
+    }, { route: this.route });
+    if (approval) return { saved: false, approval, edit: input };
+    this.pendingAccess = undefined;
+    if (signed && sessionRequested(params)) renewPasskeyLease(store, { ...this.p, now: new Date(this.now()) });
+    return { saved: true };
   }
 
   async call(method: string, params: Params, active: () => boolean) {
     requireTerminal(active() && this.connected());
+    if (method === TERMINAL_SETTINGS) {
+      fields(params);
+      const result = this.settings(), stamp = digest(result);
+      return { result, valid: () => this.connected() && digest(this.settings()) === stamp };
+    }
+    if (method === "terminal.save.v1") {
+      const result = this.saveAccess(params, active), pending = this.pendingAccess;
+      return { result, valid: () => this.connected() && this.offersSettings() &&
+        (result.saved || (this.pendingAccess === pending && !!pending && this.now() < pending.at + 60_000)) };
+    }
     if (method === "terminal.list.v1") {
       fields(params);
       const list = () => this.handlers.access.list(this.p, this.route);

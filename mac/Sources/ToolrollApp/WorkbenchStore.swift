@@ -5952,7 +5952,7 @@ public final class WorkbenchStore {
     }
 
     func recoverTask(_ edit: TaskRecovery, from sender: Sender) async {
-        guard let sender = still(sender), let client = sender.client, stepCards?.recovery == edit.request else { return }
+        guard busyLabel == nil, let sender = still(sender), let client = sender.client, stepCards?.recovery == edit.request else { return }
         busyLabel = "Saving…"
         defer { busyLabel = nil }
         do {
@@ -5968,7 +5968,7 @@ public final class WorkbenchStore {
     }
 
     func retrySelectedTask(from sender: Sender) async {
-        guard let sender = still(sender) else { return }
+        guard busyLabel == nil, let sender = still(sender) else { return }
         guard let taskId = stepCards?.task.id ?? selectedTaskId,
               let retry = stepCards?.retry
         else { return }

@@ -293,6 +293,7 @@ public struct TaskCockpitView: View {
                                 Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
                             }
                             .buttonStyle(KitButtonStyle(.primary, compact: true))
+                            .disabled(store.busyLabel != nil)
                             .accessibilityIdentifier("task.retry")
                         } else if let card = store.approvalCard {
                             inAppApprovalCard(row: row, card: card)
@@ -2138,6 +2139,7 @@ public struct TaskCockpitView: View {
                         Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .disabled(store.busyLabel != nil)
                     .accessibilityIdentifier("task.retry")
                 } else if store.stepCards?.plan != nil {
                     Button("Retry") {

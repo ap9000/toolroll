@@ -1,6 +1,7 @@
 /** One assignment follows the existing task family. It owns no execution,
  * approval or proof state. Lead ownership and exact receipt acknowledgments
  * are append-only actions; handoffs use the existing durable outbox. */
+import { openAgentQuestions } from "./agent-board.js";
 import { pageReadsOf, readerOf } from "./work-reads.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { autoFinishApplies } from "./auto-finish-setting.js";
@@ -10,7 +11,8 @@ import { HIDDEN_TASK, replacedWords } from "./task-status.js";
 import { AUTO_FINISH_ACTOR, COMPLETER_ACTOR, COMPLETION_ACTION, COMPLETION_AUTOMATIC, COMPLETION_BY_MACHINE, COMPLETION_BY_PERSON, familyChangedFiles, finishedAutomatically, landedReasonOf, personCompletionOwed } from "./result-completion.js";
 import { homedir } from "node:os";
 import { readSchemaVersion, refArchived, stopFactOf, type Store, type ProofVerdictRow, type ProofAcceptanceRow, type Artifact } from "./store.js";
-import { approvalOf, liveReleaseOf, localWorkEligible, machineActing } from "./scope.js";
+import { belongsToRelease } from "./release-authority.js";
+import { approvalOf, releaseCheckScope, liveReleaseOf, localWorkEligible, machineActing } from "./scope.js";
 import { LOCAL_OWNER_LAPSED, currentLocalOwner, localActNow, localOwnerInFlight, localOwnerRefusal, localOwnerStandsNow } from "./local-owner.js";
 import { openWorkDecisionOf, taskWorkSummaryOf, workDecisionAction, type WorkAction, type WorkSummaryAccess } from "./work-summary.js";
 import { evidenceRoot, readDisplayArtifact, readVerifiedReport, verifyArtifact } from "./evidence.js";
@@ -30,7 +32,7 @@ import { NEEDS, WAITS, reviewSentence, processNeedOf, questionWhileReviewingWord
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
-import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
+import { deviceApprovalWindowMinutes, usesPasskeyLease, verifyBoundPhoneAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { acceptBindingOf, passkeyProofDetail, publishDestinationForRun } from "./companion/webauthn.js";
 import { isProtectedWork, protectedChanges } from "./approval-policy.js";
 import { currentStallNotification } from "./dispatch-skip.js";
@@ -480,7 +482,9 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
       // The earlier version's act replaces this one's, and with it this version's need (its rebuild or replan).
       need = null;
       const source = taskWorkSummaryOf(store, earlier.id, now, access);
-      if (source && !source.status.views.includes("needs-you") && (earlier.state === "running" || store.lookupRef(earlier.id)?.plan === "requested")) {
+      if (earlierActive.length === 1 && source && !source.status.views.includes("needs-you") && questions.length === 0 &&
+        (earlier.state === "running" || store.lookupRef(earlier.id)?.plan === "requested") &&
+        openAgentQuestions(store, earlier.refId).length === 0) {
         state = "working";
         need = { wait: "other-task", build: null };
         detail = "Waiting for the earlier version.";
@@ -796,15 +800,22 @@ export function acceptWindowCovers(store: Store, before: AssignmentSnapshot, pub
   const receipt = before.receipt;
   const owed = before.state === "ready-to-check" ? owedAcceptance(receipt, before.readiness?.blockers ?? []) : null;
   if (publish || owed === "exception" || receipt === null || before.repo === null) return false;
-  const ancestry = store.revisionAncestryStatus(receipt.taskId);
+  return resultSessionAllowed(store, receipt.taskId, receipt.runId, root);
+}
+
+export function resultSessionAllowed(store: Store, taskId: string, runId: number, root: string): boolean {
+  const run = store.getRun(runId);
+  const ref = run && store.refById(run.taskRef);
+  if (!ref?.repo || ref.externalId !== taskId || store.proofAcceptance(runId)?.note != null) return false;
+  const ancestry = store.revisionAncestryStatus(taskId);
   if (ancestry.problem !== null || ancestry.chain.length === 0) return false;
   const scopes = ancestry.chain.map(id => store.getScope(id));
-  if (scopes.some(scope => scope?.releaseTerms != null)) return false;
-  const rules = store.approvalRules(before.repo);
+  if (scopes.some(scope => !scope || releaseCheckScope(scope)) || ancestry.chain.some(id => belongsToRelease(store, id))) return false;
+  const rules = store.approvalRules(ref.repo);
   if (rules.protectProject) return false;
   if (rules.protectedPaths.length === 0) return true;
   if (scopes.some(scope => scope === null || isProtectedWork(rules, [...scope.touches]))) return false;
-  const changed = familyChangedFiles(store, receipt.taskId, receipt.runId, root);
+  const changed = familyChangedFiles(store, taskId, runId, root);
   return changed !== null && protectedChanges(rules, changed).length === 0;
 }
 
@@ -837,12 +848,12 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
       // savepoint, so proof, acceptance and completion commit or roll back together; every refusal after it is Undone.
       let passkeyProof: { outcome: "passkey" | "passkey-fresh"; detail: string } | null = null;
       if (input.passkey !== undefined) {
-        const routine = acceptWindowCovers(store, before, input.publish === true, root);
+        const routine = acceptWindowCovers(store, before, false, root);
         const lease = usesPasskeyLease(input.passkey);
         if (lease && !routine) return { ok: false, reason: "step-up-required", message: "Confirm with your passkey to accept this result." };
-        const verified = usesPasskeyLease(input.passkey)
-          ? verifyPasskeyLease(store, { accountName: who.name, repo: before.repo, proof: input.passkey, now })
-          : verifyPasskeyAction(store, {
+        const verified = usesPasskeyLease(input.passkey) && !input.publish && !input.passkey.challenge
+          ? verifyPasskeyLease(store, { verb: "accept", accountName: who.name, repo: before.repo, proof: input.passkey, now })
+          : verifyBoundPhoneAction(store, {
             accountName: who.name,
             repo: before.repo,
             verb: "accept",
@@ -851,7 +862,7 @@ export function acceptAndCompleteAsOperator(store: Store, taskId: string, input:
               destination: input.publish === true ? publishDestinationForRun(store, receipt.runId) : undefined }, receipt.runId),
             proof: input.passkey,
             now,
-            ...(routine ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, input.passkey.deviceId) } } : {}),
+            ...(routine && !input.publish ? { startsLease: { minutes: deviceApprovalWindowMinutes(store, input.passkey.deviceId) } } : {}),
           });
         // A binding that no longer matches (where it publishes changed since the challenge) is a change, not a failed proof.
         if (!verified.ok) return { ok: false, reason: verified.code === "step_up_required" ? "step-up-required" : verified.code === "binding_mismatch" ? "changed" : "unauthenticated", message: verified.message };

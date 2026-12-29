@@ -23,7 +23,7 @@ struct LiveWatchView: View {
     @State private var records: [Entry] = []
     @State private var output = WatchOutput()
     @State private var subRecords: [Entry] = []
-    @State private var expandedHelpers: Set<Int> = []
+    @State private var helperVisibility: [Int: Bool] = [:]
     @State private var phase: Phase = .connecting
     @State private var watchGeneration = 0
     @State private var nextId = 0
@@ -192,7 +192,7 @@ struct LiveWatchView: View {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if let tile = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId }), let steps = tile.planSteps {
                         PlanProgress(steps, agent: ThreadCard.agentName(tile.provider), asking: tile.state == "needs-you",
-                                     paused: tile.isPaused || appState.isOffline, startsOpen: false)
+                                     paused: tile.isPaused || appState.isOffline)
                             .padding(.horizontal, 14).padding(.vertical, 4).card()
                     }
                     if !helperGroups.isEmpty {
@@ -267,10 +267,8 @@ struct LiveWatchView: View {
                 HelperDisclosureRow(
                     helper: helper,
                     isExpanded: Binding(
-                        get: { expandedHelpers.contains(helper.stream) },
-                        set: { open in
-                            if open { expandedHelpers.insert(helper.stream) } else { expandedHelpers.remove(helper.stream) }
-                        }
+                        get: { helperVisibility[helper.stream] ?? helper.isActive },
+                        set: { helperVisibility[helper.stream] = $0 }
                     )
                 )
             }

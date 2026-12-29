@@ -7,6 +7,7 @@ import struct ToolrollShared.FastApprovals
 enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
     case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
+    case terminals = "Terminals"
     case whatsNew = "What's new"
     case appearance = "Appearance", demo = "Demo", security = "Security & Details", about = "About"
 
@@ -16,6 +17,7 @@ enum SettingsPage: String {
         case .agents: (Vocabulary.Symbols.agents, .purple)
         case .lead: (Vocabulary.Symbols.lead, .blue)
         case .projects: (Vocabulary.Symbols.projects, .indigo)
+        case .terminals: ("terminal", .gray)
         case .macs: (Vocabulary.Symbols.computers, .teal)
         case .approvals: (Vocabulary.Symbols.approvals, .green)
         case .notifications: (Vocabulary.Symbols.notifications, .red)
@@ -72,7 +74,9 @@ struct SettingsView: View {
     private var updates: Bool { paired && (appState.supportsUpdates || appState.lastUpdateStatus != nil) }
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
     private var groups: [[SettingsPage]] {
-        [[.general, .agents, .lead, .projects], [.macs, .approvals, .notifications], [.appearance],
+        [[.general, .agents, .lead, .projects],
+         appState.phoneTerminals.offersSettings ? [.macs, .terminals, .approvals, .notifications] : [.macs, .approvals, .notifications],
+         [.appearance],
          appState.isDemoMode ? [.demo, .security] : [.security], appState.whatsNewAvailability != .unsupported ? [.whatsNew, .about] : [.about]]
     }
 
@@ -87,7 +91,7 @@ struct SettingsView: View {
         case .notifications: alerts
         case .appearance: appearance.model.value.palette.name
         case .about: version
-        case .demo, .security, .whatsNew: nil
+        case .demo, .security, .whatsNew, .terminals: nil
         }
     }
 
@@ -116,9 +120,6 @@ struct SettingsView: View {
             SettingsLink(.security, "How it’s secured", "secured", "encryption relay keys noise"),
             SettingsLink(.about, "Version", "version", "build")
         ]
-        if appState.unlockOnOpen, let macWindow, macWindow > 0 {
-            links.append(SettingsLink(.approvals, "Unlock lasts", "duration", "duration time minutes"))
-        }
         if updates { links.append(SettingsLink(.general, "Toolroll updates", "updates", "Mac release")) }
         if appState.approvalsUnlockedUntil(now: .now) != nil { links.append(SettingsLink(.approvals, "Lock now", "lock")) }
         if appState.isDemoMode { links.append(SettingsLink(.demo, "Exit demo", "exit", "sample work")) }
@@ -158,10 +159,10 @@ struct SettingsView: View {
             } else if let initialPage {
                 destination(SettingsLink(initialPage))
                     .toolbar { closeButton }
-                    .onChange(of: appState.chatScope) { _, _ in dismiss() }
             } else { settingsHome }
         }
         .themedSheetBackground()
+        .onChange(of: appState.chatScope) { _, _ in dismiss() }
     }
 
     private var settingsHome: some View {
@@ -195,7 +196,7 @@ struct SettingsView: View {
             .safeAreaInset(edge: .bottom) {
                 searchBar.padding(.horizontal, 24).padding(.vertical, 8)
             }
-            .navigationTitle("Settings")
+            .phoneTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { closeButton }
             .task(id: appState.chatScope) { await loadModels() }
@@ -206,7 +207,6 @@ struct SettingsView: View {
             .onDisappear { searching = false }
         }
         .presentationDetents([.large])
-        .onChange(of: appState.chatScope) { _, _ in dismiss() }
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -309,6 +309,9 @@ struct SettingsView: View {
 
     @ViewBuilder private func destination(_ link: SettingsLink) -> some View {
         switch link.page {
+        case .terminals:
+            TerminalAccessView(store: appState.phoneTerminals)
+                .id(appState.chatScope)
         case .whatsNew:
             PhoneWhatsNew(appState: appState)
         case .agents, .lead:
@@ -347,13 +350,13 @@ struct SettingsView: View {
                             if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                                 LabeledContent("Build", value: build)
                             }
-                        case .lead, .agents, .whatsNew: EmptyView()
+                        case .lead, .agents, .whatsNew, .terminals: EmptyView()
                         }
                     }
                     .themedRowSurface()
                 }
                 .themedGroupedSurface()
-                .navigationTitle(link.page.rawValue)
+                .phoneTitle(link.page.rawValue)
                 .onAppear { if let anchor = link.anchor { scroll.scrollTo(anchor, anchor: .center) } }
             }
         }
@@ -530,54 +533,33 @@ struct SettingsView: View {
             .tint(appearance.toggleTint)
         }
         Section {
-            TimelineView(.periodic(from: .now, by: 30)) { context in
-                if let until = appState.approvalsUnlockedUntil(now: context.date) {
-                    HStack {
-                        Label("Unlocked until \(until.formatted(date: .omitted, time: .shortened))", systemImage: Vocabulary.Symbols.unlocked)
-                        Spacer()
-                        Button("Lock now") { Task { _ = await appState.lockPasskeyApprovals() } }
-                            .disabled(appState.actionInFlight)
-                    }
-                } else {
-                    Label { labelStack(registered ? "Approvals locked" : "No passkey yet", lockedDetail) } icon: { Image(systemName: Vocabulary.Symbols.locked) }
-                }
-            }.id("lock")
+            SessionIndicator().id("lock")
             if let policy = appState.passkeyStatus?.policy, paired {
                 Picker(selection: Binding(
-                    get: { policy.minutes },
+                    get: { min(60, policy.minutes) },
                     set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
                 )) {
-                    ForEach(PhoneApprovalPolicy.choices, id: \.self) { minutes in
-                        Text(minutes == PhoneApprovalPolicy.defaultMinutes ? "Ask once, then 1 hour (Recommended)" : PhoneApprovalPolicy.words(minutes)).tag(minutes)
+                    ForEach([0, policy.minutes == 15 ? 15 : 60], id: \.self) { minutes in
+                        Text(ApprovalPolicyPicker.title(minutes)).tag(minutes)
                     }
                 } label: {
                     labelStack("Approvals", policy.source == "phone" ? "Saved on your Mac for this \(CompanionDeviceName.current)" : "Uses your Mac’s setting")
                 }
                 .pickerStyle(.menu)
-                .accessibilityLabel("Approvals: \(policy.words)")
+                .accessibilityLabel("Passkey prompt")
                 .id("policy")
                 if let policyProblem { Text(policyProblem).foregroundStyle(ToolrollTheme.danger) }
             } else {
                 LabeledContent("Passkey prompt", value: windowText).id("policy")
             }
         } footer: {
-            Text("Shipping, landing, protected work, exceptions and model changes always ask for your passkey.")
+            Text("Releases, secrets, protected work and exceptions always ask.")
         }
 
         Section {
             Toggle(isOn: $appState.unlockOnOpen) {
-                labelStack("Unlock approvals when I open Toolroll", "One \(DeviceUnlockName.current) covers routine approvals.")
+                Text("Unlock changes when I open Toolroll")
             }.id("unlock")
-            if appState.unlockOnOpen, let macWindow, macWindow > 0 {
-                Picker("Unlock lasts", selection: Binding(
-                    get: { AppLockPolicy.minutes(chosen: appState.unlockMinutes, macWindow: macWindow) },
-                    set: { appState.unlockMinutes = $0 }
-                )) {
-                    ForEach(AppLockPolicy.lengths(macWindow: macWindow), id: \.self) { minutes in
-                        Text(AppLockPolicy.durationWords(minutes)).tag(minutes)
-                    }
-                }.id("duration")
-            }
             Toggle(isOn: $appState.alwaysAsk) {
                 labelStack("Always ask on this \(CompanionDeviceName.current)", "\(DeviceUnlockName.current) for every approval, whatever the Mac allows")
             }.id("always")
@@ -613,7 +595,7 @@ struct SettingsView: View {
     private var secured: some View {
         Form { HowItsSecured().themedRowSurface() }
             .themedGroupedSurface()
-            .navigationTitle("How it’s secured")
+            .phoneTitle("How it’s secured")
     }
 
     private var deviceDetails: some View {
@@ -632,7 +614,7 @@ struct SettingsView: View {
             .themedRowSurface()
         }
         .themedGroupedSurface()
-        .navigationTitle("Device details")
+        .phoneTitle("Device details")
     }
 
     private func labelStack(_ title: String, _ detail: String) -> some View {
@@ -640,22 +622,6 @@ struct SettingsView: View {
             Text(title)
             Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
-    }
-
-    private var lockedDetail: String {
-        if !registered {
-            return appState.passkeyStatus?.enrollmentOpen == true
-                ? "Your Mac is ready: set up a passkey below."
-                : "On your Mac, open Settings → Phone → Passkey approvals → Set up."
-        }
-        if appState.isOffline { return "Approvals are paused until your Mac is back." }
-        if appState.alwaysAsk { return "Each approval asks for your passkey (Always ask is on)." }
-        if macWindow == 0 {
-            return appState.passkeyStatus?.policy?.source == "phone"
-                ? "Each approval asks for your passkey."
-                : "Each approval asks for your passkey (set on your Mac)."
-        }
-        return "The next approval asks for your passkey."
     }
 
     private func addedText(_ iso: String?) -> String {

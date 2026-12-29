@@ -690,7 +690,7 @@ struct ApprovalPolicyPicker: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ForEach(PhoneApprovalPolicy.choices, id: \.self) { choice in
+            ForEach([0, 60], id: \.self) { choice in
                 Button {
                     minutes = choice
                 } label: {
@@ -710,7 +710,7 @@ struct ApprovalPolicyPicker: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(minutes == choice ? .isSelected : [])
-                if choice != PhoneApprovalPolicy.choices.last { Divider() }
+                if choice == 0 { Divider() }
             }
         }
         .padding(.horizontal, 14)
@@ -718,18 +718,11 @@ struct ApprovalPolicyPicker: View {
     }
 
     static func title(_ minutes: Int) -> String {
-        switch minutes {
-        case ...0: return "Ask every time"
-        case 15: return "Ask once, then 15 minutes"
-        case 60: return "Ask once, then 1 hour"
-        default: return "Ask once, then 8 hours"
-        }
+        minutes == 0 ? "Ask every time" : "Once per session"
     }
 
     static func detail(_ minutes: Int) -> String {
-        minutes <= 0 ? "Every approval, resume or unhold asks for your passkey."
-            : minutes == PhoneApprovalPolicy.defaultMinutes ? "Recommended. Each use keeps it unlocked; leaving the app locks it."
-            : "Each use keeps it unlocked; leaving the app locks it."
+        minutes == 0 ? "Confirm each change with your passkey." : "Up to 1 hour. Locks after 15 minutes of inactivity."
     }
 }
 

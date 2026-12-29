@@ -98,6 +98,7 @@ private final class PayloadPull: @unchecked Sendable {
 public enum LiveRefreshTarget: Hashable, Sendable {
     /// The Work lists (and the running fleet): the workspace or the project summary changed.
     case work
+    case phoneLocked
     case threads(pushed: Bool)
     /// One task's steps.
     case task(String)
@@ -205,6 +206,7 @@ public enum LiveEventsPolicy {
     }
 
     static func target(of room: String) -> LiveRefreshTarget? {
+        if room == "passkey" { return .phoneLocked }
         if room == "workspace" || room == "summary" { return .work }
         if room == UpdateFeature.room { return .update(nil) }
         if room == "roadmap" { return .roadmap(boardId: "global") }
@@ -304,7 +306,7 @@ public struct LiveEventsLoop: Sendable {
                             if case .change(let room) = event, !joined.contains(room) {
                                 joined.insert(room)
                                 // Only a threads event proves this stream joined that room.
-                                if skipJoin && room != "threads" { continue }
+                                if skipJoin && room != "threads" && room != "passkey" { continue }
                             }
                             if let target = LiveEventsPolicy.refresh(for: event) { await onRefresh(target) }
                             if event == .reload { return }

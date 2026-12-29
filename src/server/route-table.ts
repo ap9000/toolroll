@@ -1153,6 +1153,7 @@ post("settings", "settings.phone-access", "/settings/phone/access", { limited: "
 post("settings", "settings.phone-pair", "/settings/phone/pair", { limited: "self", scope: "step-up", ...approver("An approver can pair their own phone.", "/settings") });
 post("settings", "settings.phone-confirm", "/settings/phone/confirm", { limited: "self", ...approver("An approver can pair their own phone.", "/settings") });
 post("settings", "settings.phone-cancel", "/settings/phone/cancel", { limited: "self", ...approver("An approver can pair their own phone.", "/settings") });
+post("settings", "settings.phone-lock", "/settings/phone/lock", { limited: "self", ...approver("End an unlocked phone session.", "/settings") });
 post("settings", "settings.phone-rename", "/settings/phone/rename", { limited: "self", ...approver("An approver can rename their own phone.", "/settings") });
 post("settings", "settings.phone-terminal", "/settings/phone/terminals", { limited: "deny", scope: "step-up", ...operator("An instance operator sets terminal access for their phone on this Mac.", "/settings/phone") });
 post("settings", "settings.phone-approvals", "/settings/phone/approvals", { limited: "self", scope: "step-up", ...approver("An approver can set how often their own phone asks for its passkey.", "/settings") });

@@ -106,7 +106,7 @@ public struct ArchiveBatch: Sendable {
         _ items: [ArchiveItem], keys: ActionKeyLedger<WorkAction>,
         owns: @MainActor () -> Bool, available: @MainActor () -> Bool,
         latest: @MainActor (ArchiveItem) -> ArchiveItem? = { $0 },
-        alwaysAsk: Bool = false, windowSafe: @MainActor () async -> Bool = { true },
+        boundChanges: Bool = false, alwaysAsk: Bool = false, windowSafe: @MainActor () async -> Bool = { true },
         unlock: @MainActor () async throws -> Void, relock: @MainActor () -> Void = {},
         send: @MainActor (ArchiveItem, String) async throws -> Void,
         reload: @MainActor (ArchiveBatch) async -> Void
@@ -145,7 +145,7 @@ public struct ArchiveBatch: Sendable {
                     }
                     return true
                 }
-                if item.action.ridesApprovalsWindow {
+                if !boundChanges && item.action.ridesApprovalsWindow {
                     if alwaysAsk && unlocked {
                         result.record(ApprovalLocalRefusal("Always ask is on. Archive one task at a time on this iPhone."))
                         continue
@@ -172,7 +172,7 @@ public struct ArchiveBatch: Sendable {
                 let key = keys.key(for: action)
                 do {
                     try await attempt()
-                } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !unlocked {
+                } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !boundChanges && !unlocked {
                     try check()
                     guard unchanged() else { continue }
                     try await unlockOnce()

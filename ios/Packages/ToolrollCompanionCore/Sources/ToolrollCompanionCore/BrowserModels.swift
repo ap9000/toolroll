@@ -181,7 +181,9 @@ public protocol BrowserDataSource: Sendable {
 public struct LiveBrowserSource: BrowserDataSource {
     private let client: CompanionRelayClient
 
-    public init(client: CompanionRelayClient) {
+    private let prove: (@Sendable (String, [String: String]) async throws -> String?)?
+    public init(client: CompanionRelayClient, prove: (@Sendable (String, [String: String]) async throws -> String?)? = nil) {
+        self.prove = prove
         self.client = client
     }
 
@@ -201,6 +203,7 @@ public struct LiveBrowserSource: BrowserDataSource {
         let key: String?
         let url: String?
         var secure: Bool? = nil
+        var secretProof: String? = nil
     }
 
     public func profiles() async throws -> BrowserProfilesResponse {
@@ -218,7 +221,7 @@ public struct LiveBrowserSource: BrowserDataSource {
     }
 
     public func input(session: String, command: BrowserInputCommand) async throws -> BrowserSessionSummary {
-        let params: InputParams
+        var params: InputParams
         switch command {
         case .tap(let x, let y):
             params = InputParams(session: session, kind: "tap", x: x, y: y, deltaY: nil, text: nil, key: nil, url: nil)
@@ -226,6 +229,7 @@ public struct LiveBrowserSource: BrowserDataSource {
             params = InputParams(session: session, kind: "scroll", x: x, y: y, deltaY: deltaY, text: nil, key: nil, url: nil)
         case .text(let text, let secure):
             params = InputParams(session: session, kind: "text", x: nil, y: nil, deltaY: nil, text: text, key: nil, url: nil, secure: secure ? true : nil)
+            if secure { params.secretProof = try await prove?("browser.input", ["session": session, "text": text]) }
         case .key(let key):
             params = InputParams(session: session, kind: "key", x: nil, y: nil, deltaY: nil, text: nil, key: key, url: nil)
         case .navigate(let url):
@@ -252,10 +256,14 @@ public struct LiveBrowserSource: BrowserDataSource {
     }
 
     public func credentials(session: String) async throws -> BrowserCredentialsResponse {
-        try await client.call("browser.credentials", params: SessionParams(session: session))
+        var fields = ["session": session]
+        fields["secretProof"] = try await prove?("browser.credentials", fields)
+        return try await client.call("browser.credentials", params: fields)
     }
 
     public func fillCredential(session: String, itemId: String, field: String) async throws -> BrowserCredentialFillResponse {
-        try await client.call("browser.credential.fill", params: FillParams(session: session, itemId: itemId, field: field))
+        var fields = ["session": session, "itemId": itemId, "field": field]
+        fields["secretProof"] = try await prove?("browser.credential.fill", fields)
+        return try await client.call("browser.credential.fill", params: fields)
     }
 }

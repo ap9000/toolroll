@@ -10,6 +10,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public let rpId: String
     /// The Mac's prompt window in minutes (0: every approval asks).
     public let windowMinutes: Int?
+    public private(set) var sessionOpen: Bool?
     /// When this iPhone's unlocked window ends (nil: locked).
     public let freshUntil: String?
     /// The account's active passkeys, when the Mac sends them (optional on the wire).
@@ -35,6 +36,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        sessionOpen = try c.decodeIfPresent(Bool.self, forKey: .sessionOpen)
         registered = try c.decode(Bool.self, forKey: .registered)
         count = try c.decode(Int.self, forKey: .count)
         enrollmentOpen = try c.decode(Bool.self, forKey: .enrollmentOpen)
@@ -182,6 +184,7 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
     public let wording: String
     public let expiresAt: String
     public let freshApproved: Bool?
+    public let sessionEligible: Bool?
     public let freshUntil: String?
     /// Exactly what the challenge binds (the Mac's own derivation): a landing's plan key, a merge's pull request, head and
     /// method. The phone acts on these values, never on what it read earlier.
@@ -197,6 +200,7 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
         verb: String,
         wording: String,
         expiresAt: String,
+        sessionEligible: Bool? = nil,
         freshApproved: Bool? = nil,
         freshUntil: String? = nil,
         binding: ChallengeBinding? = nil,
@@ -209,6 +213,7 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
         self.verb = verb
         self.wording = wording
         self.expiresAt = expiresAt
+        self.sessionEligible = sessionEligible
         self.freshApproved = freshApproved
         self.freshUntil = freshUntil
         self.binding = binding
@@ -224,6 +229,7 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
         verb = try c.decodeIfPresent(String.self, forKey: .verb) ?? ""
         wording = try c.decode(String.self, forKey: .wording)
         expiresAt = try c.decode(String.self, forKey: .expiresAt)
+        sessionEligible = try c.decodeIfPresent(Bool.self, forKey: .sessionEligible)
         freshApproved = try c.decodeIfPresent(Bool.self, forKey: .freshApproved)
         freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
         // Optional extras: a shape this build can't read leaves them out (a finish then refuses locally, never guesses).
@@ -236,6 +242,9 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
 public struct ChallengeBinding: Codable, Equatable, Sendable {
     public private(set) var target: Int?
     public private(set) var noteHash: String?
+    public private(set) var coverage: Int?
+    public private(set) var hardMinutes: Int?
+    public private(set) var idleMinutes: Int?
     public let verb: String
     public let taskId: String?
     public let runId: Int?
@@ -421,6 +430,23 @@ public struct FinishTerms: Codable, Equatable, Sendable {
 }
 
 public struct WebAuthnAssertion: Codable, Equatable, Sendable {
+    public static let session = Self(credentialId: "", clientDataJSON: "", authenticatorData: "", signature: "", userHandle: "")
+    private enum SessionKey: CodingKey { case useFreshSession }
+
+    public func encode(to encoder: Encoder) throws {
+        if self == .session {
+            var c = encoder.container(keyedBy: SessionKey.self)
+            try c.encode(true, forKey: .useFreshSession)
+            return
+        }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(credentialId, forKey: .credentialId)
+        try c.encode(clientDataJSON, forKey: .clientDataJSON)
+        try c.encode(authenticatorData, forKey: .authenticatorData)
+        try c.encode(signature, forKey: .signature)
+        try c.encode(userHandle, forKey: .userHandle)
+    }
+
     public let credentialId: String
     public let clientDataJSON: String
     public let authenticatorData: String

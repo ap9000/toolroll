@@ -293,7 +293,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
           const card = proposal.kind === "action" && proposal.state === "pending" && !shared && !store.isDemo()
             && options.deviceId && options.authority === "full" && store.isInstanceOperator(who.name)
             ? currentDirectCard(store, who, proposalId, "pending", now) : null;
-          if (!card || !options.deviceId || !verifyPasskeyLease(store, { accountName: who.name, repo: card.repo, proof: { kind: "lease", deviceId: options.deviceId }, now }).ok)
+          if (!card || !options.deviceId || !verifyPasskeyLease(store, { verb: "lead", accountName: who.name, repo: card.repo, proof: { kind: "lease", deviceId: options.deviceId }, now }).ok)
             return { ok: false, kind: proposal.kind, reason: "refused", said: "This chat card is no longer available." } as const;
           if (!store.casLeadProposal(proposalId, "pending", "confirming", who.name, { via: "phone", deviceId: options.deviceId, request: options.directChatRequest }, now))
             return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This card was already used." } as const;
@@ -907,7 +907,7 @@ const PHONE_STEER_MODES: ReadonlySet<string> = new Set(["pause", "pause-and-stee
 function phoneUnlockRefusal(store: Store, kind: ProposalKind, payload: Record<string, unknown>, who: { name: string }, deviceId: string | undefined, repo: string | null, now: Date): string | null {
   if (!(kind === "steer" && payload["mode"] === "resume")) return null;
   if (deviceId === undefined) return PHONE_UNLOCK_WORDS;
-  const leased = verifyPasskeyLease(store, { accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });
+  const leased = verifyPasskeyLease(store, { verb: "lead", accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });
   return leased.ok ? null : PHONE_UNLOCK_WORDS;
 }
 const PHONE_UNLOCK_WORDS = "Unlock approvals with your passkey, then tap again.";

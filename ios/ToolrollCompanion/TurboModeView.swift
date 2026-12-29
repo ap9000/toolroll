@@ -19,7 +19,7 @@ struct TurboModeSheet: View {
             }
             .listStyle(.insetGrouped)
             .themedGroupedSurface()
-            .navigationTitle(rails.line)
+            .phoneTitle(rails.line)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
@@ -126,7 +126,7 @@ private struct TurboActivity: View {
         }
         .listStyle(.insetGrouped)
         .themedGroupedSurface()
-        .navigationTitle("Activity")
+        .phoneTitle("Activity")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: page) {
             guard fetching else { return }

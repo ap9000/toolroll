@@ -22,7 +22,7 @@
 
 import type { StopVia } from "./store.js";
 import { existsSync } from "node:fs";
-import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, usesPasskeyLease, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
+import { checkPasskeyAction, consumePasskeyAction, deviceApprovalWindowMinutes, usesPasskeyLease, verifyBoundPhoneAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { passkeyProofDetail, type VerbChallengeBinding } from "./companion/webauthn.js";
 import { machineActing } from "./scope.js";
 import { ownedProcessCount, runOwnerTag, terminateOwnedProcesses } from "./exec.js";
@@ -313,7 +313,7 @@ function resumeWithPasskey(store: Store, request: ResumeRequest & { passkey: Non
       const proof = request.passkey.proof;
       if (usesPasskeyLease(proof)) {
         // The phone's approvals window (owner decision, 2026-11-29), looked up and re-proved here by the gate itself.
-        const leased = verifyPasskeyLease(store, { accountName: request.passkey.accountName, repo: ref.repo, proof, now });
+        const leased = proof.challenge ? verifyBoundPhoneAction(store, { expectedBinding: binding, verb: "resume", accountName: request.passkey.accountName, repo: ref.repo, proof, now }) : verifyPasskeyLease(store, { verb: "resume", accountName: request.passkey.accountName, repo: ref.repo, proof, now });
         if (!leased.ok) return { ok: false as const, reason: "passkey" as const, detail: leased.message };
         const resumed = store.resumeRunStop({ runId: request.runId, taskRef: ref.id, by: request.by, via: "phone" }, now);
         if (!resumed.ok) return resumed;

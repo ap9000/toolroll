@@ -79,6 +79,7 @@ const AUTOMATIC = new Set(["auto-check", "auto-green"]);
 type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
   /** Who is reading (their completion is what `review.accept.needs` speaks of); null: nobody in particular. */
   viewer?: string | null;
+  canRecover?: boolean;
   canSee?: (repo: string | null) => boolean;
   /** Compute `agentChoices` (the model picker asks with `?choices=1`); every other read leaves it null — it is the
    * costly part of the read and only the picker needs it. */
@@ -86,13 +87,16 @@ type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSumma
 
 /** One task's step cards: the task page's road and rows (taskRoad, stepRowsOf) over the facts they read, each with
  * the agent, time and cost of the runs behind it. */
-export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, withChoices = false,
+export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, canRecover = false, withChoices = false,
   canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
+  const recoveryAvailable = () => canRecover && current.state !== "running" && current.state !== "cancelled"
+    && !store.hasLiveClaim(current.refId, now) && !refArchived(store, current.refId);
   // An unverified link never grants access to another version or to any build action.
   if (family.problem !== null) {
     const archived = refArchived(store, current.refId);
-    const stamp = archived || current.state === "cancelled" ? null : familyStamp(store, current.id, canSee);
+    const stamp = recoveryAvailable() && !store.handle.prepare("SELECT 1 FROM run WHERE task_ref=? AND finished_at IS NULL LIMIT 1").get(current.refId)
+      ? familyStamp(store, current.id, canSee) : null;
     return {
       version: ENGINE_API_VERSION, task: { id: current.id, root: current.id, title: current.title, state: current.state, project: current.repo },
       chain: "plan-first", headline: archived ? "Archived" : current.state === "cancelled" ? "Cancelled" : "Needs you", room: "task:" + encodeURIComponent(current.id),
@@ -184,7 +188,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
   const findings = findingsOf(store, root.id, canSee);
   function recoveryOf(): StepCards["recovery"] {
     const task = current.id;
-    if (movedMeta || current.state === "cancelled" || refArchived(store, current.refId)) return;
+    if (movedMeta || live || !recoveryAvailable()) return;
     const held = findings.find(one => one.state === "with-person");
     if (held) {
       const one = getFinding(store, held.id);
@@ -211,7 +215,6 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
         store.runsFor(prior.refId).some(run => run.finishedAt === null), now);
       if (ask) return { kind: "plan", task: prior.id, summary: prior.title, source: ask.source };
     }
-    return;
   }
   const recovery = recoveryOf();
   return {

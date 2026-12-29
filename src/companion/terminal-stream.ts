@@ -34,7 +34,7 @@ export type TerminalSink = {
   subscribe?(check: () => void): () => void;
 };
 type Pending = { tag: number; payload: Buffer; sent?: () => void };
-export type Authority = { operation: string; valid(): boolean; audit(outcome: string, epoch: number): void };
+export type Authority = { operation: string; typed?(): void; valid(): boolean; audit(outcome: string, epoch: number): void };
 type Lease = Authority & {
   epoch: number; hard: number; idle: number; last: number; grid: boolean; timer?: NodeJS.Timeout;
   monotonicHard: number; monotonicIdle: number;
@@ -210,6 +210,7 @@ export class TerminalStream {
           this.record(Tag.inputFull, {});
           return;
         }
+        lease.typed?.();
         lease.idle = now + 60_000;
         lease.monotonicIdle = performance.now() + 60_000;
         this.schedule(lease);

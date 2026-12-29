@@ -7654,6 +7654,11 @@ export class Store {
     return null;
   }
 
+  // A finished plan or review leaves the pinned build current. A newer build or a run still in flight does not.
+  retryRunMoved(taskRef: number, run: number): boolean {
+    return this.exists("SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? AND (role = 'builder' OR finished_at IS NULL) LIMIT 1", taskRef, run);
+  }
+
   requeueTask(
     taskId: string,
     by: string,
@@ -7676,14 +7681,15 @@ export class Store {
       const { taskRef, incidents, state, rejectedRun } = eligible;
       if (expect !== undefined) {
         const scope = this.getOne("SELECT digest, approved_digest FROM task_scope WHERE task_id = ?", taskId);
-        if (state !== "done" || rejectedRun !== expect.run || scope === undefined || String(scope["digest"]) !== expect.scopeDigest ||
+        if (state !== "done" || rejectedRun !== expect.run || this.retryRunMoved(taskRef, expect.run) ||
+          scope === undefined || String(scope["digest"]) !== expect.scopeDigest ||
           scope["approved_digest"] !== scope["digest"]) return { ok: false as const, reason: "moved" as const };
       }
       if (pins !== undefined) {
         const latest = this.lastBuilderRun(taskRef);
         const scope = this.getOne("SELECT digest FROM task_scope WHERE task_id = ?", taskId);
         if (latest === null || latest.id !== pins.run || scope === undefined || String(scope["digest"]) !== pins.digest ||
-          this.exists("SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? LIMIT 1", taskRef, pins.run)) return { ok: false as const, reason: "stale" as const };
+          this.retryRunMoved(taskRef, pins.run)) return { ok: false as const, reason: "stale" as const };
       }
 
       for (const incident of incidents) this.resolveIncidentLocked(incident, by, now);
@@ -12447,8 +12453,7 @@ export class Store {
   private resolveCardEntry(id: number, entry: number, now: Date): void {
     const key = "flow-decide:" + id + ":" + entry;
     this.resolveEpisode(key, now);
-    for (const ask of this.mapAll("SELECT dedupe_key FROM notification WHERE dedupe_key GLOB ? AND resolved_at IS NULL",
-      row => String(row["dedupe_key"]), key + ":ask:*")) this.resolveEpisode(ask, now);
+    this.resolveEpisodes(key + ":ask", now);
   }
 
   /** What a card's current zone is doing: its task, the card's main work, what it waits on, what zones reported. */

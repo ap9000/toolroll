@@ -40,6 +40,71 @@ public struct TaskResponse: Encodable, Sendable {
     }
 }
 
+/// One copy of the exact fields for the challenge, the confirmation and any receipt retry.
+public struct TaskChange: Sendable {
+    fileprivate struct Fields: Encodable, Sendable {
+        let task: String
+        var stamp, source, goal, paths, exclusions, note, head, digest: String?
+        var finding, round, run: Int?
+        var requirements: [String]?
+        var verb, action, idempotencyKey, challenge: String?
+        var assertion: WebAuthnAssertion?
+    }
+
+    fileprivate let method: String
+    fileprivate var fields: Fields
+
+    public init(archive task: String, stamp: String) {
+        method = "task.archive"
+        fields = Fields(task: task, stamp: stamp)
+    }
+
+    public init(_ edit: TaskRecovery) throws {
+        let request = edit.request
+        fields = Fields(task: request.task)
+        switch request.kind {
+        case "archive":
+            method = "task.archive"
+            fields.stamp = request.stamp
+        case "plan":
+            method = "task.plan"
+            fields.source = request.source
+        case "scope":
+            method = "task.scope"
+            fields.source = request.source
+            fields.goal = edit.goal
+            fields.paths = edit.paths
+            fields.exclusions = edit.exclusions
+            fields.requirements = edit.requirements
+        case "finding":
+            method = "finding.close"
+            fields.finding = request.finding
+            fields.round = request.round
+            fields.run = request.run
+            fields.head = request.head
+            fields.digest = request.digest
+            fields.note = edit.note
+        default: throw ApprovalLocalRefusal("Refresh the task and try again.")
+        }
+    }
+
+    func matches(_ request: ApprovalChallengeResponse) throws -> Bool {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let digest = SHA256.hash(data: try encoder.encode(fields)).map { String(format: "%02x", $0) }.joined()
+        guard let binding = request.binding, request.verb == "flow", !request.challenge.isEmpty,
+              request.freshApproved == false else { return false }
+        return binding.verb == request.verb && binding.action == method && binding.taskId == fields.task && binding.sawDigest == digest
+    }
+
+    public func confirmed(_ request: ApprovalChallengeResponse, assertion: WebAuthnAssertion) -> Self {
+        var copy = self
+        copy.fields.challenge = request.challenge
+        copy.fields.assertion = assertion
+        return copy
+    }
+}
+
 extension LiveCompanionSource {
     public func taskChallenge(_ response: TaskResponse) async throws -> ApprovalChallengeResponse {
         try await client.call("approval.challenge", params: response)
@@ -145,46 +210,27 @@ extension LiveCompanionSource {
         try await client.call("task.unhold", params: request)
     }
 
-    public func recoverTask(_ edit: TaskRecovery, key: String) async throws {
-        let request = edit.request
-        struct Change: Encodable, Sendable {
-            let task, idempotencyKey: String
-            var stamp, source, goal, paths, exclusions, note, head, digest: String?
-            var finding, round, run: Int?
-            var requirements: [String]?
-        }
-        struct Reply: Decodable, Sendable { let ok, planned: Bool? }
+    public func taskChangeChallenge(_ change: TaskChange) async throws -> ApprovalChallengeResponse {
+        var fields = change.fields
+        fields.verb = "flow"
+        fields.action = change.method
+        let request: ApprovalChallengeResponse = try await client.call("approval.challenge", params: fields)
+        guard try change.matches(request) else { throw ApprovalLocalRefusal("The request changed. Review it again.") }
+        return request
+    }
 
-        var change = Change(task: request.task, idempotencyKey: key)
-        let method: String
-        switch request.kind {
-        case "archive":
-            method = "task.archive"
-            change.stamp = request.stamp
-        case "plan":
-            method = "task.plan"
-            change.source = request.source
-        case "scope":
-            method = "task.scope"
-            change.source = request.source
-            change.goal = edit.goal
-            change.paths = edit.paths
-            change.exclusions = edit.exclusions
-            change.requirements = edit.requirements
-        case "finding":
-            method = "finding.close"
-            change.finding = request.finding
-            change.round = request.round
-            change.run = request.run
-            change.head = request.head
-            change.digest = request.digest
-            change.note = edit.note
-        default: throw Self.workUnsupported
-        }
-        let reply: Reply = try await client.call(method, params: change)
-        guard (request.kind == "plan" ? reply.planned : reply.ok) == true else {
+    public func submit(_ change: TaskChange, key: String) async throws {
+        struct Reply: Decodable, Sendable { let ok, planned: Bool? }
+        var fields = change.fields
+        fields.idempotencyKey = key
+        let reply: Reply = try await client.call(change.method, params: fields)
+        guard (change.method == "task.plan" ? reply.planned : reply.ok) == true else {
             throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Refresh to check whether the change was saved.")
         }
+    }
+
+    public func recoverTask(_ edit: TaskRecovery, key: String) async throws {
+        try await submit(TaskChange(edit), key: key)
     }
 
     public func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult {

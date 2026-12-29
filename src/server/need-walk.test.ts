@@ -96,7 +96,12 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     expect(activatePendingDevice(store, phone.deviceId, now)).toBe("activated");
     const reads = phoneReadsOf(server)!, actions = phoneActionsOf(server)!;
     const key = simulatedPasskey(), handle = derivePasskeyUserHandle(identity.id, name);
-    if (client === "phone") await enrollAndUnlock(actions, phone, key, handle);
+    if (client === "phone") {
+      await enrollAndUnlock(actions, phone, key, handle, { unlock: false });
+      const unlock = { verb: "unlock", coverage: 1 };
+      const { challenge } = await actions.approvalChallenge(phone, unlock) as { challenge: string };
+      await actions.passkeyUnlock(phone, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle) });
+    }
     let tapTime = now.getTime();
     const work = createCompanionWork({
       runtime: {
@@ -208,15 +213,28 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       if (task === "other") store.hold(ref, "Review the totals", null, now);
       if (task === "replan" || task === "rebuild") {
         const changed = plan("Use the new tax rates");
-        if (task === "rebuild") sign(changed.digest);
+        const planner = store.routeAuthorityFor(ref, "planner");
+        if (!planner?.ok) throw Error("No planner route");
+        const follow = store.startRun({ taskRef: ref, runner: "choose-project", leaseId: task + "-plan",
+          role: "planner", branch: task, worktree, now, route: planner.stamp });
+        if (task === "rebuild") {
+          sign(changed.digest);
+          expect(store.requeueTask(task, name, now, undefined, { run, digest: changed.digest })).toMatchObject({ ok: false });
+        }
+        store.finishRun(follow, { outcome: "no-change", now });
       }
     }
     const list = async () => JSON.parse(await get("/work/rows?view=needs-you")) as WorkRows;
     const inbox = async () => await reads.workRows(phone, { view: "needs-you" }) as WorkRows;
     const sign = async (verb: string, params: Record<string, unknown>) => {
-      const { challenge } = await actions.approvalChallenge(phone, { verb, ...params, forceFresh: true }) as { challenge: string };
-      return { challenge, assertion: assertionPayload(key, challenge, handle), idempotencyKey: randomUUID() };
+      const { challenge, freshApproved, sessionEligible } = await actions.approvalChallenge(phone, { verb, ...params }) as {
+        challenge: string; freshApproved: boolean; sessionEligible?: boolean
+      };
+      return { challenge, idempotencyKey: randomUUID(), ...(freshApproved || sessionEligible
+        ? { useFreshSession: true } : { assertion: assertionPayload(key, challenge, handle) }) };
     };
+    const change = async (action: string, fields: Record<string, unknown>) =>
+      work.call(phone, action, { ...fields, ...await sign("flow", { action, ...fields }) });
     const post = async (path: string, fields: Record<string, string>) => {
       const result = await serverRequest(server, path, { ...headers, "content-type": "application/x-www-form-urlencoded" },
         { method: "POST", body: new URLSearchParams({ csrf, ...fields }).toString() });
@@ -323,6 +341,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       let status: unknown;
       if (client === "phone") {
         const mobile = steps as PhoneSteps;
+        if (!spec.rpc) throw Error(label + " is missing its phone action");
         switch (spec.rpc) {
           case "task.approve": {
             const params = { task, digest: mobile.cards?.find(c => c.terms)?.terms?.key };
@@ -332,18 +351,21 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
             const params = { task, runId: mobile.review!.run, receiptDigest: mobile.review!.receipt };
             status = await actions.taskAccept(phone, { ...params, ...await sign("accept", params) }); break;
           }
-          case "task.archive": status = await work.call(phone, spec.rpc, { task, stamp: recovery!.stamp, idempotencyKey: randomUUID() }); break;
+          case "task.archive": {
+            const fields = { task, stamp: recovery!.stamp };
+            status = await change(spec.rpc, fields); break;
+          }
           case "task.scope": {
             const fields = { task, source: recovery!.source, goal: recovery!.goal, paths: "src/", exclusions: recovery!.exclusions, requirements: recovery!.requirements };
-            await expect(work.call(phone, spec.rpc, { ...fields, source: "stale", idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: "stale_task" });
+            await expect(change(spec.rpc, { ...fields, source: "stale" })).rejects.toMatchObject({ code: "stale_task" });
             expect(store.getScope(task)?.digest).toBe(fields.source);
-            status = await work.call(phone, spec.rpc, { ...fields, idempotencyKey: randomUUID() }); break;
+            status = await change(spec.rpc, fields); break;
           }
           case "finding.close": {
             const fields = { task, finding: recovery!.finding, round: recovery!.round, note: "We agreed to round down." };
-            await expect(work.call(phone, spec.rpc, { ...fields, round: recovery!.round! + 1, idempotencyKey: randomUUID() })).rejects.toMatchObject({ code: "refused" });
+            await expect(change(spec.rpc, { ...fields, round: recovery!.round! + 1 })).rejects.toMatchObject({ code: "refused" });
             expect(store.notificationById(alert!.id)?.resolvedAt).toBeNull();
-            status = await work.call(phone, spec.rpc, { ...fields, idempotencyKey: randomUUID() }); break;
+            status = await change(spec.rpc, fields); break;
           }
           case "task.requeue": status = await work.call(phone, spec.rpc, { task, ...mobile.retry!, idempotencyKey: randomUUID() }); break;
           case "task.plan": if (recovery?.kind === "plan") {
@@ -387,8 +409,28 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           ? { sawDigest: recovery!.source, goal: recovery!.goal, not: recovery!.exclusions, touches: "src/", "budget-microusd": recovery!.budget, "requirement-new": "", requirement: recovery!.requirements![0] }
           : { sawDigest: param("sawDigest"), goal: "Round tax", touches: "src/", acceptance: "total: Totals match | check" });
         const target = (how === "answer" ? href : how === "resume" ? "/providers/claude" : path) + "/" + how;
+        if (!terminal && how === "archive") {
+          const stale = await serverRequest(server, target, { ...headers, "content-type": "application/x-www-form-urlencoded" },
+            { method: "POST", body: new URLSearchParams({ csrf, ...fields, version: "changed" }).toString() });
+          expect(stale.headers.get("content-type")).toContain("text/html");
+          expect(stale.body).toContain("This task changed");
+        }
         if (!terminal) expect(form(how), label).toContain('action="' + target + '"');
+        if (terminal && task === "finding") {
+          const local = "d".repeat(64);
+          store.handle.prepare("INSERT INTO local_mode VALUES (1, ?, 1, 1, ?, ?)").run(name, now.toISOString(), now.toISOString());
+          store.saveWebSession({ ...store.webSession(PersistentSessions.hash(id))!, idHash: PersistentSessions.hash(local),
+            authority: "local-owner", localGeneration: 1 });
+          headers.cookie = SESSION_COOKIE + "=" + local;
+          store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, name, now);
+          const refused = await serverRequest(server, target, { ...headers, "x-toolroll-act": "in-place", "content-type": "application/x-www-form-urlencoded" },
+            { method: "POST", body: new URLSearchParams({ csrf, ...fields }).toString() });
+          expect(refused.status).toBe(403);
+          expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: "Sign in with your password to do this." });
+          store.setApprovalRules(repo, { notRequester: false, protectProject: false, protectedPaths: [] }, name, now);
+        }
         status = await post(target, fields);
+        headers.cookie = SESSION_COOKIE + "=" + id;
         expect(status, label).toBe(303);
       }
       if (task === "replan" && client !== "web") {
@@ -427,6 +469,14 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
         expect(asksFor(page, id), id).toEqual([]);
         expect(page.forYou?.groups.some(g => g.id === id), id).not.toBe(true);
       }
+    }
+    // A plan request is waiting only while it can make progress. Losing its worker puts the family back.
+    const waiting = await list();
+    store.setTaskState("prior", "running", now);
+    for (const page of [await list(), await inbox()]) {
+      expect(page.rows.find(row => row.id === "prior")?.need).toBeTruthy();
+      expect(page.needsCount).toBe(waiting.needsCount + 1);
+      expect(page.alertBadge).toBe(waiting.alertBadge! + 1);
     }
     store.setTaskState("prior", "done", now);
     for (const view of [JSON.parse(await get("/t/prior/steps")), await reads.taskSteps(phone, { task: "prior" })] as StepCards[]) {

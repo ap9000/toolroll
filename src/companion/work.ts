@@ -62,7 +62,10 @@ import { requestTaskStop } from "../task-control.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
+import { isTaskChange, taskChangeBinding } from "./task-change.js";
+import { parseAssertion } from "./actions.js";
+import { passkeyProofDetail } from "./webauthn.js";
+import { deviceApprovalWindowMinutes, renewPasskeyLease, sessionRequested, verifyBoundPhoneAction, verifyPasskeyLease } from "./passkey-gate.js";
 import { parseRoadmapPromoteFields } from "./roadmap-promote-input.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
@@ -144,9 +147,20 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   /** This phone's approvals are unlocked now (its own setting, or the workspace's): the Mac's in-memory window, re-proved
    * with the account, device and project standing. Inside the write's transaction; anything else refuses. */
-  function unlockedOrRefuse(principal: PairedDevicePrincipal, accountName: string, repo: string | null, now: Date): void {
-    const leased = verifyPasskeyLease(store, { accountName, repo, proof: { kind: "lease", deviceId: principal.deviceId }, now });
-    if (!leased.ok) refuse("passkey_step_up_required", "Unlock approvals with your passkey, then try again.");
+  function unlockedOrRefuse(verb: "answer" | "restore" | "unhold" | "retry" | "send-back" | "stop" | "resume",
+    principal: PairedDevicePrincipal, accountName: string, repo: string | null, now: Date, digest: string, previouslyOpen = false): boolean {
+    if (previouslyOpen) {
+      // Keep the existing non-approval controls available on workspaces without passkeys or an unlock window.
+      if (!deviceApprovalWindowMinutes(store, principal.deviceId)) return false;
+      const { id, recoveryGeneration } = store.workspaceIdentity();
+      if (!store.handle.prepare("SELECT 1 FROM account_passkeys WHERE workspace_id=? AND account_name=? AND recovery_generation=? LIMIT 1")
+        .get(id, accountName, recoveryGeneration)) return false;
+    }
+    const leased = verifyPasskeyLease(store, { verb, accountName, repo, proof: { kind: "lease", deviceId: principal.deviceId }, now });
+    if (!leased.ok) return refuse("passkey_step_up_required", "Unlock changes with your passkey, then try again.");
+    store.recordAction({ at: now.toISOString(), actor: accountName, repo, taskId: null, runId: null, source: "work",
+      action: verb + " proved on iPhone", outcome: "passkey-fresh", detail: JSON.stringify({ digest, deviceId: principal.deviceId, provedAt: new Date(leased.provedAtMs!).toISOString() }) });
+    return true;
   }
 
   /** The account as an approver over the projects the console admits for it now (chat.ts's own check), or not_approver. */
@@ -387,10 +401,12 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     // 4. Limits on new sends only.
     take(writeLimits, principal);
 
-    return claimAndFile(principal, key, "task.revise", hash, () => {
+    return claimAndFile(principal, key, "task.revise", hash, defer => {
       const now = runtime.clock();
       sameApprover(principal, who);
       currentProblem();
+      if (unlockedOrRefuse("send-back", principal, who.name, family!.current.repo, now, hash, true))
+        defer(() => renewPasskeyLease(store, { ...principal, now: runtime.clock() }));
       const terminal = store.artifactsFor(run).find(one => one.kind === "terminal-diff");
       if (terminal === undefined || !readVerifiedArtifact(runtime.evidenceRoot, terminal).ok) refuse("unverified", "The saved changes could not be verified. Open the result on your Mac.");
       // Each note under its own request key, made from this tap's key: a retry finds the same notes.
@@ -463,7 +479,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const now = runtime.clock();
       // A choice that can't be undone: the phone's confirm:true is only its screen's word. The person's proof is this
       // phone's unlocked approvals, re-proved here, in the write (Codex Wave 2 #3; owner decision 2026-11-29).
-      if (!option.reversible) { unlockedOrRefuse(principal, who.name, ref.repo, now); rodeWindow = true; }
+      rodeWindow = unlockedOrRefuse("answer", principal, who.name, ref.repo, now, hash, option.reversible);
       const done = store.answerDecisionLocked({ id: decisionId, choice, by: who.name, via: "phone", ...(cleanNote === null ? {} : { note: cleanNote }) }, now);
       if (!done.ok) {
         if (done.reason === "closed") {
@@ -509,7 +525,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
    */
   function taskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
     parse: () => Record<string, unknown>, act: (done: { who: VerifiedApprover; task: string; ref: TaskRef & { repo: string }; now: Date; key: string; defer: (signal: () => void) => void }) => Record<string, unknown>): Record<string, unknown> {
-    onlyKeys(params, ["task", ...keys, "idempotencyKey"]);
+    onlyKeys(params, ["task", ...keys, "idempotencyKey", ...(isTaskChange(method) ? ["challenge", "assertion", "useFreshSession"] : [])]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
@@ -529,6 +545,24 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     return claimAndFile(principal, key, method, hash, defer => {
       sameApprover(principal, who);
       const ref = inView();
+      if (isTaskChange(method) && (method !== "task.archive" || params.challenge !== undefined)) {
+        const now = runtime.clock(), challenge = stringOf(params, "challenge", true)!;
+        const binding = taskChangeBinding(store, runtime.evidenceRoot, method, task, params);
+        const deviceId = principal.deviceId;
+        const proof = sessionRequested(params) ? { kind: "lease" as const, deviceId, challenge }
+          : { kind: "assertion" as const, deviceId, challenge, assertion: parseAssertion(params.assertion) };
+        const checked = verifyBoundPhoneAction(store, { accountName: who.name, repo: ref.repo, verb: "flow", expectedBinding: binding, proof, now });
+        if (!checked.ok) return refuse("passkey_failed", checked.message);
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: null, source: "work",
+          action: method, outcome: proof.kind === "lease" ? "passkey-fresh" : "passkey",
+          detail: passkeyProofDetail({ ...checked, at: now, pairedDeviceId: deviceId, generation: checked.accountGeneration,
+            digest: binding.sawDigest, verb: "flow" }) });
+        if (proof.kind === "lease") defer(() => renewPasskeyLease(store, { ...principal, now: runtime.clock() }));
+      }
+      const verb = method === "task.stop" ? "stop" : method === "task.requeue" ? "retry" :
+        method === "task.replan" ? "send-back" : method === "task.resume" ? "resume" : null;
+      if (verb && unlockedOrRefuse(verb, principal, who.name, ref.repo, runtime.clock(), hash, true))
+        defer(() => renewPasskeyLease(store, { ...principal, now: runtime.clock() }));
       return act({ who, task, ref, now: runtime.clock(), key, defer });
     });
   }
@@ -541,8 +575,9 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const guard = (refs: readonly number[], linked: readonly (string | null)[] = []) => {
         for (const repo of [...new Set([...refs.map(id => store.refById(id)?.repo ?? null), ...linked])]) {
           if (!canSee(principal, repo) || approverStandsNow(store, who.name, repo)) refuse("not_found", NO_TASK);
-          // Restore can restart work. Require this phone's own window for the whole family.
-          unlockedOrRefuse(principal, who.name, repo, now);
+          // Older archive requests and restore/delete still require the existing window for every project.
+          if (method !== "task.archive" || params.challenge === undefined)
+            unlockedOrRefuse("restore", principal, who.name, repo, now, stamp);
         }
         return null;
       };
@@ -553,7 +588,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       if (!changed.ok) refuse("refused", changed.message);
       return { ok: true };
     });
-    if (result["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: principal.accountName, now: runtime.clock() });
+    if (params.challenge === undefined && result["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: principal.accountName, now: runtime.clock() });
     return result;
   }
 
@@ -568,9 +603,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         who = approver.name;
         const state = store.getTask(task)?.state;
         if (state === "cancelled") refuse("refused", "This task was cancelled, so there is nothing to resume.");
-        if (state === "done") refuse("refused", "This task is finished, so there is nothing to resume.");
         // Lifting a hold lets work run again: only while this phone's approvals are unlocked, re-proved here, in the write.
-        unlockedOrRefuse(principal, approver.name, ref.repo, now);
+        unlockedOrRefuse("unhold", principal, approver.name, ref.repo, now, sha256(JSON.stringify([task, hold])));
         const released = store.unhold(ref.id, {}, now, hold);
         if (!released) refuse("stale_hold", "This task's hold changed since you read it. Refresh before resuming.");
         store.recordAction({ at: now.toISOString(), actor: approver.name, repo: ref.repo, taskId: task, runId: null, action: "unheld from iPhone", outcome: released ? "released" : "no-hold", source: "work", detail: `device ${principal.deviceId}` });
@@ -611,7 +645,6 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
           const one = getFinding(store, finding);
           if (!one || one.state !== "with-person" || one.repo !== ref.repo || one.familyRoot !== familyRootOf(store, task)
             || !familyInWebReach(store, who, task, repo => canSee(principal, repo))) refuse("not_found", NO_TASK);
-          unlockedOrRefuse(principal, who.name, ref.repo, now);
           const result = closeFinding(store, { id: finding, expectedRound, runId, head, scopeDigest, note, by: who.name }, now);
           if (!result.ok) refuse("refused", result.message);
           return { ok: true };
@@ -626,7 +659,6 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       noSecrets(goal, paths, exclusions);
       return taskControl(principal, params, "task.scope", ["source", "goal", "paths", "exclusions", "requirements"],
         () => ({ source, goal, paths, exclusions, requirements }), ({ who, task, ref, now }) => {
-          unlockedOrRefuse(principal, who.name, ref.repo, now);
           unstartedTask(task, ref, now);
           const before = store.getScope(task);
           if (!before || before.digest !== source || ref.plan !== "requested" || !plannerSourceProblemOf(store, task))

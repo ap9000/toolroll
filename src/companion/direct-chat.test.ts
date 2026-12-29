@@ -32,7 +32,7 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 import { createCompanionDirectChat, directThreadRoom, type CompanionDirectChat, type CompanionDirectChatSessionViews } from "./direct-chat.js";
 import { TerminalRefusal } from "./terminal-access.js";
 import type { SessionViewState } from "../contracts/session-view.js";
-import { clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
+import { phoneSecretDigest, clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, getDeviceIdempotency, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -153,15 +153,21 @@ test("a secret card is read and answered against its own turn, and its follow-up
 
   // A slow save can outlive the approvals window. The phone still hears that its answer was taken.
   store.handle.prepare("UPDATE direct_chat_turn SET status='completed', error_text=NULL WHERE id=?").run(later);
-  await unlock();
+  const actions = createCompanionActions({ runtime: runtime() as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+  const passkey = simulatedPasskey(), handle = derivePasskeyUserHandle(phone.workspaceId, "alex");
+  await enrollAndUnlock(actions, phone, passkey, handle);
   host.sendMessage = async () => {
     clearPasskeyLeases(store);
     return { ok: true, created: true, turn: host.getThread("alex", threadId)!.turns[1]! };
   };
   const open = await direct.call(phone, "chat.direct.read", { threadId }, null, () => true) as { turns: { secretCard: { id: string } }[] };
   const answer = { threadId, turn: later, secretCard: open.turns[1]!.secretCard.id, destination: "decline" };
-  expect(await direct.call(phone, "chat.direct.secret", answer, null, () => true)).toMatchObject({ ok: true });
   await expect(direct.call(phone, "chat.direct.secret", answer, null, () => true)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+  const salt = "s".repeat(32), digest = phoneSecretDigest(salt, "chat.direct.secret", answer);
+  const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "secret", digest }) as { challenge: string };
+  const signed = { ...answer, secretProof: JSON.stringify({ challenge, salt, assertion: assertionPayload(passkey, challenge, handle) }) };
+  expect(await direct.call(phone, "chat.direct.secret", signed, null, () => true)).toMatchObject({ ok: true });
+  await expect(direct.call(phone, "chat.direct.secret", signed, null, () => true)).rejects.toMatchObject({ code: "passkey_step_up_required" });
 });
 
 test("Lead returns the complete saved proposal and a dedicated action, never a plain card tap", async () => {

@@ -74,6 +74,7 @@ struct DirectChatView: View {
     @State private var mountedTerminalID: String? = nil
     @State private var waitingToOpenTerminal = false
     @State private var showStartTerminalSheet = false
+    @State private var showTerminalAccess = false
     @State private var terminalError: String? = nil
     @State private var demoLineBuffer = DemoDirectTerminalLineBuffer()
 
@@ -156,6 +157,9 @@ struct DirectChatView: View {
             if absent { showingTurbo = false }
         }
         .sheet(isPresented: $showStartTerminalSheet) { startTerminalSheet }
+        .sheet(isPresented: $showTerminalAccess, onDismiss: { readLifecycle.requestRefresh() }) {
+            SettingsView(appState: app, initialPage: .terminals)
+        }
         .onChange(of: snapshot?.sessionView) { _, nextView in
             syncMountedTerminal(nextView)
         }
@@ -295,28 +299,26 @@ struct DirectChatView: View {
     private var directToolbar: some ToolbarContent {
         if !showingTerminal, let info = snapshot?.chat {
             ToolbarItem(placement: .principal) {
-                if let rails {
-                    Button { showingTurbo = true } label: {
-                        ThreadBreadcrumbView(
-                            project: info.project,
-                            title: info.title,
-                            subtitle: rails.line,
-                            compact: true
-                        )
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                SessionTitle { unlocked in
+                    if let rails {
+                        Button { showingTurbo = true } label: {
+                            if unlocked {
+                                Text(info.title).font(.headline).lineLimit(1)
+                            } else {
+                                ThreadBreadcrumbView(project: info.project, title: info.title, subtitle: rails.line, compact: true)
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(rails.line)
+                        .accessibilityValue(info.title)
+                        .accessibilityHint("Show Turbo mode details")
+                    } else if unlocked {
+                        Text(info.title).font(.headline).lineLimit(1)
+                    } else {
+                        ThreadBreadcrumbView(project: info.project, title: info.title, subtitle: subtitleAgent(for: info), compact: true)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(rails.line)
-                    .accessibilityValue(info.title)
-                    .accessibilityHint("Show Turbo mode details")
-                } else {
-                    ThreadBreadcrumbView(
-                        project: info.project,
-                        title: info.title,
-                        subtitle: subtitleAgent(for: info),
-                        compact: true
-                    )
                 }
             }
         }
@@ -339,6 +341,9 @@ struct DirectChatView: View {
                     if let rails, rails.governed, rails.canPause, let snapshot {
                         Button("Pause Turbo mode", systemImage: "pause") { performTurbo(.pause) }
                             .disabled(!canAct(on: snapshot) || turboAction != nil)
+                    }
+                    if app.phoneTerminals.offersSettings {
+                        Button("Terminal access", systemImage: "terminal") { showTerminalAccess = true }
                     }
                     if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
                         Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }
@@ -801,11 +806,20 @@ struct DirectChatView: View {
     }
 
     private func answerSecret(_ turn: DirectTurn, take: @MainActor () throws -> [String: String]) async throws {
-        try await withSecret(turn) { source in
+        try await withSecret(turn) { source, validate in
+            var fields = try take()
+            fields["threadId"] = id
+            do {
+                fields["secretProof"] = try await app.secretProof("chat.direct.secret", fields, source: source)
+            } catch {
+                try validate()
+                throw DirectSecretFailure.unlock
+            }
+            try validate()
             let box = box
             box.busy = true
             defer { box.busy = false }
-            try await source.directSecret(id, fields: take())
+            try await source.directSecret(id, fields: fields)
         }
     }
 
@@ -818,11 +832,17 @@ struct DirectChatView: View {
     private func listOnePassword(_ turn: DirectTurn, item: DirectChatSecretChoice?) async throws -> [DirectChatSecretChoice] {
         guard let stable = turn.turnId, let card = turn.secretCard else { throw DirectSecretFailure.changed }
         var found: [DirectChatSecretChoice] = []
-        try await withSecret(turn, answers: false) { found = try await $0.directSecretChoices(id, turn: stable, secretCard: card.id, item: item?.id) }
+        try await withSecret(turn, answers: false) { source, validate in
+            var fields = ["threadId": id, "turn": stable, "secretCard": card.id]
+            fields["secretRef"] = item?.id
+            let proof = try await app.secretProof("chat.direct.secret.choices", fields, source: source)
+            try validate()
+            found = try await source.directSecretChoices(id, turn: stable, secretCard: card.id, item: item?.id, proof: proof)
+        }
         return found
     }
 
-    private func withSecret(_ turn: DirectTurn, answers: Bool = true, _ send: @MainActor (LiveCompanionSource) async throws -> Void) async throws {
+    private func withSecret(_ turn: DirectTurn, answers: Bool = true, _ send: @MainActor (LiveCompanionSource, @MainActor () throws -> Void) async throws -> Void) async throws {
         let mac = app.sessionTicket()
         guard let session = app.currentSession(mac), let ticket = chat.ticket(), let grant = authority.grant,
               !app.isDemoMode, app.macFeatures?.contains(DirectChat.secretFeature) == true else { throw DirectSecretFailure.changed }
@@ -845,7 +865,15 @@ struct DirectChatView: View {
             }
         }
         do {
-            try await DirectChat.answerSecret(alwaysAsk: app.alwaysAsk, windowOpen: {
+            try app.beginPhoneWrite()
+            defer { app.finishPhoneWrite(session, ticket: mac, asked: false) }
+            if app.supportsChangeSessions {
+                try validate()
+                try await send(session.source, validate)
+                asksAgain = answers
+                return
+            }
+            try await DirectChat.answerSecret(alwaysAsk: true, windowOpen: {
                 let owed = session.lockOwed
                 guard await app.windowSafe(session), !owed, app.approvalsUnlockedUntil(now: Date()) != nil else { return false }
                 // The kept window may have ended on the Mac, and the value can only be taken once.
@@ -856,7 +884,7 @@ struct DirectChatView: View {
                 guard !session.lockOwed else { throw DirectSecretFailure.unlock }
             }, validate: validate, send: {
                 asksAgain = answers
-                try await send(session.source)
+                try await send(session.source, validate)
             }, forgetWindow: { app.forgetApprovalsWindow(session, ticket: mac) },
                relock: { app.closeAskedWindow(session, ticket: mac) })
         } catch DirectSecretFailure.changed {
@@ -888,15 +916,17 @@ struct DirectChatView: View {
                                            readOnly: self.snapshot?.chat.readOnly ?? true)
             else { throw ApprovalLocalRefusal("The chat changed. Check the latest request.") }
         }
+        guard (try? app.beginPhoneWrite()) != nil else { return }
+        let asked = app.alwaysAsk
         turboAction = action
         turboFailure = nil
         Task {
-            defer { turboAction = nil }
+            defer { turboAction = nil; app.finishPhoneWrite(session, ticket: mac, asked: asked) }
             do {
                 try await action.perform(unlocked: {
                     if demo { return true }
                     let owedLock = session?.lockOwed == true
-                    guard await app.windowSafe(session), !owedLock else { return false }
+                    guard await app.windowSafe(session), !app.alwaysAsk, !owedLock else { return false }
                     return app.approvalsUnlockedUntil(now: Date()) != nil
                 }, unlock: {
                     try validate()
@@ -1277,7 +1307,7 @@ private struct DirectTerminalStartSheet: View {
             }
             .padding(20)
             .themedGroupedSurface()
-            .navigationTitle("Open terminal")
+            .phoneTitle("Open terminal")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

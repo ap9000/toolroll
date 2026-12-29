@@ -42,7 +42,7 @@ private func records() throws -> [Data] {
     var order = [String]()
     let token = UUID()
     let watch = Task {
-        try await h.client.terminalWatch(gen, id: terminal, operation: nil, token: token) { event in
+        try await h.client.terminalWatch(gen, id: terminal, operation: nil, token: token, retainRevision: 0) { event in
             switch event {
             case .replay: order.append("replay")
             case .ready: order.append("ready")
@@ -52,6 +52,7 @@ private func records() throws -> [Data] {
         }
     }
     try await waitUntil("renderer returned one batch") { await h.mac.credits[3] == 8 }
+    #expect(await h.mac.params.last?["retainRevision"] == "0")
     #expect(order == ["replay","ready","live","live","live","live"])
     await h.client.cancelTerminal(token)
     _ = await watch.result
@@ -378,7 +379,11 @@ private func records() throws -> [Data] {
         phoneNoisePriv: X25519KeyPair.generate().privateKey,
         deviceRelayPriv: Data(repeating: 1, count: 32))
     #expect(result.hello.features?.contains("terminals.v1") == true)
-    _ = try await client.terminalGeneration()
+    let generation = try await client.terminalGeneration()
+    do {
+        _ = try await client.terminalSettings(generation)
+        Issue.record("A Mac without terminal settings accepted the read")
+    } catch TerminalFailure.unavailable {}
     await client.disconnect()
     let legacy = try Harness(terminals: false)
     _ = try await legacy.connect()
@@ -408,4 +413,99 @@ private func records() throws -> [Data] {
         }
     }
     #expect((420...480).contains(paid))
+}
+
+@Test func terminalAccessReviewPreservesScopeAndRoute() throws {
+    let json = """
+    {"device":"phone","principal":"scope","revision":0,"level":"watch","relay":"wss://relay.test",
+     "approvedRelay":"wss://relay.test","projects":[{"id":"a","name":"Atlas","choice":"off","away":false}]}
+    """
+    let settings = try JSONDecoder().decode(TerminalSettings.self, from: Data(json.utf8))
+    var edit = settings.draft
+    #expect(edit.level == .watch && edit.revision == 0)
+    #expect(settings.projects.first?.choice == .off)
+    edit.exceptions["a"] = .inherit
+    let encoded = try JSONEncoder().encode(edit)
+    #expect(try JSONDecoder().decode(TerminalSettings.Edit.self, from: encoded) == edit)
+    #expect(settings.accepts(edit))
+    edit.relay = "wss://other.test"
+    #expect(!settings.accepts(edit))
+    edit.relay = ""
+    edit.exceptions["unknown"] = .control
+    #expect(!settings.accepts(edit))
+}
+
+@Test func terminalListDistinguishesUnavailableOffAndNoSessions() throws {
+    func read(_ content: String) throws -> PhoneTerminalList {
+        try JSONDecoder().decode(PhoneTerminalList.self, from: Data(content.utf8))
+    }
+    let old = try read(#"{"terminals":[],"projects":[]}"#)
+    let off = try read(#"{"terminals":[],"projects":[],"accessOff":true}"#)
+    let empty = try read(#"{"terminals":[],"projects":[],"accessOff":false}"#)
+    #expect(TerminalListState(list: nil, supportsSettings: true) == .unreachable)
+    #expect(TerminalListState(list: old, supportsSettings: false) == .macSettings)
+    #expect(TerminalListState(list: off, supportsSettings: true) == .off)
+    #expect(TerminalListState(list: empty, supportsSettings: true) == .empty)
+}
+
+@Test func terminalSettingsOverNoiseBindsTheReviewedEdit() async throws {
+    let h = try Harness(terminals: true)
+    let initial = #"{"device":"dev-1","principal":"review","revision":0,"level":"watch","relay":"","projects":[]}"#
+    await h.mac.set("terminal.settings.v1", .result(initial))
+    _ = try await h.connect()
+    let gen = try await h.client.terminalGeneration()
+    let settings = try await h.client.terminalSettings(gen)
+    #expect(settings.level == .watch && settings.revision == 0)
+    let success = #"{"saved":true}"#
+    await h.mac.set("terminal.save.v1", .result(success))
+    var lower = settings.draft
+    lower.level = .off
+    let lowered = try await h.client.saveTerminalSettings(gen, edit: lower)
+    #expect(lowered == nil)
+    func request(_ expected: String) async throws {
+        let data = try #require(await h.mac.lastTerminalSave)
+        let body = try JSONSerialization.jsonObject(with: data) as! NSDictionary
+        let terms = try JSONSerialization.jsonObject(with: Data(expected.utf8)) as! NSDictionary
+        #expect(body == terms)
+    }
+    try await request(#"{"edit":{"device":"dev-1","principal":"review","revision":0,"before":"watch","previousRelay":"","level":"off","relay":"","exceptions":{}}}"#)
+    let off = #"{"device":"dev-1","principal":"updated","revision":1,"level":"off","relay":"","projects":[]}"#
+    await h.mac.set("terminal.settings.v1", .result(off))
+    var raise = try await h.client.terminalSettings(gen).draft
+    raise.level = .watch
+    let edit = #"{"device":"dev-1","principal":"updated","revision":1,"before":"off","previousRelay":"","level":"watch","relay":"","exceptions":{}}"#
+    let approval = #"{"challenge":"proof","rpId":"toolroll.dev","allowCredentials":[{"id":"key","type":"public-key"}],"userVerification":"required","verb":"terminal","wording":"Change terminal access for this phone","expiresAt":"2026-12-28T17:01:00Z"}"#
+    let pending = #"{"saved":false,"edit":\#(edit),"approval":\#(approval)}"#
+    await h.mac.set("terminal.save.v1", .result(pending.replacingOccurrences(of: "watch", with: "control")))
+    do {
+        _ = try await h.client.saveTerminalSettings(gen, edit: raise)
+        Issue.record("The Mac changed the requested level")
+    } catch TerminalFailure.invalid {}
+    await h.mac.set("terminal.save.v1", .result(pending))
+    let review = try await h.client.saveTerminalSettings(gen, edit: raise)
+    let challenge = try #require(review?.challenge)
+    #expect(challenge == "proof")
+    try await request(#"{"edit":\#(edit)}"#)
+    let proof = WebAuthnAssertion(credentialId: "key", clientDataJSON: "data", authenticatorData: "auth", signature: "signature", userHandle: "user")
+    await h.mac.set("terminal.save.v1", .result(success))
+    let saved = try await h.client.saveTerminalSettings(gen, edit: raise, challenge: challenge, assertion: proof)
+    #expect(saved == nil)
+    try await request(#"{"edit":\#(edit),"challenge":"proof","assertion":{"credentialId":"key","clientDataJSON":"data","authenticatorData":"auth","signature":"signature","userHandle":"user"}}"#)
+    await h.mac.set("terminal.save.v1", .error(code: "not_found", message: "Access changed"))
+    do {
+        _ = try await h.client.saveTerminalSettings(gen, edit: raise)
+        Issue.record("A stale save succeeded")
+    } catch let error as CompanionRPCError {
+        #expect(error.code == "not_found")
+    }
+    await h.client.disconnect()
+    let legacy = try Harness(terminals: true)
+    _ = try await legacy.connect()
+    let old = try await legacy.client.terminalGeneration()
+    do {
+        _ = try await legacy.client.saveTerminalSettings(old, edit: raise)
+        Issue.record("A Mac without settings accepted the edit")
+    } catch TerminalFailure.unavailable {}
+    #expect(await legacy.mac.lastTerminalSave == nil)
+    await legacy.client.disconnect()
 }

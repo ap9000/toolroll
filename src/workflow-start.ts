@@ -5,7 +5,7 @@ import { z } from "zod";
 import { currentWorkflowDraft, mintSharedActionReview } from "./chat-actions.js";
 import { confirmLeadProposal } from "./lead-doors.js";
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
-import type { PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import type { PasskeyActionProof } from "./companion/passkey-gate.js";
 import { changed, checkWorkflowText, manualStart, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
@@ -289,7 +289,7 @@ export function workflowChallenge(store: Store, who: VerifiedApprover, params: R
   return { ...binding, review: nonce };
 }
 
-export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyAssertionProof): WorkflowResult {
+export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyActionProof): WorkflowResult {
   return store.transact(() => {
     const { draft, binding, display } = review(store, who, params["workflow"], now, !!proof);
     if (store.isDemo() || display.digest !== params["digest"] || typeof params["nonce"] !== "string" ||

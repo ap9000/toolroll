@@ -509,7 +509,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskSteps: (principal, params) => asDevice(principal, () => {
       const family = familyInView(params, true);
       const now = runtime.clock();
-      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false, canSee: repo => runtime.visible(repo) });
+      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
+        canRecover: store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
       if (family.problem !== null) return checkEngineResponse("stepCards", cards);
       Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);

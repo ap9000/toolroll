@@ -5,7 +5,7 @@ export function closeFinding(store: Store, input: CloseFindingInput, now: Date) 
   return store.transact(() => {
     const result = close(store, input, now);
     if (result.ok) {
-      for (const role of ["person", "lead"]) store.resolveEpisode("finding-" + role + ":" + input.id + ":" + input.expectedRound, now);
+      for (const role of ["person", "lead"]) store.resolveEpisodes("finding-" + role + ":" + input.id, now);
     }
     return result;
   });

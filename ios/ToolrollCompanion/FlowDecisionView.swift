@@ -41,7 +41,7 @@ struct FlowDecisionView: View {
             }
             .background(ToolrollTheme.paper)
             .composerBar { dock }
-            .navigationTitle(read.flow.name)
+            .phoneTitle(read.flow.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

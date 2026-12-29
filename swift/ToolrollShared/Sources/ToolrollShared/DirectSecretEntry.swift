@@ -257,6 +257,7 @@ public final class DirectSecretEntry {
         problem = nil
         stopped = false
         let ticket = revision
+        let draft = value
         defer {
             sending = nil
             asked = nil
@@ -285,7 +286,10 @@ public final class DirectSecretEntry {
         } catch {
             let failure = error as? DirectSecretFailure ?? .unavailable
             // Dismissing the passkey sheet sends nothing, so what was typed is still there to save.
-            if failure == .name, revision == ticket &+ 1 { name = typed }
+            if failure == .unlock, sent, revision == ticket &+ 1 {
+                value = draft
+                name = typed
+            } else if failure == .name, revision == ticket &+ 1 { name = typed }
             else if failure != .unlock { clear() }
             problem = failure
         }
