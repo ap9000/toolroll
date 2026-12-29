@@ -446,6 +446,15 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     expect(steps.findings).toEqual([{ id: (sent as { id: number }).id, source: "person", from: "a person", severity: "HIGH", file: "src/item.ts", line: 12, summary: "Handle null case", state: expect.any(String) }]);
     expect(steps.stopped).toBeUndefined();
 
+    // A finding that waits on its sender is shown to a teammate, who isn't asked to decide it.
+    const waitingOn = async (sender: string) => {
+      store.handle.prepare("UPDATE finding SET state='with-person', escalation='person', sent_by=? WHERE id=?").run(sender, (sent as { id: number }).id);
+      return (await reads.taskSteps(beaPrincipal, { task: "t-vis" }) as Steps).findings?.map(one => one.state);
+    };
+    expect(await waitingOn("alex")).toEqual(["open"]);
+    expect(await waitingOn("bea")).toEqual(["with-person"]);
+    store.handle.prepare("UPDATE finding SET state='open', escalation=NULL, sent_by='alex' WHERE id=?").run((sent as { id: number }).id);
+
     const stopRun = startRun("t-stop", repoA, repoA);
     expect(requestTaskStop(store, { taskId: "t-stop", runId: stopRun, by: "alex", via: "web" }, clock()).ok).toBe(true);
     store.finishRun(stopRun, { outcome: "failed", reason: "interrupted", committed: false, now: clock() });

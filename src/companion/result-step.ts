@@ -22,6 +22,12 @@ export function phoneFindings(store: Store, family: TaskFamily, account: string)
       if (result.length === FINDINGS_MAX) break;
       result.push(...read.all(root.id, state, current.repo, account, FINDINGS_MAX - result.length));
     }
+    // Everyone who can see the task sees its findings. Only the sender is asked to decide one.
+    if (result.length < FINDINGS_MAX) result.push(...store.handle.prepare(`SELECT id, source, sent_by, severity, file, line, summary,
+      CASE state WHEN 'with-person' THEN 'open' ELSE state END AS state, task_id, source_run, revision
+      FROM finding INDEXED BY finding_family WHERE family_root=? AND repo=?
+      AND sent_by<>? AND NOT (source='build-review' AND sent_by='automatic review') ORDER BY id DESC LIMIT ?`)
+      .all(root.id, current.repo, account, FINDINGS_MAX - result.length));
     return result;
   }, []);
   const earlier: number[] = [];
