@@ -5,10 +5,7 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## 0.9.262 — 2026-12-28
-
-Watch terminals from your iPhone without setting anything up, follow live work above the message box, and archive
-several threads at once.
+## Unreleased
 
 ### New
 
