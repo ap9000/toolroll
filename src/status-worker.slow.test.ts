@@ -422,6 +422,17 @@ exit 126
   expect(runs()).toHaveLength(1);
 });
 
+/** Waits in real time. `expect.poll` moves a faked clock on by its interval at every look, which ran a check's three
+ *  seconds out in about half that, and an answered check was then asked again. */
+const realTimeout = setTimeout;
+async function sooner<T>(look: () => T | Promise<T>, wanted: T, withinMs: number): Promise<void> {
+  const until = performance.now() + withinMs;
+  for (let seen = await look(); ; seen = await look()) {
+    if (seen === wanted || performance.now() >= until) { expect(seen).toBe(wanted); return; }
+    await new Promise(done => realTimeout(done, 50));
+  }
+}
+
 test("a sign-in that couldn't be read is asked again on the next background pass, not two minutes later", async ({ onTestFinished }) => {
   // Busy computer: the startup check, its one retry and the first pass all run out of time; the next pass (30 s on)
   // must ask again, or the welcome says "couldn't check" for two minutes. The test says when it stops being busy:
@@ -430,25 +441,32 @@ test("a sign-in that couldn't be read is asked again on the next background pass
 echo "$*" >> '${dir}/runs'
 if [ ! -f '${dir}/free' ]; then exec /bin/sleep 30; fi
 echo answered >> '${dir}/answers'
+/bin/sleep 3.5
 echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}'
 `);
   let passes = 0;
   server = createDecisionServer({ ...options(), leadByDefault: true, backgroundChecks: true, onBackgroundPass: () => { passes += 1; } });
   await expect.poll(() => existsSync(join(dir, "runs")) ? readFileSync(join(dir, "runs"), "utf8").trim().split("\n").length : 0, { timeout: 15_000 }).toBe(2);
   await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 15_000 }).toBe("unknown");
-  // Drive the real maintenance interval and its age check together. Worker timeouts and IPC stay real.
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], shouldAdvanceTime: true });
+  // The console's deadlines, maintenance interval and age check all read this clock. It keeps real time until the
+  // computer stops being busy, then moves only when the test moves it. Workers and IPC stay real.
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+  vi.setTimerTickMode("interval");
   onTestFinished(() => { vi.useRealTimers(); });
+  const started = Date.now();
   server.emit("listening");
-  await expect.poll(() => passes, { timeout: 15_000 }).toBe(1);
+  await sooner(() => passes, 1, 15_000);
   expect((await agents()).find(one => one.id === "claude")?.state).toBe("unknown");
   // The checks that ran out of time ended their workers, so the next pass needs loaded ones too (loadWorkers).
   await loadWorkers();
   writeFileSync(join(dir, "free"), "");
-  await vi.advanceTimersByTimeAsync(30_000);
-  await expect.poll(() => passes, { timeout: 15_000 }).toBe(2);
-  await expect.poll(async () => (await agents()).find(one => one.id === "claude")?.state, { timeout: 45_000, interval: 500 }).toBe("signed-in");
-  // A check the computer was too busy to finish is stopped and asked once more; one that answered never is.
+  // The command answers after 3.5 real seconds, longer than a check may take. The clock stops exactly at the next pass,
+  // so no deadline can go by while that check runs, however slow the computer is.
+  vi.setTimerTickMode("manual");
+  await vi.advanceTimersByTimeAsync(started + 30_000 - Date.now());
+  await sooner(() => passes, 2, 15_000);
+  await sooner(async () => (await agents()).find(one => one.id === "claude")?.state, "signed-in", 45_000);
+  // One answered check, asked once.
   expect(readFileSync(join(dir, "answers"), "utf8").trim().split("\n")).toEqual(["answered"]);
 }, 90_000);
 
