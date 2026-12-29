@@ -1246,11 +1246,11 @@ describe("the lead's turn", () => {
   test("a Page slug stays usable through a large write and read, while invalid calls never create pages", async () => {
     const base = realpathSync(mkdtempSync(join(tmpdir(), "lead-pages-")));
     try {
-      const repo = fixtureRepository(join(base, "mayhem-spire"));
+      const repo = fixtureRepository(join(base, "garden-quest"));
       store.upsertProject(repo, "Example", T0);
       who = principal("alex", [repo]);
-      const slug = "mayhem-spire-plan", body = "Milestone notes. ".repeat(550) + "[[" + slug + "]]";
-      const page = { slug, body, title: "mayhem-spire plan", rationale: "Save the requested plan." };
+      const slug = "garden-quest-plan", body = "Milestone notes. ".repeat(550) + "[[" + slug + "]]";
+      const page = { slug, body, title: "garden-quest plan", rationale: "Save the requested plan." };
       const script = scripted([load("page_create", "page_list", "page_read"),
         answer([call("use_tool", { name: "page_create", input: page }),
           call("page_create", { ...page, slug: "bad", body: "b".repeat(34000) })]),
@@ -1261,7 +1261,7 @@ describe("the lead's turn", () => {
       expect(made.page.slug).toBe(slug);
       expect(refused.message).toContain("page_edit");
       expect(list.pages).toMatchObject([{ slug, title: "[path] plan" }]);
-      expect(read.page).toMatchObject({ slug, body: body.replace("mayhem-spire", "[path]") });
+      expect(read.page).toMatchObject({ slug, body: body.replace("garden-quest", "[path]") });
       expect(read.links).toContainEqual(expect.objectContaining({ kind: "page", exists: true, target: slug }));
     } finally {
       rmSync(base, { recursive: true, force: true });

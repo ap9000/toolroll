@@ -25,7 +25,6 @@ const unavailable = (reason: string) => ({ status: "not offered", reason } as co
 const gap = (at: `src/${string}.ts:${number}`, symptom: string) => ({ status: "gap", at, symptom } as const);
 type Row = { [K in Use]: ReturnType<typeof works<K>> | ReturnType<typeof unavailable> | ReturnType<typeof gap> };
 
-const keychain = gap("src/agent-fence.ts:1410", "On a Mac a read-only turn can ask you to sign in again while builds still work.");
 const login = gap("src/exhaustion.ts:57", "An authentication request can fail the task without pausing it or showing a sign-in notice.");
 const full = unavailable("Builds and repairs only. Choose Claude or Codex to plan or research.");
 const noReview = unavailable("Cannot isolate a reviewer. Choose Claude or Codex for review.");
@@ -51,8 +50,7 @@ const acp = {
   lead: noLead, auth: login, limit: noLimit,
 };
 export const matrix: Record<ProviderId, Row> = {
-  claude: { ...native, plan: keychain, scout: keychain, correction: keychain, investigate: keychain,
-    helpers: works("helpers"), secret: works("secret") },
+  claude: { ...native, helpers: works("helpers"), secret: works("secret") },
   codex: { ...native, secret: works("secret") },
   openrouter: { ...native, effort: noEffort, limit: noLimit },
   gemini: { ...native, chatTools: gap("src/agent-thread/chat-tools.ts:35", "Gemini chats started before the Antigravity check lack project tools. Check Gemini and start a new chat."), limit: noLimit, review: noReview, effort: noEffort,

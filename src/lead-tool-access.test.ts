@@ -274,11 +274,11 @@ test("only admitted IDs survive the filter, never a lookalike title, account, cr
     "whsec_" + "Z".repeat(24), "AIza" + "z_".repeat(17) + "z", "sk-" + "X_".repeat(16)].map(part => "t_" + part + "_1");
   for (const id of ["build-alpha-a", "build-alex-stage", "task-" + secret, outside, ...hidden]) {
     const repo = id === outside ? "/repo/other" : "/repo/alpha";
-    expect(fileTaskProposal(store, { id, title: "build-alpha-a /Users/person/file alex", repo, filedVia: "cli" }, NOW).ok).toBe(true);
+    expect(fileTaskProposal(store, { id, title: "build-alpha-a /Users/someone/file alex", repo, filedVia: "cli" }, NOW).ok).toBe(true);
   }
   expect(store.addEdge("build-alpha-a", outside)).toEqual({ ok: true });
   store.handle.prepare("UPDATE task SET title=? WHERE id=?").run("Danger " + secret, "task-" + secret);
-  store.recordAction({ taskId: "/Users/person/file", repo: "/repo/alpha", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
+  store.recordAction({ taskId: "/Users/someone/file", repo: "/repo/alpha", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
   store.recordAction({ taskId: outside, repo: "/repo/other", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
   const ctx = { store, who, step: 1, now: NOW, readDecisions: new Map(), draft: () => null };
   for (const task of hidden) {
@@ -293,7 +293,7 @@ test("only admitted IDs survive the filter, never a lookalike title, account, cr
   for (const response of [list, executeLeadTool(ctx, "get_recent_updates", {}), executeLeadTool(ctx, "queue", { repo: "r1" }),
     executeLeadTool(ctx, "get_task", { task: "build-alpha-a" }), executeLeadTool(ctx, "get_task", { task: outside })]) {
     const sent = JSON.stringify(response);
-    for (const denied of [outside, secret, "alex", "/Users/person"]) expect(sent).not.toContain(denied);
+    for (const denied of [outside, secret, "alex", "/Users/someone"]) expect(sent).not.toContain(denied);
   }
 });
 

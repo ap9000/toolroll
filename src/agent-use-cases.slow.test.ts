@@ -109,7 +109,8 @@ function checkAccess(w: Wire, key: Use, readOnly: boolean) {
     const original = join(home, w.login);
     expect(fence.some(parent => original === parent || original.startsWith(parent + sep))).toBe(true);
   }
-  return provider !== "claude" || fenceGrants.guard?.keychain === true;
+  if (provider === "claude") expect(fenceGrants.guard?.keychain).toBe(!readOnly || key === "review");
+  return true;
 }
 
 function attempt(store: Store, w: Wire, task: string, role: "builder" | "planner" | "scout" = "builder", retryAt?: Date) {
@@ -169,7 +170,9 @@ const loginCheck = (w: Wire) => {
 
 async function taskTurn(store: Store, w: Wire, id: number, request: Invocation, body: string, onStreamEvent?: RunOptions["onStreamEvent"], clock = now) {
   const { provider, adapter, home, cwd, model } = w;
-  const script = loginCheck(w) + " || exit 81\n" + body;
+  const readOnlyClaude = provider === "claude" && (request.phase === "plan" || request.readOnly || store.getRun(id)?.role === "planner");
+  const login = readOnlyClaude ? 'test "$CLAUDE_CODE_OAUTH_TOKEN" = fixture-current-access' : loginCheck(w);
+  const script = login + " || exit 81\n" + body;
   if (buildsOnly(provider)) {
     // Pi and ACP require a nested sandbox at the gateway. Exercise the same adapter, transport and retained record.
     const { result, parsed } = await launch(w, request, script, onStreamEvent ? { onStreamEvent } : {});
@@ -182,9 +185,16 @@ async function taskTurn(store: Store, w: Wire, id: number, request: Invocation, 
   }
   const result = await invokeAgent(store, id, { provider, model }, request, {
     cwd, keyHome: home, clock, useRunHost: false, ...(onStreamEvent ? { onStreamEvent } : {}),
+    ...(readOnlyClaude ? { claudeSignIn: { platform: "darwin" as const, read: () => JSON.stringify({
+      claudeAiOauth: { accessToken: "fixture-current-access", refreshToken: "fixture-private-refresh", expiresAt: clock().getTime() + 600_000 },
+    }) } } : {}),
     versionProbe: () => w.buffered("echo 0.57.0"),
     runner: (_file, args, options) => {
       checkChoice(w, args);
+      if (readOnlyClaude) {
+        expect(JSON.stringify(options).includes("fixture-private-refresh")).toBe(false);
+        expect(args.some(arg => arg.includes("fixture-current-access"))).toBe(false);
+      }
       return adapter.defaultRunner("/bin/sh", [w.standIn(script), ...args], w.options(options));
     },
   });
@@ -388,7 +398,8 @@ async function failures(store: Store, w: Wire, prove: Proof) {
       expect(ended).toMatchObject({ disposition: "auth-expired", provider });
       const failure = { provider, authMode, runId: failed.id, taskRef: failed.taskRef, now: now() };
       expect(pauseForAuth(store, failure).opened).toBe(false);
-      expect(signInNotices(store)).toMatchObject([{ provider, command: expect.stringMatching(/\S/), title: expect.stringMatching(/\S/) }]);
+      expect(signInNotices(store)).toMatchObject([{ provider, title: expect.stringMatching(/\S/),
+        command: provider === "claude" ? "" : expect.stringMatching(/\S/) }]);
       expect(signInGate(store, [provider], now()).waiting).toBeTruthy();
       const later = new Date(now().getTime() + 3600000);
       expect(signInGate(store, [provider], later).waiting).toBeNull();
