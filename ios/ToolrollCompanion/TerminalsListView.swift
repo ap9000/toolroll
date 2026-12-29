@@ -127,6 +127,7 @@ struct TerminalsListView: View {
         }
         .alert(startMessage ?? "", isPresented: Binding(get: { startMessage != nil }, set: { if !$0 { startMessage = nil } })) {
             if let operation = unresolved {
+                Button("Refresh terminals") { Task { await store.refresh() } }
                 Button("Forget request", role: .destructive) { store.forgetStart(operation) }
                 Button("Cancel", role: .cancel) {}
             } else {
@@ -134,7 +135,7 @@ struct TerminalsListView: View {
             }
         } message: {
             if unresolved != nil {
-                Text("Check Terminals on your Mac first. Forgetting this request won’t stop a running shell.")
+                Text("Check for a running shell first. Forgetting the request won’t stop it.")
             }
         }
         .onChange(of: store.projects) { _, projects in

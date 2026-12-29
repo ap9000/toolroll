@@ -180,7 +180,7 @@ export function pauseForAuth(
       VALUES (?, ?, ?, ?, ?, ?)`).run(args.provider, ordinal, args.authMode ?? "subscription", args.now.toISOString(), args.runId, args.taskRef);
     const pause = readPause(db.prepare("SELECT * FROM provider_auth_pause WHERE id = ?").get(Number(inserted.lastInsertRowid))!);
     notifyOperators(store, `auth-expired:${pause.provider}:${pause.ordinal}`, {
-      kind: "auth-expired",
+      kind: "auth-expired", taskRef: args.taskRef,
       ...(!pauseCommand(pause) ? {
         subject: `${signInReason(pause)}.`,
         body: "Tasks resume automatically when Claude responds.",
@@ -193,20 +193,21 @@ export function pauseForAuth(
   });
 }
 
-/**
- * One message per instance operator, addressed to them: only someone at this
- * computer can sign an agent back in, and a personal notification reaches that
- * person on every channel they paired (Telegram, Slack, Discord, Teams) and in
- * the console, whichever projects those channels follow.
- */
-function notifyOperators(store: Store, key: string, message: { kind: "auth-expired" | "auth-restored"; subject: string; body: string }, now: Date): void {
+/** Personal alerts reach each operator even when their paired channels follow other projects. */
+function notifyOperators(
+  store: Store,
+  key: string,
+  message: { kind: "auth-expired" | "auth-restored"; subject: string; body: string; taskRef?: number | null },
+  now: Date,
+): void {
   const operators = store.accountFacts().map(one => one.name).filter(name => store.isInstanceOperator(name));
+  const task = message.taskRef ? store.refById(message.taskRef) : null;
   for (const recipient of operators) {
     store.enqueueNotification({
       dedupeKey: `${SIGN_IN_KEY_PREFIX}${key}:${recipient}`,
       kind: message.kind,
       pushClass: "attention",
-      link: "/",
+      link: task?.repo && store.accountCanAccess(recipient, task.repo) ? "/n/" + task.id : "/",
       subject: message.subject,
       body: message.body,
       recipient,
@@ -239,6 +240,15 @@ export function liftAuthPause(
     store.handle.prepare("UPDATE provider_auth_pause SET lifted_at = ?, lifted_by = ?, lifted_how = ?, resumed = ? WHERE id = ? AND lifted_at IS NULL")
       .run(now.toISOString(), by.slice(0, 120), how, resumed, pause.id);
     const name = providerName(provider);
+    const prefix = `${SIGN_IN_KEY_PREFIX}auth-expired:${pause.provider}:${pause.ordinal}:`;
+    // The recipients at the time of the outage may no longer be operators.
+    const pending = store.handle.prepare(`SELECT dedupe_key FROM notification WHERE dedupe_key >= ? AND dedupe_key < ?
+      AND resolved_at IS NULL AND kind = 'auth-expired' AND dedupe_key = ? || recipient ORDER BY dedupe_key LIMIT 100`);
+    for (;;) {
+      const rows = pending.all(prefix, prefix + "\uffff", prefix);
+      for (const row of rows) store.resolveEpisode(String(row["dedupe_key"]), now);
+      if (rows.length < 100) break;
+    }
     notifyOperators(store, `auth-restored:${pause.provider}:${pause.ordinal}`, {
       kind: "auth-restored",
       subject: `${name} is signed in again, ${resumed} ${resumed === 1 ? "task" : "tasks"} resumed`,

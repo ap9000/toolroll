@@ -442,31 +442,44 @@ export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unkno
   return { ok: true, said: `Card added to ${zoneWords(stage.title)}`, card };
 }
 
-/**
- * Start a workflow run for a chosen task preset inside the caller's existing store transaction.
- * Reuses an active workflow of the same preset name in `repo` (or creates it from the preset definition),
- * and adds a card for the request: its own steps file the work, so no task is filed beside it.
- */
+// Only unchanged, unconnected copies can stand in for a built-in. A name alone never authorizes a start.
+export function recentPresetFlow(store: Store, repo: string, preset: WorkflowPreset) {
+  const row = store.handle.prepare(`SELECT id FROM (SELECT id, repo, state, name, updated_at FROM flow ORDER BY id DESC LIMIT 100)
+    WHERE repo=? AND state='active' AND name=? ORDER BY updated_at DESC, id DESC LIMIT 1`).get(repo, preset.name);
+  const copy = row ? store.getFlow(Number(row.id)) : null;
+  const unchanged = copy !== null && copy.revision === 1 && copy.definitionJson === JSON.stringify(preset.definition)
+    && !store.handle.prepare(`SELECT 1 FROM flow_trigger WHERE flow=?
+      UNION ALL SELECT 1 FROM flow_browser_grant WHERE flow=? AND revoked_at IS NULL
+      UNION ALL SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL LIMIT 1`).get(copy.id, copy.id, copy.id);
+  return { copy, unchanged };
+}
+
 export function startPresetWorkflow(
   store: Store,
-  input: { repo: string; preset: WorkflowPreset; title: string; description?: string | null },
+  input: { repo: string; preset: WorkflowPreset | null; exact?: FlowRow | null; title: string; description?: string | null },
   actor: string,
   now: Date,
 ): { ok: true; flowId: number; cardId: number; href: string } | { ok: false; message: string } {
   const title = input.title.replace(/[\r\n\t]+/g, " ").trim(), description = (input.description ?? "").trim();
   if (title.length > TEXT_LIMITS.flowCardTitle) return { ok: false, message: `Keep the title to ${TEXT_LIMITS.flowCardTitle} characters; put the rest in the details.` };
   if (description.length > TEXT_LIMITS.flowCardDescription) return { ok: false, message: `Keep the details to ${TEXT_LIMITS.flowCardDescription.toLocaleString("en-US")} characters to start a workflow.` };
-  const existing = store.listFlows([input.repo]).find(f => f.state === "active" && f.name === input.preset.name);
+  let existing = input.exact;
+  if (existing === undefined && input.preset) {
+    const { copy, unchanged } = recentPresetFlow(store, input.repo, input.preset);
+    if (copy && !unchanged) return { ok: false, message: "Reload and choose the saved workflow." };
+    existing = copy;
+  }
+  if (!existing && !input.preset) return { ok: false, message: "Choose an available workflow." };
   const flowId = existing?.id ?? store.createFlow({
     repo: input.repo,
-    name: input.preset.name,
-    definitionJson: JSON.stringify(input.preset.definition),
+    name: input.preset!.name,
+    definitionJson: JSON.stringify(input.preset!.definition),
     by: actor,
   }, now);
   const flow = store.getFlow(flowId);
   if (!flow) return { ok: false, message: "That workflow couldn't be opened. Try again." };
   const added = addCardToFlow(store, flow, {
-    title: title || input.preset.name,
+    title: title || flow.name,
     description: description || null,
     stage: null,
   }, actor, now);

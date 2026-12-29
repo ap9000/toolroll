@@ -19,7 +19,7 @@ import { answerStandsMs, createConnectionChecker, SIGNED_OUT_RECHECK_MS, signInF
 import { codexLimitsPass, codexSignedInNow, readCodexLimits } from "./codex-limits.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
-import { BACKGROUND_STATUS_TIMEOUT_MS, statusProbe } from "./status-probe.js";
+import { BACKGROUND_STATUS_TIMEOUT_MS, prepareCommand, statusProbe } from "./status-probe.js";
 import { boundedAcl } from "./trusted-path.js";
 import { acpCheckedHere, acpCheckEvidenceHere } from "./welcome-facts.js";
 
@@ -606,6 +606,34 @@ describe("where a status command may never run, what it may be handed, and its d
     expect(result).toMatchObject({ code: 126, notFound: false });
     expect(resolutions).toBe(2);
     expect(ranIt()).toBe(false);
+  });
+
+  test("a refusal is late only when its own check ran out of time, not an unrelated folder's", () => {
+    marking(bin);
+    const other = join(dir, "other-bin"), missed: string[] = [];
+    mkdirSync(other);
+    // `slow` ends the path whose ACL can't be read in time.
+    let slow = "/other-bin";
+    const prepared = () => prepareCommand("claude", { PATH: `${bin}:${other}`, HOME: home }, [], Date.now() + 60_000, process.getuid?.(), () => path => {
+      if (!path.endsWith(slow)) return { ok: true };
+      missed.push(path);
+      return { ok: false, why: "can't be read in time", late: true };
+    });
+    // The unrelated folder is only left off the PATH handed on; then the program really is swapped.
+    const launch = prepared();
+    if (!launch.ok) throw new Error(JSON.stringify(launch));
+    expect(missed.length).toBeGreaterThan(0);
+    rmSync(join(bin, "claude"));
+    writeFileSync(join(other, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    symlinkSync(join(other, "claude"), join(bin, "claude"));
+    slow = "/nothing";
+    expect(launch.confirm()).toEqual({ ok: false, late: false });
+    // The last look itself runs out of time, and so does a first look at the program.
+    const again = prepared();
+    if (!again.ok) throw new Error(JSON.stringify(again));
+    slow = "/claude";
+    expect(again.confirm()).toEqual({ ok: false, late: true });
+    expect(prepared()).toMatchObject({ ok: false, late: true });
   });
 
   test("slow ACL reads stay inside the deadline: the whole check answers by then, and nothing runs", async () => {

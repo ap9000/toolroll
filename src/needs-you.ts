@@ -1,3 +1,5 @@
+import { LARGE_BRIEF, LARGE_CHANGE, reviewValue } from "./review-words.js";
+
 /** Every reason a task, result or flow card can wait on a person, in one
  * place: the plain sentence it shows and the one action that resolves it
  * (task-status.ts reads it for every surface). A reason no person can act
@@ -76,12 +78,9 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
     // Its own size and limit say exactly what to shorten.
     useReason: reason => /the planner can carry at most/.test(reason) },
   "choose-agent": { sentence: () => "Choose an agent to build this.", action: { code: "select-agent", label: "Choose an agent" } },
-  "fix-dependency": { sentence: () => "A task this one waits on didn't finish. Fix or remove it so this one can start.", action: { code: "repair-dependency", label: "Fix the required task" },
-    useReason: reason => /didn't finish|did not finish|before it finished/i.test(reason), withReason: reason => {
-      // A reason that already says what to do is said once.
-      const said = reason.replace(/[.\s]*$/, ".");
-      return said.endsWith("Fix or remove it so this one can start.") ? said : `${said} Fix or remove it so this one can start.`;
-    } },
+  "fix-dependency": { sentence: () => "A required task didn’t finish.", action: { code: "repair-dependency", label: "Fix the required task" },
+    useReason: reason => /didn't finish|did not finish|before it finished/i.test(reason),
+    withReason: reason => reason.replace(/ Fix or remove it so this one can start\.$/, "").replace(/[.\s]*$/, ".") },
   "add-requirement": { sentence: () => "This project is missing something the task needs. Add it so a builder can start.", action: { code: "repair-capability", label: "Add the requirement" } },
   "connect-builder": { sentence: () => "No builder works on this project yet. Connect one so the task can start.", action: { code: "start-worker", label: "Connect a builder" } },
   "start-builder": { sentence: () => "The builder is offline. Start the builder.", action: { code: "start-worker", label: "Start the builder" } },
@@ -96,7 +95,7 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
     action: { code: "inspect-task", label: "Open earlier version" } },
   history: { sentence: () => "Toolroll can't verify this version's history. Archive it to keep the result and clear the request.", action: { code: "inspect-task", label: "Open the task" } },
   // A finding the reviewer and the agent couldn't settle (findings.ts): only a person closes it.
-  finding: { sentence: () => "A finding has used its rounds. Read both sides and decide.", action: { code: "inspect-findings", label: "Open finding" } },
+  finding: { sentence: () => "The reviewer and builder couldn’t agree, so decide whether this needs a fix.", action: { code: "inspect-findings", label: "Open finding" } },
   // A plan that stopped on its checks (a planning incident): the task's own page offers Plan again first.
   "plan-again": { sentence: () => "The plan didn't pass its checks. Plan again, or edit the task.", action: { code: "inspect-task", label: "Plan again" } },
   // Planning failed again and again with no valid plan (plan-attempts-exhausted): the same way on, its own words.
@@ -195,7 +194,8 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
 
 /** A review may be queued or running. Its assignment is known in both cases. */
 export function reviewSentence(reviewer?: string | null): string {
-  return reviewer?.trim() ? `Assigned to ${reviewer.trim()}.` : "Automatic review is pending.";
+  const name = reviewValue(reviewer);
+  return name ? `Assigned to ${name}.` : "Automatic review is pending.";
 }
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
@@ -369,6 +369,8 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   "external-closed": "the linked issue was closed while it was being built",
   "repair-admission": "the repair could not start",
   "reviewer-error": "the review failed",
+  "reviewer-too-large": LARGE_CHANGE,
+  "reviewer-brief-too-large": LARGE_BRIEF,
   "malformed-report": "the research report was malformed",
   "attempts-exhausted": "it failed too many times in a row",
   "plan-revised": "the plan changed, so a fresh attempt took over",

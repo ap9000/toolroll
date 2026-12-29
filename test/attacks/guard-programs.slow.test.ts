@@ -1,7 +1,7 @@
 /** Native only. A launch may run and change any program the person has, but none that Toolroll runs outside the guard. */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, relative } from "node:path";
 import { beforeAll, expect, onTestFinished, test, vi } from "vitest";
@@ -13,6 +13,7 @@ import { openInTmux } from "../../src/peek-cli.js";
 import { guardedDatabase, ownProgram, startPrograms } from "../../src/program-folders.js";
 import { nodeIdentity } from "../../src/shared-deps.js";
 import { addShellPath } from "../../src/shell-path.js";
+import { ownStart, prepareCommand } from "../../src/status-probe.js";
 import { readClaudeLimits } from "../../src/subscription-usage.js";
 import { guardAvailable, guardCommand, npmCommand, ownCommand, type GuardPaths } from "../../src/toolroll-guard.js";
 import { marker, q, useScratch, write } from "./harness.js";
@@ -206,6 +207,24 @@ test("the Lead's own agent reads the folder and instructions Toolroll keeps for 
   const ran = spawnSync(launch.file, launch.args, { cwd, env: launch.env, encoding: "utf8" });
   expect(ran.stdout, ran.stderr).toBe(`${cwd}\ninstructions`);
   rmSync(cache, { recursive: true });
+});
+
+// Claude's installer leaves `claude` as a link to a file named by its version.
+test("a signing-in agent saves its own account however it was installed, and never another's", async () => {
+  const { root, databaseFile } = fixture(), bins = folder(join(root, "agents")), home = realpathSync(homedir()), account = join(home, ".claude.json");
+  const real = join(root, "versions/2.1.0");
+  write(real, "#!/bin/sh\necho saved >> \"$HOME/.claude.json\"\n"); chmodSync(real, 0o755);
+  onTestFinished(() => rmSync(account, { force: true }));
+  await person(databaseFile, bins);
+  for (const [name, saved] of [["claude", "{}\nsaved\n"], ["codex", "{}\n"]] as const) {
+    writeFileSync(account, "{}\n");
+    symlinkSync(real, join(bins, name));
+    const launch = prepareCommand(name, { PATH: bins, HOME: home }, [], Date.now() + 20_000), found = launch.ok ? launch.confirm() : null;
+    if (!found?.ok) throw new Error(`${name} was refused: ${JSON.stringify([launch, found])}`);
+    const start = ownStart(name, found, ["auth", "login"], { cwd: home });
+    const ran = spawnSync(start.file, start.args, { cwd: home, env: start.env, encoding: "utf8" });
+    expect(readFileSync(account, "utf8"), name + ran.stderr).toBe(saved);
+  }
 });
 
 test("tmux settings a build can write never run when Toolroll opens tmux", async context => {

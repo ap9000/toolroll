@@ -29,7 +29,7 @@ export default defineConfig({
     include: lane === undefined || lane === "" || lane === "all" ? ["src/**/*.test.ts", "test/attacks/**/*.test.ts"]
       : macPr ? JSON.parse(readFileSync(join(import.meta.dirname, ".macos-pr.json"), "utf8")) as string[]
       : laneFiles(import.meta.dirname, lane),
-    setupFiles: ["./test/setup-state.ts", "./test/file-hang-guard.ts"],
+    setupFiles: ["./test/setup-state.ts", "./test/file-hang-guard.ts", "./test/no-wide-kill.ts"],
     // The run's own temp root first (every worker inherits it; the teardown removes it), then the build.
     globalSetup: ["./test/temp-root.ts", "./test/ensure-build.ts"],
     maxWorkers: Number(process.env["VITEST_MAX_WORKERS"]) || defaultWorkers(),

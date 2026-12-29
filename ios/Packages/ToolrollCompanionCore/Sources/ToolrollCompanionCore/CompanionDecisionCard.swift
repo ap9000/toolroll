@@ -380,7 +380,51 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
     public let closed: String?
 }
 
+public struct FindingGroup: Identifiable, Sendable {
+    public var id: Int { representative.id }
+    public private(set) var representative: StepFinding
+    public private(set) var severity: String?
+    public private(set) var count = 1
+
+    public static func groups(_ rows: [StepFinding]) -> [Self] {
+        func rank(_ severity: String?) -> Int {
+            ["LOW", "MEDIUM", "HIGH"].firstIndex(of: severity?.uppercased() ?? "") ?? -1
+        }
+        var groups = [Self]()
+        var indices = [[String]: Int]()
+        for one in rows {
+            let key = [one.file ?? "", String(one.line ?? 0), one.summary.lowercased()]
+            guard let index = indices[key] else {
+                indices[key] = groups.count
+                groups.append(Self(representative: one, severity: one.severity))
+                continue
+            }
+            let shown = groups[index].representative
+            if (one.state == "with-person" ? 1 : 0, rank(one.severity)) > (shown.state == "with-person" ? 1 : 0, rank(shown.severity)) {
+                groups[index].representative = one
+            }
+            if rank(one.severity) > rank(groups[index].severity) { groups[index].severity = one.severity }
+            groups[index].count += 1
+        }
+        return groups.sorted { $0.representative.state == "with-person" && $1.representative.state != "with-person" }
+    }
+}
+
+public struct ResultAsk: Codable, Hashable, Sendable {
+    public static func requiresPasskeySetup(_ act: String) -> Bool {
+        ["accept", "decide", "review", "checks", "fix"].contains(act)
+    }
+
+    public let act, label, sentence: String
+    public let reply, changed, head, digest: String?
+    public let attempt, run: Int?
+    public let source, pass: String?
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
+    public private(set) var resultAsk: ResultAsk?
+    public private(set) var earlier: [Int]?
+    public var decisions: [StepFinding] { findings?.filter { $0.state == "with-person" } ?? [] }
     public private(set) var taskReplies: Bool?
     public private(set) var agentQuestion: AgentQuestion?
     public struct Release: Codable, Equatable, Sendable {

@@ -435,7 +435,9 @@ export const stepCardSchema = z.object({
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
 export const stepCardsSchema = z.object({
   recovery: z.object({
-    kind: z.enum(["archive", "scope", "plan", "finding"]), task: z.string(), summary: z.string(),
+    kind: z.enum(["archive", "scope", "plan", "finding", "initial", "retry", "unlink", "recheck", "resume", "reply", "unhold", "place", "route"]),
+    choices: z.array(z.object({ id: z.string(), label: z.string() })).optional(),
+    target: z.string().optional(), task: z.string(), summary: z.string(),
     stamp: z.string().optional(), version: z.string().optional(), source: z.string().optional(),
     goal: z.string().optional(), exclusions: z.string().optional(), paths: z.string().optional(),
     requirements: z.array(z.string()).optional(), budget: z.string().optional(),

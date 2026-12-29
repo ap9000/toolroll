@@ -441,7 +441,13 @@ public struct SkillStepActionResponse: Codable, Equatable, Sendable {
 
 public struct WorkflowPresetsResponse: Codable, Equatable, Sendable {
     public let presets: [WorkflowPresetSummary]
-    public init(presets: [WorkflowPresetSummary]) { self.presets = presets }
+    public let newTask: NewTaskOptions?
+    public let feature: String?
+    public init(presets: [WorkflowPresetSummary], newTask: NewTaskOptions? = nil) {
+        self.presets = presets
+        self.newTask = newTask
+        feature = newTask == nil ? nil : NewTaskOptions.feature
+    }
 }
 
 // MARK: - Demo

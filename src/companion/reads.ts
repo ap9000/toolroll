@@ -13,6 +13,8 @@
  * Nothing here mints an approval nonce or reads a browser session; spend and provider limits are never sent.
  */
 
+import { NEEDS } from "../needs-you.js";
+import { phoneFindings, resultStep } from "./result-step.js";
 import { openingFor, recordThreadOpening } from "../thread-opening.js";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
@@ -32,7 +34,9 @@ import { resolveAlert } from "../alert-place.js";
 import { createHash } from "node:crypto";
 import { FOLLOW_UP_LOG } from "../result-follow-ups.js";
 import { assignmentChecksForRun } from "../assignment.js";
-import { readVerifiedArtifact } from "../evidence.js";
+import { resultScreenshotPath } from "../result-projection.js";
+import { canvasProjectId, imageMime, sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
+import { imageDimensions, screenshotBytes, readVerifiedArtifact } from "../evidence.js";
 import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
 import { lastErrorLineOf } from "../workspace-projection.js";
 import { evidencePairsOf } from "../evidence-pair.js";
@@ -40,6 +44,7 @@ import { beforeAfterOf, shotWire, type SavedShot, type SavedShots } from "./befo
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
 import { wasInterrupted } from "../run-ending.js";
+import { placementOffer } from "../native-recovery.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
@@ -53,7 +58,6 @@ import { ROUTES } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { recentGitReads } from "../task-base.js";
 import { phoneFinishOf } from "./finish.js";
-import { canvasProjectId } from "../canvas-reads.js";
 import { canvasIdKey } from "./canvas.js";
 import { releaseApprovalCard, releaseCardView } from "../release-approval.js";
 import { workVisit } from "../server/work-visit.js";
@@ -163,6 +167,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   const cursorKeyBuf = Buffer.from(cursorKey);
   /** Short-lived git reads for the finishing step's landing history (the task page's own cache, task-views.ts baseGit). */
   const finishGit = recentGitReads();
+  const thumbnails = new ThumbnailPool();
 
   const gate = deviceActors(runtime);
   const { stands } = gate;
@@ -515,12 +520,31 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { ok: true };
     }),
 
-    taskSteps: (principal, params) => asDevice(principal, () => {
-      const family = familyInView(params, true);
+    taskSteps: (principal, params, taskRecovery = false) => asDevice(principal, () => {
+      const family = familyInView(params, taskRecovery);
       const now = runtime.clock();
-      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
-        canRecover: store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
-      if (family.problem !== null) return checkEngineResponse("stepCards", cards);
+      const visible = family.problem === null && family.versions.every(v => gate.canSee(principal, v.repo));
+      const { findings, earlier } = visible ? phoneFindings(store, family, principal.accountName) : { findings: [], earlier: [] };
+      const approver = store.accountOf(principal.accountName)?.role === "approver";
+      const canAct = (id: number) => {
+        const run = store.getRun(id);
+        return visible && approver && run !== null && runtime.runVisible(run);
+      };
+      let project: (cards: ReturnType<typeof stepCardsOf>) => ReturnType<typeof resultStep> = () => undefined;
+      const cards = stepCardsOf({ store, family, now, phone: { findings, status: (status, assignment) => {
+        project = shown => resultStep(store, shown, status, assignment, family.current.repo, canAct);
+      } }, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
+        taskRecovery, canRecover: taskRecovery && approver, withChoices: false, canSee: repo => runtime.visible(repo) });
+      if (family.problem !== null) {
+        const isolated = checkEngineResponse("stepCards", cards);
+        if (cards.headline === "Archived" || cards.task.state === "cancelled") return isolated;
+        return { ...isolated, resultAsk: { act: cards.recovery ? "task" : "mac", label: "",
+          sentence: NEEDS.history.sentence({}) } };
+      }
+      if (taskRecovery && family.current.repo === null) {
+        const placement = placementOffer(store, family.current.id, principal.accountName, now, runtime);
+        if (placement) cards.recovery = placement.offer;
+      }
       Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
@@ -569,6 +593,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const cap = steerCapabilityOf(store, cards.liveRun, now);
         return cap === null ? { canSteer: true, reason: null } : { canSteer: cap.send !== null, reason: cap.send === null ? cap.words : null };
       })();
+      if (!taskRecovery) {
+        familyInView(params);
+        return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer, ...(messages.length ? { messages } : {}) };
+      }
       const latest = cards.latestRun === null ? null : store.getRun(cards.latestRun);
       const build = cards.review?.run ?? (latest?.role === "reviewer" || latest?.role === "repair" ? latest.parentRun : cards.latestRun);
       const closed = decisions.find(d => d.run === build && d.supersededReason !== null);
@@ -578,9 +606,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       } : null);
       const releasable = cards.movedToRoadmap || family.current.state === "cancelled"
         ? null : phoneHold(store, ref, family.current.repo, now);
+      const resultAsk = project(cards);
+      if (resultAsk?.act === "mac" && releasable) resultAsk.act = "task";
       familyInView(params);
       // `passkey`, `finish`, `question`, and `steer` are the phone's own additions (not the Engine API's).
-      return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, taskReplies: true, agentQuestion, releasable, steer, ...(messages.length ? { messages } : {}) };
+      return { ...checkEngineResponse("stepCards", cards), resultAsk, ...(earlier.length ? { earlier } : {}), passkey, finish, question, taskReplies: true, agentQuestion, releasable, steer, ...(messages.length ? { messages } : {}) };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {
@@ -675,8 +705,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return answer;
     }),
 
-    taskResultImage: (principal, params) => asDevice(principal, () => {
-      onlyKeys(params, ["task", "run", "artifact", "offset", "length"]);
+    taskResultImage: (principal, params) => asDevice(principal, async () => {
+      onlyKeys(params, ["task", "run", "artifact", "offset", "length", "thumbnail"]);
+      const small = params.thumbnail === true;
+      if (params.thumbnail !== undefined && !small) refuse("invalid_params", "Unknown image size.");
       const artifactParam = params["artifact"], offset = params["offset"] ?? 0, length = params["length"] ?? RESULT_IMAGE_PIECE_BYTES;
       if (typeof artifactParam !== "number" || !Number.isSafeInteger(artifactParam) || artifactParam < 1) refuse("invalid_params", "artifact must be a screenshot id");
       if (typeof offset !== "number" || !Number.isSafeInteger(offset) || offset < 0) refuse("invalid_params", "offset must be a whole number");
@@ -684,21 +716,38 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         refuse("invalid_params", `length must be a whole number from 1 to ${RESULT_IMAGE_PIECE_BYTES}`);
       }
       if (stringParam(params, "run") === null) refuse("invalid_params", "run is required");
-      const { family, run } = resultRunInView(params);
-      // Only a screenshot the web's result lists for this same run; anything else reads as missing.
-      const shot = run === null ? undefined : resultScreenshotsOf(family, run).find(one => one.artifact.id === artifactParam);
-      if (shot === undefined) refuse("not_found", "No such screenshot.");
-      let read: ReturnType<typeof readVerifiedArtifact>;
-      try { read = readVerifiedArtifact(runtime.evidenceRoot, shot.artifact); } catch { read = { ok: false, problem: "unreadable" }; }
-      if (!read.ok) refuse("not_found", "No such screenshot.");
-      const total = read.content.length;
-      if (offset > total || (offset === total && total > 0)) refuse("invalid_params", "offset is past the end");
-      const data = read.content.subarray(offset, Math.min(total, offset + length));
-      resultRunInView(params);
+      const { run } = resultRunInView(params);
+      const missing = () => refuse("not_found", "No such screenshot.");
+      const lookup = (one: Run | null) => {
+        const row = one && store.artifactForRun(one.id, artifactParam);
+        if (!one || !row || row.truncated || row.captureStatus === "failed" || !resultScreenshotPath(one, row)) return missing();
+        return row;
+      };
+      const artifact = lookup(run);
+      const read = screenshotBytes(runtime.evidenceRoot, artifact, small ? 0 : offset, small ? undefined : length);
+      if (!read.ok) return missing();
+      let data = read.content, total = artifact.bytesStored, digest = artifact.sha256;
+      let mime = read.mime;
+      if (small) {
+        const kind = imageMime(data);
+        const size = kind && imageDimensions(data, kind === "image/png" ? "png" : "jpeg");
+        if (!size || size.width * size.height > 16_000_000 || Math.max(size.width, size.height) > 8192) return missing();
+        const made = await thumbnails.run(principal.deviceId, digest, () => sipsThumbnail(read.content, 400))
+          .catch(() => refuse("busy", "The preview couldn’t be made."));
+        const current = lookup(resultRunInView(params).run);
+        const dimensions = imageDimensions(made.bytes, made.mime === "image/png" ? "png" : "jpeg");
+        if (!dimensions || Math.max(dimensions.width, dimensions.height) > 400 || current.sha256 !== digest || !screenshotBytes(runtime.evidenceRoot, current, 0, 1).ok ||
+            made.bytes.length > RESULT_IMAGE_PIECE_BYTES || imageMime(made.bytes) !== made.mime) return missing();
+        total = made.bytes.length;
+        digest = createHash("sha256").update(made.bytes).digest("hex");
+        mime = made.mime;
+        data = made.bytes.subarray(offset, offset + length);
+      } else {
+        resultRunInView(params);
+      }
+      if (offset >= total) refuse("invalid_params", "offset is past the end");
       return {
-        artifact: shot.artifact.id,
-        mime: read.content[0] === 0xff ? "image/jpeg" : "image/png",
-        digest: createHash("sha256").update(read.content).digest("hex"),
+        artifact: artifact.id, mime, digest,
         offset,
         length: data.length,
         total,

@@ -5,12 +5,15 @@
  * the GitHub link read through this Mac's own gh.
  */
 import { unlockPhone } from "../../test/webauthn-test-support.js";
+import { sendFinding, escalateFindingToPerson } from "../findings.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { canvasProjectId } from "../canvas-reads.js";
+import { flowFromSteps } from "../flows.js";
+import type { newTaskWorkflows } from "../new-task-workflows.js";
 import { revisionSourceOf } from "../result-review.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Artifact, type Store } from "../store.js";
@@ -315,6 +318,12 @@ describe("task.revise", () => {
     const run = finished("alpha", fileTask("alpha", repo));
     const params = { task: "alpha", run, source: source("alpha"), idempotencyKey: KEY(1), note: "Also cover rounding.",
       comments: [{ path: "src/total.ts", line: 2, side: "new", note: "Return the real total." }, { path: "src/total.ts", line: 2, side: "old", note: "Why was this 1?" }] };
+    const finding = sendFinding(store, { taskId: "alpha", source: "person", by: "alex", summary: "Check tax." }, T0);
+    if (!finding.ok) throw Error(finding.message);
+    expect(escalateFindingToPerson(store, finding.id, "alex", "Verify tax.", T0).ok).toBe(true);
+    const decision = { finding: finding.id, round: finding.round, head: "b".repeat(40), digest: store.getScope("alpha")!.digest };
+    expect(await codeOf(() => work.call(alex, "task.revise", { ...params, decision }))).toBe("stale_task");
+    expect(store.revisionsFromRun(run)).toHaveLength(0);
     const revised = await work.call(alex, "task.revise", params) as { task: string; planning: boolean; notes: number; replayed: boolean };
     expect(revised).toMatchObject({ planning: true, notes: 3, replayed: false });
     expect(store.revisionsFromRun(run)).toHaveLength(1);
@@ -413,4 +422,143 @@ test("task.create with a workflow starts that workflow once, and files no task b
   const second = await work.call(alex, "task.create", { ...ask, title: "Passkey rotation", preset: "new-feature", idempotencyKey: KEY(202) }) as { flow?: number };
   expect(second.flow).toBe(first.flow);
   expect(store.flowCards(first.flow!, false)).toHaveLength(2);
+});
+
+test("New task choices belong to one operator, require an unlocked phone and compare both scopes before saving", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), bea = pairPhone("dev-bea", "bea");
+  const project = idOf(repo);
+  const read = (p = alex, id = project) => work.call(p, "task.workflows", { project: id }) as Promise<ReturnType<typeof newTaskWorkflows>>;
+  const original = await read();
+  const start = original.choices.find(c => c.id === "refactor")!.start!;
+  const write = { project, all: true, digest: original.digest, starts: [start, "single"], idempotencyKey: KEY(501) };
+  const save = (params: typeof write) => work.call(alex, "task.workflows.save", params);
+  expect(original.defaults).toEqual(["single", "new-feature", "bug-fix", "refactor"]);
+  expect(await codeOf(() => save(write))).toBe("passkey_step_up_required");
+  expect(await codeOf(() => work.call(bea, "task.workflows.save", write))).toBe("not_operator");
+  expect(await codeOf(() => read(bea, idOf(other)))).toBe("not_found");
+  expect((await read()).digest).toBe(original.digest);
+  await unlockPhone(store, clock, alex);
+  expect(await save(write)).toMatchObject({ ok: true, replayed: false });
+  expect(await save(write)).toMatchObject({ ok: true, replayed: true });
+  expect(await read(bea)).toMatchObject({ canChange: false, all: [], project: [] });
+  expect(await read(alex, idOf(other))).toMatchObject({ all: ["refactor", "single"], project: [] });
+  expect(await codeOf(() => save({ ...write, all: false, idempotencyKey: KEY(502) }))).toBe("stale");
+  const local = { ...write, digest: (await read()).digest, all: false, starts: ["single"], idempotencyKey: KEY(503) };
+  expect(await codeOf(() => save({ ...local, starts: ["single", "single"] }))).toBe("invalid_params");
+  await save(local);
+  expect(await read()).toMatchObject({ all: ["refactor", "single"], project: ["single"] });
+  await save({ ...local, digest: (await read()).digest, starts: [], idempotencyKey: KEY(504) });
+  expect(await read()).toMatchObject({ all: ["refactor", "single"], project: [] });
+  const plain = await work.call(alex, "task.create", { project, planFirst: true, title: "Read the logs", idempotencyKey: KEY(505) }) as { task: string };
+  expect(approved(plain.task)).toBe(false);
+  expect(tasks()).toBe(1);
+});
+
+test("only the displayed workflow and version can start, even with duplicated names, edits and lost access", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), project = idOf(repo);
+  const create = (name: string, path = repo) => store.createFlow({ repo: path, name, by: "alex", definitionJson }, T0);
+  const definitionJson = JSON.stringify(flowFromSteps([{ id: "fix", title: "Just fix it", kind: "task", instructions: "Fix {{card.title}}" }], null));
+  const first = create("Bug Fix"), duplicate = create("Bug Fix");
+  create("Other project only", other);
+  const read = (path = repo) => work.call(alex, "task.workflows", { project: idOf(path) }) as Promise<ReturnType<typeof newTaskWorkflows>>;
+  const special = create("Collect team details");
+  store.addFlowTrigger({ flow: special, kind: "button", configJson: JSON.stringify({ kind: "button", label: "Join", questions: ["Which team?"] }),
+    hookHash: null, cursor: null, nextAt: null, by: "alex" }, T0);
+  const before = await read(), id = "saved-" + first;
+  const questions = before.choices.find(c => c.id === "saved-" + special)!;
+  expect(questions.start).toBeUndefined();
+  expect(questions.problem).toContain("questions");
+  expect(before.defaults[2]).toBe("saved-" + duplicate);
+  const item = before.choices.find(c => c.id === id)!;
+  expect(item).toMatchObject({ warning: "No approval step", summary: "Just fix it" });
+  expect(JSON.stringify(before)).not.toContain("Other project only");
+  const ask = { project, title: "Round totals", description: "Use cents", planFirst: false, preset: item.start, idempotencyKey: KEY(506) };
+  const start = (params = ask) => work.call(alex, "task.create", params);
+  expect(await codeOf(() => start())).toBe("passkey_step_up_required");
+  await unlockPhone(store, clock, alex);
+  await work.call(alex, "task.workflows.save", { project, all: true, digest: before.digest, starts: [item.start, "single"], idempotencyKey: KEY(507) });
+  expect((await read(other)).choices.find(c => c.id === id)).toMatchObject({ name: "Unavailable workflow" });
+  expect(await codeOf(() => start({ ...ask, project: idOf(other) }))).toBe("not_filed");
+  expect(await start()).toMatchObject({ flow: first, replayed: false });
+  expect(store.flowCards(first, false)).toHaveLength(1);
+  expect(store.flowCards(duplicate, false)).toHaveLength(0);
+  expect(store.saveFlow(first, { name: "Renamed", by: "alex", definitionJson, sawRevision: 1 }, T0)).toBe(true);
+  expect(await start()).toMatchObject({ flow: first, replayed: true });
+  expect(await codeOf(() => start({ ...ask, idempotencyKey: KEY(508) }))).toBe("not_filed");
+  const edited = await read();
+  expect(edited.choices.find(c => c.id === id)?.name).toBe("Renamed");
+  expect(await codeOf(() => work.call(alex, "task.workflows.save", { project, all: false, digest: edited.digest, starts: [item.start], idempotencyKey: KEY(509) }))).toBe("stale");
+  for (let i = 0; i < 101; i++) create("Other project only", other);
+  const page = await read();
+  expect(page.choices.find(c => c.id === id)?.start).toBeTruthy();
+  expect(page.next).toBeDefined();
+  const older = await work.call(alex, "task.workflows", { project, before: page.next }) as typeof page;
+  expect(older.choices.some(c => c.id === "saved-" + duplicate)).toBe(true);
+  store.archiveFlow(first, "alex", T0);
+  const missing = await read();
+  expect(missing.all).toEqual([id, "single"]);
+  expect(missing.choices.find(c => c.id === id)?.start).toBeUndefined();
+  expect(await codeOf(() => start({ ...ask, preset: edited.choices.find(c => c.id === id)?.start, idempotencyKey: KEY(510) }))).toBe("not_filed");
+  expect(tasks()).toBe(0);
+});
+
+test("an older phone must prove a customized preset, including a fresh passkey for a protected project", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex");
+  const definition = flowFromSteps([{ title: "Check totals", kind: "report", instructions: "Read the receipt" }]);
+  const flow = store.createFlow({ repo, by: "alex", name: "Bug Fix", definitionJson: JSON.stringify(definition) }, T0);
+  const start = (key: number, preset = "bug-fix") => work.call(alex, "task.create",
+    { project: idOf(repo), planFirst: false, title: "Tax discrepancy", preset, idempotencyKey: KEY(key) });
+  expect(await codeOf(() => start(601))).toBe("passkey_step_up_required");
+  expect(store.flowCards(flow, false)).toHaveLength(0);
+  await unlockPhone(store, clock, alex);
+  expect(await start(601)).toMatchObject({ flow, replayed: false });
+  store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
+  expect(await codeOf(() => start(602, "t-bug-fix"))).toBe("passkey_step_up_required");
+  expect(store.flowCards(flow, false)).toHaveLength(1);
+});
+
+test("a hidden namesake neither displaces the built-in nor starts through an old phone", async () => {
+  const work = harness(), bea = pairPhone("dev-bea", "bea"), project = idOf(repo);
+  const definition = flowFromSteps([{ title: "Private change", kind: "task", repo: other, instructions: "Check totals" }]);
+  const flow = store.createFlow({ repo, by: "alex", name: "Bug Fix", definitionJson: JSON.stringify(definition) }, T0);
+  const restricted = flowFromSteps([{ title: "Check request", kind: "report", instructions: "Authorization: private" }]);
+  const hidden = store.createFlow({ repo, by: "alex", name: "Refactor", definitionJson: JSON.stringify(restricted) }, T0);
+  const read = await work.call(bea, "task.workflows", { project }) as ReturnType<typeof newTaskWorkflows>;
+  expect(read.defaults[3]).toBe("refactor");
+  expect(read.choices.some(c => c.id === "saved-" + hidden)).toBe(false);
+  expect(read.defaults[2]).toBe("bug-fix");
+  expect(JSON.stringify(read)).not.toContain("saved-" + flow);
+  await unlockPhone(store, clock, bea);
+  const start = (preset: string, key: number) => work.call(bea, "task.create",
+    { project, planFirst: false, title: "Tax discrepancy", preset, idempotencyKey: KEY(key) });
+  expect(await codeOf(() => start("bug-fix", 603))).toBe("not_filed");
+  expect(store.flowCards(flow, false)).toHaveLength(0);
+  expect(await codeOf(() => start("refactor", 605))).toBe("not_filed");
+  expect(store.flowCards(hidden, false)).toHaveLength(0);
+  const result = await start(read.choices.find(one => one.id === "bug-fix")!.start!, 604) as { flow: number };
+  expect(result.flow).not.toBe(flow);
+  expect(store.getFlow(result.flow)?.name).toBe("Bug Fix");
+});
+
+test("New task warns when a card can finish or take action without a person deciding", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex");
+  const review = { id: "review", title: "Review", kind: "approval" };
+  const done = { id: "done", title: "Done", kind: "done" };
+  const cases = [
+    ["Required review", [review], false],
+    ["Reminder only", [{ ...review, remindAfter: "1 day" }], false],
+    ["Delegated", [{ ...review, subagent: "staff" }], true],
+    ["Automatic timeout", [{ ...review, remindAfter: "1 day", thenMoveTo: "done" }], true],
+    ["Failure branch", [{ title: "Check totals", kind: "report", instructions: "Read totals", ifFails: "done" }, review], true],
+    ["Early message", [{ title: "Send totals", kind: "notify", message: "Totals ready" }, review], true],
+    ["Reviewed message", [review, { title: "Send totals", kind: "notify", message: "Totals ready" }], false],
+  ] as const;
+  const ids = cases.map(([name, steps]) => store.createFlow({ name, by: "alex", repo,
+    definitionJson: JSON.stringify(flowFromSteps([...steps, done])) }, T0));
+  const read = await work.call(alex, "task.workflows", { project: idOf(repo) }) as ReturnType<typeof newTaskWorkflows>;
+  for (const [i, [name, , warn]] of cases.entries()) {
+    const item = read.choices.find(one => one.id === "saved-" + ids[i])!;
+    expect(item.start, name).toBeDefined();
+    expect.soft(!!item.warning, name).toBe(warn);
+  }
 });

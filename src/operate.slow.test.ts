@@ -402,7 +402,16 @@ describe("operating the queue from the command line", () => {
       await run(["task", "add", "b", "--id", "b"]);
       await run(["task", "block", "b", "--on", "a"]);
 
-      const code = await run(["task", "unblock", "b", "--on", "a", "--json"]);
+      await run(["approver", "add", "alex", "--json"]);
+      const auth = ["--as", "alex", "--token", payload().token as string];
+      expect(await run(["task", "unblock", "b", "--on", "a", "--json"])).toBe(EXIT.refused);
+      const store = openStore(db);
+      const sam = addApprover(store, "sam", T0, { name: "alex", token: auth[3]! });
+      if (!sam.ok) throw new Error("sam was not added");
+      expect(store.setAccountProjects("sam", ["/repo/a"], "alex", T0).ok).toBe(true);
+      store.close();
+      expect(await run(["task", "unblock", "b", "--on", "a", "--json", "--as", "sam", "--token", sam.token])).toBe(EXIT.refused);
+      const code = await run(["task", "unblock", "b", "--on", "a", "--json", ...auth]);
       expect(code).toBe(EXIT.ok);
       await run(["task", "show", "b", "--json"]);
       expect(payload().blockedBy).toEqual([]);
@@ -411,7 +420,7 @@ describe("operating the queue from the command line", () => {
       await run(["ready", "--json"]);
       expect(payload().tasks.map((one: { id: string }) => one.id)).toContain("b");
 
-      const again = await run(["task", "unblock", "b", "--on", "a", "--json"]);
+      const again = await run(["task", "unblock", "b", "--on", "a", "--json", ...auth]);
       expect(again).toBe(EXIT.refused);
       expect(payload()).toMatchObject({ ok: false, reason: "not-waiting" });
 

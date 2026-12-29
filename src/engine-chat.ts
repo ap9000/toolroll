@@ -193,7 +193,9 @@ function proposalLinesOf(
     const role = text("role");
     const clear = payload["clear"] === true;
     const agentWords = text("provider") === "" ? "" : `${text("provider")} · ${text("model")}`;
-    push(role !== "" && !clear ? `Run ${title}'s ${role} on ${agentWords}` : `Change agents for ${title}`);
+    push(role === "" ? `Change agents for ${title}` : clear ? `Clear the ${role} choice for ${title}` : `Run ${title}'s ${role} on ${agentWords}`);
+    if (text("size")) push(`Size · ${text("size")}${payload["risky"] === true ? ", risky" : ""}`);
+    if (text("approval") === "approved") push("Approve the task again after this change.");
     push(text("why"));
     fact("agents now", text("before"));
     fact("project", project);
@@ -298,8 +300,10 @@ export function phoneCardDisplay(proposal: LeadProposal, card: LeadChatCard, pre
       case "answer": return card.label === "Decision answer" ? { context, title, lines: card.lines.slice(1) } : undefined;
       case "agents": {
         const role = text("role"), now = text("before");
-        const change = role && payload["clear"] !== true ? [role, text("provider"), text("model")].filter(Boolean).join(" · ") : "";
-        return { context, title, lines: [change, text("why"), now && "Current agents · " + now].filter(Boolean) };
+        const change = payload["clear"] === true ? `Clear the ${role} choice` : [role, text("provider"), text("model")].filter(Boolean).join(" · ");
+        const size = text("size") && `Size · ${text("size")}${payload["risky"] === true ? ", risky" : ""}`;
+        const approval = text("approval") === "approved" ? "Approve the task again after this change." : "";
+        return { context, title, lines: [change, size, text("why"), now && "Current agents · " + now, approval].filter(Boolean) };
       }
       case "repair": {
         const blocker = text("blockerTitle") || text("blocker");

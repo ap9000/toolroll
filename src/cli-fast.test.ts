@@ -160,10 +160,13 @@ describe("the bin's fast path", () => {
     expect(services.filter(file => !run.ours.includes(file))).toEqual([]);
   });
 
-  test("the status worker loads its probe and store before accepting work", () => {
+  // Its start counts against a check's three seconds, so it never loads the whole Store (537 files).
+  test("the status worker loads all it needs before accepting work, and never the whole Store", () => {
     const run = runBin([], undefined, false, resolve("dist/status-worker-child.js"));
     expect(run.status).toBe(0);
-    expect(run.ours).toEqual(expect.arrayContaining(["status-probe.js", "store.js", "provider-connection.js"]));
+    expect(run.ours).toEqual(expect.arrayContaining(["status-probe.js", "exclusion-records.js", "repos.js", "sign-in-facts.js", "agent-pty-worker.js", "pty-spawn.js"]));
+    expect(run.ours).not.toContain("store.js");
+    expect(run.ours.length).toBeLessThan(40);
   });
 
   test("anything else still runs the CLI: usage errors exit 2, envelopes are unchanged", () => {

@@ -21,10 +21,12 @@ final class ResultImages {
     func load(_ shot: ResultScreenshot, _ detail: ProofDetail, run: Int, appState: CompanionAppState, task: String, scope: String?) async throws -> ProofImage {
         let key = Self.key(scope: scope, task: task, run: run, artifact: shot.artifact)
         if let found = picture(key, detail) { return found }
+        let bytesKey = detail != .full ? key + "#preview" : key
         let data: Data
-        if case .data(let found) = kept.value(key) { data = found } else {
-            data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
-            kept.keep(.data(data), for: key, bytes: data.count)
+        if case .data(let found) = kept.value(bytesKey) { data = found } else {
+            data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope, thumbnail: detail != .full)
+            try Task.checkCancellation()
+            kept.keep(.data(data), for: bytesKey, bytes: data.count)
         }
         guard let decoded = try await Self.aside({ ProofImage.decode(data, detail) }) else { throw ResultImageError.malformed }
         kept.keep(.picture(decoded), for: "\(key)#\(detail.rawValue)", bytes: decoded.bytes)
@@ -70,13 +72,13 @@ final class ProofPictures {
     var comparable: Bool { before.ready != nil && after.ready != nil }
 
     /// Reads whatever isn't here yet, so trying again leaves a picture that did load alone.
-    func load(_ comparison: ResultComparison, appState: CompanionAppState, task: String, scope: String?) async {
+    func load(_ comparison: ResultComparison, detail: ProofDetail = .page, appState: CompanionAppState, task: String, scope: String?) async {
         if shown != comparison {
             shown = comparison
             (before, after, difference) = (.none, .none, nil)
         }
-        async let first: Void = read(.before, .page, appState: appState, task: task, scope: scope)
-        async let second: Void = read(.after, .page, appState: appState, task: task, scope: scope)
+        async let first: Void = read(.before, detail, appState: appState, task: task, scope: scope)
+        async let second: Void = read(.after, detail, appState: appState, task: task, scope: scope)
         _ = await (first, second)
         guard difference == nil, shown == comparison, let left = comparison.before, let right = comparison.after,
               let old = before.ready, let new = after.ready else { return }
@@ -85,23 +87,14 @@ final class ProofPictures {
         difference = found
     }
 
-    /// Every pixel the Mac saved, once someone zooms in. Until it arrives, or if it can't, the picture on screen stays.
-    func sharpen(appState: CompanionAppState, task: String, scope: String?) async {
-        for side in [ProofSide.before, .after] where self[side].ready?.isReduced == true {
-            await read(side, .full, appState: appState, task: task, scope: scope)
-        }
-    }
-
     private func read(_ side: ProofSide, _ detail: ProofDetail, appState: CompanionAppState, task: String, scope: String?) async {
-        guard let comparison = shown, let from = comparison[side] else { return }
-        let larger = self[side].ready != nil
-        if larger, detail != .full { return }
-        if !larger { set(side, .loading) }
+        guard let comparison = shown, let from = comparison[side], self[side].ready == nil else { return }
+        set(side, .loading)
         do {
             let image = try await ResultImages.shared.load(from.shot, detail, run: from.run, appState: appState, task: task, scope: scope)
             if shown == comparison, !Task.isCancelled { set(side, .ready(image)) }
         } catch {
-            if shown == comparison, !Task.isCancelled, !larger { set(side, .failed) }
+            if shown == comparison, !Task.isCancelled { set(side, .failed) }
         }
     }
 
@@ -144,6 +137,9 @@ struct BeforeAfterProofView: View {
                 ProofFacts(comparison: comparison, failed: [ProofSide.before, .after].first { $0 != side && pictures[$0].isFailed }) { attempt += 1 }
             }
             .frame(maxWidth: 560, alignment: .leading)
+            .onChange(of: appState.pictureReachable) {
+                if pictures.before.isFailed || pictures.after.isFailed { attempt += 1 }
+            }
             .task(id: attempt) { await pictures.load(comparison, appState: appState, task: task, scope: scope) }
             .sensoryFeedback(trigger: holding) { _, now in now ? .impact(flexibility: .rigid) : .impact(flexibility: .soft, intensity: 0.6) }
             .onDisappear { holding = false }
@@ -163,7 +159,7 @@ struct BeforeAfterProofView: View {
         let ratio = (pictures.after.ready ?? pictures.before.ready)?.ratio ?? Self.tallest
         let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
         return Color.clear
-            .aspectRatio(1 / min(ratio, Self.tallest), contentMode: .fit)
+            .aspectRatio(1 / Self.tallest, contentMode: .fit)
             .overlay(alignment: .top) {
                 GeometryReader { window in
                     let down = ProofLayout.scroll(picture: window.size.width * ratio, window: window.size.height, rows: pictures.difference?.rows)
@@ -186,7 +182,7 @@ struct BeforeAfterProofView: View {
             }
             .background(ToolrollTheme.raised)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: pictures[side].ready != nil)
             .accessibilityHidden(true)
             .overlay {
                 if pictures[side].ready == nil {
@@ -393,8 +389,12 @@ struct BeforeAfterInspector: View {
                 }
             }
         }
-        .task(id: "\(index)#\(attempt)") { await pictures.load(comparison, appState: appState, task: task, scope: scope) }
-        .task(id: "\(index)#\(zoom.isZoomed)") { if zoom.isZoomed { await pictures.sharpen(appState: appState, task: task, scope: scope) } }
+        .onChange(of: appState.pictureReachable) {
+            if pictures.before.isFailed || pictures.after.isFailed { attempt += 1 }
+        }
+        .task(id: "\(index)#\(attempt)") {
+            await pictures.load(comparison, detail: .full, appState: appState, task: task, scope: scope)
+        }
     }
 
     private func move(_ step: Int) {

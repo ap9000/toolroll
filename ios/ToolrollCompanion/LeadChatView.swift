@@ -402,7 +402,12 @@ struct LeadChatView: View {
     @State private var showWorkflows = false
     @State private var showCardSettings = false
     @State private var cardSettings: SettingsPage?
-    @Environment(\.openURL) private var openURL
+    @State private var linkedWorkflow: (project: String, id: String)?
+    @State private var linkedResult: LinkedResult?
+    private struct LinkedResult: Hashable {
+        let task: String
+        let run: Int
+    }
     @State private var showArchived = false
     @State private var editingQueue = false
     @State private var queueBefore: [Int] = []
@@ -439,8 +444,6 @@ struct LeadChatView: View {
     @State private var showNewShell = false
     @State private var terminalUnavailable = false
     @State private var screenID = UUID()
-    @State private var toolbarHandoff = false
-    @State private var handoffTask: String?
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var scrollActivity = ScrollActivityFlag()
@@ -477,22 +480,11 @@ struct LeadChatView: View {
     private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
     private func openWorkflowRun(_ href: String) {
-        if href.hasPrefix("/t/") {
-            let taskId = String(href.dropFirst(3)).split(separator: "?").first.map(String.init) ?? ""
-            if !taskId.isEmpty {
-                path.append(.task(taskId))
-                return
-            }
-        }
-        Task {
-            if let error = await appState.openFlowDecision(href: href) {
-                appState.notice = error
-            }
-        }
+        openDestination(PhoneChatDestination.legacy(href))
     }
 
     private var visibleOpening: String? {
-        guard chat.tab == .lead, path.isEmpty, chat.direct.id == nil, chat.phase == .loaded,
+        guard chat.tab == .lead, path.isEmpty, linkedResult == nil, chat.direct.id == nil, chat.phase == .loaded,
               !chat.stale, !chat.isWorking, !showConversations, !configureLead, !showThreads,
               chat.chat?.key == chat.thread.key else { return nil }
         return chat.chat?.opening
@@ -534,15 +526,6 @@ struct LeadChatView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
-                if chat.handoffURL != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { toolbarHandoff = true } label: { Image(systemName: "laptopcomputer") }
-                            .accessibilityLabel("Open on your Mac")
-                            .confirmationDialog("Open on your Mac", isPresented: $toolbarHandoff, titleVisibility: .visible) {
-                                handoffActions(chat.handoffURL)
-                            } message: { handoffMessage(chat.handoffURL) }
-                    }
-                }
             }
             .composerBar {
                 if chat.thread.isPast {
@@ -564,6 +547,9 @@ struct LeadChatView: View {
             }
             .navigationDestination(item: $chat.direct.id) { id in
                 DirectChatView(app: appState, chat: chat, id: id, scope: appState.chatScope).id("\(appState.chatScope ?? ""):\(id)")
+            }
+            .navigationDestination(item: $linkedResult) { result in
+                TaskDetailView(appState: appState, taskId: result.task, linkedRun: result.run)
             }
             .navigationDestination(isPresented: $configureLead) {
                 AgentsModelsView(appState: appState, project: modelProject, leadOnly: true, focus: "lead")
@@ -661,12 +647,20 @@ struct LeadChatView: View {
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
         .alert(chat.alert ?? "", isPresented: Binding(get: { chat.alert != nil }, set: { if !$0 { chat.alert = nil } })) { Button("OK") {} }
-        .sheet(isPresented: $showCardSettings) { SettingsView(appState: appState, initialPage: cardSettings) }
+        .sheet(isPresented: $showCardSettings, onDismiss: { Task { await chat.refresh() } }) {
+            SettingsView(appState: appState, initialPage: cardSettings)
+        }
         .sheet(isPresented: $showWorkflows, onDismiss: {
-            // Asked for while its sheets still close, the way to the Mac would never show.
-            if workflowOnMac { workflowOnMac = false; openOnMac("Workflows", "/flows") }
+            linkedWorkflow = nil
+            if workflowOnMac { workflowOnMac = false; showOpenOnMac = true }
         }) {
-            PhoneWorkflowSheet(app: appState, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
+            if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
+                PhoneWorkflowSheet(app: appState, project: linkedWorkflow?.project, workflowID: appState.editsWorkflows ? linkedWorkflow?.id : nil, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
+            } else if appState.supportsUpdates, let mac = appState.activeMacID {
+                UpdateSheet(appState: appState, targetMacID: mac)
+            } else {
+                updateRequired("Workflows")
+            }
         }
         .sheet(isPresented: $showNewLead) {
             NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
@@ -683,7 +677,7 @@ struct LeadChatView: View {
         }()
         conversationSheets
         .sheet(item: $workflow, onDismiss: {
-            if workflowOnMac { workflowOnMac = false; handoffTask = nil; showOpenOnMac = true }
+            if workflowOnMac { workflowOnMac = false; showOpenOnMac = true }
             Task { await chat.refresh() }
         }) { card in
             PhoneWorkflowSheet(app: appState, proposal: card.id,
@@ -723,12 +717,19 @@ struct LeadChatView: View {
         .onChange(of: SystemRouter.shared.generation) { _, _ in
             if case .lead = SystemRouter.shared.latest {
                 path = []
+                linkedResult = nil
                 showThreads = false
             }
         }
-        .onChange(of: appState.chatScope) { _, _ in configureLead = false; chat.direct.openLead() }
-        .onChange(of: showOpenOnMac) { _, showing in if !showing { macDestination = nil } }
+        .onChange(of: appState.chatScope) { _, _ in
+            configureLead = false
+            linkedResult = nil
+            showWorkflows = false
+            linkedWorkflow = nil
+            chat.direct.openLead()
+        }
         .onChange(of: chat.thread) { _, _ in
+            linkedResult = nil
             if !path.isEmpty { path = [] }
             editingQueue = false
             showingFiles = false
@@ -742,12 +743,9 @@ struct LeadChatView: View {
             activity.isEligibleForPublicIndexing = false
         }
         .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
-            if macDestination != nil { Button("Check again") { Task { await chat.refresh() } } }
-            handoffActions(handoffURL)
-        } message: {
-            if let macDestination { Text("Open Toolroll → \(macDestination.name).") }
-            else { handoffMessage(handoffURL) }
-        }
+            if let url = appState.listURL("/flows") { Button("Copy workflows link") { UIPasteboard.general.url = url } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Use the full editor in Workflows.") }
     }
 
     private func openCardTask(_ id: String) {
@@ -755,69 +753,50 @@ struct LeadChatView: View {
         else { path = [.task(id)] }
     }
 
-    private func openCardPath(_ href: String) {
+    private func openSettings(_ page: SettingsPage? = nil) {
         dismissKeyboard()
-        if let url = URLComponents(string: href) {
-            if url.path == "/chat", url.queryItems?.count == 1, url.queryItems?.first?.name == "task",
-               let id = CompanionTaskId.valid(url.queryItems?.first?.value) {
-                openCardTask(id)
-                return
-            }
-            // Preserve the exact result, run and section on links the task screen cannot reproduce.
-            if url.query == nil, url.fragment == nil, let id = CompanionTaskId.fromHref(href), href == "/t/\(id)" {
-                openCardTask(id)
-                return
-            }
-        }
-        switch href {
-        case "/settings": cardSettings = nil
-        case "/settings/general?section=appearance": cardSettings = .appearance
-        case "/settings/lead": configureLead = true; return
-        case "/settings/agents#providers": cardSettings = .agents
-        case "/settings/approval#fast-approvals": cardSettings = .approvals
-        case "/projects": cardSettings = .projects
-        case "/flows", "/recipes":
-            if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true { showWorkflows = true }
-            else { openCardPage(href) }
-            return
-        default: openCardPage(href); return
-        }
+        cardSettings = page
         showCardSettings = true
     }
 
-    private func openCardPage(_ href: String) {
-        guard let url = appState.listURL(href) else {
-            chat.alert = "The web address is unavailable. Reconnect to your Mac and try again."
-            return
-        }
-        openURL(url) { accepted in
-            if !accepted { chat.alert = "Couldn’t open the web page. Try again." }
-        }
-    }
-
-    private func openOnMac(_ name: String, _ path: String) {
+    private func openDestination(_ destination: PhoneChatDestination?) {
+        SystemRouter.shared.cancelAlert()
         dismissKeyboard()
-        macDestination = (name, path)
-        showOpenOnMac = true
-    }
-
-    @ViewBuilder private func handoffActions(_ url: URL?) -> some View {
-        if let url { Button("Copy link") { UIPasteboard.general.url = url } }
-        Button("OK", role: .cancel) {}
-    }
-
-    private func handoffMessage(_ url: URL?) -> Text {
-        Text(url == nil ? "Open Toolroll on your Mac to review this."
-             : "Click the Handoff icon in your Mac’s Dock or copy the link.")
-    }
-
-    private var handoffURL: URL? {
-        if let destination = macDestination {
-            guard let base = CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: .lead) else { return nil }
-            return URL(string: destination.path, relativeTo: base)?.absoluteURL
+        switch destination {
+        case .task(let id): openCardTask(id)
+        case .result(let task, let run): linkedResult = LinkedResult(task: task, run: run)
+        case .flowCard(let flow, let card):
+            let scope = appState.chatScope
+            Task {
+                guard scope == appState.chatScope else { return }
+                if let error = await appState.openFlowDecision(flow: flow, card: card), scope == appState.chatScope {
+                    chat.alert = error
+                }
+            }
+        case .workflow(let project, let id):
+            linkedWorkflow = (project, String(id))
+            showWorkflows = true
+        case .screen(let name):
+            switch name {
+            case .settings: openSettings()
+            case .projects: openSettings(.projects)
+            case .appearance: openSettings(.appearance)
+            case .lead:
+                chat.open(.lead)
+                if chat.draft.isEmpty { chat.draft = "Change your name to " }
+                chat.canvasFocusTarget = .lead
+            case .agents: openSettings(.agents)
+            case .approvals: openSettings(.approvals)
+            case .terminals: openSettings(.terminals)
+            case .workflows: showWorkflows = true
+            }
+        case nil: chat.alert = "This page isn’t available on this phone."
         }
-        if let task = handoffTask { return appState.handoffURL(task: task) }
-        return chat.handoffURL
+    }
+
+    private func updateRequired(_ feature: String) -> some View {
+        EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
+                       message: feature + " needs a newer version of Toolroll.")
     }
 
     private var terminalProjectName: String? {
@@ -1143,16 +1122,11 @@ struct LeadChatView: View {
         case .notApprover:
             EmptyChatState(symbol: "person.crop.circle.badge.questionmark", title: "Only approvers chat with the lead",
                            message: "Ask an operator to change your role.") {
-                Button("People on Mac") { openOnMac("People", "/people") }.buttonStyle(PillButtonStyle(filled: true))
+                Button("Choose a Mac") { openSettings(.macs) }.buttonStyle(PillButtonStyle(filled: true))
             }
         case .unsupported:
-            EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
-                           message: "This Mac doesn’t support phone chat yet.") {
-                Button("Check for updates") {
-                    if appState.supportsUpdates { appState.updateSheetMac = appState.activeMacID }
-                    else { openOnMac("Settings → Updates", "/settings/updates") }
-                }.buttonStyle(PillButtonStyle(filled: true))
-            }
+            PhoneUpdateLink(appState: appState, feature: "Lead chat") { updateRequired("Lead chat") }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
                 Button("Try again") { Task { await chat.manualRefresh() } }
@@ -1312,8 +1286,8 @@ struct LeadChatView: View {
             item: item,
             leadName: chat.chat?.leadName ?? "Lead",
             onOpenTask: openCardTask,
-            onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
-            onOpenCardPath: openCardPath,
+            onDestination: openDestination,
+            chatLink: itemCardIDs.isEmpty ? nil : chat.handoffURL,
             consoleURL: itemCardIDs.isEmpty || appState.isDemoMode ? nil : appState.consoleUrl,
             onRetry: { chat.retry($0) },
             canRetry: chat.canRetry,
@@ -1446,7 +1420,6 @@ struct LeadChatView: View {
     }
 
     @State private var configureLead = false
-    @State private var macDestination: (name: String, path: String)?
 
     @ViewBuilder private var recoveryButton: some View {
         Group {
@@ -1461,11 +1434,11 @@ struct LeadChatView: View {
                 Button("Choose model") { dismissKeyboard(); configureLead = true }
             } else if chat.chat?.recovery == "demo" {
                 if appState.isDemoMode { Button("Exit demo") { appState.exitDemoMode() } }
-                else { Button("Start on Mac") { openOnMac("Chat", "/chat") } }
+                else { Button("Try demo chat") { appState.enterDemoMode() } }
             } else if chat.chat?.recovery == "projects" {
-                Button("Projects on Mac") { openOnMac("Projects", "/projects") }
+                Button("Open projects") { openSettings(.projects) }
             } else if chat.chat?.recovery == "lead" {
-                Button("Settings on Mac") { openOnMac("Settings → Chat", "/settings/lead") }
+                Button("Open settings") { openSettings() }
             } else if chat.chat?.problem == nil {
                 Button("Refresh") { Task { await chat.refresh() } }
             }

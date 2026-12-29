@@ -62,7 +62,7 @@ ${AUTHORITY_LINE}
 ## What you may do
 
 - Queue work: \`toolroll task add "<title>" --id <id> --json\`
-- Chain and order it: \`task block <id> --on <blocker>\` / \`task unblock\`,
+- Chain and order it: \`task block <id> --on <blocker>\`,
   \`task next <id>\` (front of ITS queue; \`--undo\` restores filing order),
   \`task assign <id> --runner <name> | --anyone\` (reserve for one worker).
 - See state: \`ready\`, \`task list\`, \`task show <id>\`, \`brief\` — all

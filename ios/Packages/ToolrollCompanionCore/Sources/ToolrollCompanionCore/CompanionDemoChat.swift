@@ -319,6 +319,20 @@ actor DemoChatBook {
 
     private static func leadSeed() -> [PhoneChatMessage] {
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--sample-project-card") {
+            let projects = PhoneChatCard(id: 155, kind: "control", label: "Manage projects", state: "pending",
+                                         destination: .screen(name: .projects))
+            let slack = PhoneChatCard(id: 156, kind: "control", label: "Manage Slack", state: "pending",
+                                      note: "Slack isn’t available in the demo.")
+            let name = PhoneChatCard(id: 158, kind: "control", label: "Name your lead", state: "pending",
+                                     destination: .screen(name: .lead))
+            let task = CompanionDemoFixtures.reviewTask
+            let result = PhoneChatCard(id: 157, kind: "control", label: title(of: task), state: "pending", task: task,
+                                       destination: .result(task: task, run: 1))
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: "Show me project settings, Slack, how to name my lead and the message size result.",
+                                     createdAt: now(), delivery: ChatDelivery(state: .answered)),
+                    PhoneChatMessage(id: 56, role: .assistant, text: "", createdAt: now(), cards: [projects, slack, name, result])]
+        }
         let quiet = ProcessInfo.processInfo.arguments.contains("--sample-quiet")
         if quiet || ProcessInfo.processInfo.arguments.contains("--sample-builders"),
            let card = try? SharedDemoFixtures.decode(quiet ? "lead-quiet" : "lead-builders", as: PhoneChatCard.self) {

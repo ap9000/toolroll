@@ -53,9 +53,11 @@ struct DecideDeckView: View {
         return 0
     }
 
-    /// What "Open card" does for this card: its task, or its workflow decision; nil when it has neither.
     private func opener(_ card: DecideCard) -> (() -> Void)? {
         if let taskId = card.taskId { return { onOpenTask(taskId) } }
+        if let item = card.roadmapItemId, appState.supportsRoadmap {
+            return { onDismiss?(); appState.open(.roadmapItem(item)) }
+        }
         if flowCardRef(card.href) != nil, let onOpenFlow { return { onOpenFlow(card.href) } }
         return nil
     }
@@ -195,9 +197,11 @@ struct DecideDeckView: View {
                     if let noteError {
                         Text(noteError).font(.footnote).foregroundStyle(ToolrollTheme.danger)
                     }
+                    let feedback = FeedbackNote(noteText)
+                    FeedbackCount(feedback).padding(.horizontal, DesignTokens.spaceMd)
                     InlineComposer(text: $noteText, prompt: "What should change?", action: prompt.choice.label,
                                    identifier: "deck.note", busy: noteBusy,
-                                   enabled: !noteText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                                   enabled: feedback.canSend,
                                    cancel: { notePrompt = nil }) {
                         Task { await submitNote(card: prompt.card, choice: prompt.choice) }
                     }
@@ -745,8 +749,9 @@ struct DecideDeckView: View {
     }
 
     private func submitNote(card: DecideCard, choice: DecideChoice) async {
-        let clean = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !noteBusy else { return }
+        let feedback = FeedbackNote(noteText)
+        guard !noteBusy, !feedback.tooLong else { return }
+        let clean = feedback.text
         guard let latest = visibleCards.first(where: { $0.id == card.id }),
               latest.source == card.source, !latest.alreadyAnswered,
               latest.mainChoice == choice || latest.upChoice == choice || latest.otherChoices.contains(choice),

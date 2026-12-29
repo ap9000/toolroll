@@ -48,7 +48,7 @@ import { confirmWorkflow, onMac, previewWorkflow, workflowChallenge, workflowLis
 import { listAvailableSkills } from "../builtin-skills.js";
 import { decideFlowCard, flowDefinitionOf } from "../flow-engine.js";
 import { applySkillStepAction, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
-import { workflowPresetSummaries } from "../workflow-presets.js";
+import { legacyWorkflowPresets } from "../new-task-workflows.js";
 import { chooseFlowCard } from "../flow-send.js";
 import { flowTextHash, phoneFlowCard, phoneFlowCardWire, type PhoneFlowCard } from "./flow-card.js";
 import { verifiedAuthor, type Store } from "../store.js";
@@ -981,6 +981,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         binding = fastBinding(accountName, params, t);
       } else if (verb === "policy" && params["action"] === "models" && agents) {
         binding = agents.challenge(principal, params);
+      } else if (verb === "policy" && params["action"] === "agent-sign-in" && agents) {
+        binding = agents.signIn.challenge(principal, params);
       } else if (verb === "policy") {
         // Loosening this phone's approvals setting: a live passkey, bound to the exact setting asked for.
         const minutes = params["minutes"];
@@ -1015,7 +1017,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           !requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.visible(repo))) {
           throw new CompanionActionError("not_found", "No such task.");
         }
-        binding = taskChangeBinding(store, runtime.evidenceRoot, params.action, task, params);
+        binding = taskChangeBinding(store, runtime.evidenceRoot, params.action, task, params, accountName);
         eligible = !taskChangeNeedsLive(store, binding, accountName);
       } else if (verb === "flow" && (params["action"] === "task-reply" || params["action"] === "release-hold")) {
         const response = taskResponse(params);
@@ -1199,17 +1201,16 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return reply;
     }),
     workflowPresets: (principal, params) => workflowCall(() => {
-      const savedPresets = (one: string) => one === "" || !actor.repos.includes(one) ? [] : store.listFlows([one]).filter(flow => flow.state === "active").map(flow => ({ id: flow.id, name: flow.name, definition: flowDefinitionOf(flow) }));
       const actor = workflowActor(principal);
       let repo = typeof params["project"] === "string" ? params["project"] : actor.repos[0] ?? "";
       if (repo && !actor.repos.includes(repo)) {
         const key = canvasIdKey(store);
         const match = actor.repos.find(r => canvasProjectId(r, key) === repo);
-        repo = match ?? actor.repos[0] ?? "";
+        repo = match ?? "";
       }
       const skills = repo && actor.repos.includes(repo) ? listAvailableSkills(store, repo) : [];
       return {
-        presets: workflowPresetSummaries(savedPresets(repo)),
+        presets: legacyWorkflowPresets(store, actor, repo),
         skills: skills.map(s => ({
           name: s.name,
           label: s.label,

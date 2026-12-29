@@ -549,6 +549,25 @@ export function readVerifiedArtifact(
   });
 }
 
+// A transfer keeps only verified originals. Reopen each time so removal, replacement or a new record invalidates it.
+const transfers = new Map<string, { identity: string; bytes: Buffer }>();
+export function screenshotBytes(root: string, artifact: Artifact, start = 0, length = SCREENSHOT_BYTE_CAP): { ok: true; content: Buffer; mime: string } | { ok: false; problem: string } {
+  if (artifact.kind !== "screenshot" || artifact.bytesStored > SCREENSHOT_BYTE_CAP) return { ok: false, problem: "Not a screenshot" };
+  return withArtifactFile(root, artifact, (fd, stat, key) => {
+    const identity = fileIdentity(artifact, stat);
+    let entry = transfers.get(key);
+    if (entry?.identity !== identity || VERIFIED_FILES.get(key) !== identity) {
+      const read = readAndHash(fd, stat, key, artifact);
+      if (!read.ok || !validateScreenshotBytes(read.content).ok) return { ok: false, problem: "Screenshot unavailable" };
+      entry = { identity, bytes: read.content };
+    }
+    transfers.delete(key);
+    transfers.set(key, entry);
+    if (transfers.size > 4) transfers.delete(transfers.keys().next().value!);
+    return { ok: true, content: Buffer.from(entry.bytes.subarray(start, start + length)), mime: entry.bytes[0] === 0xff ? "image/jpeg" : "image/png" };
+  });
+}
+
 /** Verify the original bytes first. Older patches may still contain key bodies. Never use
  * the display copy for a digest, custody check or approval. */
 export function readDisplayArtifact(root: string, artifact: Artifact): ReturnType<typeof readVerifiedArtifact> | { ok: false; withheld: true; problem: string } {

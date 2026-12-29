@@ -14,8 +14,8 @@ struct ChatMessageRow: View, Equatable {
     let item: ChatTimelineItem
     let leadName: String
     let onOpenTask: (String) -> Void
-    let onOpenOnMac: (String?) -> Void
-    var onOpenCardPath: (String) -> Void = { _ in }
+    var onDestination: (PhoneChatDestination?) -> Void = { _ in }
+    var chatLink: URL?
     var consoleURL: String?
     private func taskLink(_ task: String) -> URL? { CompanionHandoff.taskURL(consoleUrl: consoleURL, taskId: task) }
     let onRetry: (String) -> Void
@@ -57,6 +57,7 @@ struct ChatMessageRow: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
             && lhs.leadName == rhs.leadName
+            && lhs.chatLink == rhs.chatLink
             && lhs.consoleURL == rhs.consoleURL
             && lhs.canRetry == rhs.canRetry
             && (lhs.onRemoveWaiting != nil) == (rhs.onRemoveWaiting != nil)
@@ -275,7 +276,7 @@ struct ChatMessageRow: View, Equatable {
         } else {
             ChatCardView(card: card, canAct: canActOnCards, inFlight: actingCards.contains(card.id),
                          outcome: cardOutcomes[card.id], approvalAsksPasskey: approvalAsksPasskey,
-                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, onOpenCardPath: onOpenCardPath, taskLink: taskLink, onDirect: onDirect,
+                         onOpenTask: onOpenTask, onDestination: onDestination, chatLink: chatLink, taskLink: taskLink, onDirect: onDirect,
                          onConfirm: { onConfirmCard(card.id) }, onDismiss: { onDismissCard(card.id) },
                          onApprove: { onApproveCard(card) })
         }

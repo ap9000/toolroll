@@ -3,6 +3,109 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testResultDecisionsAndPictures() {
+        continueAfterFailure = false
+        for scheme in ["light", "dark"] {
+            for state in ["decide-finding", "two-findings", "gone-finding", "review-running", "slow-pictures"] {
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--debug-state", state, "--screen", "task:t-frame-limits", "--scheme", scheme]
+                let refused = state == "slow-pictures" && scheme == "dark"
+                if refused { app.launchArguments.append("--demo-preview-refused") }
+                app.launch()
+                if state == "slow-pictures" {
+                    let shot = app.buttons["Screenshot: Sample screen 1"].firstMatch
+                    XCTAssertTrue(shot.waitForExistence(timeout: 15))
+                    if !shot.isHittable { app.swipeUp() }
+                    XCTAssertTrue(shot.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Loaded"), object: shot)
+                    XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
+                    keep(app, "fixture-previews-" + scheme)
+                    if refused {
+                        let failed = app.buttons["Screenshot: Sample screen 2"].firstMatch
+                        let unavailable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Unavailable"), object: failed)
+                        XCTAssertEqual(XCTWaiter.wait(for: [unavailable], timeout: 5), .completed)
+                        failed.tap()
+                    } else { shot.tap() }
+                    XCTAssertTrue(app.descendants(matching: .any)["picture.full"].firstMatch.waitForExistence(timeout: 5))
+                } else {
+                    XCTAssertTrue(app.staticTexts["result.ask"].firstMatch.waitForExistence(timeout: 15))
+                    XCTAssertFalse(app.buttons["task.complete"].exists)
+                    if state != "review-running" {
+                        app.buttons["Decide"].firstMatch.tap()
+                        XCTAssertTrue(app.buttons["Send back to fix"].firstMatch.waitForExistence(timeout: 5))
+                        if state == "two-findings" {
+                            XCTAssertTrue(app.navigationBars["Decision 1 of 2"].exists)
+                            let reason = app.descendants(matching: .any)["finding.reason"].firstMatch
+                            reason.tap()
+                            reason.typeText("Messages still arrive during a long reply.")
+                            app.buttons["Close as is"].tap()
+                            XCTAssertTrue(app.navigationBars["Decision 2 of 2"].waitForExistence(timeout: 5))
+                        } else if state == "gone-finding" {
+                            XCTAssertTrue(app.buttons["Close as outdated"].isEnabled)
+                        }
+                    } else { XCTAssertFalse(app.buttons["Decide"].exists) }
+                }
+                keep(app, "fixture-" + state + "-" + scheme)
+                if state == "decide-finding" {
+                    app.buttons["Send back to fix"].tap()
+                    XCTAssertTrue(app.buttons["Send back"].firstMatch.waitForExistence(timeout: 5))
+                }
+                app.terminate()
+            }
+        }
+    }
+
+    func testNewTaskWorkflows() {
+        let app = XCUIApplication()
+        for scheme in ["light", "dark"] {
+            for screen in ["new-task", "several", "missing"] {
+                app.launchArguments = ["--demo", "--screen", "skill:" + screen, "--scheme", scheme, "--new-task-draft"]
+                app.launch()
+                let chooser = app.buttons["newTask.workflow"].firstMatch
+                XCTAssertTrue(chooser.waitForExistence(timeout: 10))
+                if !chooser.isHittable { app.swipeUp() }
+                XCTAssertTrue(chooser.isHittable)
+                keep(app, "new-task-" + screen + "-" + scheme)
+                if screen == "missing" {
+                    XCTAssertFalse(app.buttons["File task"].isEnabled)
+                    chooser.tap()
+                    app.buttons["Bug Fix"].tap()
+                    XCTAssertTrue(app.buttons["Start workflow"].isEnabled)
+                } else if screen == "several" {
+                    XCTAssertTrue(chooser.label.contains("No approval step"))
+                } else {
+                    chooser.tap()
+                    app.buttons["Choose what’s offered…"].tap()
+                    XCTAssertTrue(app.buttons["newTask.new-feature"].waitForExistence(timeout: 5))
+                    keep(app, "new-task-settings-" + scheme)
+                    app.buttons["newTask.single"].tap()
+                    app.buttons["Save"].tap()
+                    XCTAssertTrue(chooser.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    XCTAssertTrue(app.staticTexts["Show tax on the checkout total"].exists ||
+                        app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "Show tax on the checkout total")).firstMatch.exists)
+                }
+                app.terminate()
+            }
+        }
+    }
+
+    func testNewTaskReloads() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--screen", "skill:reload"]
+        app.launch()
+        let retry = app.buttons["Try again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        retry.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["preset.pipeline.new-feature"].waitForExistence(timeout: 5))
+        let settings = app.buttons["New task"]
+        settings.tap()
+        XCTAssertTrue(app.buttons["newTask.new-feature"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Add a project first."].waitForExistence(timeout: 5))
+    }
+
     func testTaskQuestionsAndHold() {
         continueAfterFailure = false
         for scheme in ["light", "dark"] {
@@ -80,6 +183,44 @@ final class SmokeUITests: XCTestCase {
             XCTAssertTrue(role.waitForExistence(timeout: 5))
             XCTAssertTrue(role.label.contains("Persistent"))
             keep(app, "demo-lead-saved-" + name)
+            app.terminate()
+        }
+    }
+
+    func testAgentSignInShowsItsCode() {
+        for mode in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "agent-signin", "--scheme", mode]
+            app.launch()
+            let code = app.descendants(matching: .any)["signin.code"].firstMatch
+            XCTAssertTrue(code.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.buttons["signin.open"].firstMatch.isHittable)
+            app.buttons["signin.copy"].firstMatch.tap()
+            keep(app, "agent-signin-code-" + mode)
+            XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 30))
+            XCTAssertFalse(code.exists)
+            keep(app, "agent-signin-done-" + mode)
+            app.terminate()
+        }
+    }
+
+    func testClaudeSignInTakesACode() {
+        for mode in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "agent-signin-claude", "--scheme", mode]
+            app.launch()
+            let field = app.textFields["signin.paste"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.buttons["signin.open"].firstMatch.isHittable)
+            XCTAssertFalse(app.buttons["signin.continue"].firstMatch.isEnabled)
+            keep(app, "claude-signin-link-" + mode)
+            field.tap()
+            field.typeText("made-up_code#its-state")
+            keep(app, "claude-signin-code-" + mode)
+            app.buttons["signin.continue"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 30))
+            XCTAssertFalse(field.exists)
+            keep(app, "claude-signin-done-" + mode)
             app.terminate()
         }
     }

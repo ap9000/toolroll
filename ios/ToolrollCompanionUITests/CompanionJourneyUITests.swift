@@ -1803,7 +1803,14 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Send back")
         let feedback = app.descendants(matching: .any)["Optional note"]
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
-        feedback.typeText("Include a half-cent example in the regression test.")
+        tap("Edit comment")
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        XCTAssertTrue((field.value as? String)?.contains("Round each payout to cents") == true)
+        tap("Save")
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10))
+        let revisionNote = "Include a half-cent example in the regression test."
+        feedback.typeText(revisionNote)
+        waitFor("\(revisionNote.utf16.count) of \(4_000.formatted()) characters")
         shot("46b-send-back")
         tap("Send back")
         XCTAssertTrue(feedback.waitForNonExistence(timeout: 30))
@@ -1939,6 +1946,12 @@ final class CompanionJourneyUITests: JourneyCase {
         waitValue(app.descendants(matching: .any)["proof.picture"], "After, build #")
         waitGone("Couldn't load the")
         waitFor("% changed")
+
+        launch(["--demo", "--demo-preview-refused"])
+        openTask("Cap message size and pace large replies")
+        waitFor("Couldn't load the after screenshot")
+        tap("Inspect")
+        waitValue(app.descendants(matching: .any)["proof.canvas"], "Wipe, 50% before")
     }
 
     /// How many points of a sample screen are as dark as its total's words, the darkest thing under its title.

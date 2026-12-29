@@ -3,7 +3,8 @@ import { resultRowsOf } from "./sqlite-telemetry.js";
  * State, decisions, approval, process custody and proof still belong to
  * their existing owners. Action hints are navigation/proposal guidance,
  * never credentials or permission to bypass an owning operation. */
-import { heldFindingCount } from "./findings.js";
+import { familyRootOf } from "./findings.js";
+import { readingFleet } from "./fleet-schema.js";
 import { machineChecked } from "./machine-check.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, resultCheckLevel } from "./result-follow-ups.js";
 import { COMPLETER_ACTOR, COMPLETION_ACTION } from "./result-completion.js";
@@ -163,7 +164,9 @@ export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, acces
     ...(machineChecked(store, task.id) ? { machine: true } : {}),
     dispatch: diagnoseTaskDispatch(store, taskId, now, access.dependencyRepos !== undefined ? access.dependencyRepos : access.repos, { state: task.state, ref }), liveRunId: live?.id ?? null,
     unfinishedRunId: runs.find(one => one.outcome === null && one.role !== "reviewer")?.id ?? null,
-    control: taskControlOf(store, ref.id, now), openDecision: openWorkDecisionOf(store, ref.id, now), heldFindings: heldFindingCount(store, taskId),
+    control: taskControlOf(store, ref.id, now), openDecision: openWorkDecisionOf(store, ref.id, now),
+    heldFindings: readingFleet(() => Number(!!store.handle.prepare("SELECT 1 FROM finding WHERE family_root=? AND state='with-person' LIMIT 1")
+      .get(familyRootOf(store, taskId))), 0),
     result: result === null ? null : {
       runId: result.id, role: result.role, outcome: result.outcome,
       verdict: proof?.verdict ?? null, reasons: proof?.reasons ?? [], accepted: store.proofAcceptance(result.id) !== null,

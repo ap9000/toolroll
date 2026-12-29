@@ -488,10 +488,13 @@ describe("4. loopback isolation and the allowlist", () => {
     expect(await s.call("task.result.image", { task: "t-1", run: "1", artifact: 1 })).toEqual({ ok: false, code: "unsupported" });
     const hello = await s.call("device.hello") as { ok: true; result: { features: string[] } };
     expect(hello.result.features).not.toContain("work.result.v1");
+    expect(hello.result.features).not.toContain("work.result.thumbnail.v1");
 
     const v = world({ taskResult: p => { v.principals.push(p); return { screenshots: [], checks: null }; }, taskResultImage: () => ({ data: "" }) });
     const t = await connect(v, await pairPhone(v));
-    expect(((await t.call("device.hello")) as { ok: true; result: { features: string[] } }).result.features).toContain("work.result.v1");
+    const { features } = ((await t.call("device.hello")) as { ok: true; result: { features: string[] } }).result;
+    expect(features).toContain("work.result.v1");
+    expect(features.includes("work.result.thumbnail.v1")).toBe(process.platform === "darwin");
     expect(await t.call("task.result", { task: "t-1" })).toMatchObject({ ok: true, result: { screenshots: [], checks: null } });
     expect(v.principals.every(p => p.kind === "paired-device" && p.requestFromThisComputer === false)).toBe(true);
   });

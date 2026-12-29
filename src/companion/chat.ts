@@ -1,3 +1,4 @@
+import { visibleProposal } from "../chat-task-actions.js";
 import { authorizePhoneCard, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
 /**
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): read a thread, send a message, watch a reply being written.
@@ -57,6 +58,7 @@ import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
 import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
 import { changeReadableOnPhone } from "../workflow-terms.js";
+import { chatDestinations, type PhoneDestination } from "./chat-destinations.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
@@ -262,7 +264,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { card?: import("../contracts/chat-card.js").ChatCard; data?: true; workflow?: boolean; taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { destination?: PhoneDestination; targets?: PhoneDestination[]; card?: import("../contracts/chat-card.js").ChatCard; data?: true; workflow?: boolean; taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -288,23 +290,23 @@ const boundedFile = (file: PhoneFile): PhoneFile => ({
 /** What a card that can't be shown here whole says instead of its terms (it never has an action on the phone). */
 const CARD_OPEN_PLAN = "Open the task to read the whole plan and approve it.";
 const CARD_OPEN_RESULT = "Open the task to read the whole result and accept it.";
-export const CARD_UNAVAILABLE = "Too long to show here. Open it on your Mac.";
+export const CARD_UNAVAILABLE = "Too long to show here.";
 
-/** A card, bounded: every field capped. A card cut anywhere says so (the phone then offers only "Open on your Mac"); a
+/** A card, bounded: every field capped. A card cut anywhere says so and loses its actions; a
  * card still too big after that is replaced whole by an unavailable card — never terms in part beside an action. */
 function boundedCard(card: PhoneCard): PhoneCard {
-  const head = { ...(card.taskHeadline ? { taskHeadline: clip(card.taskHeadline, 24) } : {}), id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
+  const head = { ...(card.destination ? { destination: card.destination } : {}), ...(card.taskHeadline ? { taskHeadline: clip(card.taskHeadline, 24) } : {}), id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   // The engine already fitted the larger envelope. Never turn a view or its saved words into a task shortcut.
   if (card.data) {
-    const info = { ...head, data: true as const, lines: card.lines, said: null, note: null, ...(card.card ? { card: card.card } : {}) };
+    const info = { ...head, data: true as const, lines: card.lines, said: null, note: null, ...(card.card ? { card: card.card, targets: card.targets } : {}) };
     return bytesOf(info) <= READ_LIMITS.cardBytes ? info : { ...head, data: true, lines: ["This view is too long."], said: null, note: null };
   }
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
   // A layout too long to show whole is left out, never cut, and an action never stands without the words it acts on: the
   // approval sheet names the task and digest only, so a plan or result whose terms aren't on the card opens its task
   // instead, where they're all shown. A one-tap card loses its action the same way.
-  if (card.workflow) return { ...head, workflow: true, lines: [], said: null, note: "Open on your Mac." };
+  if (card.workflow) return { ...head, workflow: true, lines: [], said: null, note: null };
   const wanted = card.display;
   const display = wanted !== undefined && wanted.title.length <= CARD_LINE_CHARS && (wanted.context?.length ?? 0) <= CARD_LINE_CHARS
     && wanted.lines.length <= CARD_LINES && wanted.lines.every(line => line.length <= CARD_LINE_CHARS) ? wanted : undefined;
@@ -585,7 +587,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const messages = earlier ? rows.slice(1) : rows;
     const repos = who.repos.filter(repo => gate.canSee(principal, repo));
     projectReplyPages(store, who.name, repos, messages, pending?.id);
-    const proposals = store.listLeadProposals(thread.id);
+    const proposals = store.listLeadProposals(thread.id).filter(p => visibleProposal(store, who.name, p));
     const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
     // The console's own projection (engine-chat.ts): the same shaped replies and the same cards as /chat.
     const projected = leadChatOf({ room, repos, session: null, leadName: leadNameOf(store, who.name), canSend: false, problem: null, project: null,
@@ -599,7 +601,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const proposalById = new Map(proposals.map(p => [p.id, p] as const));
     // A message removed while it waited has no words left: it leaves the conversation.
     const removed = (id: number, text: string): boolean => text === "" && queued.get(id)?.status === "cancelled";
-    const headlineOf = replyTaskStatus(store, who.repos, runtime.clock(), deps.evidenceRoot);
+    const destinations = chatDestinations(store, repos, run => asAccount(principal, () => runtime.runVisible?.(run) === true));
+    const headlineOf = replyTaskStatus(store, repos, runtime.clock(), deps.evidenceRoot);
     const phoneMessages: PhoneMessage[] = projected.messages.filter(message => !removed(message.id, message.text)).map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
@@ -620,33 +623,39 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           open: !readOnly && store.leadAskState(message.ask.turn, runtime.clock()).state === "open" } }),
         cards: message.cards.map(card => {
           if (card.data) return { id: card.id, kind: card.kind, label: card.label, state: card.state, data: true as const,
-            lines: card.lines, task: null, said: null, note: null, ...(card.card ? { card: card.card } : {}) };
+            lines: card.lines, task: null, said: null, note: null, ...(card.card ? destinations.information(card.card) : {}) };
           const proposal = proposalById.get(card.id);
-          if (proposal?.kind === "action" && card.state === "pending") {
-            const operation = sharedActionPayload(proposal.payload)?.operation;
-            if (workflowOperation(operation)) return {
-              id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
-              label: operation === "flow_create" ? "Create workflow" : "Start workflow",
-              ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
-            };
-          }
           const change = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
-          if (change?.operation === "flow_edit" && !changeReadableOnPhone(store, who, change, card.lines)) return {
-            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: [], task: null, said: null,
+          const named = card.kind === "control" ? null : change?.state["task"] ?? proposal?.payload["task"];
+          const namedRef = destinations.taskRef(named);
+          const unavailable = () => ({ id: card.id, kind: card.kind, state: "expired", label: "Task unavailable", lines: [], task: null, said: null, note: null });
+          // Any project a card names, whatever its kind: a new task has no task to check yet, and a button may name only a project.
+          const projects = [change?.repo, proposal?.payload["repo"], proposal?.payload["project"]].filter(one => one);
+          if (projects.some(one => !repos.includes(String(one))) || (named && !namedRef)) return unavailable();
+          if (card.state === "pending" && workflowOperation(change?.operation)) return {
+            id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
+            label: change.operation === "flow_create" ? "Create workflow" : "Start workflow",
+            ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
+          };
+          const review = { id: card.id, kind: card.kind, label: card.label, state: card.state,
             note: card.state === "pending" ? "Review this on your Mac." : null };
+          if (change?.operation === "flow_edit" && !changeReadableOnPhone(store, who, change, card.lines)) return {
+            ...review, lines: [], task: null, said: null,
+            ...(card.state === "pending" ? { destination: { screen: { name: "workflows" as const } } } : {}) };
           const direct = proposal ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,
               ...(direct.receipt ? { receipt: direct.receipt } : {}), ...(direct.message ? { message: direct.message } : {}), ...(direct.agent ? { agent: direct.agent } : {}), ...(direct.queued ? { queued: true } : {}), ...(direct.held ? { held: true } : {}), ...(direct.threadId ? { threadId: direct.threadId } : {}),
               ...(direct.stamp && !readOnly && !pending ? { stamp: direct.stamp } : {}) } };
           const act = proposal === undefined ? null : phoneCardActOf(proposal);
-          // The card's own task opens here even while a reply holds its action back: the Mac is never the only way on.
-          const originalTask = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null)
-            ?? (act !== null && "task" in act ? act.task : null);
-          const named = originalTask ?? (proposal?.kind === "action" ? sharedActionPayload(proposal.payload)?.state["task"] : proposal?.payload["task"]);
-          const ref = typeof named === "string" ? store.lookupRef(named) : null;
-          const visible = ref?.repo && who.repos.includes(ref.repo) && asAccount(principal, () => runtime.visible(ref.repo)) ? ref : null;
-          const task = originalTask ?? (card.state !== "pending" || act?.kind === "tap" ? visible?.externalId ?? null : null);
+          const link = card.primary?.kind === "link" ? card.primary : card.links[0];
+          const destination = link && destinations.resolve(link.href);
+          const linked = destination && ("task" in destination ? destination.task.id : "result" in destination ? destination.result.task : undefined);
+          const actionTask = act && "task" in act ? act.task : undefined;
+          const target = actionTask ?? linked ?? named;
+          const visible = target === named ? namedRef : destinations.taskRef(target);
+          const task = visible?.externalId ?? null;
+          if ((link?.task && !linked) || (actionTask && actionTask !== task)) return unavailable();
           const title = visible ? store.getTask(visible.externalId)?.title : undefined;
           const scope = act?.kind === "approve" && visible?.externalId === act.task ? store.getScope(act.task) : null;
           const exact = act?.kind === "approve" && scope?.digest === act.digest ? scope : undefined;
@@ -657,7 +666,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             result: act?.kind === "accept" && visible?.externalId === act.task ? resultSummary(principal, act.task, act.runId) : undefined,
           }) : undefined;
           const taskHeadline = visible && task ? headlineOf(task) : undefined;
-          const base = { ...(taskHeadline ? { taskHeadline } : {}), ...(display ? { display } : {}), id: card.id, kind: card.kind, label: card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label) : card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
+          const label = card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label)
+            : destination && "screen" in destination && destination.screen.name === "terminals" ? "Terminal access" : card.label;
+          const base = { ...(destination ? { destination } : {}), ...(taskHeadline ? { taskHeadline } : {}), ...(display ? { display } : {}),
+            id: card.id, kind: card.kind, label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
@@ -671,6 +683,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const actionLabel = card.primary?.kind === "confirm" || (card.kind === "control" && task !== null) ? card.primary?.label : undefined;
           return {
             ...base,
+            ...(!canConfirm && !destination && !task && card.primary && !card.note && (!readOnly || card.kind === "control") ? { note: review.note } : {}),
             ...(canConfirm ? { canConfirm: true } : {}),
             ...(actionLabel === undefined ? {} : { actionLabel }),
             ...(canConfirm && proposal!.kind === "steer" && proposal!.payload["mode"] === "resume" ? { unlock: true as const } : {}),
@@ -1034,7 +1047,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       if (turn === null || turn.approver !== who.name || !threadReadable(principal, who, turn.thread) || deps.evidenceRoot === undefined) throw unavailable();
       const row = store.listLeadTurnEvidence(turn.id).find(one => one.ordinal === Number(evidence[2]));
       if (row === undefined) throw unavailable();
-      const verified = verifyResultImage(store, deps.evidenceRoot, who.repos, { taskId: row.taskId, run: row.run, artifact: row.artifact, sha256: row.sha256 });
+      const verified = verifyResultImage(store, deps.evidenceRoot, who.repos, { taskId: row.taskId, run: row.run, artifact: row.artifact, sha256: row.sha256 }, true);
       if (!verified.ok) throw unavailable();
       return { bytes: verified.bytes, mime: verified.format === "png" ? "image/png" : "image/jpeg", sha256: row.sha256 };
     }

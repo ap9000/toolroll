@@ -13,6 +13,41 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         return app.descendants(matching: .any)["Message"].firstMatch
     }
 
+    func testLeadCardOpensProjects() {
+        launch(["--demo", "--lead-tab", "--sample-project-card"])
+        let card = app.buttons["chat.destination.155"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+        waitFor("Manage Slack")
+        XCTAssertFalse(app.buttons["Open settings"].exists)
+        if !card.isHittable { app.swipeDown() }
+        card.tap()
+        let project = app.buttons["api-gateway"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        XCTAssertTrue(project.isHittable)
+        shot("lead-projects-demo")
+        app.buttons["settings.close"].tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let name = app.buttons["chat.destination.158"].firstMatch
+        if !name.isHittable { name.scrollIntoViewIfNeeded(in: app) }
+        name.tap()
+        let draft = messageField()
+        XCTAssertTrue((draft.value as? String)?.contains("Change your name to") == true)
+        draft.tap()
+        draft.typeText("Sam")
+        if !name.isHittable { name.scrollIntoViewIfNeeded(in: app) }
+        name.tap()
+        XCTAssertTrue((draft.value as? String)?.contains("Sam") == true)
+        let result = app.buttons["chat.destination.157"].firstMatch
+        if !result.isHittable { result.scrollIntoViewIfNeeded(in: app) }
+        result.tap()
+        tap("Ask Lead")
+        waitGone("Ask Lead")
+        waitFor("Cap message size and pace large replies")
+        XCTAssertTrue(messageField().waitForExistence(timeout: 10))
+        XCTAssertTrue(messageField().isHittable)
+    }
+
     func testBuildersAndProjects() {
         for mode in ["light", "dark"] {
             launch(["--demo", "--lead-tab", "--sample-builders", "--scheme", mode, "--lead-scroll-message", "56"])
@@ -157,6 +192,20 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected)
             app.terminate()
         }
+    }
+
+    func testTheShelfStaysOutOfTheWayOnABlockedTask() {
+        launch(["--demo", "--debug-state", "blocked-task", "--screen", "task:t-auth-refresh"])
+        let bar = app.buttons["shelf.summary"].firstMatch
+        let project = app.buttons["shelf.project.toolroll"].firstMatch
+        let history = waitFor("History")
+        XCTAssertTrue(app.buttons["Choose builder"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(bar.waitForExistence(timeout: 10))
+        XCTAssertFalse(project.exists)
+        XCTAssertLessThanOrEqual(history.frame.maxY, bar.frame.minY)
+        shot("shelf-blocked-task")
+        bar.tap()
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
     }
 
     func testKeyboardKeepsLastRowVisible() {

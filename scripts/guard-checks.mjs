@@ -38,7 +38,8 @@ const journeyPath = path => path.startsWith("test/e2e/") || path === "scripts/e2
 const migrationTestPath = path => /(?:^|\/)(?:migration-[^/]*|[^/]*-schema|[^/]*migrations?|store-baseline)[^/]*\.test\.[cm]?[jt]sx?$/.test(path);
 const MOCK_CALLS = new Set(["toHaveBeenCalled", "toHaveBeenCalledWith", "toHaveBeenCalledTimes", "toHaveBeenCalledOnce",
   "toHaveBeenLastCalledWith", "toHaveBeenNthCalledWith"]);
-const ceilingPath = path => path === "test/click-path-ceilings.json" || (path.startsWith("test/perf/") && !path.slice(10).includes("/") && path.endsWith("ceilings.json"));
+export const reviewBaselinePath = "scripts/review-baseline.json";
+const ceilingPath = path => path === reviewBaselinePath || path === "test/click-path-ceilings.json" || (path.startsWith("test/perf/") && !path.slice(10).includes("/") && path.endsWith("ceilings.json"));
 const ciPath = path => path === "scripts/gate-changes.mjs" || (path.startsWith("scripts/ci-") && path.endsWith(".mjs"));
 const wordStart = c => c !== undefined && /[A-Za-z_$]/.test(c);
 const word = c => c !== undefined && /[A-Za-z0-9_$]/.test(c);
@@ -71,7 +72,7 @@ export function lex(text, rust = false) {
     oversized.push(at + 1);
     return "";
   }).join("\n");
-  const tokens = [];
+  const tokens = [], comments = new Map();
   let i = 0, line = 1, braces = 0;
   const interpolations = [];
   const push = (value, kind = "code", at = line) => tokens.push({ value, kind, line: at });
@@ -97,7 +98,12 @@ export function lex(text, rust = false) {
     const c = safe[i], next = safe[i + 1];
     if (c === "\n") { line++; i++; continue; }
     if (/\s/.test(c)) { i++; continue; }
-    if (c === "/" && next === "/") { while (i < safe.length && safe[i] !== "\n") i++; continue; }
+    if (c === "/" && next === "/") {
+      const start = i;
+      while (i < safe.length && safe[i] !== "\n") i++;
+      comments.set(line, safe.slice(start, i));
+      continue;
+    }
     if (c === "/" && next === "*") {
       i += 2;
       while (i < safe.length && !(safe[i] === "*" && safe[i + 1] === "/")) { if (safe[i++] === "\n") line++; }
@@ -168,7 +174,7 @@ export function lex(text, rust = false) {
       push(c); i++;
     }
   }
-  return { tokens, oversized, lines };
+  return { tokens, oversized, lines, comments };
 }
 
 const isCode = token => token?.kind === "code";
@@ -256,16 +262,47 @@ export function addedLines(diff) {
   return added;
 }
 
-function raisedNumbers(before, after) {
+function raisedNumbers(before, after, countNew = false) {
   const raised = [], stack = [[before, after, "$"]];
   while (stack.length) {
     const [old, next, key] = stack.pop();
     if (typeof old === "number" && typeof next === "number" && next > old) raised.push(key);
     else if (old && next && typeof old === "object" && typeof next === "object") {
-      for (const field of Object.keys(next)) if (Object.hasOwn(old, field)) stack.push([old[field], next[field], `${key}.${field}`]);
+      for (const field of Object.keys(next)) {
+        const known = Object.hasOwn(old, field);
+        if (!known && !countNew) continue;
+        const initial = typeof next[field] === "number" ? 0 : {};
+        stack.push([known ? old[field] : initial, next[field], `${key}.${field}`]);
+      }
     }
   }
   return raised;
+}
+
+function disclosures(messages) {
+  const trailers = [];
+  for (const message of messages) {
+    if (message.split("\n").some(line => Buffer.byteLength(line) > LINE_MAX)) continue;
+    for (const trailer of parseTrailers(message).trailers) if (trailers.length < TRAILERS_MAX) trailers.push(trailer);
+  }
+  return trailers;
+}
+
+function ceilingProblem(path, before, after, trailers) {
+  try {
+    const review = path === reviewBaselinePath;
+    const old = review && !before ? {} : JSON.parse(before);
+    const raises = raisedNumbers(old, JSON.parse(after), review);
+    if (raises.length && !trailers.some(one => globMatches(one.pattern, path))) {
+      const detail = review && raises.length > 1 ? `${raises[0]} and ${raises.length - 1} more` : raises.join(", ");
+      return `${FIXES[6]} (${detail})`;
+    }
+    return null;
+  } catch { return `${FIXES[6]}; repair the ceiling JSON so its numeric changes can be compared`; }
+}
+
+export function reviewBaselineProblem(before, after, messages) {
+  return ceilingProblem(reviewBaselinePath, before, after, disclosures(messages));
 }
 
 const EXPR_CONTINUATION = new Set(["+", "-", "*", "/", "%", "&", "|", "^", "&&", "||", "?", ":", ".", "(", "["]);
@@ -703,13 +740,9 @@ const committedEvidence = path => IMAGE_FILE.test(path) && !PRODUCT_IMAGE_DIRS.s
  * @param {{ files: { path: string, before: string | null, after: string | null, added: Set<number> }[], messages?: string[], all?: boolean, mainSchemaVersion?: number | null, mainStore?: string | null, mainFiles?: Record<string, string> | null, addedPaths?: string[] }} input
  */
 export function checkFiles({ files, messages = [], all = false, mainSchemaVersion = null, mainStore = null, mainFiles = {}, addedPaths = [] }) {
-  const findings = [], trailers = [];
+  const findings = [], trailers = disclosures(messages);
   for (const path of addedPaths) {
     if (committedEvidence(path)) findings.push({ rule: 13, path, line: 0, severity: all ? "report" : "error", message: FIXES[13] });
-  }
-  for (const message of messages) {
-    if (message.split("\n").some(line => Buffer.byteLength(line) > LINE_MAX)) continue;
-    for (const trailer of parseTrailers(message).trailers) if (trailers.length < TRAILERS_MAX) trailers.push(trailer);
   }
   const mainTokens = typeof mainStore === "string" && mainStore !== "" ? lex(mainStore, false).tokens : null;
   const mainRegs = mainTokens ? migrationRegistrationsFromTokens(mainTokens) : [];
@@ -830,14 +863,10 @@ export function checkFiles({ files, messages = [], all = false, mainSchemaVersio
       const was = previous.get(key)?.[at];
       if (was && entry.number > was.number) emit(3, entry.line);
     });
-    if (ceilingPath(path) && before !== "" && after !== "") {
-      try {
-        const raises = raisedNumbers(JSON.parse(before), JSON.parse(after));
-        if (raises.length && !trailers.some(one => globMatches(one.pattern, path))) {
-          const line = all ? 1 : [...added][0] ?? 1;
-          emit(6, line, ` (${raises.join(", ")})`);
-        }
-      } catch { emit(6, all ? 1 : [...added][0] ?? 1, "; repair the ceiling JSON so its numeric changes can be compared"); }
+    if (ceilingPath(path) && (path === reviewBaselinePath || (before !== "" && after !== ""))) {
+      const message = ceilingProblem(path, before, after, trailers);
+      // Deleting a line can restore an older count, with no added line to emit against.
+      if (message) findings.push({ rule: 6, path, line: added.values().next().value ?? 1, severity: all ? "report" : "error", message });
     }
     if (jsPath(path) && sourcePath(path)) {
       for (const hit of subprocessesInTransactions(ts, pairs)) {
@@ -923,11 +952,17 @@ export function readGuardInput(root, base, head, all = false, git = args => read
   const paths = all ? git(["ls-tree", "-r", "-z", "--name-only", head]).split("\0").filter(Boolean) : changes.filter(one => one.status !== "D").map(one => one.path);
   // Rule 13 looks at paths only, so it also sees added images, which the source-file filter below skips.
   const addedPaths = all ? paths : changes.filter(one => one.status === "A").map(one => one.path);
-  const exists = (rev, path) => git(["--literal-pathspecs", "ls-tree", "-z", "--name-only", rev, "--", path]) !== "";
+  const exists = (rev, path) => git(["--literal-pathspecs", "ls-tree", "-z", "--name-only", rev, "--", path]) === path + "\0";
+  // A stale branch can still carry a higher allowance even when it never edited that file.
+  if (!all && from !== base && !paths.includes(reviewBaselinePath)
+    && exists(head, reviewBaselinePath)) {
+    paths.push(reviewBaselinePath);
+  }
   const files = [];
   for (const path of paths) {
     if (!(sourcePath(path) || shellPath(path) || ceilingPath(path) || path === "vitest.config.ts")) continue;
-    const before = exists(from, path) ? git(["show", "--no-textconv", `${from}:${path}`]) : "";
+    const previous = path === reviewBaselinePath ? base : from;
+    const before = exists(previous, path) ? git(["show", "--no-textconv", `${previous}:${path}`]) : "";
     const after = git(["show", "--no-textconv", `${head}:${path}`]);
     const diff = all ? "" : git(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "--unified=0", from, head, "--", path]);
     files.push({ path, before, after, added: addedLines(diff) });

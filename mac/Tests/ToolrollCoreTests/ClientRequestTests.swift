@@ -56,9 +56,12 @@ struct ClientRequestTests {
     func decideNamesItsVisit() async throws {
         let server = StubServer { _, _ in .json(200, #"{"ok":true,"said":"Approved."}"#) }
         let (local, _) = client(server)
-        _ = try await local.decideFlowCard(flowId: 3, cardId: 6, entry: 4, decision: .approve, note: nil, draft: nil)
+        _ = try await local.decideFlowCard(flowId: 3, cardId: 6, entry: 4, decision: .approve, note: "\u{FEFF} Keep the draft ", draft: nil)
         let sent = try #require(server.requests.last)
         #expect(sent.path == "/flows/3/cards/6/decide" && sent.form["decision"] == "approve" && sent.form["entry"] == "4")
+        #expect(sent.form["note"] == "Keep the draft")
+        _ = try await local.chooseFlowCard(flowId: 3, cardId: 6, entry: 4, option: nil, reply: " \u{FEFF} Revise it ")
+        #expect(server.requests.last?.form["note"] == "Revise it")
     }
 
     @Test("Remote appearance reads and saves through the bound console")
@@ -302,6 +305,7 @@ struct ClientRequestTests {
         let (client, _) = client(server)
         for root in ["t-7", "t-8"] {
             let steps = try await client.fetchSteps(taskId: root)
+            #expect(server.requests.last?.header("x-toolroll-features") == "task.recovery.v1")
             _ = try await client.cancelTask(taskId: steps.task.id, state: try #require(steps.task.state), runId: steps.shownRunForCancel)
         }
         let acts = server.requests.filter { $0.method == "POST" }
@@ -355,6 +359,17 @@ struct ClientRequestTests {
         for id in ids { _ = try await client.restoreTask(taskId: id) }
         #expect(server.requests.map(\.path) == ids.map { "/t/\($0)/restore" })
         for request in server.requests { #expect(request.form["return"] == "/") }
+    }
+
+    @Test("Choosing a recovery builder binds the task and the offer shown")
+    func recoveryBuilder() async throws {
+        let server = StubServer { _, _ in .done("Builder selected.") }
+        let (client, _) = client(server)
+        var edit = TaskRecovery(StepRecovery(kind: "route", task: "t-7", summary: "Choose a builder", source: "plan", digest: "offer"))
+        edit.selection = "claude|sonnet"
+        _ = try await client.recoverTask(edit)
+        expectFormAct(server.requests[0], path: "/t/t-7/route",
+                      fields: [("shown", "offer"), ("phase", "build"), ("agent", "claude|sonnet"), ("sawDigest", "plan")])
     }
 
     @Test("Route posts phase, agent=provider|model, the digest shown and when to /t/<id>/route")

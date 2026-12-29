@@ -230,7 +230,7 @@ export const LEAD_TOOL_INPUTS = {
   propose_agents: z.strictObject({
     task: taskRef,
     size: z.enum(TASK_SIZES as readonly string[] as ["small", "medium", "large"]).optional(), risky: z.boolean().optional(),
-    role: z.enum(["planner", "builder", "repair"]).optional(),
+    role: z.enum(["planner", "builder", "repair", "reviewer"]).optional(),
     agent: z.strictObject({ provider: text("agentProvider"), model: text("agentModel") }).optional(),
     clear: z.boolean().optional(), why: text("agentWhy").optional(),
   }),

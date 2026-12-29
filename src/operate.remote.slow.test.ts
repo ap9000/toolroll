@@ -459,7 +459,12 @@ describe("runOperateAs", () => {
     const other = "another-allowed-task";
     store.createTask({ id: other, title: "Another allowed task" }, NOW);
     store.placeTask(store.refFor("built-in", other).id, A);
-    for (const action of ["block", "unblock"]) expect(await as(sam, ["task", action, taskA, "--on", other, "--json"])).toBe(0);
+    expect(await as(sam, ["task", "block", taskA, "--on", other, "--json"])).toBe(0);
+    const unblock = ["task", "unblock", taskA, "--on", other, "--json"];
+    expect(await as(sam, unblock)).toBe(3);
+    expect(store.blockers(taskA)).toContain(other);
+    expect(await as(alex, unblock)).toBe(0);
+    expect(store.blockers(taskA)).not.toContain(other);
     expect(await as(sam, ["task", "add", "Replacement", "--repo", A, "--replaces", other, "--json"])).toBe(0);
     expect(store.getTask(other)?.state).toBe("cancelled");
     expect(await as(sam, ["task", "state", taskA, "cancelled", "--replaced-by", other, "--json"])).toBe(0);

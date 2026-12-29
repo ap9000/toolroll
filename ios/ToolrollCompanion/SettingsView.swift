@@ -121,6 +121,7 @@ struct SettingsView: View {
             SettingsLink(.security, "How it’s secured", "secured", "encryption relay keys noise"),
             SettingsLink(.about, "Version", "version", "build")
         ]
+        if appState.offersTaskWorkflows { links.append(SettingsLink(.general, "New task", "newTask", "workflows")) }
         if updates { links.append(SettingsLink(.general, "Toolroll updates", "updates", "Mac release")) }
         if appState.approvalsUnlockedUntil(now: .now) != nil { links.append(SettingsLink(.approvals, "Lock now", "lock")) }
         if appState.isDemoMode { links.append(SettingsLink(.demo, "Exit demo", "exit", "sample work")) }
@@ -163,6 +164,7 @@ struct SettingsView: View {
             } else { settingsHome }
         }
         .themedSheetBackground()
+        .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
     }
 
@@ -218,7 +220,6 @@ struct SettingsView: View {
             default: alerts = nil
             }
         }
-        .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
     }
 
     private var closeButton: some ToolbarContent {
@@ -275,12 +276,6 @@ struct SettingsView: View {
             destination(link)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { closeButton }
-                .navigationDestination(isPresented: $showScanner) {
-                    PairingScannerSheet(deviceName: $appState.deviceName, embedded: true) { payload in
-                        showScanner = false
-                        appState.startPairing(payload: payload)
-                    }
-                }
         } label: {
             Label {
                 ViewThatFits(in: .horizontal) {
@@ -358,6 +353,12 @@ struct SettingsView: View {
                 }
                 .themedGroupedSurface()
                 .phoneTitle(link.page.rawValue)
+                .navigationDestination(isPresented: $showScanner) {
+                    PairingScannerSheet(deviceName: $appState.deviceName, embedded: true) { payload in
+                        showScanner = false
+                        appState.startPairing(payload: payload)
+                    }
+                }
                 .onAppear { if let anchor = link.anchor { scroll.scrollTo(anchor, anchor: .center) } }
             }
         }
@@ -396,6 +397,12 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var general: some View {
+        if appState.offersTaskWorkflows {
+            let scope = appState.chatScope
+            PhoneTaskSettings(app: appState) {
+                try await appState.chatFetch(scope: scope) { try await $0.workProjects() }.projects
+            }.id(scope).id("newTask")
+        }
         Toggle("Keep images at full resolution", isOn: $fullResolution)
         Section {
             Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)

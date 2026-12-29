@@ -9,6 +9,8 @@ public struct AgentSettings: Decodable, Sendable {
 
     public struct Agent: Decodable, Sendable, Identifiable {
         public let id, name, logo, state: String
+        /// "code" when this Mac can sign the agent in with a one-time code from here.
+        public var signIn: String?
     }
 
     public struct Choice: Decodable, Sendable, Identifiable {

@@ -109,6 +109,8 @@ struct FlowDecisionView: View {
             switch read.kind {
             case .decide:
                 noteField("Note for the workflow (optional)")
+                let feedback = FeedbackNote(note)
+                FeedbackCount(feedback)
                 CardActionRow {
                     Button { send(.approve) } label: { Label("Approve", systemImage: "faceid") }
                         .buttonStyle(ThemeButtonStyle(busy: sending == .approve))
@@ -117,6 +119,7 @@ struct FlowDecisionView: View {
                         .buttonStyle(ThemeButtonStyle(.secondary, busy: sending == .sendBack))
                         .accessibilityIdentifier("flow.sendBack")
                 }
+                .disabled(feedback.tooLong)
             case .choose:
                 ForEach(card.choose?.options ?? []) { option in
                     Button { send(.option(option)) } label: { Label(option.label, systemImage: "faceid") }
@@ -155,17 +158,20 @@ struct FlowDecisionView: View {
     }
 
     private func replyRow(placeholder: String) -> some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            noteField(placeholder)
-            let empty = note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            Button {
-                send(.reply(note))
-            } label: {
-                Label("Send", systemImage: "faceid")
+        let feedback = FeedbackNote(note)
+        return VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+            HStack(alignment: .bottom, spacing: DesignTokens.spaceSm) {
+                noteField(placeholder)
+                Button {
+                    send(.reply(feedback.text))
+                } label: {
+                    Label("Send", systemImage: "faceid")
+                }
+                .buttonStyle(ThemeButtonStyle(expand: false, busy: sending == .reply(feedback.text)))
+                .disabled(!feedback.canSend)
+                .accessibilityLabel("Send reply")
             }
-            .buttonStyle(ThemeButtonStyle(expand: false, busy: sending == .reply(note)))
-            .disabled(empty)
-            .accessibilityLabel("Send reply")
+            FeedbackCount(feedback)
         }
     }
 

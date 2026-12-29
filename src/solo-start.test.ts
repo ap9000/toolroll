@@ -20,6 +20,7 @@ import { fastStartBuild, prepareFastStart, setFastStart, SOLO_START_ACTION, type
 import { fastTermsLines } from "./fast-terms.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { asLocalOwner } from "./local-owner.js";
+import { localOwnerChangeAgents } from "./local-owner-acts.js";
 import { soloNow } from "./install-mode.js";
 
 const NOW = new Date("2026-11-15T12:00:00.000Z");
@@ -124,7 +125,16 @@ describe("on a solo install, filing with Just code is the approval", () => {
     if (!shown.eligible) throw new Error(shown.reason);
     const built = asLocalOwner(owner, () => fastStartBuild(store, { preview: shown.preview, digest: shown.digest, actor: "owner", via: "console", password: facts,
       approveNow: (taskId, saw, fast) => approve(store, taskId, "owner", NOW, saw, "", {}, fast) }, NOW));
-    expect(built).toMatchObject({ ok: true });
+    if (!built.ok) throw new Error(built.message);
+    const model = "claude-opus-5-5";
+    store.setPhaseTierConfig("installation", "build", "strong", "claude", model, "owner", NOW);
+    const pick = asLocalOwner({ ...owner, act: "change-task-agents" }, () => localOwnerChangeAgents(store, built.taskId,
+      { phase: "build", provider: "claude", model, sawDigest: shown.digest }, "now", NOW));
+    expect(pick).toMatchObject({ ok: true, outcome: "resealed" });
+    const changed = store.getScope(built.taskId)!;
+    expect(changed.digest).not.toBe(shown.digest);
+    expect(changed).toMatchObject({ approvedDigest: changed.digest, approvedBy: "owner", approvedProfile: { model } });
+    expect(store.handle.prepare("SELECT id FROM action_ledger WHERE task_id = ? AND action = 'scope approved'").all(built.taskId)).toHaveLength(2);
   });
 });
 

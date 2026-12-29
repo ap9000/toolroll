@@ -434,7 +434,7 @@ extension ToolrollClient {
             return DecideExecutionResult(ok: false, message: "Open the task to review the plan.", needsCardOpen: true)
 
         case "replan":
-            let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = FeedbackNote(note ?? "").text
             guard let taskId = choice.taskId, let digest = choice.digest, !trimmed.isEmpty else {
                 return DecideExecutionResult(ok: false, message: "Add a short note explaining what should change.")
             }
@@ -457,7 +457,7 @@ extension ToolrollClient {
             return DecideExecutionResult(ok: true, message: words)
 
         case "send-back-result":
-            let trimmed = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let trimmed = FeedbackNote(note ?? "").text
             guard let taskId = choice.taskId, let runId = choice.runId, !trimmed.isEmpty else {
                 return DecideExecutionResult(ok: false, message: "Add a short note explaining what should change.")
             }

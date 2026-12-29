@@ -729,6 +729,7 @@ export type TaskViewInput = {
   chosenAgents?: { builder: { provider: string; model: string } | null; reviewer: { provider: string; model: string } | null } | null;
   resultRecord?: string | null;
   canEditRoute?: boolean;
+  canChangeDependencies?: boolean;
   runs: DisplayRun[];
   completion?: {
     runId: number;
@@ -1202,11 +1203,12 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     repairChain: data.completion != null ? null : (data.repairChain ?? null),
     form: scopeFormData,
   }, scopeDraft !== undefined || (data.plan !== "requested" && !approvalOpen && !(scope === null && canPlan)), undefined, "scope");
-  if (!dependencyChoiceNeeded && task.state !== "done" && task.state !== "cancelled" && (waitsFor.length > 0 || (data.csrf !== "" && candidates.length > 0))) {
+  const canChangeDependencies = data.canChangeDependencies === true && data.csrf !== "";
+  if (!dependencyChoiceNeeded && task.state !== "done" && task.state !== "cancelled" && (waitsFor.length > 0 || (canChangeDependencies && candidates.length > 0))) {
     sectionData("waits for", {
       kind: "waits-for",
       taskId: task.id,
-      canAct: data.csrf !== "",
+      canAct: canChangeDependencies,
       waitsFor: waitsFor.map(one => ({
         id: one.id,
         state: one.untilLanded === true
@@ -1650,7 +1652,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
           default: return null;
         }
       })();
-      const repairDependency = diagnosis.action === "repair-dependency" && blocker != null && data.csrf !== "" ? {
+      const repairDependency = diagnosis.action === "repair-dependency" && blocker?.admitted && canChangeDependencies ? {
         endpoint: `${taskHref(task.id)}/repair-dependency`,
         blockerId: blocker.id,
         canRetry: blocker.admitted && blocker.state === "failed",
@@ -1665,7 +1667,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       const positive = diagnosis.code === "ready";
       const dStatus = positive ? "ready" : diagnosis.code === "running" || diagnosis.code === "waiting-dependency" ? "waiting" : "blocked";
       const repairing = diagnosis.action === "repair-dependency" && blocker !== null;
-      return makeBox(positive ? "ok" : "problem", repairing ? "Choose what happens next" : diagnosis.summary, dStatus,
+      return makeBox(positive ? "ok" : "problem", repairDependency ? "Choose what happens next" : diagnosis.summary, dStatus,
         repairing ? (blocker?.admitted === true ? "" : "This task is waiting for other work that did not finish.") : diagnosis.detail, {
           ...(repairing && blocker?.admitted === true ? { strongBlockerTitle: blocker.title ?? blocker.id, detailSuffix: `, but that task was ${blocker.state ?? "stopped"}.` } : {}),
           actionLink, repairDependency, recoveryStartWorker, recoveryLink,

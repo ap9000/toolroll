@@ -637,7 +637,7 @@ describe("the queue (portfolio arc, slice 1b): move-to-front resolved server-sid
       proposedAt: at.toISOString(), digest: `d-${id}`, approvedAt: at.toISOString(), approvedBy: "alex", approvedDigest: `d-${id}`,
     });
     // A person's seal (approval policy: an approval with no recorded authority stands on nothing).
-    store.handle.prepare("UPDATE task_scope SET approval_basis = 'password' WHERE task_id = ?").run(id);
+    store.handle.prepare("UPDATE task_scope SET approval_basis = 'password', approved_at = ?, approved_by = 'alex', approved_digest = ? WHERE task_id = ?").run(at.toISOString(), `d-${id}`, id);
     return ref;
   };
 

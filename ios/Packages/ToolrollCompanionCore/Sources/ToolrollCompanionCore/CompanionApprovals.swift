@@ -1,4 +1,5 @@
 import Foundation
+import struct ToolrollShared.FeedbackNote
 
 // MARK: - In-app approvals (Gate 2, ADR 0005): one driver for Approve, Accept, Land and Merge
 
@@ -701,7 +702,7 @@ public enum ApprovalNoteFallback {
         formatError: (Error) -> String = { $0.localizedDescription }
     ) async -> Outcome {
         guard isOriginCurrent() else { return .droppedAfterSwitch }
-        guard let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+        guard let trimmed = FeedbackNote(note ?? "").optionalText else {
             return .notNeeded
         }
         if response.secondApprover == true {

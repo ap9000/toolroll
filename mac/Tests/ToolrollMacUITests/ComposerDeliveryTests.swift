@@ -29,13 +29,21 @@ struct ComposerDeliveryTests {
 
     @Test("Only full local sign-in can confirm a workflow")
     func workflowAuthority() async {
+        let store = workbench()
+        store.isLocalSession = true
         for method in [LocalSessionAuthMethod.localOwnerProver, .passwordSignIn, .keychainSignIn] {
-            let local = LocalSessionCredentials(origin: "http://127.0.0.1", account: "operator", cookieHeader: "",
-                                                csrf: "", key: "", epoch: "", databasePath: "", authMethod: method)
+            let local = LocalSessionCredentials(origin: "http://127.0.0.1", account: "operator", cookieHeader: "session=fixture",
+                                                csrf: "", key: "", epoch: "", databasePath: "fixture.db", authMethod: method)
             let client = ToolrollClient(localSession: local)
             let permitted = await client.canConfirmWorkflow
             #expect(permitted == (method != .localOwnerProver))
+            store.client = client
+            #expect(!store.hasFullLocalSession)
+            store.adoptRenewedSession(local)
+            #expect(store.hasFullLocalSession == permitted)
         }
+        store.client = nil
+        #expect(!store.hasFullLocalSession)
     }
 
     @Test("A workflow survives local sign-in only on the same server, account and installation")
