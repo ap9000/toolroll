@@ -48,7 +48,7 @@ struct ComposerAttachment: Identifiable, Equatable {
 final class ChatAttachmentLoader {
     @ObservationIgnored private weak var app: CompanionAppState?
     @ObservationIgnored private var data: [String: Data] = [:]
-    @ObservationIgnored private var inFlight: [String: Task<Data?, Never>] = [:]
+    private let inFlight = AttachmentReads()
     /// Bumped by `forget` (the Mac on screen changed or was removed): a read that began before never lands.
     @ObservationIgnored private var generation = 0
     /// Bumped when something new can be shown (views re-read).
@@ -83,14 +83,9 @@ final class ChatAttachmentLoader {
         guard let app, !attachment.unavailable else { return nil }
         let slot = key(attachment.id, variant)
         let started = generation
-        if let running = inFlight[slot] {
-            let shared = await running.value
-            // Forgotten while waiting on the shared read: nothing of it is returned.
-            return started == generation ? shared : nil
-        }
         let id = attachment.id
         let scope = app.chatScope
-        let task = Task<Data?, Never> {
+        let read = await inFlight.load(slot) {
             do {
                 return try await PictureReads.shared.load(opened: variant == .full) {
                     try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
@@ -101,12 +96,8 @@ final class ChatAttachmentLoader {
                 return nil
             }
         }
-        inFlight[slot] = task
-        let read = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
-        // Forgotten meanwhile (another Mac, or this one removed): nothing is kept or shown.
-        guard started == generation else { return nil }
-        inFlight[slot] = nil
-        if let read {
+        guard started == generation, !Task.isCancelled else { return nil }
+        if let read, data[slot] == nil {
             data[slot] = read
             tick += 1
         }
@@ -127,8 +118,7 @@ final class ChatAttachmentLoader {
     /// The pairing went: nothing stays.
     func forget() {
         generation += 1
-        for task in inFlight.values { task.cancel() }
-        inFlight = [:]
+        inFlight.cancelAll()
         data = [:]
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true))
         tick += 1
@@ -145,6 +135,7 @@ struct ChatAttachmentThumb: View {
     var height: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var failed = false
+    @State private var retry = 0
 
     var body: some View {
         let _ = loader.tick
@@ -170,9 +161,12 @@ struct ChatAttachmentThumb: View {
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
         .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: image == nil)
-        .task(id: "\(attachment.id)#\(loader.reachable)") {
+        .onChange(of: loader.reachable) { if failed { retry += 1 } }
+        .task(id: "\(attachment.id)#\(retry)") {
             guard loader.image(attachment, variant: .thumb) == nil else { return }
-            failed = await loader.load(attachment, variant: .thumb) == nil
+            failed = false
+            let loaded = await loader.load(attachment, variant: .thumb)
+            if !Task.isCancelled { failed = loaded == nil }
         }
         .accessibilityElement()
         .accessibilityLabel(attachment.caption ?? "Image, \(attachment.filename)")

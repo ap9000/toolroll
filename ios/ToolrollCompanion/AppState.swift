@@ -1323,6 +1323,7 @@ final class CompanionAppState {
         macFeatures = hello.features ?? []
         connectionGeneration &+= 1
         connection = .connected
+        leadChat.attachmentLoader.macReachable()
         restartLiveEvents()
         if lockState == .open { Task { await self.payOwedLock() } }
         Task {
@@ -1460,6 +1461,7 @@ final class CompanionAppState {
         cancelPendingDisconnect()
         if !wasActive {
             leadChat.foreground()
+            leadChat.attachmentLoader.macReachable()
             if supportsChangeSessions, let session = sessions.active { await activity("foreground", session) }
         }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
@@ -1665,6 +1667,9 @@ final class CompanionAppState {
     /// One screenshot's bytes (`task.result.image`, in pieces checked against its digest), from the same Mac.
     func resultImage(task: String, run: Int, artifact: Int, scope: String?, thumbnail: Bool = false) async throws -> Data {
         #if DEBUG
+        if usesDemoData, thumbnail, (!slowPictures || artifact == 9202), ProcessInfo.processInfo.arguments.contains("--demo-preview-refused") {
+            throw ResultImageError.malformed
+        }
         if slowPictures, usesDemoData, (9201...9208).contains(artifact) {
             return try await PictureReads.shared.load(opened: !thumbnail) {
                 try await DemoCompanionSource(latency: .seconds(1)).taskResultImage(task: task, run: run,
@@ -1677,26 +1682,29 @@ final class CompanionAppState {
         let small = thumbnail && macFeatures?.contains(ResultEvidenceFeature.thumbnail) == true
         return try await PictureReads.shared.load(opened: !thumbnail) {
             if demo { return try await self.chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) } }
-            return try await ResultImageAssembler.assemble { offset in
+            return try await ResultImageAssembler.load(thumbnail: small) { offset, preview in
                 try await self.picturePiece(scope: scope) {
-                    try await $0.imagePiece(task: task, run: run, artifact: artifact, offset: offset, thumbnail: small)
+                    try await $0.imagePiece(task: task, run: run, artifact: artifact, offset: offset, thumbnail: preview)
                 }
             }
         }
     }
 
     func picturePiece<T: Sendable>(scope: String?, _ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
-        var delay = 250
-        while true {
-            try Task.checkCancellation()
-            do { return try await chatFetch(scope: scope, read) }
-            catch is OfflineError {
-                guard scope == chatScope, !isTerminal, isPaired else { throw CompanionMacRoutingError.notActive }
-                try await Task.sleep(for: .milliseconds(delay))
-                delay = min(delay * 2, 2000)
+        try PictureReads.checkForeground(isActive)
+        do {
+            return try await chatFetch(scope: scope) { source in
+                try await PictureReads.checkForeground(self.isActive)
+                return try await read(source)
             }
+        } catch is OfflineError {
+            try PictureReads.checkForeground(isActive)
+            guard scope == chatScope, !isTerminal, isPaired else { throw CompanionMacRoutingError.notActive }
+            throw OfflineError()
         }
     }
+
+    var pictureReachable: Int { leadChat.attachmentLoader.reachable }
 
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
     var supportsChatCards: Bool {

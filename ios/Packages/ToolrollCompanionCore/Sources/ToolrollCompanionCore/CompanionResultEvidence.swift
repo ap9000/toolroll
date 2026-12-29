@@ -212,6 +212,16 @@ public struct ResultImageAssembler: Sendable {
         return data
     }
 
+    public static func load(thumbnail: Bool, read: (Int, Bool) async throws -> ResultImagePiece) async throws -> Data {
+        if thumbnail {
+            do { return try await assemble { try await read($0, true) } }
+            catch let error as CompanionRPCError where [CompanionRPCError.notFound, "busy"].contains(error.code) {
+                // Long captures can exceed the Mac's preview bounds. Start the original with its own digest.
+            }
+        }
+        return try await assemble { try await read($0, false) }
+    }
+
     /// Reads pieces one after another until the screenshot is whole.
     public static func assemble(read: (Int) async throws -> ResultImagePiece) async throws -> Data {
         var assembler = ResultImageAssembler()
@@ -254,6 +264,13 @@ public actor PictureReads {
         }
     }
 
+    public struct Offline: Error { public init() {} }
+
+    public static func checkForeground(_ active: Bool) throws {
+        try Task.checkCancellation()
+        if !active { throw CancellationError() }
+    }
+
     static func retry<T>(_ read: () async throws -> T) async throws -> T {
         var delay = 250
         while true {
@@ -261,7 +278,7 @@ public actor PictureReads {
             do { return try await read() }
             catch {
                 switch error {
-                case CompanionConnectionError.closed, CompanionConnectionError.unreachable: break
+                case is Offline, CompanionConnectionError.closed, CompanionConnectionError.unreachable: break
                 case let rpc as CompanionRPCError where [CompanionRPCError.deadlineExceeded, CompanionRPCError.idleTimeout, CompanionRPCError.tooManyStreams, "busy"].contains(rpc.code): break
                 default: throw error
                 }

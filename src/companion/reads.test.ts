@@ -12,6 +12,7 @@ import { liveDir, liveLogPath, liveSubLogPath } from "../live.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import { taskChangeBinding } from "./task-change.js";
 import { acquire } from "../claim.js";
 import { register } from "../runner.js";
 import { serverRequest } from "../../test/server-request.js";
@@ -110,6 +111,49 @@ describe("the phone's reads, as its account", () => {
       waiting: { index: 1, total: 3 } });
     const next = await reads.taskSteps(principal, { task: "t-card-two" }) as StepCards;
     expect(next.cards?.find(one => one.key === "approve")?.terms?.decision?.waiting).toEqual({ index: 2, total: 3 });
+  });
+
+  test("a personal decision needs an applicable finding and a stamped build at the exact commit", async () => {
+    for (const phase of ["build", "plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "ops", T0);
+    for (const kind of ["unscoped", "base-only", "missing-stamp", "other-run"]) {
+      const task = "pin-" + kind, ref = place(task, repo);
+      const run = runOf(ref, kind);
+      if (kind !== "unscoped") propose(store, { taskId: task, goal: "Check totals", touches: ["src/"],
+        acceptance: [{ id: "c1", statement: "Tax is included", how: null, evidence: ["manual-review"] }], now: T0 });
+      store.stampRun(run, { baseRevision: "a".repeat(40), ...(kind === "missing-stamp" || kind === "unscoped" ? {} : { scopeDigest: store.getScope(task)!.digest }) });
+      if (kind !== "base-only") store.recordOutcomeFacts(run, { headRevision: "b".repeat(40) });
+      store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+      store.setTaskState(task, "done", T0);
+      const sent = sendFinding(store, { taskId: task, by: "bea", summary: "Check totals.", source: kind === "other-run" || kind === "unscoped" ? "person" : "build-review",
+        run: kind === "other-run" ? visibleRun : run }, T0);
+      if (!sent.ok) throw Error(sent.message);
+      expect(escalateFindingToPerson(store, sent.id, "bea", "Check tax.", T0).ok).toBe(true);
+      const cards = await reads.taskSteps(principal, { task }) as StepCards & { resultAsk?: { act: string } };
+      expect.soft(cards.recovery, kind).toBeUndefined();
+      expect.soft(cards.resultAsk?.act, kind).toBe("mac");
+    }
+  });
+
+  test("a family link binds an unbuilt personal finding to its owner and cannot decide a result", () => {
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState("t-mine", "done", T0);
+    const child = place("revision", repo);
+    const brief = store.saveArtifact({ run: visibleRun, kind: "revision-brief", key: "brief", bytesOriginal: 1,
+      bytesStored: 1, truncated: false, sha256: "a".repeat(64), capture: "fixture" }, T0);
+    store.markRevision(child, "t-mine", brief);
+    const sent = sendFinding(store, { taskId: "revision", by: "bea", source: "person", summary: "Check totals." }, T0);
+    if (!sent.ok) throw Error(sent.message);
+    expect(escalateFindingToPerson(store, sent.id, "bea", "Check tax.", T0).ok).toBe(true);
+    const bind = (account = "bea", patch = {}) => taskChangeBinding(store, evidenceRoot, "finding.close", "t-mine",
+      { finding: sent.id, round: sent.round, note: "Checked.", ...patch }, account);
+    expect(bind().taskId).toBe("revision");
+    expect(() => bind("alex")).toThrow(expect.objectContaining({ code: "not_found" }));
+    expect(() => bind("bea", { run: visibleRun })).toThrow(expect.objectContaining({ code: "stale_task" }));
+    const run = runOf(child, "revision");
+    expect(() => bind()).toThrow(expect.objectContaining({ code: "stale_task" }));
+    store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState("revision", "done", T0);
+    expect(() => bind()).toThrow(expect.objectContaining({ code: "stale_task" }));
   });
 
   test("only complete checkpoint states leave the Mac", () => {
@@ -768,6 +812,13 @@ test("Archived returns only put-away tasks in scope and a restore stamp", async 
   }
   const archived = await reads.workRows(principal, { view: "archived" }) as WorkRows;
   expect(archived.rows[0]).not.toHaveProperty("seen");
+  place("cancelled", repo);
+  store.setTaskState("cancelled", "cancelled", T0);
+  for (const task of ["later", "cancelled"]) {
+    store.handle.prepare("UPDATE task_ref SET revision_of = 'missing-parent' WHERE external_id = ?").run(task);
+    expect(store.taskFamilyOf(task, [repo], false)?.problem).not.toBeNull();
+    expect.soft(await reads.taskSteps(principal, { task })).not.toHaveProperty("resultAsk");
+  }
   expect(archived).toMatchObject({ rows: [{ id: "later", archived: { reason: "Later" }, familyStamp: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
 });
 

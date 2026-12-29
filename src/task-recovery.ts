@@ -11,6 +11,13 @@ export function closeFinding(store: Store, input: CloseFindingInput, now: Date) 
   });
 }
 
+// A phone decision names the stamps on the build itself. Neither a base commit nor today's plan can replace one.
+export function resultPins(store: Store, task: string, ref: number) {
+  const builder = store.lastBuilderRun(ref);
+  if (!builder?.headRevision || !builder.scopeDigest || builder.scopeDigest !== store.getScope(task)?.digest) return null;
+  return { run: builder.id, head: builder.headRevision, digest: builder.scopeDigest };
+}
+
 export function findingCandidate(store: Store, one: Finding, taskId: string, currentBuilder: ReturnType<Store["lastBuilderRun"]>, currentScopeDigest: string | null) {
   const requiresCandidate = one.source === "build-review" || one.tier === "blocker";
   let runId: number | null = null;

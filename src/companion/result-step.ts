@@ -7,6 +7,7 @@ import { NEEDS } from "../needs-you.js";
 import { revisionSourceOf } from "../result-review.js";
 import { readingFleet } from "../fleet-schema.js";
 import type { Store, TaskFamily } from "../store.js";
+import { resultPins } from "../task-recovery.js";
 import { receiptChecksOf, type TaskStatus } from "../task-status.js";
 import { viewedGitSync } from "../teardown-git.js";
 
@@ -67,11 +68,19 @@ export function changedReference(store: Store, one: Finding, repo: string, head:
   } catch { return undefined; }
 }
 
-export function resultStep(store: Store, cards: StepCards, status: TaskStatus, assignment: AssignmentSnapshot, repo: string | null) {
+export function resultStep(store: Store, cards: StepCards, status: TaskStatus, assignment: AssignmentSnapshot, repo: string | null, canAct: (run: number) => boolean) {
   if (cards.task.state !== "done" || cards.movedToRoadmap) return;
   const receipt = assignment.receipt;
   const target = receipt && receipt.taskId === cards.task.id ? { run: receipt.runId, source: revisionSourceOf(cards.scopeDigest ?? null) } : {};
   const step = (act: string, label: string, sentence = status.sentence) => ({ ...target, act, label, sentence });
+  const mac = () => step("mac", "Open on your Mac", "Open this result on your Mac to check its version.");
+  const verified = (run: number | undefined) => {
+    if (!run || !receipt || receipt.taskId !== cards.task.id || receipt.runId !== run) return null;
+    const ref = store.lookupRef(cards.task.id);
+    const pins = ref && resultPins(store, cards.task.id, ref.id);
+    return pins && pins.run === run && pins.head === receipt.head && pins.digest === receipt.scopeDigest &&
+      pins.digest === cards.scopeDigest && canAct(run) ? pins : null;
+  };
   const wait = (sentence?: string) => step("wait", "", sentence);
   const review = cards.review, ask = cards.recovery;
   if (status.headline === "Waiting") return wait();
@@ -82,33 +91,40 @@ export function resultStep(store: Store, cards: StepCards, status: TaskStatus, a
   if (status.headline === "Stopped") return cards.stopped || cards.held ? step("task", "") : step("mac", "Open on your Mac");
   if (ask?.kind === "finding" && ask.finding) {
     const one = getFinding(store, ask.finding);
-    const shown = assignment.receipt?.runId;
-    if (one && repo && one.repo === repo && ask.run === shown && ask.head && ask.digest === cards.scopeDigest) {
-      const changed = changedReference(store, one, repo, ask.head);
+    const pins = verified(ask.run);
+    if (one && repo && one.repo === repo && pins && ask.head === pins.head && ask.digest === pins.digest) {
+      const changed = changedReference(store, one, repo, pins.head);
       return { ...step("decide", "Decide", NEEDS.finding.sentence({})), changed,
         reply: one.answer?.round === one.rounds ? cleanFindingText(one.answer.detail, FINDING_TEXT_LIMIT) : null };
     }
-    return step("mac", "Open on your Mac", "Open the original finding on your Mac to check its version.");
+    return mac();
   }
+  if (cards.findings?.some(one => one.state === "with-person")) return mac();
   if (status.need?.key === "finding") return wait("Another approver needs to decide a finding.");
   if (assignment.state === "complete") return;
   if (ask || cards.held || cards.retry || cards.stopped || status.need?.key === "approval" || status.need?.key === "replan") return step("task", "");
   if (!review) return ["Checking", "Building"].includes(status.headline) ? wait() : step("mac", "Open on your Mac");
-  const pins = { head: assignment.receipt?.head, digest: assignment.receipt?.scopeDigest };
   const blockers = assignment.readiness?.blockers ?? [];
   const checks = assignment.receipt && receiptChecksOf(assignment.receipt);
   if (status.check === "running" || checks?.running || checks?.batch?.state === "waiting") return wait("Project checks are running or queued.");
   if (blockers.some(b => b.key === "check-failed" || b.key === "high")) return step("fix", "Send back to fix", blockers.some(b => b.key === "check-failed")
     ? "Checks failed, so send this back for a fix." : "The reviewer found a serious problem that needs a fix.");
   if (blockers.some(b => b.key === "review-standing" || b.key === "review-final")) {
-    const pass = store.handle.prepare("SELECT state, reason FROM review_pass WHERE source_run=? ORDER BY id DESC LIMIT 1").get(review.run);
+    const pass = store.handle.prepare("SELECT state FROM review_pass WHERE source_run=? ORDER BY id DESC LIMIT 1").get(review.run);
     if (pass?.state === "pending") return wait("The final review is running.");
-    if (String(pass?.reason).startsWith("Final review blocked:")) return step("models", "Choose review model", "Choose a different model for the final review.");
+    const pins = verified(review.run);
+    if (!pins) return mac();
     const retry = canRetryBuildReview(store, review.run);
+    if (retry?.passKind === "final" && store.finalReviewerProblem(review.run, store.lookupRef(cards.task.id)) !== null)
+      return step("models", "Choose review model", "Choose a different model for the final review.");
     if (retry) return { ...pins, ...step("review", "Run the review again", "The review didn’t finish, so run it again before accepting."), attempt: retry.attempts, pass: retry.passKind };
     return step("fix", "Send back to fix", "The review couldn’t pass on this version, so send it back.");
   }
-  if (cards.runChecks && (status.check !== "not-run" || blockers.some(b => b.key === "check-missing"))) return { ...pins, ...step("checks", "Run checks", "Run the project checks to verify this version.") };
+  if (cards.runChecks && (status.check !== "not-run" || blockers.some(b => b.key === "check-missing"))) {
+    const pins = verified(review.run);
+    if (!pins || cards.runChecks.run !== pins.run) return mac();
+    return { ...pins, ...step("checks", "Run checks", "Run the project checks to verify this version.") };
+  }
   if (blockers.some(b => b.key === "check-missing")) return step("mac", "Open on your Mac");
   if (review.accept.needs) return step("mac", "Open on your Mac", review.accept.needs);
   if (review.accept.owed === "exception") return step("accept", "Accept with reason", "Explain why you accept this result or send it back.");

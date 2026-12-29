@@ -46,7 +46,7 @@ import { requirementsFromEditor } from "../task-projection.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { plannerSourceProblemOf } from "../planner-source.js";
 import { familyInWebReach, familyRootOf, getFinding } from "../findings.js";
-import { closeFinding } from "../task-recovery.js";
+import { closeFinding, resultPins } from "../task-recovery.js";
 import { levelOfProfile } from "../policy.js";
 import { approvalOf, proposeGuarded } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
@@ -613,10 +613,11 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       return taskControl(principal, params, "task.result.retry", ["run", "kind", "head", "digest", "attempt", "pass"],
         () => ({ run, kind, head, digest, attempt, pass }), ({ who, task, ref, now }) => {
           const family = asAccount(principal, () => runtime.familyOf(task));
-          const current = store.lastBuilderRun(ref.id);
+          const pins = resultPins(store, task, ref.id);
+          const current = store.getRun(run);
           if (!family || family.problem || family.current.id !== task || family.current.state !== "done" ||
-              !current || current.id !== run || current.headRevision !== head || current.scopeDigest !== digest ||
-              store.getScope(task)?.digest !== digest || !asAccount(principal, () => runtime.runVisible(current)) ||
+              !pins || pins.run !== run || pins.head !== head || pins.digest !== digest ||
+              !current || !asAccount(principal, () => runtime.runVisible(current)) ||
               !familyInWebReach(store, who, task, repo => canSee(principal, repo))) return refuse("stale_task", "Refresh the result.");
           const retry = kind === "review" ? canRetryBuildReview(store, run) : null;
           if (kind === "review" && (!retry || retry.attempts !== attempt || retry.passKind !== pass))

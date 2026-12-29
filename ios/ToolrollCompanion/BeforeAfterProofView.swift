@@ -72,13 +72,13 @@ final class ProofPictures {
     var comparable: Bool { before.ready != nil && after.ready != nil }
 
     /// Reads whatever isn't here yet, so trying again leaves a picture that did load alone.
-    func load(_ comparison: ResultComparison, appState: CompanionAppState, task: String, scope: String?) async {
+    func load(_ comparison: ResultComparison, detail: ProofDetail = .page, appState: CompanionAppState, task: String, scope: String?) async {
         if shown != comparison {
             shown = comparison
             (before, after, difference) = (.none, .none, nil)
         }
-        async let first: Void = read(.before, .page, appState: appState, task: task, scope: scope)
-        async let second: Void = read(.after, .page, appState: appState, task: task, scope: scope)
+        async let first: Void = read(.before, detail, appState: appState, task: task, scope: scope)
+        async let second: Void = read(.after, detail, appState: appState, task: task, scope: scope)
         _ = await (first, second)
         guard difference == nil, shown == comparison, let left = comparison.before, let right = comparison.after,
               let old = before.ready, let new = after.ready else { return }
@@ -87,23 +87,14 @@ final class ProofPictures {
         difference = found
     }
 
-    /// Every pixel the Mac saved, once someone zooms in. Until it arrives, or if it can't, the picture on screen stays.
-    func sharpen(appState: CompanionAppState, task: String, scope: String?) async {
-        for side in [ProofSide.before, .after] where self[side].ready != nil {
-            await read(side, .full, appState: appState, task: task, scope: scope)
-        }
-    }
-
     private func read(_ side: ProofSide, _ detail: ProofDetail, appState: CompanionAppState, task: String, scope: String?) async {
-        guard let comparison = shown, let from = comparison[side] else { return }
-        let larger = self[side].ready != nil
-        if larger, detail != .full { return }
-        if !larger { set(side, .loading) }
+        guard let comparison = shown, let from = comparison[side], self[side].ready == nil else { return }
+        set(side, .loading)
         do {
             let image = try await ResultImages.shared.load(from.shot, detail, run: from.run, appState: appState, task: task, scope: scope)
             if shown == comparison, !Task.isCancelled { set(side, .ready(image)) }
         } catch {
-            if shown == comparison, !Task.isCancelled, !larger { set(side, .failed) }
+            if shown == comparison, !Task.isCancelled { set(side, .failed) }
         }
     }
 
@@ -146,6 +137,9 @@ struct BeforeAfterProofView: View {
                 ProofFacts(comparison: comparison, failed: [ProofSide.before, .after].first { $0 != side && pictures[$0].isFailed }) { attempt += 1 }
             }
             .frame(maxWidth: 560, alignment: .leading)
+            .onChange(of: appState.pictureReachable) {
+                if pictures.before.isFailed || pictures.after.isFailed { attempt += 1 }
+            }
             .task(id: attempt) { await pictures.load(comparison, appState: appState, task: task, scope: scope) }
             .sensoryFeedback(trigger: holding) { _, now in now ? .impact(flexibility: .rigid) : .impact(flexibility: .soft, intensity: 0.6) }
             .onDisappear { holding = false }
@@ -395,9 +389,11 @@ struct BeforeAfterInspector: View {
                 }
             }
         }
+        .onChange(of: appState.pictureReachable) {
+            if pictures.before.isFailed || pictures.after.isFailed { attempt += 1 }
+        }
         .task(id: "\(index)#\(attempt)") {
-            await pictures.load(comparison, appState: appState, task: task, scope: scope)
-            await pictures.sharpen(appState: appState, task: task, scope: scope)
+            await pictures.load(comparison, detail: .full, appState: appState, task: task, scope: scope)
         }
     }
 

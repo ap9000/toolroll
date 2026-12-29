@@ -1422,14 +1422,14 @@ struct TaskDetailView: View {
             let earlier = Set(cards.earlier ?? [])
             let current = findings.filter { $0.state == "with-person" || (!earlier.contains($0.id) && $0.state != "closed" && $0.state != "accepted") }
             let history = findings.filter { !current.contains($0) }
-            let groups = findingGroups(current)
+            let groups = FindingGroup.groups(current)
             VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
                 if !groups.isEmpty {
                     SectionLabel(groups.count == 1 ? "1 open finding" : "\(groups.count) open findings")
                     findingRows(groups)
                 }
                 if !history.isEmpty {
-                    DisclosureGroup("Earlier and resolved findings") { findingRows(findingGroups(history)) }
+                    DisclosureGroup("Earlier and resolved findings") { findingRows(FindingGroup.groups(history)) }
                         .frame(minHeight: DesignTokens.targetTouch)
                 }
             }
@@ -1439,29 +1439,17 @@ struct TaskDetailView: View {
         }
     }
 
-    private func findingGroups(_ rows: [StepFinding]) -> [[StepFinding]] {
-        var groups = [[StepFinding]]()
-        var indices = [[String]: Int]()
-        for one in rows {
-            let key = [one.file ?? "", String(one.line ?? 0), one.summary.lowercased()]
-            if let index = indices[key] { groups[index].append(one) }
-            else { indices[key] = groups.count; groups.append([one]) }
-        }
-        return groups
-    }
-
-    private func findingRows(_ groups: [[StepFinding]]) -> some View {
-        ForEach(groups, id: \.first?.id) { group in
-            if let one = group.first {
-                VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-                    if let file = one.file { Text(verbatim: file + (one.line.map { ":\($0)" } ?? "")).font(.caption.monospaced()) }
-                    Text(verbatim: one.summary).font(DesignTokens.typeCallout)
-                    Text([one.severity, findingStateWord(one.state), group.count > 1 ? "Reported \(group.count) times" : nil]
-                        .compactMap { $0 }.joined(separator: " · ")).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityElement(children: .combine)
+    private func findingRows(_ groups: [FindingGroup]) -> some View {
+        ForEach(groups) { group in
+            let one = group.representative
+            VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                if let file = one.file { Text(verbatim: file + (one.line.map { ":\($0)" } ?? "")).font(.caption.monospaced()) }
+                Text(verbatim: one.summary).font(DesignTokens.typeCallout)
+                Text([group.severity, findingStateWord(one.state), group.count > 1 ? "Reported \(group.count) times" : nil]
+                    .compactMap { $0 }.joined(separator: " · ")).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
             }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -2456,7 +2444,7 @@ struct TaskDetailView: View {
         if !isDemoDone, let cards = steps.value {
             if appState.isOffline { pausedBar }
             else if steps.failure != nil { recoveryAction }
-            else if needsPasskeySetup && ["accept", "decide", "review", "checks"].contains(act) {
+            else if needsPasskeySetup && ResultAsk.requiresPasskeySetup(act) {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
                 if let line = ask?.sentence ?? review?.accept?.blockers.first ?? alwaysAsks?.caption ?? (review == nil ? nil : "Marks the task complete without publishing.") {
@@ -3100,7 +3088,6 @@ struct ResultEvidenceSection: View {
     @State private var evidence: TaskResultEvidence?
     @State private var viewing: ResultScreenshot?
     @State private var previews: [Int: Bool] = [:]
-    @State private var retries: [Int: Int] = [:]
     @State private var expanded = false
     @State private var failed = false
     @State private var retry = 0
@@ -3160,7 +3147,6 @@ struct ResultEvidenceSection: View {
             loaded?(nil)
             viewing = nil
             previews.removeAll()
-            retries.removeAll()
             guard appState.supportsResultEvidence else { return }
             failed = false
             let read = try? await appState.resultEvidence(task: task, run: run, scope: scope)
@@ -3190,16 +3176,10 @@ struct ResultEvidenceSection: View {
                 LazyHStack(alignment: .top, spacing: 10) {
                     ForEach(shots) { shot in
                         let state = previews[shot.artifact]
-                        Button {
-                            if state == false {
-                                previews[shot.artifact] = nil
-                                retries[shot.artifact, default: 0] += 1
-                            } else { viewing = shot }
-                        } label: {
+                        Button { viewing = shot } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ResultShotImage(appState: appState, task: task, run: evidence?.run ?? run ?? 0, scope: scope,
                                                 shot: shot, fit: .fill, onLoad: { previews[shot.artifact] = $0 })
-                                    .id(retries[shot.artifact, default: 0])
                                     .frame(width: 132, height: 200, alignment: .top)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 Text(verbatim: shot.title)
@@ -3215,7 +3195,7 @@ struct ResultEvidenceSection: View {
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Screenshot: \(shot.title)")
                         .accessibilityValue(state == false ? "Unavailable" : state == true ? "Loaded" : "Loading")
-                        .accessibilityHint(state == false ? "Try again" : "Opens it full screen")
+                        .accessibilityHint("Opens it full screen")
                         .accessibilityAddTraits(.isImage)
                     }
                 }
@@ -3258,9 +3238,10 @@ struct ResultShotImage: View {
                         .accessibilityElement().accessibilityLabel("Full screenshot").accessibilityIdentifier("picture.full")
                 }
             } else if failed {
-                let retry = Label("Try again", systemImage: "arrow.clockwise").font(.caption)
-                if fit == .fill { retry } else {
-                    Button { failed = false; attempt += 1 } label: { retry }
+                if fit == .fill {
+                    Label("Open full image", systemImage: "photo").font(.caption)
+                } else {
+                    Button { failed = false; attempt += 1 } label: { Label("Try again", systemImage: "arrow.clockwise").font(.caption) }
                         .accessibilityLabel("Couldn't load this screenshot. Try again")
                 }
             } else {
@@ -3271,6 +3252,9 @@ struct ResultShotImage: View {
             }
         }
         .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: image != nil)
+        .onChange(of: appState.pictureReachable) {
+            if failed { failed = false; attempt += 1 }
+        }
         .onChange(of: image != nil) { _, ready in if ready { onLoad?(true) } }
         .onGeometryChange(for: Bool.self) { proxy in
             let frame = CGRect(origin: .zero, size: proxy.size)

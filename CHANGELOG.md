@@ -23,8 +23,9 @@ the older format.
 
 ### Fixed
 
-- **Clearer results on iPhone.** See what needs a decision and compare both sides of a finding.
+- **Clearer results on iPhone.** Compare both sides of a finding and retry a blocked review after choosing a second model.
 - **Faster screenshot previews.** Results load two pictures at a time and resume interrupted transfers.
+  Open the full screenshot even when the preview fails.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.

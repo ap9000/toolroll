@@ -64,6 +64,24 @@ func resultImageAssembly() async throws {
     #expect(joined == bytes)
     let chunk = ResultImageAssembler.pieceBytes
     #expect(offsets == [0, chunk, chunk, chunk, 2 * chunk])
+    var variants: [Bool] = []
+    let full = try await ResultImageAssembler.load(thumbnail: true) { offset, small in
+        variants.append(small)
+        if small { throw CompanionRPCError(code: "not_found", message: "No preview") }
+        return piece(offset)
+    }
+    #expect(full == bytes && variants == [true, false, false, false])
+    let legacy = try await ResultImageAssembler.load(thumbnail: false) { offset, small in
+        #expect(!small)
+        return piece(offset)
+    }
+    #expect(legacy == bytes)
+    await #expect(throws: ResultImageError.self) {
+        try await ResultImageAssembler.load(thumbnail: true) { offset, small in
+            #expect(small)
+            return piece(offset, digest: String(repeating: "0", count: 64))
+        }
+    }
     await #expect(throws: ResultImageError.self) {
         try await ResultImageAssembler.assemble { offset in piece(offset, digest: String(repeating: "0", count: 64)) }
     }
@@ -232,4 +250,40 @@ func diffDraftsAreCapped() {
     #expect(book.entries.count == CompanionDiffDraftBook.maxEntries)
     #expect(book.entry(task: "t-0", run: 1) == nil)
     #expect(book.entry(task: "t-\(CompanionDiffDraftBook.maxEntries + 2)", run: 1) != nil)
+}
+
+@Test("A sleeping Mac releases the picture slot and backgrounding stops the next attempt")
+func offlinePictures() async throws {
+    var calls = 0
+    do {
+        let _: Data = try await ResultImageAssembler.assemble { _ in
+            try PictureReads.checkForeground(true)
+            calls += 1
+            throw PictureReads.Offline()
+        }
+    } catch is PictureReads.Offline {}
+    #expect(calls == 4)
+    do {
+        let _: Data = try await ResultImageAssembler.assemble { _ in
+            try PictureReads.checkForeground(calls == 4)
+            calls += 1
+            throw PictureReads.Offline()
+        }
+    } catch is CancellationError {}
+    #expect(calls == 5)
+}
+
+@Test("An older Mac's newest duplicate cannot hide a decision or the highest severity")
+func resultDecisions() {
+    func row(_ id: Int, _ state: String, _ severity: String, _ summary: String = "Check totals") -> StepFinding {
+        StepFinding(id: id, source: "person", from: "Review", severity: severity, summary: summary, state: state)
+    }
+    let groups = FindingGroup.groups([row(4, "open", "LOW", "Check dates"), row(3, "open", "low"),
+                                      row(2, "with-person", "MEDIUM"), row(1, "open", "HIGH")])
+    #expect(groups.count == 2)
+    #expect(groups.first?.representative.id == 2)
+    #expect(groups.first?.count == 3 && groups.first?.severity == "HIGH")
+    #expect(FindingGroup.groups([row(3, "open", "LOW"), row(1, "open", "HIGH")]).first?.id == 1)
+    #expect(ResultAsk.requiresPasskeySetup("fix"))
+    #expect(!ResultAsk.requiresPasskeySetup("wait"))
 }

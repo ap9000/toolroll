@@ -492,3 +492,40 @@ func cameraAndClipboardLimits() throws {
     #expect(reduced.pixelSize == CGSize(width: 4, height: 2_048))
 }
 #endif
+
+@Test("One disappearing chat thumbnail cannot cancel another reader or poison a restart")
+@MainActor
+func sharedAttachmentCancellation() async {
+    let reads = AttachmentReads()
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    let first = Task {
+        await reads.load("same") {
+            for await _ in gate { break }
+            return Task.isCancelled ? nil : Data([1])
+        }
+    }
+    while reads.readers("same") != 1 { await Task.yield() }
+    let other = Task { await reads.load("same") { nil } }
+    while reads.readers("same") != 2 { await Task.yield() }
+    first.cancel()
+    while reads.readers("same") == 2 { await Task.yield() }
+    release.finish()
+    let cancelled = await first.value
+    let shared = await other.value
+    #expect(cancelled == nil && shared == Data([1]))
+
+    let (paused, finish) = AsyncStream<Void>.makeStream()
+    let last = Task {
+        await reads.load("same") {
+            for await _ in paused { break }
+            return Data([2])
+        }
+    }
+    while reads.readers("same") == 0 { await Task.yield() }
+    last.cancel()
+    while reads.readers("same") != 0 { await Task.yield() }
+    let replacement = await reads.load("same") { Data([3]) }
+    finish.finish()
+    let stale = await last.value
+    #expect(stale == nil && replacement == Data([3]))
+}

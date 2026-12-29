@@ -515,14 +515,22 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const now = runtime.clock();
       const visible = family.problem === null && family.versions.every(v => gate.canSee(principal, v.repo));
       const { findings, earlier } = visible ? phoneFindings(store, family, principal.accountName) : { findings: [], earlier: [] };
+      const approver = store.accountOf(principal.accountName)?.role === "approver";
+      const canAct = (id: number) => {
+        const run = store.getRun(id);
+        return visible && approver && run !== null && runtime.runVisible(run);
+      };
       let project: (cards: ReturnType<typeof stepCardsOf>) => ReturnType<typeof resultStep> = () => undefined;
       const cards = stepCardsOf({ store, family, now, phone: { findings, status: (status, assignment) => {
-        project = shown => resultStep(store, shown, status, assignment, family.current.repo);
+        project = shown => resultStep(store, shown, status, assignment, family.current.repo, canAct);
       } }, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
-        canRecover: store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
-      if (family.problem !== null) return { ...checkEngineResponse("stepCards", cards),
-        resultAsk: { act: cards.recovery ? "task" : "mac", label: cards.recovery ? "" : "Open on your Mac",
+        canRecover: approver, withChoices: false, canSee: repo => runtime.visible(repo) });
+      if (family.problem !== null) {
+        const isolated = checkEngineResponse("stepCards", cards);
+        if (cards.headline === "Archived" || cards.task.state === "cancelled") return isolated;
+        return { ...isolated, resultAsk: { act: cards.recovery ? "task" : "mac", label: cards.recovery ? "" : "Open on your Mac",
           sentence: NEEDS.history.sentence({}) } };
+      }
       Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });

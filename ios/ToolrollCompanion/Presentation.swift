@@ -129,4 +129,4 @@ func loadFailureMessage(_ error: Error) -> String {
     return CompanionCopy.loadFailure(error)
 }
 
-struct OfflineError: Error {}
+typealias OfflineError = PictureReads.Offline

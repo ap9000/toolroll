@@ -9,6 +9,8 @@ final class SmokeUITests: XCTestCase {
             for state in ["decide-finding", "two-findings", "gone-finding", "review-running", "slow-pictures"] {
                 let app = XCUIApplication()
                 app.launchArguments = ["--demo", "--debug-state", state, "--screen", "task:t-frame-limits", "--scheme", scheme]
+                let refused = state == "slow-pictures" && scheme == "dark"
+                if refused { app.launchArguments.append("--demo-preview-refused") }
                 app.launch()
                 if state == "slow-pictures" {
                     let shot = app.buttons["Screenshot: Sample screen 1"].firstMatch
@@ -18,7 +20,12 @@ final class SmokeUITests: XCTestCase {
                     let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Loaded"), object: shot)
                     XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
                     keep(app, "fixture-previews-" + scheme)
-                    shot.tap()
+                    if refused {
+                        let failed = app.buttons["Screenshot: Sample screen 2"].firstMatch
+                        let unavailable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Unavailable"), object: failed)
+                        XCTAssertEqual(XCTWaiter.wait(for: [unavailable], timeout: 5), .completed)
+                        failed.tap()
+                    } else { shot.tap() }
                     XCTAssertTrue(app.descendants(matching: .any)["picture.full"].firstMatch.waitForExistence(timeout: 5))
                 } else {
                     XCTAssertTrue(app.staticTexts["result.ask"].firstMatch.waitForExistence(timeout: 15))
