@@ -6,7 +6,7 @@ import { expect, test } from "vitest";
 import { agentFactsFor, agentGroupOf } from "./agents-board.js";
 import { agentsLiveOf } from "./agents-live.js";
 import { acquire, release } from "./claim.js";
-import { endedInterrupted, wasInterrupted } from "./run-ending.js";
+import { endedInterrupted, leftItsWork, wasInterrupted } from "./run-ending.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
 
@@ -25,6 +25,7 @@ test("the recovery roads read only the spelling written today", () => {
   expect(endedInterrupted({ outcome: "failed", reason: "interrupted" })).toBe(true);
   expect(endedInterrupted({ outcome: "interrupted", reason: "interrupted" })).toBe(false);
   expect(endedInterrupted({ outcome: "failed", reason: "no-handoff" })).toBe(false);
+  expect(["no-handoff", "environment-blocked", "agent", "tool-denied"].map(reason => leftItsWork({ outcome: "failed", reason }))).toEqual([true, true, false, false]);
 });
 
 test("an interrupted run shows as stopped on the live grid and the board, in either spelling; a failure still shows as failed", () => {

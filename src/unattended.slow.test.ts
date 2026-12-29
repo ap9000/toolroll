@@ -16,6 +16,7 @@
  * backoff); this stretch answers its park through the CLI.
  */
 
+import { attemptFile } from "../test/build-checkout.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
@@ -74,7 +75,7 @@ describe("the night: twelve tasks, one fake clock", () => {
     const prompt = args[args.indexOf("-p") + 1] ?? "";
     const taskId = /\bt-\d\d\b/.exec(prompt)?.[0] ?? "?";
     const done = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
-    const mailbox = /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(prompt)?.[0];
+    const mailbox = attemptFile(prompt, "PARK");
 
     const conclude = async (status: "completed" | "no-change") => {
       if (done !== undefined && cwd !== "") {
@@ -491,7 +492,7 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
         await writeFile(join(cwd, "value.txt"), "broken");
         expect((await exec(process.execPath, ["--check", "check.cjs"], { cwd })).code).toBe(0);
         const done = /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)![0];
-        const proof = /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(prompt)![0];
+        const proof = attemptFile(prompt, "PROOF")!;
         await writeFile(join(cwd, done), JSON.stringify({ version: 1, status: "completed", conclusion: "Synthetic saved result; project check still needs attention" }));
         if (!direct) await writeFile(join(cwd, proof), JSON.stringify({ version: 1, criteria: [{ id: "c1", statement, verdict: "pending-verification", how: "Awaiting the native check", evidence: [{ kind: "check", ref: "node --check check.cjs" }] }], checks: [{ command: "node --check check.cjs", exitCode: 0, summary: "Syntax checked" }], changed: ["value.txt"], caveats: [], screenshots: [] }));
         return { ...OK, stdout: JSON.stringify({ result: "Synthetic recovery result" }) };
@@ -509,14 +510,13 @@ if (!passed) { console.error('balance probe timed out; 163 passed, 1 failed'); p
       const result = runs[0]!;
       expect(result).toMatchObject({ role: "builder", outcome: "built" });
       const proof = first.proofVerdictFor(result.id);
-      // Older authored receipts retain their raw verdict shape; the handoff
-      // reads the native check receipt instead of inferring a check from it.
-      expect(proof).toMatchObject({ verdict: "refuted", machineVerdict: direct ? "refuted" : null });
+      // The verdict is this computer's own, from its check receipt, whatever proof the agent wrote.
+      expect(proof).toMatchObject({ verdict: "refuted", machineVerdict: "refuted" });
       const ready = assignmentOf(first, "t-check", at(1), { principal: "operator", repos: [repo] }, evidenceRoot)!;
       expect(ready).toMatchObject({ state: "ready-to-check", detail: "Checks failed (exit 1).",
         handoff: { kind: "result", acknowledged: false },
         receipt: { runId: result.id, completionKind: "finished-build", checks: { status: "failed", exitCode: 1, command: "node check.cjs" } } });
-      expect(first.artifactsFor(result.id).some(a => a.kind === "proof")).toBe(!direct);
+      expect(first.artifactsFor(result.id).some(a => a.kind === "proof")).toBe(false);
       expect(first.repairChainForRoot("t-check")).toHaveLength(0);
       expect(first.reviewRetryStateOf(result.id)?.state).toBe("unrequested");
       expect(first.openReviewRequests()).toHaveLength(0);

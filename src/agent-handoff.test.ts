@@ -1245,7 +1245,7 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
             capturedArgs.push(...args);
             if (park !== undefined) {
               const prompt = args[args.indexOf("-p") + 1] ?? "";
-              const output = /(\/[^\s"']+STANDING-ORDERS-PARK-[0-9a-f]{16}\.json)/.exec(prompt)?.[1];
+              const output = /(\/[^\s"']+STANDING-ORDERS-(?:PARK|DONE)-[0-9a-f]{16}\.json)/.exec(prompt)?.[1]?.replace("-DONE-", "-PARK-");
               if (output === undefined && !args.includes("--resume")) throw new Error("No investigation park output path");
               if (output !== undefined) writeFileSync(output, typeof park.payload === "string" ? park.payload : JSON.stringify(park.payload));
               return { code: 0, stdout: JSON.stringify({ type: "result", subtype: "success", session_id: "investigate-session", result: "Parked" }), stderr: "", timedOut: false, notFound: false };

@@ -1279,6 +1279,85 @@ describe("review slot budget (startReviewSlots)", () => {
 });
 
 describe("a review whose outcome can't be written", () => {
+  test.each([["is saved once the database is free, once", false], ["leaves the ending another gave it while it waited", true]] as const)("at first %s", async (_words, ended) => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-busy");
+    const run = finishedBuild("work-busy");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const finishRun = store.finishRun.bind(store);
+    let busy = 1;
+    const spy = vi.spyOn(store, "finishRun").mockImplementation((id, how) => {
+      finishRun(id, how);
+      if (how.reason !== "reviewed" || busy-- <= 0) return;
+      if (ended) queueMicrotask(() => finishRun(id, { outcome: "failed", reason: "stopped", now: now() }));
+      throw Object.assign(new Error("database is locked"), { errcode: 5 });
+    });
+    try {
+      const reports = await pass(async (_file, args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [{ severity: "LOW", file: "a.ts", line: 3, scenario: "The name is read twice." }], invariants: invariantsFromBrief(args, options?.stdin) }, session_id: "busy-1" }) };
+      });
+      expect(reports.map(one => one.outcome)).toEqual([ended ? "not-reviewed" : "reviewed"]);
+      expect(reviewers("work-busy").map(one => one.reason)).toEqual([ended ? "stopped" : "reviewed"]);
+      expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: ended ? 0 : 1 });
+    } finally { spy.mockRestore(); }
+  });
+
+  test.each(["reviewed", "incomplete"])("leaves the ending another gave it just as its save began: %s", async how => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-late");
+    const run = finishedBuild("work-late");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const transact = store.transact.bind(store);
+    let stopped = 0;
+    // The other writer has the database first, as this review asks for its own turn to save its outcome.
+    const writes = vi.spyOn(store, "transact").mockImplementation(((work: () => unknown) => {
+      if (/at (settleReviewPass|runAdmittedReview) /.test(new Error().stack ?? "") && stopped++ === 0) {
+        const reviewer = store.runsFor(store.getRun(run)!.taskRef).find(one => one.role === "reviewer")!;
+        transact(() => store.finishRun(reviewer.id, { outcome: "failed", reason: "stopped", now: now() }));
+      }
+      return transact(work as never);
+    }) as typeof store.transact);
+    try {
+      const reports = await pass(async (_file, args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [{ severity: "LOW", file: "a.ts", line: 3, scenario: "The name is read twice." }], invariants: invariantsFromBrief(args, options?.stdin).map(one => how === "reviewed" ? one : { ...one, status: "cannot-tell" as const }) }, session_id: "late-1" }) };
+      });
+      expect(reports.map(one => one.outcome)).toEqual(["not-reviewed"]);
+      expect(reviewers("work-late").map(one => one.reason)).toEqual(["stopped"]);
+      expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: 0 });
+      expect(stopped).toBeGreaterThan(0);
+    } finally { writes.mockRestore(); }
+  });
+
+  test("ends as stopped when a person asks for it just as its save begins, and nothing it found is used", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    fileTask("work-stop");
+    const run = finishedBuild("work-stop");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    const transact = store.transact.bind(store), tasks = store.handle.prepare("SELECT count(*) AS n FROM task_ref").get();
+    let asked = 0;
+    const writes = vi.spyOn(store, "transact").mockImplementation(((work: () => unknown) => {
+      if (/at settleReviewPass /.test(new Error().stack ?? "") && asked++ === 0) {
+        const { id, taskRef } = store.runsFor(store.getRun(run)!.taskRef).find(one => one.role === "reviewer")!;
+        expect(store.requestRunStop({ runId: id, taskRef, by: "alex", via: "web" }, now())).toMatchObject({ ok: true });
+      }
+      return transact(work as never);
+    }) as typeof store.transact);
+    try {
+      const reports = await pass(async (_file, args, options) => {
+        options?.onSpawn?.(fakePid(1));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [{ severity: "HIGH", file: "a.ts", line: 3, scenario: "Two saves at once lose one." }], invariants: invariantsFromBrief(args, options?.stdin) }, session_id: "s" }) };
+      });
+      expect(reports).toMatchObject([{ run, outcome: "not-reviewed", detail: expect.stringContaining("stopped by alex") }]);
+      expect(reviewers("work-stop")).toMatchObject([{ outcome: "refused", reason: "reviewer-stopped" }]);
+      expect(store.handle.prepare("SELECT state FROM build_review WHERE run = ?").get(run)).toEqual({ state: "not-reviewed" });
+      expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: 0 });
+      expect(store.handle.prepare("SELECT count(*) AS n FROM task_ref").get()).toEqual(tasks);
+      expect(asked).toBeGreaterThan(0);
+    } finally { writes.mockRestore(); }
+  });
+
   test("is owed a settlement, retried on the next beat once writes work again, and never stranded", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("work-owed");

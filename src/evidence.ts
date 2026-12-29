@@ -30,7 +30,7 @@ import {
   writeFileSync,
   type BigIntStats,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
 import { allRedacted, type Held, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, type Answer, answerOf, asAnswer, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
@@ -172,6 +172,15 @@ export function mailboxName(): string {
   return `${MAILBOX_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
+/** Another of the same attempt's files: its own prefix on the nonce the attempt already has, so the brief needs to say only
+ * the one the agent writes. For files that exist only once the attempt has ended: a name on disk earlier would give the
+ * others away, so those (the criteria, a progress file, the live log, the notes folder) each have a nonce of their own. */
+export function sameAttempt(name: string, prefix: string): string {
+  const nonce = /([0-9a-f]{16})\.jsonl?$/.exec(name)?.[1];
+  if (nonce === undefined) throw new Error("An attempt's file has no nonce to share.");
+  return `${prefix}${nonce}${MAILBOX_SUFFIX}`;
+}
+
 /** Every protocol file the sweep must never let an old attempt leave behind.
  * The pre-rename NIGHTORDERS- prefix stays recognized here — a worktree cut
  * down before 2026-08-13 may still hold one, and cleanup has no vintage. */
@@ -205,6 +214,14 @@ export function looksLikeStatusFile(name: string): boolean {
   return /^STANDING-ORDERS-STATUS-[0-9a-f]{16}\.jsonl$/.test(name);
 }
 
+export function rubricFileName(): string {
+  return `${RUBRIC_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
+}
+
+export function progressFileName(): string {
+  return `${PROGRESS_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
+}
+
 export function statusFileName(): string {
   return `${STATUS_PREFIX}${randomBytes(8).toString("hex")}.jsonl`;
 }
@@ -213,34 +230,12 @@ export function steerFolderName(): string {
   return `${STEER_PREFIX}${randomBytes(8).toString("hex")}`;
 }
 
-export function handoffName(): string {
-  return `${HANDOFF_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
 export function planFileName(): string {
   return `${PLAN_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
-/** The build's optional proof manifest (Priority 2), named exactly like
- * every other protocol file — a nonce the agent learns only from its brief. */
-export function proofFileName(): string {
-  return `${PROOF_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
-export function rubricFileName(): string {
-  return `${RUBRIC_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
 export function reportFileName(): string {
   return `${REPORT_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
-export function progressFileName(): string {
-  return `${PROGRESS_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
-}
-
-export function proposalFileName(): string {
-  return `${PROPOSAL_PREFIX}${randomBytes(8).toString("hex")}${MAILBOX_SUFFIX}`;
 }
 
 /**
@@ -764,25 +759,31 @@ export function quarantineMailboxes(
       }
       continue;
     }
-    if (root !== null && runId !== null) {
-      const read = readMailbox(path);
-      if (read.ok) {
-        try {
-          writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${name}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(answerOf(text, held)).text));
-        } catch {
-          // Quarantine is best-effort; removal below is not.
-        }
-      }
-    }
-    try {
-      unlinkSync(path);
-      swept.push(name);
-    } catch {
-      // A mailbox that cannot be removed will fail the freshness check at
-      // ingestion anyway: it does not carry this attempt's nonce.
-    }
+    // A mailbox that cannot be removed will fail the freshness check at
+    // ingestion anyway: it does not carry this attempt's nonce.
+    if (quarantineMailbox(path, root, runId, held)) swept.push(name);
   }
   return swept;
+}
+
+/** Take one protocol file out of the way, keeping what can be read safely. False when it is still there. */
+export function quarantineMailbox(path: string, root: string | null, runId: number | null, held?: Held): boolean {
+  if (root !== null && runId !== null) {
+    const read = readMailbox(path);
+    if (read.ok) {
+      try {
+        writeEvidenceFile(root, runId, `quarantine-${randomBytes(4).toString("hex")}-${basename(path)}`, withoutKeysIn(read.raw, text => agentFileWithoutKeys(answerOf(text, held)).text));
+      } catch {
+        // Quarantine is best-effort; removal below is not.
+      }
+    }
+  }
+  try {
+    unlinkSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

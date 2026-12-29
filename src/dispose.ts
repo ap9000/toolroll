@@ -119,6 +119,7 @@ export type Disposition =
 const TICK_FAILURE_REASONS = new Set([
   "agent",
   "agent-reported",
+  "environment-blocked",
   "no-op",
   "no-handoff",
   "moved-head",
@@ -145,6 +146,7 @@ const TICK_FAILURE_REASONS = new Set([
 const STANDALONE_BROKE_REASONS = new Set([
   "agent",
   "agent-reported",
+  "environment-blocked",
   "no-op",
   "no-handoff",
   "moved-head",
@@ -494,6 +496,8 @@ function disposeBuildOutcomeLocked(
         // Its settings blocked a tool: the same block meets every retry (claim.ts stops it at once).
         : result.reason === "tool-denied"
           ? "tool-denied"
+        : result.reason === "environment-blocked"
+          ? "environment-blocked"
         : result.reason === "no-handoff"
           ? "no-handoff"
           : result.reason === "no-op" || result.reason === "moved-head" || result.reason === "moved-branch"

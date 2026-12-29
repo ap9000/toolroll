@@ -5,7 +5,7 @@ import * as builders from "./builder.js";
 import * as gateway from "./invoke.js";
 import { scout } from "./scout.js";
 import { build } from "./builder.js";
-import { OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
+import { attemptFile, OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { childHosts } from "../test/child-host.js";
 import { RunHostHandedOff } from "./invoke.js";
@@ -193,7 +193,7 @@ describe("child turn custody", () => {
         agent: async (_, args) => {
           writeFileSync(join(wt, "names.ts"), "export const name = 'new';\n");
           if (turn === "selfCheckBuild") writeFileSync(join(wt, doneFrom(promptOf(args))), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
-          if (turn === "ingestPark") writeFileSync(join(wt, /STANDING-ORDERS-PARK-[0-9a-f]{16}\.json/.exec(promptOf(args))![0]), "{broken");
+          if (turn === "ingestPark") writeFileSync(join(wt, attemptFile(promptOf(args), "PARK")!), "{broken");
           return response;
         },
       })).rejects.toBeInstanceOf(RunHostHandedOff);
