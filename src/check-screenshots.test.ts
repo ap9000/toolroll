@@ -101,9 +101,8 @@ describe("the screenshots an agent names", () => {
         mkdirSync(join(dir, "elsewhere", "phone"), { recursive: true });
         for (const folder of [join(wt, "evidence", "phone"), join(dir, "elsewhere", "phone")]) writeFileSync(join(folder, "x.png"), PNG);
         symlinkSync(join(dir, "elsewhere"), join(wt, "evidence", "linked"));
-        writeFileSync(join(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(prompt)![0]), JSON.stringify({ version: 1,
+        writeFileSync(join(wt, doneFrom(prompt)), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names.",
           screenshots: ["evidence/phone/x.png", "evidence/linked/phone/x.png", "evidence/none/x.png"].map(path => ({ path, caption: "The page" })) }));
-        writeFileSync(join(wt, doneFrom(prompt)), JSON.stringify({ version: 2, status: "completed", conclusion: "Updated names." }));
         return { ...OK, stdout: JSON.stringify({ result: "Done" }) };
       } });
       expect(result).toMatchObject({ ok: true, committed: true });
