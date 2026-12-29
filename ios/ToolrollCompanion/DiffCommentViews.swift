@@ -1,5 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
+import struct ToolrollShared.FeedbackNote
+import ToolrollSharedUI
 
 struct LineCommentComposer: View {
     let target: DiffFileView.CommentTarget
@@ -17,8 +19,8 @@ struct LineCommentComposer: View {
     }
 
     var body: some View {
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let over = trimmed.count > WorkLimits.noteChars
+        let feedback = FeedbackNote(note)
+        let trimmed = feedback.text
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(target.key.side == "old" ? "Removed line \(target.key.line)" : "Line \(target.key.line)")
@@ -27,13 +29,10 @@ struct LineCommentComposer: View {
             }
             .font(.footnote.monospaced())
             .padding(.horizontal, 12)
-            if over {
-                Text("Use up to \(WorkLimits.noteChars.formatted()) characters.")
-                    .font(.footnote).foregroundStyle(ToolrollTheme.danger)
-            }
+            FeedbackCount(feedback).padding(.horizontal, DesignTokens.spaceMd)
             InlineComposer(text: $note, prompt: "What should change here?",
                            action: initial.isEmpty || !trimmed.isEmpty ? "Save" : "Delete", label: "Comment",
-                           enabled: !over && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
+                           enabled: !feedback.tooLong && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
                 onSave(trimmed)
             }
         }
@@ -74,9 +73,12 @@ struct SendBackComposer: View {
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(ToolrollTheme.muted)
                                                 Text(draft.note)
+                                                    .textSelection(.enabled)
                                                     .font(.subheadline)
                                                     .foregroundStyle(ToolrollTheme.ink)
                                                     .fixedSize(horizontal: false, vertical: true)
+                                                let feedback = FeedbackNote(draft.note)
+                                                if feedback.tooLong { FeedbackCount(feedback) }
                                             }
                                             Spacer(minLength: 8)
                                             Button {
@@ -106,12 +108,16 @@ struct SendBackComposer: View {
                     .font(.footnote).foregroundStyle(ToolrollTheme.danger)
             } else if let problem = review.sendProblem {
                 Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
-            } else {
+            } else if review.hasLongComment {
+                Text("Shorten the long line comment before sending.")
+                    .font(DesignTokens.typeFootnote)
+            } else if !review.feedback.tooLong {
                 Text("The revision waits for plan approval.")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
+                    .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).padding(.horizontal, DesignTokens.spaceMd)
             }
+            FeedbackCount(review.feedback).padding(.horizontal, DesignTokens.spaceMd)
             InlineComposer(text: $review.overallNote, prompt: grouped.isEmpty ? "What should change?" : "Optional note",
-                           action: "Send back", busy: review.sending, enabled: current && review.hasSomethingToSend, cancel: cancel) {
+                           action: "Send back", busy: review.sending, enabled: current && review.canSend, cancel: cancel) {
                 Task { await onSend() }
             }
         }

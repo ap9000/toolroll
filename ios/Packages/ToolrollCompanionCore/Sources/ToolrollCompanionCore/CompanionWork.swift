@@ -1,4 +1,5 @@
 import Foundation
+import struct ToolrollShared.FeedbackNote
 
 /// Starting work and sending a result back from the phone (`work.v1`, src/companion/work.ts). Both end at a person's
 /// approval on the Mac's terms: a new task waits for its plan's yes, and a send-back files one revision that plans
@@ -14,7 +15,7 @@ public enum WorkLimits {
     /// The description (the goal; TEXT_LIMITS.goal).
     public static let descriptionChars = 8_000
     /// One comment or the overall note (TEXT_LIMITS.note).
-    public static let noteChars = 4_000
+    public static let noteChars = FeedbackNote.limit
     /// Comments one send-back carries.
     public static let comments = 50
     /// Lines one "show more" asks for (DIFF_CONTEXT_MAX).

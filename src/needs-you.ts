@@ -1,3 +1,5 @@
+import { LARGE_BRIEF, LARGE_CHANGE, reviewValue } from "./review-words.js";
+
 /** Every reason a task, result or flow card can wait on a person, in one
  * place: the plain sentence it shows and the one action that resolves it
  * (task-status.ts reads it for every surface). A reason no person can act
@@ -196,7 +198,8 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
 
 /** A review may be queued or running. Its assignment is known in both cases. */
 export function reviewSentence(reviewer?: string | null): string {
-  return reviewer?.trim() ? `Assigned to ${reviewer.trim()}.` : "Automatic review is pending.";
+  const name = reviewValue(reviewer);
+  return name ? `Assigned to ${name}.` : "Automatic review is pending.";
 }
 
 /** Words that name the machine's internals (plain-words.ts, the one table); no Needs you or Waiting sentence carries
@@ -370,6 +373,8 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   "external-closed": "the linked issue was closed while it was being built",
   "repair-admission": "the repair could not start",
   "reviewer-error": "the review failed",
+  "reviewer-too-large": LARGE_CHANGE,
+  "reviewer-brief-too-large": LARGE_BRIEF,
   "malformed-report": "the research report was malformed",
   "attempts-exhausted": "it failed too many times in a row",
   "plan-revised": "the plan changed, so a fresh attempt took over",

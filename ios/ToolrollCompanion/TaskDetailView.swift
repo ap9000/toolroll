@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import struct ToolrollShared.FeedbackNote
 
 struct TaskDetailView: View {
     let appState: CompanionAppState
@@ -816,6 +817,7 @@ struct TaskDetailView: View {
                 .accessibilityHint("Declines or stops this task")
             }
             .disabled(appState.actionInFlight || !appState.canRunActions)
+            let feedback = FeedbackNote(decisionNote)
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("Anything to add?", text: $decisionNote, axis: .vertical)
                     .lineLimit(1...4)
@@ -830,6 +832,7 @@ struct TaskDetailView: View {
                     .accessibilityLabel("Anything to add?")
                     .accessibilityHint("Optional note sent with the button you press")
             }
+            FeedbackCount(feedback)
 
             if appState.isOffline {
                 pausedBar
@@ -879,6 +882,7 @@ struct TaskDetailView: View {
 
 
                 CardActionRow { approve; replan; more }
+                    .disabled(feedback.tooLong)
             }
         }
     }
@@ -2389,6 +2393,10 @@ struct TaskDetailView: View {
         let review = DiffReviews.shared.review(task: taskId, run: behind.run, app: appState)
         if !review.overallNote.contains(behind.note) {
             review.overallNote = [behind.note, review.overallNote].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        guard review.canSend else {
+            sendBackTarget = SendBackTarget(run: behind.run, source: behind.source)
+            return
         }
         guard let result = await review.sendBack(source: behind.source, app: appState) else {
             updateProblem = review.sendProblem

@@ -109,6 +109,8 @@ struct FlowDecisionView: View {
             switch read.kind {
             case .decide:
                 noteField("Note for the workflow (optional)")
+                let feedback = FeedbackNote(note)
+                FeedbackCount(feedback)
                 CardActionRow {
                     Button { send(.approve) } label: { Label("Approve", systemImage: "faceid") }
                         .buttonStyle(ThemeButtonStyle(busy: sending == .approve))
@@ -117,6 +119,7 @@ struct FlowDecisionView: View {
                         .buttonStyle(ThemeButtonStyle(.secondary, busy: sending == .sendBack))
                         .accessibilityIdentifier("flow.sendBack")
                 }
+                .disabled(feedback.tooLong)
             case .choose:
                 ForEach(card.choose?.options ?? []) { option in
                     Button { send(.option(option)) } label: { Label(option.label, systemImage: "faceid") }

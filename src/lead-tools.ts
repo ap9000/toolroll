@@ -63,7 +63,7 @@ import { CHAT_TASK_ACTIONS, chatTaskRun, chatTaskStamp, isChatTaskAction } from 
 import { Buffer } from "node:buffer";
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { LEAD_ASK_OTHER, refArchived, type FlowCardRow, type FlowRow, type Store, type LeadProposalKind, type LeadTurnEvidence } from "./store.js";
+import { LEAD_ASK_OTHER, refArchived, type FlowCardRow, type FlowRow, type TaskRef, type Store, type LeadProposalKind, type LeadTurnEvidence } from "./store.js";
 import { releaseFactsOf, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS } from "./tidy.js";
 import type { VerifiedApprover } from "./principal.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
@@ -92,7 +92,7 @@ import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
 import { createRoadmapItem, mutateRoadmapLabels, transactRoadmap, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
 import type { RoadmapPriority } from "./roadmap-types.js";
 import { isNewModel, modelWords, priceWords, runtimeStates, seenModels } from "./model-catalog.js";
-import { agentsSummary, chosenWords, PHASES, postureWords, routeProblems, sameSpec, sizeSourceWords, sizeWords, specWords, type PhaseRoute, type TaskSize } from "./phase-routing.js";
+import { agentsSummary, chosenWords, legOf, PHASES, postureWords, routeDigestOf, routeProblems, sameSpec, sizeSourceWords, sizeWords, specWords, type PhaseRoute, type TaskSize } from "./phase-routing.js";
 import type { Phase } from "./provider.js";
 import { TOOL_CATALOG, credentialModeOf, discoverTools, projectToolsOf, savedProjectMcp, secretsSetFor, toolCommandLine, toolSecretStorage, toolStanding, type FoundTool } from "./project-tools.js";
 import { deciderOf, durationWords, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowFromSteps, stepsFor, withKeptSteps, type FlowDefinition } from "./flows.js";
@@ -683,10 +683,7 @@ const ROLE_OF_WORD: Record<string, Phase> = { planner: "plan", plan: "plan", bui
  * pick. Nothing here is a term chat may bind on its own; every change goes
  * through a confirmed card into the one authenticated edit transaction.
  */
-function agentsOver(store: Store, taskId: string, now: Date): Record<string, unknown> | null {
-  const ref = store.lookupRef(taskId);
-  if (ref === null) return null;
-  const routed = routeOfTask(store, taskId, ref, now);
+function agentsOver(store: Store, taskId: string, now: Date, ref: TaskRef, routed = routeOfTask(store, taskId, ref, now)): Record<string, unknown> {
   const scope = store.getScope(taskId);
   const editable = !store.hasLiveClaim(ref.id, now);
   const editableWhy = store.hasLiveClaim(ref.id, now) ? "this task is running — its agents cannot change under a live claim" : null;
@@ -703,20 +700,22 @@ function agentsOver(store: Store, taskId: string, now: Date): Record<string, unk
   }
   if (routed.kind === "unreadable") return { ...base, standing: "cannot be read", summary: null, problem: routed.problem, agents: [], choices: {} };
   const route: PhaseRoute = routed.route;
-  const choices = agentChoicesFor(store, ref.repo, route);
+  const reviewStarted = store.reviewStarted(ref.id);
+  const choices = agentChoicesFor(store, ref.repo, route, !reviewStarted);
   return {
     ...base,
     standing: routed.source === "approved" ? "approved" : routed.source === "proposed" ? "awaiting approval" : "recommended",
     summary: agentsSummary(route),
     posture: postureWords(route),
     sizeWords: sizeWords(route),
-    demands: route.demands.filter(reason => !/review/i.test(reason)),
-    agents: route.legs.filter(leg => leg.phase !== "review").map(leg => ({ role: ROLE_WORD[leg.phase], provider: leg.provider, model: leg.model, chosen: chosenWords(leg), reasons: leg.reasons.map(reason => reason.replace("builder and reviewer", "builder")), problem: leg.problem })),
+    demands: route.demands,
+    reviewStarted,
+    agents: route.legs.map(leg => ({ role: ROLE_WORD[leg.phase], provider: leg.provider, model: leg.model, chosen: chosenWords(leg), reasons: leg.reasons, problem: leg.problem })),
     problems: routeProblems(route),
     // Only SELECTABLE choices are offered to the lead: a current agent the
     // configuration no longer names appears under `agents` (what runs
     // today) and nowhere a proposal could pick it.
-    choices: Object.fromEntries(PHASES.filter(phase => phase !== "review").map(phase => [ROLE_WORD[phase], choices[phase].filter(one => one.selectable).map(one => ({ provider: one.provider, model: one.model, current: one.current }))])),
+    choices: Object.fromEntries(PHASES.map(phase => [ROLE_WORD[phase], choices[phase].filter(one => one.selectable).map(one => ({ provider: one.provider, model: one.model, current: one.current }))])),
   };
 }
 
@@ -753,8 +752,8 @@ const LEAD_TOOL_KEYWORDS: Partial<Record<LeadToolName, readonly string[]>> = {
   propose_cancel: ["cancel", "drop", "stop", "abandon", "not needed"],
   get_controls: ["control", "controls", "settings", "page", "pages", "button"],
   get_acceptance_evidence: ["evidence", "acceptance", "proof", "criteria", "checks"],
-  propose_agents: ["agent", "agents", "model", "builder", "planner", "use codex", "use claude", "effort", "switch"],
-  get_agents: ["agent", "agents", "model", "builder", "planner", "which model"],
+  propose_agents: ["agent", "agents", "model", "builder", "planner", "reviewer", "use codex", "use claude", "effort", "switch"],
+  get_agents: ["agent", "agents", "model", "builder", "planner", "reviewer", "which model"],
   propose_dependency_repair: ["dependency", "dependencies", "lockfile", "install", "packages", "npm", "repair"],
   toolroll_view_read: ["workbench", "ui", "app", "appearance", "theme", "colours", "colors", "color", "colour", "palette", "pantone", "chat", "bubble", "bubbles", "message", "accent", "background", "look", "restyle", "style", "terminal", "mac", "dark", "light", "sidebar"],
   toolroll_view_set: ["workbench", "ui", "app", "appearance", "theme", "colours", "colors", "color", "colour", "palette", "pantone", "chat", "bubble", "bubbles", "message", "accent", "background", "look", "restyle", "style", "density", "glyphs", "columns", "sidebar", "side", "mac", "make it look"],
@@ -2258,8 +2257,9 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (taskId === null) return { ok: false, message: "task is an id, 1-64 characters" };
       const ref = admittedRef(ctx, taskId);
       if (ref === null) return notFound();
-      const view = agentsOver(ctx.store, taskId, ctx.now);
-      if (view === null) return notFound();
+      const current = ctx.store.refForId(ref.id);
+      if (!current) return notFound();
+      const view = agentsOver(ctx.store, taskId, ctx.now, current);
       return { ok: true, body: { repo: ref.repoId, ...view, organisationPolicy: { ...policyParts(ctx.store.orgPolicy()), changeAt: "Settings → Policy (show_control policy)" } } };
     },
   },
@@ -2568,7 +2568,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (taskId === null || ref === null || task === null) return notFound();
       const roleWord = args["role"];
       const phase = roleWord === undefined ? null : typeof roleWord === "string" ? ROLE_OF_WORD[roleWord] ?? null : null;
-      if (roleWord !== undefined && (phase === null || phase === "review")) return { ok: false, message: "role is planner, builder, or repair" };
+      if (roleWord !== undefined && phase === null) return { ok: false, message: "Choose planner, builder, repair or reviewer." };
       const clear = args["clear"] === true;
       const agent = args["agent"];
       const size = args["size"];
@@ -2577,13 +2577,22 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const sizeChange = size === undefined && risky === undefined ? null : { size: (size as TaskSize | undefined) ?? sized?.size ?? "medium", risky: (risky as boolean | undefined) ?? sized?.risky ?? false };
       if (phase === null && sizeChange === null) return { ok: false, message: "say what changes: a size, or a role with an agent (or clear: true)" };
       if (phase !== null && !clear && (agent === null || typeof agent !== "object")) return { ok: false, message: "a role change names an agent from get_agents, or clear: true" };
+      if (clear && agent !== undefined) return { ok: false, message: "Choose an agent or clear the choice." };
       if (phase === null && (clear || agent !== undefined)) return { ok: false, message: "an agent or clear needs the role it applies to" };
       if (args["why"] !== undefined && !honest(args["why"], 400)) return { ok: false, message: "why is plain text ≤400" };
       if (ctx.store.hasLiveClaim(ref.id, ctx.now)) return { ok: false, message: "a worker is building that task right now — its agents cannot change under it" };
-      const view = agentsOver(ctx.store, taskId, ctx.now);
-      if (view === null) return notFound();
-      const scope = ctx.store.getScope(taskId);
       const current = ctx.store.refForId(ref.id);
+      if (!current) return notFound();
+      const routed = routeOfTask(ctx.store, taskId, current, ctx.now);
+      const view = agentsOver(ctx.store, taskId, ctx.now, current, routed);
+      const scope = ctx.store.getScope(taskId);
+      let reviewTerms: { sawReviewRoute: string; before: string } | undefined;
+      if (phase === "review") {
+        if (view["reviewStarted"] === true) return { ok: false, message: "Review already started. The reviewer can’t change for this task." };
+        if (routed?.kind !== "route") return { ok: false, message: "Open the task and check its plan before changing the reviewer." };
+        const reviewer = legOf(routed.route, "review");
+        reviewTerms = { sawReviewRoute: routeDigestOf(routed.route), before: `Reviewer · ${specWords(reviewer)}` };
+      }
       let chosen: { provider: string; model: string } | null = null;
       if (phase !== null && !clear) {
         const wanted = agent as Record<string, unknown>;
@@ -2610,7 +2619,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         ...(phase === null ? {} : { phase, role: ROLE_WORD[phase] }),
         ...(chosen === null ? {} : { provider: chosen.provider, model: chosen.model }),
         ...(clear ? { clear: true } : {}), ...(typeof args["why"] === "string" ? { why: args["why"] } : {}),
-        before: view["summary"] ?? null, approval: view["approval"], sawDigest: scope?.digest ?? null,
+        before: view["summary"] ?? null, ...reviewTerms, approval: view["approval"], sawDigest: scope?.digest ?? null,
       }, {
         task: taskId,
         ...(sizeChange === null ? {} : { size: sizeChange.size, risky: sizeChange.risky }),

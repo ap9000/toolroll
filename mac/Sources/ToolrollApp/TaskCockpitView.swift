@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import struct ToolrollRoadmapUI.ResultProofLine
+import struct ToolrollShared.FeedbackNote
 import struct ToolrollShared.LinkedWords
 import enum ToolrollShared.HostBadgePolicy
 import ToolrollSharedUI
@@ -41,6 +42,7 @@ public struct TaskCockpitView: View {
     @State private var approvalAddNote: String = ""
     @State private var sendBackOpen: Bool = false
     @State private var sendBackNote: String = ""
+    @State private var sendingFeedback = false
     @State private var expandedSubagentIds: Set<Int> = []
     @State private var isModelPickerOpen: Bool = false
     @State private var modelPickerInitialRole: String = "build"
@@ -1387,18 +1389,7 @@ public struct TaskCockpitView: View {
             }
 
             if sendBackOpen {
-                HStack(spacing: 8) {
-                    TextField("Tell the agent what to revise or investigate further…", text: $sendBackNote)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12.5))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 7)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6))
-                        .onSubmit { submitSendBack() }
-                    Button("Send Back") { submitSendBack() }
-                        .buttonStyle(KitButtonStyle(.danger, compact: true))
-                        .disabled(sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                sendBackField
             }
 
             if !report.ok {
@@ -1693,32 +1684,10 @@ public struct TaskCockpitView: View {
             if review != nil || (store.diffResponse?.files.isEmpty == false) {
                 HairlineDivider()
 
-                HStack(spacing: 8) {
-                    if review != nil {
-                        TextField("Anything to add, or ask for changes…", text: $sendBackNote)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .onSubmit {
-                                guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                                submitSendBack()
-                            }
+                if review != nil { sendBackField }
 
-                        Button("Send back") {
-                            if sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                sendBackOpen.toggle()
-                            } else {
-                                submitSendBack()
-                            }
-                        }
-                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    } else {
-                        Spacer()
-                    }
-
+                HStack(spacing: DesignTokens.spaceSm) {
+                    Spacer()
                     if let diff = store.diffResponse, !diff.files.isEmpty {
                         Button("View diff") {
                             store.isInspectorVisible = true
@@ -1848,25 +1817,10 @@ public struct TaskCockpitView: View {
 
             HairlineDivider()
 
-            HStack(spacing: 8) {
-                TextField("Anything to add, or ask for changes…", text: $sendBackNote)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .onSubmit {
-                        guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                        submitSendBack()
-                    }
+            sendBackField
 
-                Button("Send back") {
-                    guard !sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    submitSendBack()
-                }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                .disabled(sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
+            HStack(spacing: DesignTokens.spaceSm) {
+                Spacer()
                 Button("View diff") {
                     store.isInspectorVisible = true
                     store.inspectorTab = .diff
@@ -1882,11 +1836,39 @@ public struct TaskCockpitView: View {
         .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
     }
 
+    private var sendBackField: some View {
+        let feedback = FeedbackNote(sendBackNote)
+        return VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+            HStack(spacing: DesignTokens.spaceSm) {
+                TextField("What should change?", text: $sendBackNote)
+                    .textFieldStyle(.plain)
+                    .font(DesignTokens.typeBody)
+                    .padding(DesignTokens.spaceSm)
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                    .onSubmit { submitSendBack() }
+                Button("Send back") { submitSendBack() }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .fixedSize()
+                    .disabled(!feedback.canSend)
+            }
+            FeedbackCount(feedback)
+        }
+        .disabled(store.busyLabel != nil || sendingFeedback)
+    }
+
     private func submitSendBack() {
-        let note = sendBackNote, sender = store.sender
-        sendBackNote = ""
-        sendBackOpen = false
-        Task { await store.sendBackSelectedResult(note: note, from: sender) }
+        let note = sendBackNote, sender = store.sender, task = store.selectedTaskId
+        guard !sendingFeedback, FeedbackNote(note).canSend, let review = store.stepCards?.review else { return }
+        sendingFeedback = true
+        Task {
+            defer { sendingFeedback = false }
+            guard store.selectedTaskId == task, store.stepCards?.review?.run == review.run,
+                  store.stepCards?.review?.source == review.source,
+                  await store.sendBackSelectedResult(note: note, from: sender),
+                  store.selectedTaskId == task, sendBackNote == note else { return }
+            sendBackNote = ""
+            sendBackOpen = false
+        }
     }
 
     private func question(of row: WorkRow) -> TaskQuestion? {

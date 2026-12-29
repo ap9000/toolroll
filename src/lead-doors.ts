@@ -740,7 +740,10 @@ const TASK_EXECUTORS: Partial<Record<ProposalKind, (ctx: TaskExec) => DoorOutcom
         override = { phase: phase as Phase, provider, model };
       }
     }
+    const reviewRoute = phase === "review" ? payloadString(payload, "sawReviewRoute") : null;
+    if (phase === "review" && reviewRoute === null) return refuse("stale", "Check the current reviewer and propose the change again.");
     const edited = store.editTaskRoute(ref.id, {
+      ...(reviewRoute === null ? {} : { expectReviewRoute: reviewRoute }),
       by: actor.name,
       authenticate: () => { const s = reproveApprover(store, actor); return s.ok ? { ok: true } : { ok: false, reason: `your approver standing changed (${s.reason}) — sign in again` }; },
       ...(isTaskSize(size) && typeof risky === "boolean" ? { size: { size, risky } } : {}),
@@ -750,7 +753,7 @@ const TASK_EXECUTORS: Partial<Record<ProposalKind, (ctx: TaskExec) => DoorOutcom
     }, now);
     if (!edited.ok) {
       if (edited.reason === "not-configured") return refuse("stale", `${specWords({ provider: provider as string, model: model as string })} is no longer one of the configured agents for that role — look again`);
-      if (edited.reason === "changed") return refuse("stale", "the scope was rewritten since this was proposed — look again");
+      if (edited.reason === "changed") return refuse("stale", edited.detail);
       if (edited.reason === "live-claim") return refuse("claimed", "this task is being built right now");
       if (edited.reason === "unauthenticated") return refuse("standing", edited.detail);
       if (edited.reason === "no-task") return refuse("unknown-task", "no such task");

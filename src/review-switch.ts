@@ -1,3 +1,4 @@
+import { notReviewedWords, reviewValue } from "./review-words.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 /** The per-project automatic review switch and the one review each finished
  * build gets (build-review.ts runs it): tables, and the read-only views every
@@ -64,7 +65,7 @@ export function reviewFollowUpOf(store: Pick<Store, "handle">, runId: number): s
   const lines = resultRowsOf(store)?.ledger.get(runId);
   const row = lines ? lines.find(line => line["action"] === REVIEW_FOLLOW_UP_ACTION)
     : store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id LIMIT 1").get(runId, REVIEW_FOLLOW_UP_ACTION);
-  return row === undefined ? null : String(row["outcome"]);
+  return typeof row?.["outcome"] === "string" ? row["outcome"] : null;
 }
 
 export function buildReviewOf(store: Pick<Store, "handle">, runId: number): BuildReviewView | null {
@@ -90,10 +91,10 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
     run: runId,
     state: String(row["state"]) as BuildReviewView["state"],
     reviewerRun: row["reviewer_run"] === null ? null : Number(row["reviewer_run"]),
-    reason: row["reason"] === null ? null : String(row["reason"]),
+    reason: typeof row["reason"] === "string" ? row["reason"] : null,
     high: findings.filter(one => one.severity === "HIGH"),
     followUps: findings.filter(one => one.severity !== "HIGH"),
-    sentBackAs: row["sent_back_as"] === null ? null : String(row["sent_back_as"]),
+    sentBackAs: row["sent_back_as"] == null ? null : String(row["sent_back_as"]),
     followUpTask,
     ...(followUpFolded ? { followUpFolded: true } : {}),
     finishedAt: row["finished_at"] === null ? null : String(row["finished_at"]),
@@ -105,14 +106,18 @@ export const findingWords = (finding: BuildFinding): string => `${finding.severi
 /** The review's standing in one line, or null while nothing was asked. */
 function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
-  if (view.state === "pending") return `Waiting for review — ${view.reviewer?.trim() || "the automatic review"} reviews it next.`;
-  if (view.state === "not-reviewed") {
-    if (view.reason !== null && /^Final review blocked:/i.test(view.reason)) return view.reason;
-    return `Not reviewed${view.reason === null ? "." : `: ${view.reason}`}`;
+  if (view.state === "pending") {
+    const reviewer = reviewValue(view.reviewer);
+    return reviewer ? `Waiting for review by ${reviewer}.` : "Waiting for automatic review.";
   }
-  if (view.sentBackAs !== null) return `Sent back as ${view.sentBackAs}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.`;
+  if (view.state === "not-reviewed") return notReviewedWords(view.reason);
+  if (view.sentBackAs != null) {
+    const revision = reviewValue(view.sentBackAs);
+    return revision ? `Sent back as ${revision}: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"}.` : "Sent back. Open the task to check the revision.";
+  }
   const suggested = `${view.followUps.length} suggested follow-up${view.followUps.length === 1 ? "" : "s"}`;
-  const filed = view.followUpTask !== null ? `. See follow-up task ${view.followUpTask}` : view.followUpFolded === true ? `; ${suggested} stay on this result` : "";
+  const followUp = reviewValue(view.followUpTask);
+  const filed = followUp !== null ? `. See follow-up task ${followUp}` : view.followUpFolded === true ? `; ${suggested} stay on this result` : "";
   if (view.high.length > 0) return `Reviewed: ${view.high.length} high finding${view.high.length === 1 ? "" : "s"} for you to decide${filed}.`;
   if (view.followUps.length === 0) return "Reviewed: no high findings.";
   return `Reviewed: no high findings${filed === "" ? `; ${suggested}` : filed}.`;

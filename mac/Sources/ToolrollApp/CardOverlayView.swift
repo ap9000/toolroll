@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.FeedbackNote
 import ToolrollSharedUI
 import UniformTypeIdentifiers
 
@@ -662,6 +663,7 @@ struct CardOverlayView: View {
             }
 
             if showSendBackField {
+                let feedback = FeedbackNote(sendBackNote)
                 HStack(spacing: 6) {
                     TextField("Tell the builder what to change…", text: $sendBackNote)
                         .textFieldStyle(.plain)
@@ -676,22 +678,26 @@ struct CardOverlayView: View {
                         submitSendBack(for: row)
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || actionBusy)
+                    .disabled(!feedback.canSend)
                 }
+                .disabled(actionBusy)
+                FeedbackCount(feedback)
             }
         }
     }
 
     private func submitSendBack(for row: WorkRow) {
-        let note = sendBackNote.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !note.isEmpty, !actionBusy else { return }
+        let note = sendBackNote
+        guard FeedbackNote(note).canSend, !actionBusy else { return }
         actionBusy = true
         actionStatus = "Sending back…"
-        let sending = store.sendBackFromCard(row.id, note: note)
-        Task {
-            await sending.value
+        let sending = store.sendBackFromCard(row.id, note: note) {
+            guard activeItem?.taskId == row.id, sendBackNote == note else { return }
             sendBackNote = ""
             showSendBackField = false
+        }
+        Task {
+            await sending.value
             actionBusy = false
             actionStatus = nil
         }

@@ -136,16 +136,26 @@ function ownTool(problem: Pick<HarnessProblem, "kind" | "target">, role: Harness
 
 const DIAGNOSTIC_HINT = "Recorded in Settings under Tool diagnostics.";
 
+function reportAdvice(kind: HarnessProblemKind, target: string | undefined, role: HarnessProblemAgentRole | null): string {
+  if (role === "lead" && target && kind !== "credential" && /^toolroll(?:$|[.:/\s])/i.test(target) && !externalTools.has(target.replace(/^toolroll[.:]/i, ""))) {
+    return "Ask the person who manages Toolroll to check this error.";
+  }
+  return harnessProblemRecoveryHint(kind);
+}
+
 // The quote is free text. Trust the target marker only when the stored identity also matches.
-function reportedTool(key: string, quote: string, role: HarnessProblemAgentRole | null): string | null {
+function reportedTarget(key: string, quote: string): string | null {
   const target = quote.split(" · Target: ");
   if (target.length !== 2) return null;
   const name = target[1]!.split(" · Detail: ")[0]!;
+  const prefix = harnessProblemPrefix(key.split(":")[1]!, { kind: kindFromDedupeKey(key), target: name, summary: "" });
+  return key.startsWith(prefix + ":") ? name : null;
+}
+
+function reportedTool(key: string, quote: string, role: HarnessProblemAgentRole | null): string | null {
+  const target = reportedTarget(key, quote);
   // Earlier reports lost the double underscores in the MCP namespace to Markdown.
-  const tool = ownTool({ kind: kindFromDedupeKey(key), target: name.replace(/^mcptoolroll/, "toolroll.") }, role);
-  if (!tool) return null;
-  const prefix = harnessProblemPrefix(key.split(":")[1]!, { kind: "tool-failure", target: name, summary: "" });
-  return key.startsWith(prefix + ":") ? tool : null;
+  return target ? ownTool({ kind: kindFromDedupeKey(key), target: target.replace(/^mcptoolroll/, "toolroll.") }, role) : null;
 }
 
 function turnOwner(store: Store, attribution: string): string | null {
@@ -234,6 +244,7 @@ function parseNotificationBody(
     const quotedText = stripUntrustedHarnessMarkup(second.slice(2));
     if (reportedTool(dedupeKey, quotedText, roleFromAttribution(attribution))) recoveryHint = DIAGNOSTIC_HINT;
     else if (lines.includes(`Recovery: ${SIGN_IN_NEXT}.`)) recoveryHint = `${SIGN_IN_NEXT}.`;
+    else recoveryHint = reportAdvice(kind, reportedTarget(dedupeKey, quotedText) ?? undefined, roleFromAttribution(attribution));
     let reportCount = 1;
     for (const line of lines.slice(2)) {
       const countMatch = /^Reports folded:\s*(\d+)$/.exec(line.trim());
@@ -393,7 +404,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
              AND json_extract(spec_json, '$.transport') = 'http' AND json_extract(spec_json, '$.bearer') = ? LIMIT 1`)
           .get(KEY_REFUSED, scope.project, problem.target.replace(/^mcp:/, ""), ACCESS);
       const signIn = service && (problem.kind === "credential" || service["refused"] === 1);
-      const hint = internal ? DIAGNOSTIC_HINT : signIn ? `${SIGN_IN_NEXT}.` : harnessProblemRecoveryHint(problem.kind);
+      const hint = internal ? DIAGNOSTIC_HINT : signIn ? `${SIGN_IN_NEXT}.` : reportAdvice(problem.kind, problem.target, input.agentRole);
 
       // Reports for the owner and quiet ones have their own quotas and fold only among their own, so a quiet one can't
       // absorb or crowd out an alert. The push class keeps them apart: the same problem reported for the owner raises a

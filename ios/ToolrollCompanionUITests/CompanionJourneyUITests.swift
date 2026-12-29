@@ -1803,7 +1803,9 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Send back")
         let feedback = app.descendants(matching: .any)["Optional note"]
         XCTAssertTrue(feedback.waitForExistence(timeout: 10))
-        feedback.typeText("Include a half-cent example in the regression test.")
+        let revisionNote = "Include a half-cent example in the regression test."
+        feedback.typeText(revisionNote)
+        waitFor("\(revisionNote.utf16.count) of \(4_000.formatted()) characters")
         shot("46b-send-back")
         tap("Send back")
         XCTAssertTrue(feedback.waitForNonExistence(timeout: 30))

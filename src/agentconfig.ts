@@ -894,7 +894,7 @@ export type AgentChoice = ExactSpec & { source: string; current: boolean; select
  * configuration cannot make exact candidates at all; the surface then
  * says so instead of guessing.
  */
-export function agentChoicesFor(store: Store, repo: string | null, route: PhaseRoute | null): Record<Phase, AgentChoice[]> {
+export function agentChoicesFor(store: Store, repo: string | null, route: PhaseRoute | null, includeReviewer = false): Record<Phase, AgentChoice[]> {
   const empty: Record<Phase, AgentChoice[]> = { plan: [], build: [], repair: [], review: [] };
   const candidates = resolveRouteCandidates(store, repo);
   if (!candidates.ok) return empty;
@@ -916,13 +916,15 @@ export function agentChoicesFor(store: Store, repo: string | null, route: PhaseR
       // One rule with the dispatcher (phaseBar): a gemini reviewer or a builds-only planner is never offered.
       if (phaseBar(phase, one.provider) !== null) continue;
       if (phase === "repair" && one.provider !== buildProvider) continue;
+      if (phase === "review" && !validateTaskAgentChoice(store, repo, "reviewer", `${one.provider}:${one.model}`).ok) continue;
       if (!validateSpec({ provider: one.provider, model: one.model }).ok) continue;
       out.push(one);
     }
     return out;
   };
   const out: Record<Phase, AgentChoice[]> = { plan: [], build: [], repair: [], review: [] };
-  for (const phase of PHASES.filter(one => one !== "review")) {
+  for (const phase of PHASES) {
+    if (phase === "review" && !includeReviewer) continue;
     const current = route === null ? null : legOf(route, phase);
     const offered = configuredFor(phase).map(one => ({ provider: one.provider, model: one.model, source: one.source, current: current !== null && sameSpec(current, one), selectable: true }));
     if (current !== null && !offered.some(one => sameSpec(one, current))) {

@@ -128,18 +128,22 @@ struct FlowDecisionSheet: View {
         switch card.ask {
         case .decide:
             noteField(placeholder: "Note for the workflow (optional)")
+            let feedback = FeedbackNote(note)
+            FeedbackCount(feedback)
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Send back") { send { await store.decideFlow(session, decision: .sendBack, note: note, draft: nil, from: $0) } }
                     .buttonStyle(KitButtonStyle(.ghost))
+                    .disabled(feedback.tooLong)
                 Button("Approve") {
                     let edited = card.draft != nil && draft != card.draft?.text ? draft : nil
                     send { await store.decideFlow(session, decision: .approve, note: note, draft: edited, from: $0) }
                 }
                 .buttonStyle(KitButtonStyle(.primary))
                 .keyboardShortcut(.defaultAction)
+                .disabled(feedback.tooLong)
             }
         case .choose(let choose):
             VStack(alignment: .leading, spacing: 8) {

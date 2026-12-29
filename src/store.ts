@@ -8286,6 +8286,11 @@ export class Store {
     return this.publicationGrantFor(repo) === null ? "none" : "notify";
   }
 
+  reviewStarted(taskRef: number): boolean {
+    // Reviewers can start without a build claim. Even a failed attempt used the approved reviewer.
+    return this.getOne("SELECT 1 FROM run WHERE task_ref = ? AND role = 'reviewer' LIMIT 1", taskRef) !== undefined;
+  }
+
   /**
    * THE ROUTE EDIT (v47): set the task's size, override one phase to an
    * exact agent, or clear an override — ONE authenticated transaction that
@@ -8308,6 +8313,7 @@ export class Store {
       size?: { size: TaskSize; risky: boolean };
       override?: { phase: RouteOverride["phase"]; provider: ProviderId; model: string } | { phase: RouteOverride["phase"]; clear: true };
       expectDigest?: string | null;
+      expectReviewRoute?: string;
       /** v48: the agent must be one of the CONFIGURED, role-valid choices
        * for that role RIGHT NOW — re-proved inside this transaction, so a
        * choice drafted against yesterday's configuration (a card, a form
@@ -8331,13 +8337,22 @@ export class Store {
       if (edit.expectDigest !== undefined && edit.expectDigest !== currentDigest) {
         return { ok: false as const, reason: "changed" as const, detail: before === null ? "the scope was removed while you were editing — reload and try again" : "the scope changed while you were editing — reload, read it again, and try again" };
       }
+      const reviewing = edit.override?.phase === "review";
+      if (reviewing && this.reviewStarted(taskRef)) {
+        return { ok: false as const, reason: "changed" as const, detail: "Review already started. The reviewer can’t change for this task." };
+      }
+      const checkChoice = edit.configured === true && edit.override !== undefined && !("clear" in edit.override);
+      const routed = checkChoice || reviewing ? routeOfTask(this, ref.externalId, ref, now) : null;
+      const route = routed?.kind === "route" ? routed.route : null;
+      if (reviewing && edit.expectReviewRoute !== undefined && (route === null || routeDigestOf(route) !== edit.expectReviewRoute)) {
+        return { ok: false as const, reason: "changed" as const, detail: "The task’s agents changed. Check them again." };
+      }
       // THE CONFIGURED-CHOICE PROOF (v48), inside the transaction: the
       // pair must be one of the role's configured choices under the
       // configuration and route that stand at this instant — not the ones
       // a card was drafted against. Nothing is written otherwise.
-      if (edit.configured === true && edit.override !== undefined && !("clear" in edit.override)) {
-        const routed = routeOfTask(this, ref.externalId, ref, now);
-        const offered = agentChoicesFor(this, ref.repo, routed !== null && routed.kind === "route" ? routed.route : null)[edit.override.phase].filter(one => one.selectable);
+      if (checkChoice && edit.override !== undefined && !("clear" in edit.override)) {
+        const offered = agentChoicesFor(this, ref.repo, route, reviewing && edit.expectReviewRoute !== undefined)[edit.override.phase].filter(one => one.selectable);
         const wanted = edit.override;
         if (!offered.some(one => one.provider === wanted.provider && one.model === wanted.model)) {
           const noun = { plan: "planner", build: "builder", repair: "repair", review: "reviewer" }[wanted.phase];

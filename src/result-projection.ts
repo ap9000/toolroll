@@ -42,6 +42,7 @@ import { SCREENSHOT_CAPTURE, structuredHandoffView, terminalDiffView, type Agent
 import { ADD_TESTS_ACTION, followUpChecksOf, type FollowUpCheck } from "./result-follow-ups.js";
 import { evidenceHealthOf, evidenceProblemDetailsOf, evidenceResultStatusOf, isRevisionFeedback, RESULT_TABS, resultFactsAttributeMap, resultLeadOf, revisionBatchOf, revisionSourceOf, type ResultScreenshot, type ResultTab, type SharedResultFacts } from "./result-review.js";
 import { UNCONFIRMED_PREFIX } from "./findings.js";
+import { notReviewedWords } from "./review-words.js";
 import { findingWords, type BuildReviewView } from "./review-switch.js";
 import type { RunEfficiency } from "./run-efficiency.js";
 import { parseReport, type ReportItem } from "./scout-report.js";
@@ -1058,8 +1059,8 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
   if (current == null) attention.push(...receipt.caveats.filter(caveat => !historicalAssessmentReason(caveat) && !attention.some(problem => problem.includes(caveat))));
   attention.push(...(handoff?.followUps ?? []).map(one => `Follow-up: ${one}`));
   const automatic = detail.automaticReview ?? null;
-  if (automatic !== null && automatic.sentBackAs === null) {
-    const reviewed = [...(automatic.state === "not-reviewed" ? [`Not reviewed: ${automatic.reason ?? "the automatic review did not finish"}.`] : automatic.reason?.startsWith(UNCONFIRMED_PREFIX) === true ? [automatic.reason] : []), ...automatic.high.map(one => `Review: ${findingWords(one)}`)];
+  if (automatic !== null && (automatic.state === "not-reviewed" || automatic.sentBackAs === null)) {
+    const reviewed = [...(automatic.state === "not-reviewed" ? [notReviewedWords(automatic.reason)] : automatic.reason?.startsWith(UNCONFIRMED_PREFIX) === true ? [automatic.reason] : []), ...automatic.high.map(one => `Review: ${findingWords(one)}`)];
     for (const line of reviewed) if (!attention.includes(line)) attention.push(line);
   }
   if (publication !== null && publication.state === "failed" && taskStatus === null) {
