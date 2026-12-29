@@ -257,7 +257,7 @@ public enum ChatAttachmentDownload {
         var offset = 0
         var expected: (sha: String, bytes: Int, mime: String)?
         repeat {
-            let next = try await piece(offset)
+            let next = try await PictureReads.retry { try await piece(offset) }
             guard next.offset == offset, let chunk = Data(base64Encoded: next.data), chunk.count == next.length else {
                 throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "That attachment didn't arrive intact.")
             }

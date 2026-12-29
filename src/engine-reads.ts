@@ -76,7 +76,9 @@ export const takeOverRevisionOf = (run: Pick<Run, "headRevision" | "baseRevision
 /** Approvals no person gave at the moment of approval (a check rule's own yes). */
 const AUTOMATIC = new Set(["auto-check", "auto-green"]);
 
-type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
+type StepRead = {
+  phone?: { findings: NonNullable<StepCards["findings"]>; status: (value: ReturnType<typeof assignmentCardOf>["status"], assignment: AssignmentSnapshot) => void };
+  store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
   /** Who is reading (their completion is what `review.accept.needs` speaks of); null: nobody in particular. */
   viewer?: string | null;
   canRecover?: boolean;
@@ -87,7 +89,7 @@ type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSumma
 
 /** One task's step cards: the task page's road and rows (taskRoad, stepRowsOf) over the facts they read, each with
  * the agent, time and cost of the runs behind it. */
-export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, canRecover = false, withChoices = false,
+export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, viewer = null, canRecover = false, withChoices = false,
   canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
   const recoveryAvailable = () => canRecover && current.state !== "running" && current.state !== "cancelled"
@@ -185,7 +187,8 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     const itemTitle = row?.title != null && canSee(itemRepo) ? String(row.title) : null;
     return { itemId: moved.roadmapItemId, itemTitle, by: moved.by, reason: moved.reason, at: moved.at };
   })();
-  const findings = findingsOf(store, root.id, canSee);
+  if (card && assignment) phone?.status(card.status, assignment);
+  const findings = phone?.findings ?? findingsOf(store, root.id, canSee);
   function recoveryOf(): StepCards["recovery"] {
     const task = current.id;
     if (movedMeta || live || !recoveryAvailable()) return;
@@ -194,7 +197,9 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
       const one = getFinding(store, held.id);
       if (one && one.repo === current.repo) {
         const builder = store.lastBuilderRun(current.refId);
-        const bound = findingCandidate(store, one, task, builder, builder?.scopeDigest ?? scope?.digest ?? null);
+        const bound = phone && current.state === "done" && builder && one.source !== "build-review" && one.tier !== "blocker"
+          ? { runId: builder.id, head: builder.headRevision, scopeDigest: builder.scopeDigest, requiresCandidate: true }
+          : findingCandidate(store, one, task, builder, builder?.scopeDigest ?? scope?.digest ?? null);
         if (!bound.requiresCandidate || (bound.head && bound.runId && bound.scopeDigest)) {
           const reply = one.answer?.round === one.rounds ? cleanFindingText(one.answer.detail, FINDING_TEXT_LIMIT) : "";
           const summary = [held.summary, reply].filter(Boolean).join("\n\n");

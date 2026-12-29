@@ -1,7 +1,7 @@
 import { resultSessionAllowed } from "../assignment.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { idOf, refuse, sha256 } from "../engine-service.js";
-import { familyRootOf, getFinding } from "../findings.js";
+import { familyRootOf, findingAppliesToCandidate, getFinding } from "../findings.js";
 import type { Store } from "../store.js";
 import { canonicalJson } from "./webauthn.js";
 
@@ -15,16 +15,31 @@ export function isTaskChange(action: unknown): action is TaskChange {
   return typeof action === "string" && Object.hasOwn(fields, action);
 }
 
+export function currentFinding(store: Store, taskId: string, params: Record<string, unknown>, account: string) {
+  const finding = getFinding(store, idOf(params, "finding", "Name the finding."));
+  if (!finding?.repo || (finding.sentBy !== account && !(finding.source === "build-review" && finding.sentBy === "automatic review")) ||
+    finding.state !== "with-person" || finding.repo !== store.lookupRef(taskId)?.repo || finding.familyRoot !== familyRootOf(store, taskId))
+    return refuse("not_found", "No such finding.");
+  const family = store.taskFamilyOf(taskId, null, true);
+  if (!family || family.problem || family.current.id !== taskId || finding.rounds !== params.round)
+    return refuse("stale_task", "This finding changed. Refresh the result.");
+  const builder = store.lastBuilderRun(family.current.refId);
+  if ((family.current.state === "done" || params.run !== undefined) && (!builder || builder.id !== params.run ||
+      builder.headRevision !== params.head || builder.scopeDigest !== params.digest || store.getScope(taskId)?.digest !== params.digest))
+    return refuse("stale_task", "The result changed. Refresh before deciding.");
+  if (builder && params.run !== undefined && !findingAppliesToCandidate(store, finding, builder.id, taskId))
+    return refuse("stale_task", "This finding belongs to a different result.");
+  return { ...finding, repo: finding.repo };
+}
+
 // Rebuild the exact phone edit and the waiver's standing both at challenge time and inside the write.
 // Only its digest is saved with the challenge. A phone cannot declare its own waiver routine.
-export function taskChangeBinding(store: Store, root: string, action: TaskChange, taskId: string, params: Record<string, unknown>) {
+export function taskChangeBinding(store: Store, root: string, action: TaskChange, taskId: string, params: Record<string, unknown>, account: string) {
   const values = Object.fromEntries(fields[action].map(key => [key, params[key]]));
   const sawDigest = sha256(canonicalJson({ task: taskId, ...values }));
   let exception = false;
   if (action === "finding.close") {
-    const finding = getFinding(store, idOf(params, "finding", "Name the finding."));
-    if (!finding?.repo || finding.repo !== store.lookupRef(taskId)?.repo || finding.familyRoot !== familyRootOf(store, taskId))
-      return refuse("not_found", "No such finding.");
+    const finding = currentFinding(store, taskId, params, account);
     const rules = store.approvalRules(finding.repo);
     exception = finding.tier === "blocker" || finding.invariantClass === "trust-boundary" ||
       (finding.file !== null && protectedChanges(rules, [finding.file]).length > 0) ||

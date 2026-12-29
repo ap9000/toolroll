@@ -46,7 +46,7 @@ const routes = {
   "roadmap.promote.preview": "none", "roadmap.promote": "none",
   "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
   "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
-  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry",
+  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry", "task.result.retry": "retry",
   "task.plan": "retry", "task.replan": "send-back", "task.decline": "stop", "task.steer": "none",
   "task.stop": "stop", "task.pause": "none", "harness_problem.dismiss": "none",
   "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",

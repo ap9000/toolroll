@@ -27,6 +27,8 @@ func resultEvidenceFixtureDecodes() throws {
 @Test("The demo result has two screenshots whose bytes load, and a failed-check variant for journeys")
 func demoResultEvidence() async throws {
     let source: any CompanionDataSource = DemoCompanionSource(latency: .zero)
+    let old = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.reviewTask)
+    #expect(old.resultAsk == nil && old.review?.run == 38)
     let evidence = try await source.taskResult(task: CompanionDemoFixtures.reviewTask, run: nil)
     #expect(evidence.screenshots.count == 2)
     #expect(evidence.homeScreenshot(task: CompanionDemoFixtures.reviewTask, run: 38)?.artifact == CompanionDemoResult.afterArtifact)
@@ -52,15 +54,50 @@ func resultImageAssembly() async throws {
         let slice = bytes[offset..<min(bytes.count, offset + ResultImageAssembler.pieceBytes)]
         return ResultImagePiece(artifact: 1, mime: "image/png", digest: digest, offset: offset, length: slice.count, total: bytes.count, data: Data(slice).base64EncodedString())
     }
-    var reads = 0
-    let joined = try await ResultImageAssembler.assemble { offset in reads += 1; return piece(offset) }
+    var offsets: [Int] = []
+    let joined = try await ResultImageAssembler.assemble { offset in
+        offsets.append(offset)
+        if offsets.count == 2 { throw CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: "Late") }
+        if offsets.count == 3 { throw CompanionConnectionError.closed }
+        return piece(offset)
+    }
     #expect(joined == bytes)
-    #expect(reads == 3)
+    let chunk = ResultImageAssembler.pieceBytes
+    #expect(offsets == [0, chunk, chunk, chunk, 2 * chunk])
     await #expect(throws: ResultImageError.self) {
         try await ResultImageAssembler.assemble { offset in piece(offset, digest: String(repeating: "0", count: 64)) }
     }
     var assembler = ResultImageAssembler()
     #expect(throws: ResultImageError.self) { try assembler.add(piece(ResultImageAssembler.pieceBytes)) }
+}
+
+@Test("Pictures leave room for other reads and cancelled work never starts a transfer")
+func pictureSlots() async throws {
+    actor Transfers {
+        var active = 0
+        var peak = 0
+        func enter() { active += 1; peak = max(active, peak) }
+        func leave() { active -= 1 }
+    }
+    let reads = PictureReads(), count = Transfers()
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for index in 0..<20 {
+            group.addTask {
+                try await reads.load(opened: index == 6) {
+                    await count.enter()
+                    await Task.yield()
+                    await count.leave()
+                }
+            }
+        }
+        try await group.waitForAll()
+    }
+    #expect(await count.peak <= 2)
+    let stopped = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await reads.load { true }
+    }
+    await #expect(throws: CancellationError.self) { try await stopped.value }
 }
 
 @Test("The check's one line says its status once")

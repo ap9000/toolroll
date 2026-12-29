@@ -92,9 +92,9 @@ final class ChatAttachmentLoader {
         let scope = app.chatScope
         let task = Task<Data?, Never> {
             do {
-                return try await app.chatFetch(scope: scope) { source in
+                return try await PictureReads.shared.load(opened: variant == .full) {
                     try await ChatAttachmentDownload.read(id: id, variant: variant) { offset in
-                        try await source.chatAttachmentRead(id: id, offset: offset, variant: variant)
+                        try await app.picturePiece(scope: scope) { try await $0.chatAttachmentRead(id: id, offset: offset, variant: variant) }
                     }.data
                 }
             } catch {
@@ -102,7 +102,7 @@ final class ChatAttachmentLoader {
             }
         }
         inFlight[slot] = task
-        let read = await task.value
+        let read = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
         // Forgotten meanwhile (another Mac, or this one removed): nothing is kept or shown.
         guard started == generation else { return nil }
         inFlight[slot] = nil
@@ -143,6 +143,7 @@ struct ChatAttachmentThumb: View {
     let loader: ChatAttachmentLoader
     var width: CGFloat
     var height: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var failed = false
 
     var body: some View {
@@ -168,7 +169,7 @@ struct ChatAttachmentThumb: View {
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
-        .animation(interactionSpring, value: image == nil)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: image == nil)
         .task(id: "\(attachment.id)#\(loader.reachable)") {
             guard loader.image(attachment, variant: .thumb) == nil else { return }
             failed = await loader.load(attachment, variant: .thumb) == nil

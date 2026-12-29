@@ -380,7 +380,17 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
     public let closed: String?
 }
 
+public struct ResultAsk: Codable, Hashable, Sendable {
+    public let act, label, sentence: String
+    public let reply, changed, head, digest: String?
+    public let attempt, run: Int?
+    public let source, pass: String?
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
+    public private(set) var resultAsk: ResultAsk?
+    public private(set) var earlier: [Int]?
+    public var decisions: [StepFinding] { findings?.filter { $0.state == "with-person" } ?? [] }
     public private(set) var taskReplies: Bool?
     public private(set) var agentQuestion: AgentQuestion?
     public struct Release: Codable, Equatable, Sendable {

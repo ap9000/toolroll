@@ -5,6 +5,7 @@
  * the GitHub link read through this Mac's own gh.
  */
 import { unlockPhone } from "../../test/webauthn-test-support.js";
+import { sendFinding, escalateFindingToPerson } from "../findings.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -315,6 +316,12 @@ describe("task.revise", () => {
     const run = finished("alpha", fileTask("alpha", repo));
     const params = { task: "alpha", run, source: source("alpha"), idempotencyKey: KEY(1), note: "Also cover rounding.",
       comments: [{ path: "src/total.ts", line: 2, side: "new", note: "Return the real total." }, { path: "src/total.ts", line: 2, side: "old", note: "Why was this 1?" }] };
+    const finding = sendFinding(store, { taskId: "alpha", source: "person", by: "alex", summary: "Check tax." }, T0);
+    if (!finding.ok) throw Error(finding.message);
+    expect(escalateFindingToPerson(store, finding.id, "alex", "Verify tax.", T0).ok).toBe(true);
+    const decision = { finding: finding.id, round: finding.round, head: "b".repeat(40), digest: store.getScope("alpha")!.digest };
+    expect(await codeOf(() => work.call(alex, "task.revise", { ...params, decision }))).toBe("stale_task");
+    expect(store.revisionsFromRun(run)).toHaveLength(0);
     const revised = await work.call(alex, "task.revise", params) as { task: string; planning: boolean; notes: number; replayed: boolean };
     expect(revised).toMatchObject({ planning: true, notes: 3, replayed: false });
     expect(store.revisionsFromRun(run)).toHaveLength(1);

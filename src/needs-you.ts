@@ -96,7 +96,7 @@ export const NEEDS: Readonly<Record<NeedKey, Need>> = {
     action: { code: "inspect-task", label: "Open earlier version" } },
   history: { sentence: () => "Toolroll can't verify this version's history. Archive it to keep the result and clear the request.", action: { code: "inspect-task", label: "Open the task" } },
   // A finding the reviewer and the agent couldn't settle (findings.ts): only a person closes it.
-  finding: { sentence: () => "A finding has used its rounds. Read both sides and decide.", action: { code: "inspect-findings", label: "Open finding" } },
+  finding: { sentence: () => "The reviewer and builder couldn’t agree, so decide whether this needs a fix.", action: { code: "inspect-findings", label: "Open finding" } },
   // A plan that stopped on its checks (a planning incident): the task's own page offers Plan again first.
   "plan-again": { sentence: () => "The plan didn't pass its checks. Plan again, or edit the task.", action: { code: "inspect-task", label: "Plan again" } },
   // Planning failed again and again with no valid plan (plan-attempts-exhausted): the same way on, its own words.

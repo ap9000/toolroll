@@ -21,10 +21,12 @@ final class ResultImages {
     func load(_ shot: ResultScreenshot, _ detail: ProofDetail, run: Int, appState: CompanionAppState, task: String, scope: String?) async throws -> ProofImage {
         let key = Self.key(scope: scope, task: task, run: run, artifact: shot.artifact)
         if let found = picture(key, detail) { return found }
+        let bytesKey = detail != .full ? key + "#preview" : key
         let data: Data
-        if case .data(let found) = kept.value(key) { data = found } else {
-            data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope)
-            kept.keep(.data(data), for: key, bytes: data.count)
+        if case .data(let found) = kept.value(bytesKey) { data = found } else {
+            data = try await appState.resultImage(task: task, run: run, artifact: shot.artifact, scope: scope, thumbnail: detail != .full)
+            try Task.checkCancellation()
+            kept.keep(.data(data), for: bytesKey, bytes: data.count)
         }
         guard let decoded = try await Self.aside({ ProofImage.decode(data, detail) }) else { throw ResultImageError.malformed }
         kept.keep(.picture(decoded), for: "\(key)#\(detail.rawValue)", bytes: decoded.bytes)
@@ -87,7 +89,7 @@ final class ProofPictures {
 
     /// Every pixel the Mac saved, once someone zooms in. Until it arrives, or if it can't, the picture on screen stays.
     func sharpen(appState: CompanionAppState, task: String, scope: String?) async {
-        for side in [ProofSide.before, .after] where self[side].ready?.isReduced == true {
+        for side in [ProofSide.before, .after] where self[side].ready != nil {
             await read(side, .full, appState: appState, task: task, scope: scope)
         }
     }
@@ -163,7 +165,7 @@ struct BeforeAfterProofView: View {
         let ratio = (pictures.after.ready ?? pictures.before.ready)?.ratio ?? Self.tallest
         let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
         return Color.clear
-            .aspectRatio(1 / min(ratio, Self.tallest), contentMode: .fit)
+            .aspectRatio(1 / Self.tallest, contentMode: .fit)
             .overlay(alignment: .top) {
                 GeometryReader { window in
                     let down = ProofLayout.scroll(picture: window.size.width * ratio, window: window.size.height, rows: pictures.difference?.rows)
@@ -186,7 +188,7 @@ struct BeforeAfterProofView: View {
             }
             .background(ToolrollTheme.raised)
             .clipShape(shape)
-            .overlay(shape.strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
+            .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: pictures[side].ready != nil)
             .accessibilityHidden(true)
             .overlay {
                 if pictures[side].ready == nil {
@@ -393,8 +395,10 @@ struct BeforeAfterInspector: View {
                 }
             }
         }
-        .task(id: "\(index)#\(attempt)") { await pictures.load(comparison, appState: appState, task: task, scope: scope) }
-        .task(id: "\(index)#\(zoom.isZoomed)") { if zoom.isZoomed { await pictures.sharpen(appState: appState, task: task, scope: scope) } }
+        .task(id: "\(index)#\(attempt)") {
+            await pictures.load(comparison, appState: appState, task: task, scope: scope)
+            await pictures.sharpen(appState: appState, task: task, scope: scope)
+        }
     }
 
     private func move(_ step: Int) {

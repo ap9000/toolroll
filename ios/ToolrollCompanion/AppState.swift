@@ -481,6 +481,7 @@ final class CompanionAppState {
     /// DEBUG-only: demo results shown with a failing check (`failed-check:<task>`), for journeys and screenshots.
     @ObservationIgnored private var debugFailedChecks: Set<String> = []
     /// DEBUG-only: demo screenshots that fail the first time they're read (`--demo-picture-failure`).
+    @ObservationIgnored private var slowPictures = false
     @ObservationIgnored private var debugFailedPictures: Set<Int> = ProcessInfo.processInfo.arguments.contains("--demo-picture-failure")
         ? [CompanionDemoResult.beforeArtifact, CompanionDemoResult.afterArtifact] : []
     #endif
@@ -1652,17 +1653,49 @@ final class CompanionAppState {
     /// `task.result` for the review on screen, from the Mac `scope` names (refused once another Mac is on screen).
     func resultEvidence(task: String, run: Int?, scope: String?) async throws -> TaskResultEvidence {
         #if DEBUG
+        if slowPictures, usesDemoData, task == CompanionDemoFixtures.reviewTask {
+            let shots = (1...8).map { ResultScreenshot(artifact: 9200 + $0, caption: "Sample screen \($0)", path: "sample-\($0).png", mime: "image/png", size: 4096) }
+            return TaskResultEvidence(version: 1, task: task, run: 38, screenshots: shots, checks: nil)
+        }
         if isDebugFrozen, debugFailedChecks.contains(task) { return try CompanionDemoResult.evidence(task: task, failedCheck: true) }
         #endif
         return try await chatFetch(scope: scope) { try await $0.taskResult(task: task, run: run) }
     }
 
     /// One screenshot's bytes (`task.result.image`, in pieces checked against its digest), from the same Mac.
-    func resultImage(task: String, run: Int, artifact: Int, scope: String?) async throws -> Data {
+    func resultImage(task: String, run: Int, artifact: Int, scope: String?, thumbnail: Bool = false) async throws -> Data {
         #if DEBUG
+        if slowPictures, usesDemoData, (9201...9208).contains(artifact) {
+            return try await PictureReads.shared.load(opened: !thumbnail) {
+                try await DemoCompanionSource(latency: .seconds(1)).taskResultImage(task: task, run: run,
+                    artifact: artifact.isMultiple(of: 2) ? CompanionDemoResult.afterArtifact : CompanionDemoResult.beforeArtifact)
+            }
+        }
         if isDemoMode, debugFailedPictures.remove(artifact) != nil { throw ResultImageError.malformed }
         #endif
-        return try await chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) }
+        let demo = usesDemoData
+        let small = thumbnail && macFeatures?.contains(ResultEvidenceFeature.thumbnail) == true
+        return try await PictureReads.shared.load(opened: !thumbnail) {
+            if demo { return try await self.chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) } }
+            return try await ResultImageAssembler.assemble { offset in
+                try await self.picturePiece(scope: scope) {
+                    try await $0.imagePiece(task: task, run: run, artifact: artifact, offset: offset, thumbnail: small)
+                }
+            }
+        }
+    }
+
+    func picturePiece<T: Sendable>(scope: String?, _ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
+        var delay = 250
+        while true {
+            try Task.checkCancellation()
+            do { return try await chatFetch(scope: scope, read) }
+            catch is OfflineError {
+                guard scope == chatScope, !isTerminal, isPaired else { throw CompanionMacRoutingError.notActive }
+                try await Task.sleep(for: .milliseconds(delay))
+                delay = min(delay * 2, 2000)
+            }
+        }
     }
 
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
@@ -3504,9 +3537,27 @@ final class CompanionAppState {
         }
     }
 
+    func retryResult(_ cards: StepCards, on page: String) async {
+        guard let ask = cards.resultAsk, let run = cards.review?.run, steps(page).value == cards,
+              let kind = ask.act == "review" ? "review" : cards.runChecks?.level else { return }
+        let task = cards.task.id
+        _ = await runWorkControl(task: page, action: .resultRetry(task: task, run: run, kind: kind, ask: ask),
+                                 confirmMessage: kind == "review" ? "Review queued." : "Checks queued.") { source, key in
+            try await source.retryResult(task: task, run: run, kind: kind, ask: ask, key: key)
+        }
+    }
+
     @discardableResult
     func recoverTask(_ edit: TaskRecovery, on page: String) async -> Bool {
         guard steps(page).value?.recovery == edit.request else { return false }
+        #if DEBUG
+        if isDemoMode, page == CompanionDemoFixtures.reviewTask, edit.request.kind == "finding", debugPatches[page]?["findings"] != nil {
+            if edit.request.finding == 2 { applyOneDebugState("decide-finding") }
+            else { debugPatches[page] = nil }
+            await loadSteps(page, quiet: true)
+            return true
+        }
+        #endif
         return await runWorkControl(task: page, action: .recover(edit), confirmMessage: "Saved.") { source, key in
             try await source.recoverTask(edit, key: key)
         }
@@ -4659,6 +4710,26 @@ final class CompanionAppState {
                 "text": closed ? "Should large replies use the same limit for each account?" : "Keep the lock or re-enable recall?"]
             if closed { ask["closed"] = "The build ended without an answer." }
             debugPatches[task, default: [:]]["agentQuestion"] = ask
+        case "slow-pictures":
+            slowPictures = true
+        case "review-running":
+            debugPatches[CompanionDemoFixtures.reviewTask] = ["review": NSNull(), "cards": [],
+                "resultAsk": ["act": "wait", "label": "", "sentence": "The automatic review is running."]]
+        case "decide-finding", "two-findings", "gone-finding":
+            let task = CompanionDemoFixtures.reviewTask
+            let id = state == "two-findings" ? 2 : 1
+            let gone = state == "gone-finding"
+            let rows: [[String: Any]] = (1...id).reversed().map { n in
+                ["id": n, "source": "build-review", "from": "Reviewer", "severity": "High", "state": "with-person",
+                 "file": gone ? "src/old-reader.ts" : "src/framing.ts", "line": n * 24,
+                 "summary": n == 2 ? "A long reply could make other messages wait." : "A reply at the size limit could lose its last character."]
+            }
+            let reply = id == 2 ? "Large replies now share the link with other messages." : "The last character is included in the byte count."
+            var ask = ["act": "decide", "label": "Decide", "sentence": "The reviewer and builder couldn’t agree, so decide whether this needs a fix.", "reply": reply]
+            if gone { ask["changed"] = "The file this points to is gone in this version." }
+            let recovery: [String: Any] = ["kind": "finding", "task": task, "finding": id, "round": 2, "run": 38,
+                "head": "1276aaf", "digest": "fixture", "summary": (rows[0]["summary"] as? String ?? "") + "\n\n" + reply]
+            debugPatches[task] = ["resultAsk": ask, "recovery": recovery, "findings": rows, "earlier": gone ? [id] : []]
         case "held-task":
             debugPatches["t-auth-refresh"] = ["cards": [], "releasable": ["id": 4, "reason": "Paused until the cookie settings are confirmed.", "digest": "fixture"] as [String: Any]]
         case "protected" where parts.count >= 2:

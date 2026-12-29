@@ -24,6 +24,8 @@ enum NextStep: Equatable {
         } else if kind == .decide, row?.need?.ask == .answer, let steps, steps.taskReplies != true, steps.agentQuestion == nil,
                   steps.liveRun != nil || !supportsWorkV2 {
             self = .answerQuestion
+        } else if let ask = steps?.resultAsk, ask.act != "task" {
+            self = .reviewChanges
         } else if let run = steps?.liveRun {
             self = .watchLive(run: run)
         } else if steps?.recovery != nil || steps?.phoneHold != nil || steps?.retry != nil {

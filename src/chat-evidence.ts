@@ -17,7 +17,7 @@
  * immediately before every upload, including retries.
  */
 import { createHash } from "node:crypto";
-import { readVerifiedArtifact, scanForSecrets, SCREENSHOT_BYTE_CAP, validateScreenshotBytes } from "./evidence.js";
+import { screenshotBytes, readVerifiedArtifact, scanForSecrets, SCREENSHOT_BYTE_CAP, validateScreenshotBytes } from "./evidence.js";
 import type { Artifact, Run, Store } from "./store.js";
 import type { VerifiedApprover } from "./principal.js";
 
@@ -76,10 +76,10 @@ function screenshotRecordProblem(artifact: Artifact): string | null {
 }
 
 /** The record, then the bytes: verified against the row read now, and proved to be a bounded PNG or JPEG. */
-function readScreenshot(evidenceRoot: string, artifact: Artifact): { ok: true; bytes: Buffer; format: "png" | "jpeg" } | { ok: false; problem: string } {
+function readScreenshot(evidenceRoot: string, artifact: Artifact, transfer = false): { ok: true; bytes: Buffer; format: "png" | "jpeg" } | { ok: false; problem: string } {
   const problem = screenshotRecordProblem(artifact);
   if (problem !== null) return { ok: false, problem };
-  const proven = readVerifiedArtifact(evidenceRoot, artifact);
+  const proven = (transfer ? screenshotBytes : readVerifiedArtifact)(evidenceRoot, artifact);
   if (!proven.ok) return { ok: false, problem: "the saved file is missing or changed" };
   const checked = validateScreenshotBytes(proven.content);
   if (!checked.ok) return { ok: false, problem: proven.content.length > SCREENSHOT_BYTE_CAP ? "the saved file is too large to send" : "the saved file is not a PNG or JPEG" };
@@ -226,6 +226,7 @@ export function verifyResultImage(
   evidenceRoot: string,
   repos: readonly string[],
   part: { taskId: string; run: number; artifact: number; sha256: string },
+  transfer = false,
 ): { ok: true; bytes: Buffer; format: "png" | "jpeg"; artifact: Artifact } | { ok: false; problem: string } {
   const ref = store.lookupRef(part.taskId);
   if (ref?.repo == null || !repos.includes(ref.repo)) return { ok: false, problem: "the result is outside your connected projects now" };
@@ -233,7 +234,7 @@ export function verifyResultImage(
   if (run === null || run.taskRef !== ref.id || run.outcome === null) return { ok: false, problem: "the result is no longer recorded" };
   const artifact = store.artifactForRun(part.run, part.artifact);
   if (artifact === null || artifact.kind !== "screenshot" || artifact.sha256 !== part.sha256) return { ok: false, problem: "the saved file's record changed" };
-  const read = readScreenshot(evidenceRoot, artifact);
+  const read = readScreenshot(evidenceRoot, artifact, transfer);
   if (!read.ok) return read;
   return { ok: true, bytes: read.bytes, format: read.format, artifact };
 }

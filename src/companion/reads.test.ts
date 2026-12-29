@@ -17,7 +17,7 @@ import { register } from "../runner.js";
 import { serverRequest } from "../../test/server-request.js";
 import { PersistentSessions, SESSION_COOKIE } from "../server/session.js";
 import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
-import { addApprover, propose } from "../scope.js";
+import { addApprover, approve, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
 import type { StepCards, WorkRows } from "../contracts/engine-api.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
@@ -28,7 +28,9 @@ import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
-import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
+import { changedReference } from "./result-step.js";
+import { sendFinding, escalateFindingToPerson, getFinding } from "../findings.js";
+import { budgetedStatJson, parseNumstat, storeEvidence, verifiedBytesForTests } from "../evidence.js";
 import { saveEvidencePair } from "../evidence-pair.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { boundedContext } from "./diff-parts.js";
@@ -383,6 +385,7 @@ describe("the phone's reads, as its account", () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8",
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
     mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src/unused.ts"), "export const rate = 1;");
     const total = (second: string) => ["export function total(items) {", second, "}", "", "export function tax(items) {", "  return sum(items) * 0.2;", "}", ""].join("\n");
     // Control characters JSON-escape to six bytes each: sent as they are, 100 lines of 2,000 would make 1.2 MB.
     const wide = (last: string) => [...Array.from({ length: 99 }, () => "\u0001".repeat(2_000)), last, ""].join("\n");
@@ -390,12 +393,35 @@ describe("the phone's reads, as its account", () => {
     writeFileSync(join(repo, "src/wide.txt"), wide("before"));
     git("add", "."); git("commit", "-q", "-m", "base");
     const base = git("rev-parse", "HEAD");
+    rmSync(join(repo, "src/unused.ts"));
     writeFileSync(join(repo, "src/total.ts"), total("  return sum(items) + tax(items);"));
     writeFileSync(join(repo, "src/wide.txt"), wide("after"));
     git("add", "."); git("commit", "-q", "-m", "head");
     const head = git("rev-parse", "HEAD");
+    const task = "t-mine";
+    for (const phase of ["build", "plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "ops", T0);
+    propose(store, { taskId: task, goal: "Update totals", touches: ["src/"], acceptance: [{ id: "c1", statement: "Add tax", how: null, evidence: ["manual-review"] }], now: T0 });
+    const digest = store.getScope(task)!.digest;
+    expect(approve(store, task, "alex", T0, digest, operatorToken)).toMatchObject({ ok: true });
+    store.stampRun(visibleRun, { scopeDigest: digest });
     store.recordOutcomeFacts(visibleRun, { headRevision: head });
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState(task, "done", T0);
+    const step = async () => (await reads.taskSteps(principal, { task }) as { resultAsk: { act: string } }).resultAsk;
+    expect(await step()).toMatchObject({ act: "accept", label: "Accept result" });
+    for (const by of ["bea", "alex"]) {
+      const sent = sendFinding(store, { taskId: task, source: "person", by, summary: "Check " + by, revision: base, file: "src/unused.ts", line: 1 }, T0);
+      if (!sent.ok) throw Error(sent.message);
+      expect(escalateFindingToPerson(store, sent.id, by, "Check totals.", T0).ok).toBe(true);
+      const one = { ...getFinding(store, sent.id)!, file: "src/total.ts", line: 2 };
+      expect(changedReference(store, one, repo, head)).toContain("changed");
+      expect(changedReference(store, { ...one, excerpt: "return sum(items);" }, repo, head)).toContain("quoted lines changed");
+      expect(changedReference(store, { ...one, line: 1 }, repo, head)).toBeUndefined();
+      expect(changedReference(store, one, repo, "d".repeat(40))).toBeUndefined();
+    }
+    const steps = await reads.taskSteps(principal, { task });
+    expect(steps).toMatchObject({ earlier: [expect.any(Number)], review: { run: visibleRun }, recovery: { run: visibleRun, head, digest },
+      resultAsk: { act: "decide", label: "Decide", sentence: expect.stringContaining("decide"), changed: expect.stringContaining("gone") }, findings: [{ summary: "Check bea", state: "with-person" }] });
     storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(git("diff", "-U1", base, head) + "\n"), "git diff (exit 0)", T0, { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, visibleRun, "diff-stat", "stat.json", budgetedStatJson(parseNumstat(execFileSync("git", ["diff", "--numstat", "-z", base, head], { cwd: repo, encoding: "utf8" }), base, head)), "git diff --numstat (exit 0)", T0, { captureStatus: "ok" });
     const files = (await reads.taskDiff(principal, { task: "t-mine" }) as { files: Array<{ file: number; path: string }> }).files;
@@ -457,6 +483,7 @@ describe("the phone's reads, as its account", () => {
     expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
 
     // The larger screenshot in pieces joins back to its stored bytes, and every piece fits the unary frame.
+    const hashed = verifiedBytesForTests().hashed;
     const pieces: Buffer[] = [];
     for (let offset = 0; ;) {
       const piece = await reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: beforeId, offset }) as { data: string; length: number; total: number; digest: string };
@@ -467,6 +494,18 @@ describe("the phone's reads, as its account", () => {
     }
     expect(pieces.length).toBeGreaterThan(1);
     expect(Buffer.concat(pieces).equals(before)).toBe(true);
+    expect(verifiedBytesForTests().hashed - hashed).toBe(1);
+    const params = { task: "t-mine", run: String(visibleRun), artifact: beforeId };
+    const path = join(evidenceRoot, store.artifactForRun(visibleRun, beforeId)!.key);
+    writeFileSync(path, png(3, 300_000));
+    for (const fields of [{ offset: 256 * 1024 }, { thumbnail: true }]) {
+      expect(await refusal(() => reads.taskResultImage!(principal, { ...params, ...fields }))).toMatchObject({ code: "not_found" });
+    }
+    const sample = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const artifact = shotOf(visibleRun, "small", sample);
+    const thumb = await reads.taskResultImage!(principal, { ...params, artifact, thumbnail: true }) as { data: string; digest: string };
+    expect(thumb.digest).toBe(createHash("sha256").update(Buffer.from(thumb.data, "base64")).digest("hex"));
+    expect(await reads.taskResultImage!(principal, { ...params, artifact })).toMatchObject({ data: sample.toString("base64") });
 
     // Another run's screenshot, a non-screenshot artifact of this run, and an unseen task all read as missing.
     const otherRun = runOf(place("t-other", repo), "c");
