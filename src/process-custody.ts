@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { writeOrWait } from "./busy-retry.js";
+import { retryWriteOnBusy } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
 import { hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
 import type { RunHostEvent, RunHostRecord } from "./run-host.js";
 import type { ObservedProcess, ProcessObservationFailure } from "./process-tree.js";
-import type { Store } from "./store.js";
+import { isDatabaseBusy, type Store } from "./store.js";
 import type { ExecResult, RunOptions } from "./exec.js";
 import { readActiveUpdateJournal, WORKER_ADOPTION_BOOT } from "./update-primitives.js";
 
@@ -120,9 +120,8 @@ export type HostWitnessLaunch<T extends { pid: number; started: string; releaseG
  * identity is recorded before any token or work starts, and any failure before release aborts the gate and settles
  * the unspawned witness.
  *
- * A database another process holds for a moment is waited for, off the event loop: the run is already stamped as
- * started, so a launch given up here would tell the person an agent ran and its work was lost, when none had. The child
- * does nothing until its gate opens, so waiting with it already spawned is safe.
+ * `stampStart` writes the run's start in the reservation's own transaction, so a run is never stamped as started by a
+ * launch that got no further than the lock: a busy database then costs one try, not "the agent ran".
  */
 export async function launchWitnessedRunHost<T extends { pid: number; started: string; releaseGate: () => void; abortGate: () => void | Promise<boolean> }>(
   store: Store,
@@ -131,51 +130,58 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   spawnHost: () => T,
   beforeRelease: (spawned: T) => void | Promise<void>,
   afterAbortedExit?: () => void,
+  stampStart?: () => void,
 ): Promise<HostWitnessLaunch<T>> {
-  const previousReserved = store.serviceCursor(`host-reserved:${runId}`);
-  const witness = await writeOrWait(store, () => reserveHostedLaunch(store, runId, clock()));
+  const { previousReserved, unstamped, witness } = store.transact(() => {
+    const before = { previousReserved: store.serviceCursor(`host-reserved:${runId}`), unstamped: store.getRun(runId)?.providerStartedAt === null };
+    stampStart?.();
+    return { ...before, witness: reserveHostedLaunch(store, runId, clock()) };
+  });
   let spawned: T | null = null;
   let releasing = false;
   try {
-    const child = spawned = spawnHost();
-    await writeOrWait(store, () => store.recordRunProcess(runId, child.pid, clock(), true, witness));
+    spawned = spawnHost();
+    store.recordRunProcess(runId, spawned.pid, clock(), true, witness);
     await beforeRelease(spawned);
     releasing = true;
     spawned.releaseGate();
     return { witness, spawned };
   } catch (error) {
     if (spawned !== null) {
-      if (await spawned.abortGate() === true) {
-        await writeOrWait(store, () => store.transact(() => {
-          afterAbortedExit?.();
-          store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
-          store.recordRunProcessExits(runId, clock());
-        }));
-        if (!releasing) throw new AbortedHostLaunch(runId, error);
-      }
+      if (await spawned.abortGate() === true && await settled(store, () => {
+        afterAbortedExit?.();
+        store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
+        // A child whose pid was never recorded has a witness no process look can settle. It has exited, so it's settled here.
+        store.finishUnspawnedProcess(witness, clock());
+        store.recordRunProcessExits(runId, clock());
+      }) && !releasing) throw new AbortedHostLaunch(runId, error);
     } else {
       const gatedAbort = (error as { abortGate?: () => Promise<boolean> } | null)?.abortGate;
+      const release = () => {
+        store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
+        store.finishUnspawnedProcess(witness, clock());
+        // Nothing of this launch ran: the start it stamped goes too.
+        if (unstamped && stampStart !== undefined) store.withdrawProviderStart(runId);
+      };
       if (typeof gatedAbort === "function") {
         // The gated child started, but identity probing failed before the gate opened. Wait for the
         // unreaped child to exit via waitpid before releasing the reservation so no live host escapes.
-        if (await gatedAbort() === true) {
-          await writeOrWait(store, () => store.transact(() => {
-            store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
-            store.finishUnspawnedProcess(witness, clock());
-          }));
-          throw new AbortedHostLaunch(runId, error);
-        }
+        if (await gatedAbort() === true && await settled(store, release)) throw new AbortedHostLaunch(runId, error);
       } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
-        try {
-          await writeOrWait(store, () => store.transact(() => {
-            store.setServiceCursor(`host-reserved:${runId}`, previousReserved, clock());
-            store.finishUnspawnedProcess(witness, clock());
-          }));
-        } catch { /* ignore */ }
+        await settled(store, release);
       }
     }
     throw error;
   }
+}
+
+/** Save that a launch is over, once nothing of it is alive. Another process's lock is waited for, off the event loop,
+ * unless Toolroll is stopping. False: it couldn't be saved, so the reservation stays for recovery, and the caller's own
+ * error is the one that's told. */
+async function settled(store: Store, write: () => void): Promise<boolean> {
+  const save = () => store.transact(write);
+  try { save(); return true; } catch (error) { if (!isDatabaseBusy(error)) return false; }
+  return retryWriteOnBusy(store, save, { shouldStop: () => store.workerShutdown !== undefined }).then(one => one.ok, () => false);
 }
 
 export type CustodyLaunchIdentity = {
