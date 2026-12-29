@@ -3937,6 +3937,18 @@ function resultView<T>(ctx: LeadToolContext, tool: LeadToolName, raw: T, view: L
     "propose_hold", "propose_unhold", "propose_steer", "propose_dependency_repair", "propose_scope", "propose_agents",
     "propose_cancel", "propose_report_followups"].includes(tool)) field("task", task);
   for (const path of taskFields[tool] ?? []) field(path, task);
+  if (tool === "get_result_images") {
+    const { task: id } = raw as { task: string };
+    const shown = out as { task: string; label: string; title: string; images: { caption: string }[] };
+    if (shown.task !== id) {
+      // Captions and the fallback title can repeat an ID that is private only in the Lead's view.
+      shown.label = shown.label.replaceAll(id, shown.task);
+      shown.title = shown.title.replaceAll(id, shown.task);
+      for (const image of shown.images) image.caption = image.caption.replaceAll(id, shown.task);
+      // Local delivery binds the exact task. A private ID must stay out of both JSON encoders.
+      if (ctx.mediaDelivery === "documents") Object.defineProperty(shown, "task", { value: id, enumerable: false });
+    }
+  }
   const chat = (id: string) => leadIdentifier(id, view, true);
   if (["get_direct_chat", "get_direct_chat_diff", "manage_direct_chat"].includes(tool)) field("chat", chat);
   if (tool === "list_direct_chats") field("chats.*.chat", chat);

@@ -518,11 +518,12 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   const batchId = batch.id;
   const began = clock();
   const acknowledge = (status: string | null, turnStopped: boolean, digest: ReturnType<typeof routineDigest> = null) => store.transact(() => {
-    if (!authorized(store, grant, input.repos())) return;
+    // A question may have started while the provider was closing. Leave its answer room to post first.
+    if (!authorized(store, grant, input.repos()) || store.liveLeadTurnFor(grant.actor)) return false;
     // Concurrent passes may finish the same receipt, but ACK once.
     const acked = acknowledgeLeadFollowDelivery(store, grant, { consumer: CONSUMER, batchId, through: batch.nextCursor }, clock());
-    if (!acked.ok || acked.alreadyAcknowledged) return;
-    if (status === null) return settle(store, grant, clock());
+    if (!acked.ok || acked.alreadyAcknowledged) return acked.ok;
+    if (status === null) { settle(store, grant, clock()); return true; }
     noteDeliveryStatus(store, grant, status, clock());
     if (turnStopped) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant',
       text: ["The lead couldn’t summarize these changes.", ...updates.map(one => `${plainLine(one.title, 200)} — ${plainLine(one.detail, 400)}`)].join("\n"), activity: automaticTitle(updates.length) }, clock());
@@ -536,17 +537,17 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
       ...(priority(first.state) === 0 ? { kind: "lead-update", pushClass: "attention" as const, subject: "Crew work needs you" }
         : { kind: "turn-finished", subject: "Crew update ready" }),
     }, clock());
+    return true;
   });
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
   const updates = wakeUpdates(store, batch.events);
-  if (updates.length === 0) { acknowledge(null, false); return true; }
+  if (updates.length === 0) return acknowledge(null, false);
   const digest = input.leadReadsRoutine === true ? null : routineDigest(updates);
   // Nothing here needs the lead's judgment: the line and the acknowledgement are one write. A page whose turn already
   // started (before an update or a restart) finishes that turn instead, and a sweep keeps its own one-line report.
   if (digest !== null && !retryMarked(store, grant, batchId) && sweepGroups(store, grant, updates, clock()).length === 0
     && !store.leadRequestReceipt(grant.session, wakeRequest({ grant: grant.id, batch: batchId, through: batch.nextCursor }, false))) {
-    acknowledge("Crew updates handled.", false, digest);
-    return true;
+    return acknowledge("Crew updates handled.", false, digest);
   }
   const stuck = updates.filter(one => one.state === "stalled").map(one => one.active);
   const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId, through: batch.nextCursor }, () => {
@@ -564,9 +565,8 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   if (wake.state === "retrying") noteDeliveryStatus(store, grant, "Crew updates are waiting: the last response stopped. Retrying once.", clock());
   if (wake.state !== "answered" && wake.state !== "stopped") return false;
   const answered = wake.state === "answered";
-  if (wake.quiet) { acknowledge(null, false); return true; }
-  acknowledge(answered ? "Crew updates handled." : "The lead response stopped. Open chat to continue; crew work was not rerun.", !answered);
-  return true;
+  if (wake.quiet) return acknowledge(null, false);
+  return acknowledge(answered ? "Crew updates handled." : "The lead response stopped. Open chat to continue; crew work was not rerun.", !answered);
 }
 
 /** Task text in a message Toolroll writes itself: one line, secrets and paths hidden, shown as typed. */
