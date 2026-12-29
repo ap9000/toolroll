@@ -232,7 +232,7 @@ struct WorkInboxView: View {
                     guard !appState.isTerminal else { return }
                     await appState.loadInbox(filter.view)
                     if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-                    if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
+                    if shouldRefreshRunning { await appState.loadInbox(.running, quiet: true) }
                     await appState.loadLists()
                     await appState.leadChat.readDirectList()
                     await appState.loadWorkProjects()
@@ -289,7 +289,7 @@ struct WorkInboxView: View {
                 guard appState.leadChat.tab == .work, !appState.isTerminal else { return }
                 if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
                 await appState.loadInbox(filter.view, quiet: page.value != nil)
-                if filter == .needsYou {
+                if shouldRefreshRunning {
                     await appState.loadInbox(.running, quiet: true)
                 }
                 await appState.loadLiveFleet(quiet: true)
@@ -428,13 +428,27 @@ struct WorkInboxView: View {
         .onAppear(perform: applyDebugScreen)
     }
 
+    /// Whether Running should be refreshed alongside the active inbox so Live Activity never relies
+    /// on a stale Running page or an All page that truncated before finishing running rows.
+    private var shouldRefreshRunning: Bool {
+        if filter == .needsYou { return true }
+        guard filter == .all else { return false }
+        if appState.latestInbox(.running).value != nil { return true }
+        if let allPage = appState.latestInbox(.all).value,
+           allPage.next != nil,
+           !allPage.rows.contains(where: { ($0.rank ?? 0) > 1 }) {
+            return true
+        }
+        return false
+    }
+
     /// The lists on show and the running fleet, coalesced into at most one read per visible resource.
     private func reloadQuietly(fromLive: Bool = false) async {
         await workReload.request {
             await appState.loadLists(quiet: true)
             if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
             if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-            if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
+            if shouldRefreshRunning { await appState.loadInbox(.running, quiet: true) }
             await appState.loadLiveFleet(quiet: true)
         }.value
     }

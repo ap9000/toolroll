@@ -371,7 +371,7 @@ struct ThreadsView: View {
                         }
                         if showArchived {
                             if let archived = grouped.rowsByBucket[.settled], !archived.isEmpty {
-                                ForEach(archived) { card in archivedRow(card) }
+                                ForEach(archived) { card in archivedRow(card, directFallbacks: grouped.directFallbacks) }
                             } else if chat.directLayoutList != nil && chat.directFailure == nil {
                                 ContentUnavailableView("No archived chats", systemImage: "archivebox")
                             }
@@ -539,11 +539,27 @@ struct ThreadsView: View {
         }
     }
 
-    @ViewBuilder private func archivedRow(_ card: ThreadCard) -> some View {
+    @ViewBuilder private func archivedRow(
+        _ card: ThreadCard,
+        directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)]
+    ) -> some View {
         if case .direct(let id) = card.id {
             let key = "direct:" + id
-            LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
-                .equatable()
+            Group {
+                if let entry = directFallbacks[id] {
+                    LiveDirectThreadRow(
+                        box: chat.directItemBox(id),
+                        fallback: entry.summary,
+                        turboPending: entry.turboPending,
+                        defaultHost: app.workspaceLabel,
+                        stale: isStale,
+                        open: { open(card) }
+                    )
+                } else {
+                    LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+                        .equatable()
+                }
+            }
                 .accessibilityIdentifier(key)
                 .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
                 .swipeActions(edge: .trailing) {

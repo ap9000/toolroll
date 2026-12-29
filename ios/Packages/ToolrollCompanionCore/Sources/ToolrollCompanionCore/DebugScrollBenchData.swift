@@ -50,10 +50,6 @@ public final class DebugScrollBenchMetrics: @unchecked Sendable {
 
     private init() {}
 
-    public static var isActive: Bool {
-        shared.lock.withLock { shared.active }
-    }
-
     public static func recordRedraw(_ viewKind: String) {
         let box = shared
         box.lock.lock()
@@ -724,9 +720,47 @@ public enum DebugScrollBenchFixtures {
         )
     }
 
-    public static func reviewSteps() throws -> StepCards {
-        if let cached = staticReviewSteps { return cached }
-        return try buildReviewSteps()
+    public static func reviewSteps(tick: Int = 0) throws -> StepCards {
+        let base = try (staticReviewSteps ?? buildReviewSteps())
+        guard tick > 0 else { return base }
+        let baseHeadline = base.headline ?? "Ready to check"
+        return StepCards(
+            version: base.version,
+            task: base.task,
+            chain: base.chain,
+            headline: "\(baseHeadline) · check #\(tick)",
+            liveRun: base.liveRun,
+            latestRun: base.latestRun,
+            familyBuilds: base.familyBuilds,
+            models: base.models,
+            cards: base.cards,
+            review: base.review,
+            shell: base.shell,
+            failure: base.failure,
+            waiting: base.waiting,
+            held: base.held,
+            retry: base.retry,
+            planStopped: base.planStopped,
+            plan: base.plan,
+            planQueued: base.planQueued,
+            approval: base.approval,
+            scopeDigest: base.scopeDigest,
+            agentChoices: base.agentChoices,
+            pendingAgentChange: base.pendingAgentChange,
+            landing: base.landing,
+            check: base.check,
+            runChecks: base.runChecks,
+            behindMain: base.behindMain,
+            findings: base.findings,
+            stopped: base.stopped,
+            movedToRoadmap: base.movedToRoadmap,
+            room: base.room,
+            passkey: base.passkey,
+            finish: base.finish,
+            question: base.question,
+            messages: base.messages,
+            steer: base.steer
+        )
     }
 
     public static func reviewDiff() -> ResultDiff {
@@ -976,7 +1010,7 @@ public final class DebugScrollBenchSource: CompanionDataSource, @unchecked Senda
     public func taskSteps(task: String) async throws -> StepCards {
         DebugScrollBenchMetrics.recordRead("taskSteps")
         if task == DebugScrollBenchFixtures.reviewTaskId {
-            return try DebugScrollBenchFixtures.reviewSteps()
+            return try DebugScrollBenchFixtures.reviewSteps(tick: currentTick)
         }
         return try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.runningTask)
     }
@@ -1086,6 +1120,7 @@ public final class DebugScrollBenchSource: CompanionDataSource, @unchecked Senda
                 continuation.yield(.change(room: room))
             }
             continuation.yield(.tick)
+            let taskRoom = rooms.first { $0.hasPrefix("task:") }
             var step = 0
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(intervalMs))
@@ -1094,7 +1129,9 @@ public final class DebugScrollBenchSource: CompanionDataSource, @unchecked Senda
                 DebugScrollBenchMetrics.recordEvent()
                 let room: String
                 switch step % 10 {
-                case 0, 2, 4, 6, 8:
+                case 2, 6:
+                    room = taskRoom ?? "workspace"
+                case 0, 4, 8:
                     room = "workspace"
                 case 1, 3, 5, 7:
                     room = "agent:\(DebugScrollBenchFixtures.runningRunId)"
@@ -1102,7 +1139,7 @@ public final class DebugScrollBenchSource: CompanionDataSource, @unchecked Senda
                     if rooms.contains("threads") {
                         room = "threads"
                     } else {
-                        room = "workspace"
+                        room = taskRoom ?? "workspace"
                     }
                 }
                 step += 1

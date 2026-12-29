@@ -356,16 +356,68 @@ extension ChatAccessRefusal {
 
 /// Which reads may still land: every read takes a ticket; a refusal (or a thread switch) invalidates every ticket
 /// taken before it, so a read that was already in flight can't put refused content back.
+/// Also tracks monotonic read acceptance/commit and transient failure staleness so a passing failure
+/// preserves an already-read (or buffered) conversation as stale while a refusal clears it immediately.
 public struct ChatReadGate: Equatable, Sendable {
+    public enum FailureDisposition: Equatable, Sendable {
+        case ignore
+        case dropAndFail
+        case keepBufferedAndMarkStale
+    }
+
     public private(set) var generation = 0
+    public private(set) var readNumber = 0
+    public private(set) var acceptedRead = 0
+    public private(set) var appliedRead = 0
+    public private(set) var latestTransientFailureRead = 0
+
+    public var hasPendingBuffered: Bool { acceptedRead > appliedRead }
 
     public init() {}
 
     public func ticket() -> Int { generation }
 
-    public mutating func invalidate() { generation += 1 }
+    public mutating func invalidate() {
+        generation += 1
+        acceptedRead = readNumber
+        appliedRead = readNumber
+        latestTransientFailureRead = 0
+    }
 
     public func admits(_ ticket: Int) -> Bool { ticket == generation }
+
+    public mutating func beginRead(ticket: Int) -> Int? {
+        guard admits(ticket) else { return nil }
+        readNumber += 1
+        return readNumber
+    }
+
+    public mutating func acceptRead(_ number: Int, ticket: Int) -> Bool {
+        guard admits(ticket), number > acceptedRead else { return false }
+        acceptedRead = number
+        return true
+    }
+
+    public mutating func commitRead(_ number: Int, ticket: Int) -> (commit: Bool, markStale: Bool) {
+        guard admits(ticket), number == acceptedRead, number > appliedRead else { return (false, false) }
+        appliedRead = number
+        return (true, latestTransientFailureRead > number)
+    }
+
+    public mutating func handleFailure(
+        _ number: Int,
+        ticket: Int,
+        isRefusal: Bool,
+        isUnsupported: Bool,
+        hasShown: Bool
+    ) -> FailureDisposition {
+        guard admits(ticket) else { return .ignore }
+        if isRefusal { return .dropAndFail }
+        guard number > acceptedRead else { return .ignore }
+        if isUnsupported { return .dropAndFail }
+        latestTransientFailureRead = max(latestTransientFailureRead, number)
+        return (hasShown || hasPendingBuffered) ? .keepBufferedAndMarkStale : .dropAndFail
+    }
 }
 
 /// Shared availability predicate for Lead Chat Send, Retry, Stop, and Card actions so displayed controls and model

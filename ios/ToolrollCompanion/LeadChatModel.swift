@@ -468,9 +468,6 @@ final class LeadChatModel {
     @ObservationIgnored private var lifetime = ChatWatchLifetime()
     @ObservationIgnored private var freshness = ChatWatchFreshness()
     @ObservationIgnored private var watchdog: Task<Void, Never>?
-    @ObservationIgnored private var readNumber = 0
-    @ObservationIgnored private var acceptedRead = 0
-    @ObservationIgnored private var appliedRead = 0
     private var visible: Bool { lifetime.active }
     @ObservationIgnored private var tokenTurn: Int?
     /// Invalidated whenever the shown thread changes or the Mac refuses access: anything started before is discarded.
@@ -1563,8 +1560,8 @@ final class LeadChatModel {
         if chat == nil, phase != .loaded { phase = .loading }
         let target = thread
         let holdScope = app.currentScrollScope
-        readNumber += 1
-        let number = readNumber, observed = stream.live
+        guard let number = readGate.beginRead(ticket: gen) else { return }
+        let observed = stream.live
         do {
             let read = try await app.chatFetch(scope: bookIdentity) { try await $0.chatRead(thread: target) }
             // The running answer's words are on screen: its saved copy is ready to draw before it takes their place.
@@ -1573,13 +1570,13 @@ final class LeadChatModel {
                     _ = await ChatMarkdownCache.shared.parseAndCache(messageId: one.messageId, text: one.text)
                 }
             }
-            guard readGate.admits(gen), !Task.isCancelled, number > acceptedRead else { return }
-            acceptedRead = number
+            guard !Task.isCancelled, readGate.acceptRead(number, ticket: gen) else { return }
             let immediate = CompanionUrgentChange.chatRequiresImmediateApply(current: chat, next: read)
             let finishApply: @MainActor () -> Void = { [weak self] in
-                guard let self, self.readGate.admits(gen), number == self.acceptedRead, number > self.appliedRead else { return }
-                self.appliedRead = number
-                self.apply(read, clear: self.stream.live == observed)
+                guard let self else { return }
+                let outcome = self.readGate.commitRead(number, ticket: gen)
+                guard outcome.commit else { return }
+                self.apply(read, clear: self.stream.live == observed, markStale: outcome.markStale)
             }
             if immediate {
                 app.scrollGate.applyImmediately(clearingKey: "chat:\(target.key)", finishApply)
@@ -1587,20 +1584,37 @@ final class LeadChatModel {
                 app.scrollGate.applyOrDefer(key: "chat:\(target.key)", scope: holdScope, finishApply)
             }
         } catch {
-            guard readGate.admits(gen), !Task.isCancelled else { return }
-            if number > acceptedRead || (error as? CompanionRPCError).flatMap({ ChatAccessRefusal.of(code: $0.code) }) != nil {
+            guard !Task.isCancelled else { return }
+            let rpc = error as? CompanionRPCError
+            let isRefusal = rpc.flatMap { ChatAccessRefusal.of(code: $0.code) } != nil
+            let isUnsupported = rpc?.code == "route_not_allowed"
+            switch readGate.handleFailure(
+                number,
+                ticket: gen,
+                isRefusal: isRefusal,
+                isUnsupported: isUnsupported,
+                hasShown: chat != nil
+            ) {
+            case .ignore:
+                break
+            case .dropAndFail:
                 app.scrollGate.dropDeferred(key: "chat:\(target.key)")
                 readFailed(error)
+            case .keepBufferedAndMarkStale:
+                if chat != nil {
+                    stale = true
+                    phase = .loaded
+                }
             }
         }
     }
 
-    private func apply(_ read: PhoneChat, clear: Bool = true) {
+    private func apply(_ read: PhoneChat, clear: Bool = true, markStale: Bool = false) {
         let chatChanged = chat != read
         let hadSavedAt = savedAt != nil
         if chatChanged { chat = read }
         if phase != .loaded { phase = .loaded }
-        if stale { stale = false }
+        if stale != markStale { stale = markStale }
         let now = Date()
         if chatChanged || !hadSavedAt { savedAt = now }
         if read.key != stream.threadKey { stream.adoptKey(read.key) }

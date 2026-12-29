@@ -932,4 +932,218 @@ struct CompanionOrderingAndSafetyTests {
         #expect((steps.findings?.count ?? 0) == 10)
         #endif
     }
+
+    @Test("Revision live tiles match inbox rows by family rootId alongside exact threadRun, never another run")
+    @MainActor
+    func revisionTileMatchesFamilyRootAndExactRun() {
+        let store = CompanionObservedStore()
+        let inboxRow = Self.makeWorkRow(id: "t-root", title: "Task family", detail: "Building rev 2", threadRun: 55)
+        let revTile = LiveFleetTile(runId: 55, taskId: "t-rev-2", rootId: "t-root", state: "working", now: "Running revision")
+        let otherRunTile = LiveFleetTile(runId: 56, taskId: "t-rev-3", rootId: "t-root", state: "working", now: "Different run")
+
+        _ = store.applyInbox(
+            .all,
+            page: InboxPage(rows: [inboxRow], otherNeeds: [], next: nil),
+            updatedAt: nil,
+            needsCount: 0,
+            alertBadge: 0,
+            updateCounts: true,
+            demo: false
+        )
+        _ = store.applyLiveFleet([revTile, otherRunTile])
+
+        // Exact run 55 belongs to family root t-root -> must resolve and expose live progress/controls.
+        #expect(store.taskBox("t-root").liveTile?.runId == 55)
+        #expect(store.taskBox("t-root").liveTile?.now == "Running revision")
+
+        // When exact run 55 ends/disappears, must NOT fall back to different run 56 of the same family.
+        _ = store.applyLiveFleet([otherRunTile])
+        #expect(store.taskBox("t-root").liveTile == nil)
+    }
+
+    @Test("CompanionGlance never reports 0+ running or keeps Live Activity alive from later completed All pages")
+    func glanceRunningEndsWhenNothingRunsEvenWithMoreAllPages() {
+        let tOld = Date(timeIntervalSince1970: 1_800_000_100)
+        let tNew = Date(timeIntervalSince1970: 1_800_000_200)
+        let oldRunning = Self.makeWorkRow(id: "t-run", title: "Finished build", group: .building, rank: 1, statusToken: "running")
+        let doneRow = Self.makeWorkRow(id: "t-done-1", title: "Shipped patch", group: .rest, rank: 3, statusToken: "finished")
+
+        // All page is newer, has zero running rows, has completed rows, and has more completed pages (next != nil).
+        let snap = CompanionSnapshot(
+            machineId: "mac-a",
+            deviceId: "dev-1",
+            savedAt: tNew,
+            workspaceLabel: "Studio",
+            needsCount: 0,
+            inbox: [
+                WorkView.running.rawValue: InboxPage(rows: [oldRunning], otherNeeds: [], next: nil),
+                WorkView.all.rawValue: InboxPage(rows: [doneRow], otherNeeds: [], next: "page-2-completed"),
+            ],
+            inboxSavedAt: [
+                WorkView.running.rawValue: tOld,
+                WorkView.all.rawValue: tNew,
+            ]
+        )
+        let glance = CompanionGlance(snapshot: snap, showTitles: true)
+        #expect(glance.runningCount == 0)
+        #expect(!glance.runningMore)
+        let activity = CompanionActivityContent(glance: glance)
+        #expect(!activity.isActive)
+        #expect(CompanionActivityPlan.decide(
+            current: CompanionActivityContent(
+                needsCount: 0, runningCount: 1, runningMore: false,
+                topTaskId: "t-run", topTitle: "Finished build", topStatus: "Building",
+                topNeedsYou: false, updatedAt: tOld, workspaceLabel: "Studio"
+            ),
+            next: activity,
+            enabled: true,
+            canStart: true
+        ) == .end)
+    }
+
+    @Test("Skipped-records note survives draining a full 500-record window in both main and helper builders")
+    func skippedRecordsNoteSurvivesFullWindow() {
+        var buffer = LiveWatchPendingBuffer(limit: LiveWatchFeedBuilder.defaultKeep)
+        for i in 0..<700 {
+            buffer.appendMain(LiveRecord(kind: .say, at: "2026-12-28T18:10:00Z", text: ["msg \(i)"]))
+        }
+        let drainedMain = buffer.takeMain()
+        var feed = LiveWatchFeedBuilder(keep: LiveWatchFeedBuilder.defaultKeep)
+        feed.append(contentsOf: drainedMain.enumerated().map { LiveWatchEntry(id: $0.offset, record: $0.element) })
+        let hasSkipNote = feed.blocks.contains { block in
+            if case .note(let note) = block { return note.text.contains("200") && note.text.contains("skipped") }
+            return false
+        }
+        #expect(hasSkipNote, "Skipped-records banner must survive draining 500 retained records")
+        #expect(feed.blocks.contains { if case .note(let n) = $0 { return n.text == "msg 699" }; return false })
+
+        for i in 0..<650 {
+            buffer.appendSub(LiveRecord(kind: .say, at: "2026-12-28T18:10:00Z", text: ["sub \(i)"], stream: 1))
+        }
+        let drainedSub = buffer.takeSub()
+        var helpers = LiveWatchHelperBuilder(keep: LiveWatchFeedBuilder.defaultKeep)
+        helpers.append(contentsOf: drainedSub.enumerated().map { LiveWatchEntry(id: $0.offset, record: $0.element) })
+        let helperHasSkip = helpers.groups.first?.blocks.contains { block in
+            if case .note(let note) = block { return note.text.contains("150") && note.text.contains("skipped") }
+            return false
+        } == true
+        #expect(helperHasSkip, "Helper skipped-records banner must survive draining 500 retained records")
+    }
+
+    @Test("Task-page scroll bench emits task-room events and mutates shown review task non-urgently")
+    func taskPageBenchEmitsChangingTaskRoomEvents() async throws {
+        #if DEBUG
+        let source = DebugScrollBenchSource()
+        let taskId = DebugScrollBenchFixtures.reviewTaskId
+        let taskRoom = "task:\(taskId)"
+        let initialSteps = try await source.taskSteps(task: taskId)
+
+        let stream = try await source.workspaceEvents(rooms: ["workspace", "agent:\(DebugScrollBenchFixtures.runningRunId)", taskRoom])
+        var sawTaskRoom = false
+        var liveChanges = 0
+        var seenJoinRooms: Set<String> = []
+        for try await event in stream {
+            if case .change(let room) = event {
+                if !seenJoinRooms.contains(room) {
+                    seenJoinRooms.insert(room)
+                    continue
+                }
+                liveChanges += 1
+                if room == taskRoom { sawTaskRoom = true }
+                if liveChanges >= 12 { break }
+            }
+        }
+        #expect(sawTaskRoom, "Bench workspaceEvents must emit live changes on the displayed task's room")
+        let updatedSteps = try await source.taskSteps(task: taskId)
+        #expect(updatedSteps != initialSteps, "Bench review task steps must change while scrolling")
+        #expect(!CompanionUrgentChange.stepsRequiresImmediateApply(current: initialSteps, next: updatedSteps),
+                "Cosmetic bench updates must defer while scrolling instead of triggering immediate redraws")
+        #endif
+    }
+
+    @Test("ChatReadGate preserves buffered conversation as stale on transient failure and clears on refusal")
+    func chatReadGatePreservesBufferedOnTransientFailureAndClearsOnRefusal() {
+        var gate = ChatReadGate()
+        let ticket = gate.ticket()
+
+        // Read #1 succeeds while scrolling and is buffered awaiting scroll idle.
+        let r1 = gate.beginRead(ticket: ticket)!
+        let accepted1 = gate.acceptRead(r1, ticket: ticket)
+        #expect(accepted1)
+        #expect(gate.hasPendingBuffered)
+
+        // Read #2 fails with a passing network error -> buffered read #1 stays queued and is marked stale.
+        let r2 = gate.beginRead(ticket: ticket)!
+        let transient = gate.handleFailure(r2, ticket: ticket, isRefusal: false, isUnsupported: false, hasShown: false)
+        #expect(transient == .keepBufferedAndMarkStale)
+
+        // Scrolling ends: read #1 commits and keeps stale == true because newer read #2 failed.
+        let commit1 = gate.commitRead(r1, ticket: ticket)
+        #expect(commit1.commit)
+        #expect(commit1.markStale)
+
+        // Later read #3 succeeds and commits cleanly -> stale clears.
+        let r3 = gate.beginRead(ticket: ticket)!
+        let accepted3 = gate.acceptRead(r3, ticket: ticket)
+        #expect(accepted3)
+        let commit3 = gate.commitRead(r3, ticket: ticket)
+        #expect(commit3.commit)
+        #expect(!commit3.markStale)
+
+        // Access refusal drops buffered reads and clears immediately.
+        let r4 = gate.beginRead(ticket: ticket)!
+        let accepted4 = gate.acceptRead(r4, ticket: ticket)
+        #expect(accepted4)
+        let r5 = gate.beginRead(ticket: ticket)!
+        let refusal = gate.handleFailure(r5, ticket: ticket, isRefusal: true, isUnsupported: false, hasShown: true)
+        #expect(refusal == .dropAndFail)
+        gate.invalidate()
+        let commitAfterRefusal = gate.commitRead(r4, ticket: ticket)
+        #expect(!commitAfterRefusal.commit)
+    }
+
+    @Test("Archived DirectChatItemBox hydrates lazily and updates title and read status without redrawing list layout")
+    @MainActor
+    func archivedDirectChatUpdatesTitleAndReadStatus() throws {
+        func decodeChat(title: String, seen: Bool) throws -> ToolrollCompanionCore.DirectChatSummary {
+            let json = """
+            {"id":"d-arch","agent":"Claude","title":"\(title)","project":"toolroll","changed":0,"readOnly":false,"seen":\(seen),"live":{"state":"completed","activity":"Done"}}
+            """
+            return try JSONDecoder().decode(ToolrollCompanionCore.DirectChatSummary.self, from: Data(json.utf8))
+        }
+        let box = DirectListBox()
+        let initial = try decodeChat(title: "Original title", seen: false)
+        _ = box.apply([initial])
+
+        // Accessing itemBox lazily after apply already reflects the latest summary.
+        let itemBox = box.itemBox("d-arch")
+        #expect(itemBox.summary?.title == "Original title")
+        #expect(itemBox.summary?.seen == false)
+
+        // Updating title and seen updates only this item box (archived rows observe it via LiveDirectThreadRow).
+        let renamed = try decodeChat(title: "Renamed archived chat", seen: true)
+        #expect(!triggersObservation({ box.layoutList }) {
+            _ = box.apply([renamed])
+        })
+        #expect(itemBox.summary?.title == "Renamed archived chat")
+        #expect(itemBox.summary?.seen == true)
+    }
+
+    @Test("LiveWatchFeedBuilder bounds both UTC-prefix and epoch minute caches across hundreds of distinct minutes")
+    func liveWatchMinuteCacheStaysBounded() {
+        var feed = LiveWatchFeedBuilder(keep: LiveWatchFeedBuilder.defaultKeep) { date in
+            "\(Int(date.timeIntervalSince1970 / 60))"
+        }
+        for i in 0..<400 {
+            let hour = (i / 60) % 24
+            let minute = i % 60
+            let day = 1 + (i / (24 * 60))
+            let iso = String(format: "2026-12-%02dT%02d:%02d:05Z", day, hour, minute)
+            feed.append(LiveWatchEntry(id: i, record: LiveRecord(kind: .say, at: iso, text: ["m\(i)"])))
+        }
+        let counts = feed.minuteCacheCounts
+        #expect(counts.utc <= 256)
+        #expect(counts.epoch <= 256)
+        #expect(counts.utc > 0 && counts.epoch > 0)
+    }
 }

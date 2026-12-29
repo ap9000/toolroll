@@ -337,7 +337,8 @@ public final class DirectListBox {
 
     public func itemBox(_ id: String) -> DirectChatItemBox {
         if let existing = items[id] { return existing }
-        let box = DirectChatItemBox(id: id)
+        let initial = latestList?.first { $0.id == id }
+        let box = DirectChatItemBox(id: id, summary: initial)
         items[id] = box
         return box
     }
@@ -613,96 +614,16 @@ public final class LiveFleetBox {
     }
 }
 
+/// Generic observable box for single `Loadable<Value>` slices with equality checks before writes.
 @MainActor
 @Observable
-public final class DiffFileBox {
-    public private(set) var state: Loadable<ResultDiffFile> = Loadable()
+public final class LoadableBox<Value: Equatable> {
+    public private(set) var state: Loadable<Value> = Loadable()
 
     public init() {}
 
     @discardableResult
-    public func set(_ next: Loadable<ResultDiffFile>) -> Bool {
-        guard state != next else { return false }
-        state = next
-        return true
-    }
-
-    @discardableResult
-    public func setPhase(_ next: LoadPhase) -> Bool {
-        guard state.phase != next else { return false }
-        state.phase = next
-        return true
-    }
-
-    public func clear() {
-        _ = set(Loadable())
-    }
-}
-
-@MainActor
-@Observable
-public final class DecideDeckBox {
-    public private(set) var state: Loadable<DecideDeckResponse> = Loadable()
-
-    public init() {}
-
-    @discardableResult
-    public func set(_ next: Loadable<DecideDeckResponse>) -> Bool {
-        guard state != next else { return false }
-        state = next
-        return true
-    }
-
-    @discardableResult
-    public func setPhase(_ next: LoadPhase) -> Bool {
-        guard state.phase != next else { return false }
-        state.phase = next
-        return true
-    }
-
-    public func clear() {
-        _ = set(Loadable())
-    }
-}
-
-@MainActor
-@Observable
-public final class RoadmapBoardBox {
-    public private(set) var state: Loadable<RoadmapBoardResponse> = Loadable()
-
-    public init() {}
-
-    @discardableResult
-    public func set(_ next: Loadable<RoadmapBoardResponse>) -> Bool {
-        guard state != next else { return false }
-        state = next
-        return true
-    }
-
-    @discardableResult
-    public func setPhase(_ next: LoadPhase) -> Bool {
-        guard state.phase != next else { return false }
-        state.phase = next
-        return true
-    }
-
-    public func clear() {
-        _ = set(Loadable())
-    }
-}
-
-@MainActor
-@Observable
-public final class RoadmapItemBox {
-    public let id: String
-    public private(set) var state: Loadable<RoadmapItemDetailResponse> = Loadable()
-
-    public init(id: String) {
-        self.id = id
-    }
-
-    @discardableResult
-    public func set(_ next: Loadable<RoadmapItemDetailResponse>) -> Bool {
+    public func set(_ next: Loadable<Value>) -> Bool {
         guard state != next else { return false }
         state = next
         return true
@@ -729,14 +650,14 @@ public final class CompanionObservedStore {
     public let counts = CountsBox()
     public let lists = ListPreferencesBox()
     public let fleet = LiveFleetBox()
-    public let decideDeck = DecideDeckBox()
-    public let roadmapBoard = RoadmapBoardBox()
+    public let decideDeck = LoadableBox<DecideDeckResponse>()
+    public let roadmapBoard = LoadableBox<RoadmapBoardResponse>()
 
     private var inboxes: [WorkView: InboxBox] = [:]
     private var tasks: [String: TaskItemBox] = [:]
     private var runs: [Int: LiveRunBox] = [:]
-    private var diffFiles: [String: DiffFileBox] = [:]
-    private var roadmapItems: [String: RoadmapItemBox] = [:]
+    private var diffFiles: [String: LoadableBox<ResultDiffFile>] = [:]
+    private var roadmapItems: [String: LoadableBox<RoadmapItemDetailResponse>] = [:]
 
     /// Non-observed metadata (persisted in snapshots, never invalidates views).
     public var opened: [String: Date] = [:]
@@ -768,10 +689,6 @@ public final class CompanionObservedStore {
         return box
     }
 
-    public func existingTaskBox(_ id: String) -> TaskItemBox? {
-        tasks[id]
-    }
-
     public func runBox(_ runId: Int) -> LiveRunBox {
         if let existing = runs[runId] { return existing }
         let box = LiveRunBox(runId: runId)
@@ -780,16 +697,16 @@ public final class CompanionObservedStore {
         return box
     }
 
-    public func diffFileBox(_ key: String) -> DiffFileBox {
+    public func diffFileBox(_ key: String) -> LoadableBox<ResultDiffFile> {
         if let existing = diffFiles[key] { return existing }
-        let box = DiffFileBox()
+        let box = LoadableBox<ResultDiffFile>()
         diffFiles[key] = box
         return box
     }
 
-    public func roadmapItemBox(_ id: String) -> RoadmapItemBox {
+    public func roadmapItemBox(_ id: String) -> LoadableBox<RoadmapItemDetailResponse> {
         if let existing = roadmapItems[id] { return existing }
-        let box = RoadmapItemBox(id: id)
+        let box = LoadableBox<RoadmapItemDetailResponse>()
         roadmapItems[id] = box
         return box
     }
@@ -804,9 +721,15 @@ public final class CompanionObservedStore {
 
     // MARK: Targeted mutations with equality checks
 
+    /// True when `tile` belongs to `taskId` directly or via its task family root (`rootId`),
+    /// which the inbox uses as the row identifier for revision runs.
+    public static func tileMatchesTask(_ tile: LiveFleetTile, taskId: String) -> Bool {
+        tile.taskId.isEmpty || tile.taskId == taskId || tile.rootId == taskId
+    }
+
     /// Resolves the live tile for a task row. When `threadRun` is specified, ONLY that exact run
-    /// may match — never falling back to a different run of the same task (so Pause/Resume/Stop
-    /// actions can never target the wrong run if the specified run has already disappeared).
+    /// may match (matching `taskId` or family `rootId`) — never falling back to a different run
+    /// of the same task or family so Pause/Resume/Stop controls always target the exact run shown.
     public static func resolvedTile(
         for taskId: String,
         threadRun: Int?,
@@ -814,7 +737,7 @@ public final class CompanionObservedStore {
         byTask: [String: LiveFleetTile]
     ) -> LiveFleetTile? {
         if let run = threadRun {
-            guard let tile = byRun[run], tile.taskId.isEmpty || tile.taskId == taskId else {
+            guard let tile = byRun[run], tileMatchesTask(tile, taskId: taskId) else {
                 return nil
             }
             return tile
@@ -895,6 +818,13 @@ public final class CompanionObservedStore {
                     // Prefer active tile over recently ended one for the same task.
                 } else {
                     byTask[tile.taskId] = tile
+                }
+            }
+            if let root = tile.rootId, !root.isEmpty, root != tile.taskId {
+                if let existing = byTask[root], existing.isActive && !tile.isActive {
+                    // Prefer active tile over recently ended one for the same family.
+                } else if byTask[root]?.taskId != root || !byTask[root]!.isActive {
+                    byTask[root] = tile
                 }
             }
             if tile.isActive && tile.local == true {

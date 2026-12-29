@@ -103,21 +103,105 @@ public struct LiveWatchHelperGroup: Equatable, Sendable, Identifiable {
     }
 }
 
+/// Power-of-two circular ring buffer providing strict O(1) front/back pushes and removals with zero array shifts.
+internal struct CircularDeque<Element> {
+    private var storage: [Element?]
+    private var head: Int = 0
+    public private(set) var count: Int = 0
+
+    init(minimumCapacity: Int = 8) {
+        var cap = 8
+        while cap < minimumCapacity { cap <<= 1 }
+        storage = Array(repeating: nil, count: cap)
+    }
+
+    var isEmpty: Bool { count == 0 }
+    var first: Element? { count > 0 ? storage[head] : nil }
+    var last: Element? { count > 0 ? storage[(head + count - 1) & (storage.count - 1)] : nil }
+
+    subscript(index: Int) -> Element {
+        get {
+            precondition(index >= 0 && index < count, "CircularDeque index out of range")
+            return storage[(head + index) & (storage.count - 1)]!
+        }
+        set {
+            precondition(index >= 0 && index < count, "CircularDeque index out of range")
+            storage[(head + index) & (storage.count - 1)] = newValue
+        }
+    }
+
+    mutating func append(_ element: Element) {
+        if count == storage.count { grow() }
+        storage[(head + count) & (storage.count - 1)] = element
+        count += 1
+    }
+
+    mutating func prepend(_ element: Element) {
+        if count == storage.count { grow() }
+        head = (head - 1) & (storage.count - 1)
+        storage[head] = element
+        count += 1
+    }
+
+    @discardableResult
+    mutating func popFirst() -> Element? {
+        guard count > 0 else { return nil }
+        let element = storage[head]
+        storage[head] = nil
+        head = (head + 1) & (storage.count - 1)
+        count -= 1
+        return element
+    }
+
+    mutating func removeAll(keepingCapacity: Bool = true) {
+        if keepingCapacity {
+            let mask = storage.count - 1
+            for i in 0..<count { storage[(head + i) & mask] = nil }
+        } else {
+            storage = Array(repeating: nil, count: 8)
+        }
+        head = 0
+        count = 0
+    }
+
+    func toArray() -> [Element] {
+        guard count > 0 else { return [] }
+        var out: [Element] = []
+        out.reserveCapacity(count)
+        let mask = storage.count - 1
+        for i in 0..<count {
+            if let el = storage[(head + i) & mask] { out.append(el) }
+        }
+        return out
+    }
+
+    private mutating func grow() {
+        let oldCount = count
+        let oldMask = storage.count - 1
+        var next = Array<Element?>(repeating: nil, count: storage.count << 1)
+        for i in 0..<oldCount {
+            next[i] = storage[(head + i) & oldMask]
+        }
+        storage = next
+        head = 0
+    }
+}
+
+extension CircularDeque: Sendable where Element: Sendable {}
+
 /// Bounded pending queue for live watch records held while scrolling.
-/// Caps both `main` and `sub` buffers at `limit` (default 500) and tracks exact dropped counts so
-/// draining emits explicit `.cut(dropped:)` records before the newest retained records.
+/// Caps both `main` and `sub` buffers at `limit` (default 500) in circular storage and tracks exact
+/// dropped counts so draining preserves skipped counts outside the rolling window.
 public struct LiveWatchPendingBuffer: Sendable {
     public let limit: Int
     public private(set) var droppedMain: Int = 0
     public private(set) var droppedSub: Int = 0
     private var droppedSubByStream: [Int: Int] = [:]
-    private var mainRing: [LiveRecord] = []
-    private var mainHead = 0
-    private var subRing: [LiveRecord] = []
-    private var subHead = 0
+    private var mainRing = CircularDeque<LiveRecord>()
+    private var subRing = CircularDeque<LiveRecord>()
 
-    public var pendingMainCount: Int { mainRing.count - mainHead }
-    public var pendingSubCount: Int { subRing.count - subHead }
+    public var pendingMainCount: Int { mainRing.count }
+    public var pendingSubCount: Int { subRing.count }
 
     public init(limit: Int = LiveWatchFeedBuilder.defaultKeep) {
         self.limit = max(1, limit)
@@ -125,84 +209,73 @@ public struct LiveWatchPendingBuffer: Sendable {
 
     public mutating func appendMain(_ record: LiveRecord) {
         mainRing.append(record)
-        if pendingMainCount > limit {
-            let evicted = mainRing[mainHead]
-            mainHead += 1
-            if evicted.kind == .cut, let count = evicted.dropped {
-                droppedMain += max(1, count)
-            } else {
-                droppedMain += 1
-            }
-            if mainHead >= limit {
-                mainRing.removeFirst(mainHead)
-                mainHead = 0
-            }
+        if mainRing.count > limit, let evicted = mainRing.popFirst() {
+            droppedMain += evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1
         }
     }
 
     public mutating func appendSub(_ record: LiveRecord) {
         subRing.append(record)
-        if pendingSubCount > limit {
-            let evicted = subRing[subHead]
-            subHead += 1
-            let increment = (evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1)
+        if subRing.count > limit, let evicted = subRing.popFirst() {
+            let increment = evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1
             droppedSub += increment
             if let stream = evicted.stream {
                 droppedSubByStream[stream, default: 0] += increment
             }
-            if subHead >= limit {
-                subRing.removeFirst(subHead)
-                subHead = 0
-            }
         }
     }
 
+    /// Drains retained main records alongside the exact skipped count so callers can apply the skip
+    /// banner outside a full rolling window without entry #500 evicting it.
+    public mutating func takeMainBatch() -> (dropped: Int, records: [LiveRecord]) {
+        let dropped = droppedMain
+        droppedMain = 0
+        let records = mainRing.toArray()
+        mainRing.removeAll(keepingCapacity: true)
+        return (dropped, records)
+    }
+
+    /// Drains retained subagent records alongside per-stream skipped counts.
+    public mutating func takeSubBatch() -> (droppedByStream: [Int: Int], records: [LiveRecord]) {
+        let dropped = droppedSubByStream
+        droppedSubByStream.removeAll(keepingCapacity: true)
+        droppedSub = 0
+        let records = subRing.toArray()
+        subRing.removeAll(keepingCapacity: true)
+        return (dropped, records)
+    }
+
     public mutating func takeMain() -> [LiveRecord] {
-        let count = pendingMainCount
-        guard count > 0 || droppedMain > 0 else { return [] }
+        let batch = takeMainBatch()
+        guard batch.dropped > 0 || !batch.records.isEmpty else { return [] }
         var out: [LiveRecord] = []
-        out.reserveCapacity(count + (droppedMain > 0 ? 1 : 0))
-        if droppedMain > 0 {
-            out.append(LiveRecord(kind: .cut, dropped: droppedMain))
-            droppedMain = 0
+        out.reserveCapacity(batch.records.count + (batch.dropped > 0 ? 1 : 0))
+        if batch.dropped > 0 {
+            out.append(LiveRecord(kind: .cut, dropped: batch.dropped))
         }
-        if count > 0 {
-            out.append(contentsOf: mainRing[mainHead...])
-            mainRing.removeAll(keepingCapacity: true)
-            mainHead = 0
-        }
+        out.append(contentsOf: batch.records)
         return out
     }
 
     public mutating func takeSub() -> [LiveRecord] {
-        let count = pendingSubCount
-        guard count > 0 || droppedSub > 0 else { return [] }
+        let batch = takeSubBatch()
+        guard !batch.droppedByStream.isEmpty || !batch.records.isEmpty else { return [] }
         var out: [LiveRecord] = []
-        out.reserveCapacity(count + droppedSubByStream.count)
-        if !droppedSubByStream.isEmpty {
-            for (stream, dropped) in droppedSubByStream.sorted(by: { $0.key < $1.key }) {
-                out.append(LiveRecord(kind: .cut, stream: stream, dropped: dropped))
-            }
-            droppedSubByStream.removeAll(keepingCapacity: true)
+        out.reserveCapacity(batch.records.count + batch.droppedByStream.count)
+        for (stream, dropped) in batch.droppedByStream.sorted(by: { $0.key < $1.key }) {
+            out.append(LiveRecord(kind: .cut, stream: stream, dropped: dropped))
         }
-        droppedSub = 0
-        if count > 0 {
-            out.append(contentsOf: subRing[subHead...])
-            subRing.removeAll(keepingCapacity: true)
-            subHead = 0
-        }
+        out.append(contentsOf: batch.records)
         return out
     }
 
     public mutating func clearMain() {
         mainRing.removeAll(keepingCapacity: true)
-        mainHead = 0
         droppedMain = 0
     }
 
     public mutating func clearSub() {
         subRing.removeAll(keepingCapacity: true)
-        subHead = 0
         droppedSub = 0
         droppedSubByStream.removeAll(keepingCapacity: true)
     }
@@ -213,12 +286,16 @@ public struct LiveWatchPendingBuffer: Sendable {
     }
 }
 
-/// Caches ISO-8601 minute-stamp parsing and localized short-time formatting so repeated timestamps
-/// within the same minute avoid re-running date parsers and formatters on every record.
+/// Caches ISO-8601 minute-stamp parsing and localized short-time formatting with bounded capacity on
+/// both UTC-prefix and epoch-minute maps.
 private struct MinuteStampCache: Sendable {
+    static let maxEntries = 256
+
     private let formatMinute: @Sendable (Date) -> String
     private var byZPrefix: [String: String] = [:]
     private var byMinuteEpoch: [Int64: String] = [:]
+
+    var counts: (utc: Int, epoch: Int) { (byZPrefix.count, byMinuteEpoch.count) }
 
     init(formatMinute: @escaping @Sendable (Date) -> String) {
         self.formatMinute = formatMinute
@@ -227,24 +304,21 @@ private struct MinuteStampCache: Sendable {
     mutating func label(for iso: String?) -> String? {
         guard let iso, !iso.isEmpty else { return nil }
         if let zPrefix = Self.utcMinutePrefix(iso) {
-            if let cached = byZPrefix[zPrefix] {
-                return cached
-            }
+            if let cached = byZPrefix[zPrefix] { return cached }
             guard let date = RelativeTime.date(iso) else { return nil }
-            let minute = Int64(floor(date.timeIntervalSince1970 / 60.0))
-            let formatted = byMinuteEpoch[minute] ?? {
-                let value = formatMinute(date)
-                byMinuteEpoch[minute] = value
-                return value
-            }()
-            if byZPrefix.count > 256 { byZPrefix.removeAll(keepingCapacity: true) }
+            let formatted = cachedEpochMinute(for: date)
+            if byZPrefix.count >= Self.maxEntries { byZPrefix.removeAll(keepingCapacity: true) }
             byZPrefix[zPrefix] = formatted
             return formatted
         }
         guard let date = RelativeTime.date(iso) else { return nil }
+        return cachedEpochMinute(for: date)
+    }
+
+    private mutating func cachedEpochMinute(for date: Date) -> String {
         let minute = Int64(floor(date.timeIntervalSince1970 / 60.0))
         if let cached = byMinuteEpoch[minute] { return cached }
-        if byMinuteEpoch.count > 256 { byMinuteEpoch.removeAll(keepingCapacity: true) }
+        if byMinuteEpoch.count >= Self.maxEntries { byMinuteEpoch.removeAll(keepingCapacity: true) }
         let formatted = formatMinute(date)
         byMinuteEpoch[minute] = formatted
         return formatted
@@ -266,12 +340,13 @@ private struct MinuteStampCache: Sendable {
 }
 
 /// Incremental builder for `LiveWatchView` activity blocks:
-/// - Appends new records in O(1) without rebuilding prior blocks or re-parsing prior timestamps.
-/// - Evicts expired records past the 500-record window incrementally in O(1) using logical block
-///   slots so full-window streaming stays as fast as short windows.
-/// - Looks up out-of-order `.done` steps by `stepId` in O(1) via dictionary instead of linear scan.
+/// - Appends and evicts records past the 500-record window in strict O(1) via circular deques.
+/// - Preserves skipped-record counts outside the rolling window so draining a full window never
+///   evicts the skipped-records banner.
+/// - Looks up out-of-order `.done` steps by `stepId` in O(1).
 public struct LiveWatchFeedBuilder: Sendable {
     public static let defaultKeep = 500
+    public static let skippedNoteId = -1
 
     private struct BlockMeta: Sendable {
         let entryId: Int
@@ -280,17 +355,47 @@ public struct LiveWatchFeedBuilder: Sendable {
     }
 
     public let keep: Int
-    public private(set) var blocks: [LiveWatchDisplayBlock] = []
     public private(set) var lastEntryId: Int?
+    public private(set) var skippedBeforeWindow: Int = 0
     /// Exposed to unit tests to prove full-window streaming performs zero full rebuilds.
     internal private(set) var fullRebuildCount: Int = 0
+    internal var minuteCacheCounts: (utc: Int, epoch: Int) { stampCache.counts }
 
-    public var recordCount: Int { entries.count - entriesHead }
+    public var recordCount: Int { entries.count }
 
-    private var entries: [LiveWatchEntry] = []
-    private var entriesHead: Int = 0
-    private var blockMeta: [BlockMeta] = []
-    /// Logical slot of `blocks[0]`, allowing O(1) front eviction without re-indexing `stepBlockIndex`.
+    public var blocks: [LiveWatchDisplayBlock] {
+        let base = blockDeque.toArray()
+        guard skippedBeforeWindow > 0 else { return base }
+        let note = LiveWatchNoteBlock(
+            id: Self.skippedNoteId,
+            text: "\(skippedBeforeWindow) lines skipped to keep up",
+            tone: .muted
+        )
+        return [.note(note)] + base
+    }
+
+    internal var latestDisplayLine: String? {
+        var i = blockDeque.count - 1
+        while i >= 0 {
+            switch blockDeque[i] {
+            case .command(let cmd):
+                return cmd.target.isEmpty ? cmd.kind : "\(cmd.kind): \(cmd.target)"
+            case .note(let note):
+                return note.text
+            case .timestamp:
+                i -= 1
+            }
+        }
+        if skippedBeforeWindow > 0 {
+            return "\(skippedBeforeWindow) lines skipped to keep up"
+        }
+        return nil
+    }
+
+    private var entries = CircularDeque<LiveWatchEntry>()
+    private var blockDeque = CircularDeque<LiveWatchDisplayBlock>()
+    private var blockMeta = CircularDeque<BlockMeta>()
+    /// Logical slot of `blockDeque[0]`, allowing O(1) front eviction without re-indexing `stepBlockSlot`.
     private var blockBaseSlot: Int = 0
     private var activeStepSlot: Int?
     private var stepBlockSlot: [String: Int] = [:]
@@ -319,11 +424,20 @@ public struct LiveWatchFeedBuilder: Sendable {
         }
     }
 
+    /// Records skipped lines outside the rolling window so draining a full 500-record window never evicts the note.
+    public mutating func noteSkipped(_ count: Int) {
+        guard count > 0 else { return }
+        skippedBeforeWindow += count
+    }
+
     public mutating func replace(with source: [LiveWatchEntry]) {
-        let trimmed = source.count > keep ? Array(source.suffix(keep)) : source
-        entries = trimmed
-        entriesHead = 0
-        lastEntryId = trimmed.last?.id
+        skippedBeforeWindow = 0
+        entries.removeAll(keepingCapacity: true)
+        let start = max(0, source.count - keep)
+        for i in start..<source.count {
+            entries.append(source[i])
+        }
+        lastEntryId = entries.last?.id
         rebuildFromEntries(countAsRebuild: false)
     }
 
@@ -333,7 +447,7 @@ public struct LiveWatchFeedBuilder: Sendable {
 
     public mutating func append<S: Sequence>(contentsOf incoming: S) where S.Element == LiveWatchEntry {
         for entry in incoming {
-            if recordCount >= keep {
+            if entries.count >= keep {
                 evictOldestEntry()
             }
             entries.append(entry)
@@ -342,33 +456,28 @@ public struct LiveWatchFeedBuilder: Sendable {
         }
     }
 
-    /// Evicts the single oldest retained entry incrementally without rebuilding unaffected blocks.
+    /// Evicts the single oldest retained entry in O(1) without rebuilding unaffected blocks.
     @discardableResult
     internal mutating func evictOldestEntry() -> LiveWatchEntry? {
-        guard entriesHead < entries.count else { return nil }
-        let evicted = entries[entriesHead]
-        entriesHead += 1
-        if entriesHead >= keep {
-            entries.removeFirst(entriesHead)
-            entriesHead = 0
-        }
-        if entriesHead == entries.count {
-            entries.removeAll(keepingCapacity: true)
-            entriesHead = 0
-            lastEntryId = nil
-        }
+        guard let evicted = entries.popFirst() else { return nil }
+        if entries.isEmpty { lastEntryId = nil }
 
         let rec = evicted.record
         guard rec.kind != .other else { return evicted }
 
+        // Preserve any skipped-record count from an evicted `.cut` marker outside the rolling window.
+        if rec.kind == .cut {
+            skippedBeforeWindow += max(1, rec.dropped ?? 1)
+        }
+
         // Drop leading timestamp created by the evicted entry, if present.
-        if case .timestamp(let id, _) = blocks.first, id == "ts-\(evicted.id)" {
+        if case .timestamp(let id, _) = blockDeque.first, id == "ts-\(evicted.id)" {
             popFrontBlock()
         }
 
         switch rec.kind {
         case .step:
-            guard case .command(let cmd) = blocks.first, cmd.id == evicted.id else {
+            guard case .command(let cmd) = blockDeque.first, cmd.id == evicted.id else {
                 rebuildFromEntries(countAsRebuild: true)
                 return evicted
             }
@@ -382,11 +491,11 @@ public struct LiveWatchFeedBuilder: Sendable {
             popFrontBlock()
 
             // Re-materialize only the tiny adjacent prefix of `.say`/`.done` entries that belonged
-            // to this evicted step (normally 0-3 entries right at `entriesHead`).
+            // to this evicted step (normally 0-3 entries right at the front of `entries`).
             let attachedSet = Set(meta.attachedEntryIds)
             var prefixEntries: [LiveWatchEntry] = []
             if !attachedSet.isEmpty {
-                var idx = entriesHead
+                var idx = 0
                 var matched = 0
                 while idx < entries.count && matched < attachedSet.count {
                     let candidate = entries[idx]
@@ -402,8 +511,6 @@ public struct LiveWatchFeedBuilder: Sendable {
                         break
                     }
                 }
-                // Rare out-of-order `.done` sitting deep in the window after later steps:
-                // fall back to full rebuild to guarantee 100% parity.
                 if matched < attachedSet.count {
                     rebuildFromEntries(countAsRebuild: true)
                     return evicted
@@ -417,35 +524,35 @@ public struct LiveWatchFeedBuilder: Sendable {
                     mini.applyIncremental(item)
                 }
                 stampCache = mini.stampCache
-                let prefixBlocks = mini.blocks
-                let prefixMeta = mini.blockMeta
                 let prefixLastMinute = mini.lastMinute
 
                 reconcileLeadingTimestamp(afterPrefixMinute: prefixLastMinute)
-                if !prefixBlocks.isEmpty {
-                    blocks.insert(contentsOf: prefixBlocks, at: 0)
-                    blockMeta.insert(contentsOf: prefixMeta, at: 0)
-                    blockBaseSlot -= prefixBlocks.count
+                let prefixCount = mini.blockDeque.count
+                if prefixCount > 0 {
+                    var i = prefixCount - 1
+                    while i >= 0 {
+                        blockDeque.prepend(mini.blockDeque[i])
+                        blockMeta.prepend(mini.blockMeta[i])
+                        i -= 1
+                    }
+                    blockBaseSlot -= prefixCount
                 }
-                if blocks.count == prefixBlocks.count {
+                if blockDeque.count == prefixCount {
                     lastMinute = prefixLastMinute
                 }
             } else {
                 reconcileLeadingTimestamp(afterPrefixMinute: nil)
-                if blocks.isEmpty {
+                if blockDeque.isEmpty {
                     lastMinute = nil
                 }
             }
 
         default:
-            if case .note(let note) = blocks.first, note.id == evicted.id {
+            if case .note(let note) = blockDeque.first, note.id == evicted.id {
                 popFrontBlock()
-            } else if blocks.first != nil && !Self.noteText(for: rec).isEmpty {
-                // Non-step record didn't match the front note (e.g., an empty/merged record).
-                // Only rebuild if this entry wasn't already merged or suppressed.
             }
             reconcileLeadingTimestamp(afterPrefixMinute: nil)
-            if blocks.isEmpty {
+            if blockDeque.isEmpty {
                 lastMinute = nil
             }
         }
@@ -485,14 +592,13 @@ public struct LiveWatchFeedBuilder: Sendable {
     }
 
     private mutating func popFrontBlock() {
-        guard !blocks.isEmpty else { return }
-        blocks.removeFirst()
-        blockMeta.removeFirst()
+        guard blockDeque.popFirst() != nil else { return }
+        _ = blockMeta.popFirst()
         blockBaseSlot += 1
     }
 
     private mutating func reconcileLeadingTimestamp(afterPrefixMinute prefixMinute: String?) {
-        guard let first = blocks.first, let meta = blockMeta.first else { return }
+        guard let first = blockDeque.first, let meta = blockMeta.first else { return }
         if case .timestamp(_, let label) = first {
             if let prefixMinute, label == prefixMinute {
                 popFrontBlock()
@@ -500,8 +606,8 @@ public struct LiveWatchFeedBuilder: Sendable {
             return
         }
         if let label = meta.minuteLabel, label != prefixMinute {
-            blocks.insert(.timestamp(id: "ts-\(meta.entryId)", label: label), at: 0)
-            blockMeta.insert(BlockMeta(entryId: meta.entryId, minuteLabel: label, attachedEntryIds: []), at: 0)
+            blockDeque.prepend(.timestamp(id: "ts-\(meta.entryId)", label: label))
+            blockMeta.prepend(BlockMeta(entryId: meta.entryId, minuteLabel: label, attachedEntryIds: []))
             blockBaseSlot -= 1
         }
     }
@@ -510,13 +616,13 @@ public struct LiveWatchFeedBuilder: Sendable {
         if countAsRebuild {
             fullRebuildCount += 1
         }
-        blocks.removeAll(keepingCapacity: true)
+        blockDeque.removeAll(keepingCapacity: true)
         blockMeta.removeAll(keepingCapacity: true)
         blockBaseSlot = 0
         activeStepSlot = nil
         stepBlockSlot.removeAll(keepingCapacity: true)
         lastMinute = nil
-        for i in entriesHead..<entries.count {
+        for i in 0..<entries.count {
             applyIncremental(entries[i])
         }
     }
@@ -524,7 +630,7 @@ public struct LiveWatchFeedBuilder: Sendable {
     private mutating func flushActiveStep() {
         guard let slot = activeStepSlot else { return }
         let idx = slot - blockBaseSlot
-        if idx >= 0 && idx < blocks.count, case .command(let step) = blocks[idx], let sid = step.stepId {
+        if idx >= 0 && idx < blockDeque.count, case .command(let step) = blockDeque[idx], let sid = step.stepId {
             stepBlockSlot[sid] = slot
         }
         activeStepSlot = nil
@@ -538,7 +644,7 @@ public struct LiveWatchFeedBuilder: Sendable {
     }
 
     private mutating func appendBlock(_ block: LiveWatchDisplayBlock, entryId: Int, minuteLabel: String?) {
-        blocks.append(block)
+        blockDeque.append(block)
         blockMeta.append(BlockMeta(entryId: entryId, minuteLabel: minuteLabel, attachedEntryIds: []))
     }
 
@@ -560,50 +666,50 @@ public struct LiveWatchFeedBuilder: Sendable {
                 lines: [],
                 status: .running
             )
-            activeStepSlot = blockBaseSlot + blocks.count
+            activeStepSlot = blockBaseSlot + blockDeque.count
             appendBlock(.command(block), entryId: entry.id, minuteLabel: stamp.label)
 
         case .say where activeStepSlot != nil:
             guard let slot = activeStepSlot else { return }
             let idx = slot - blockBaseSlot
-            guard idx >= 0 && idx < blocks.count, case .command(var step) = blocks[idx] else { return }
+            guard idx >= 0 && idx < blockDeque.count, case .command(var step) = blockDeque[idx] else { return }
             let lines = (rec.text ?? []).filter { !$0.isEmpty }
             blockMeta[idx].attachedEntryIds.append(entry.id)
             if !lines.isEmpty {
                 step.lines.append(contentsOf: lines)
-                blocks[idx] = .command(step)
+                blockDeque[idx] = .command(step)
             }
 
         case .done:
             let outLines = (rec.out ?? []).filter { !$0.isEmpty }
             let nextStatus: LiveWatchCommandBlock.Status = rec.ok == false ? .failed : .passed
             if let slot = activeStepSlot,
-               slot - blockBaseSlot >= 0, slot - blockBaseSlot < blocks.count,
-               case .command(var step) = blocks[slot - blockBaseSlot],
+               slot - blockBaseSlot >= 0, slot - blockBaseSlot < blockDeque.count,
+               case .command(var step) = blockDeque[slot - blockBaseSlot],
                rec.stepId == nil || step.stepId == nil || step.stepId == rec.stepId {
                 let idx = slot - blockBaseSlot
                 step.lines.append(contentsOf: outLines)
                 step.status = nextStatus
-                blocks[idx] = .command(step)
+                blockDeque[idx] = .command(step)
                 blockMeta[idx].attachedEntryIds.append(entry.id)
                 if let sid = step.stepId { stepBlockSlot[sid] = slot }
                 activeStepSlot = nil
             } else if let targetId = rec.stepId,
                       let slot = stepBlockSlot[targetId],
-                      slot - blockBaseSlot >= 0, slot - blockBaseSlot < blocks.count,
-                      case .command(var matched) = blocks[slot - blockBaseSlot] {
+                      slot - blockBaseSlot >= 0, slot - blockBaseSlot < blockDeque.count,
+                      case .command(var matched) = blockDeque[slot - blockBaseSlot] {
                 let idx = slot - blockBaseSlot
                 matched.lines.append(contentsOf: outLines)
                 matched.status = nextStatus
-                blocks[idx] = .command(matched)
+                blockDeque[idx] = .command(matched)
                 blockMeta[idx].attachedEntryIds.append(entry.id)
             } else if let slot = activeStepSlot,
-                      slot - blockBaseSlot >= 0, slot - blockBaseSlot < blocks.count,
-                      case .command(var step) = blocks[slot - blockBaseSlot] {
+                      slot - blockBaseSlot >= 0, slot - blockBaseSlot < blockDeque.count,
+                      case .command(var step) = blockDeque[slot - blockBaseSlot] {
                 let idx = slot - blockBaseSlot
                 step.lines.append(contentsOf: outLines)
                 step.status = nextStatus
-                blocks[idx] = .command(step)
+                blockDeque[idx] = .command(step)
                 blockMeta[idx].attachedEntryIds.append(entry.id)
                 if let sid = step.stepId { stepBlockSlot[sid] = slot }
                 activeStepSlot = nil
@@ -654,8 +760,8 @@ public struct LiveWatchFeedBuilder: Sendable {
 public struct LiveWatchHelperBuilder: Sendable {
     private struct StreamState: Sendable {
         let stream: Int
-        var childDescs: [String?] = []
-        var endOks: [Bool?] = []
+        var childDescs = CircularDeque<String?>()
+        var endOks = CircularDeque<Bool?>()
         var totalEntries: Int = 0
         var latestLine: String?
         var feed: LiveWatchFeedBuilder
@@ -674,6 +780,11 @@ public struct LiveWatchHelperBuilder: Sendable {
             self.feed = LiveWatchFeedBuilder(keep: keep, formatMinute: formatMinute)
         }
 
+        mutating func noteSkipped(_ count: Int) {
+            feed.noteSkipped(count)
+            if latestLine == nil { latestLine = feed.latestDisplayLine }
+        }
+
         mutating func append(_ entry: LiveWatchEntry) {
             totalEntries += 1
             let rec = entry.record
@@ -686,22 +797,22 @@ public struct LiveWatchHelperBuilder: Sendable {
                 return
             }
             feed.append(entry)
-            latestLine = Self.computeLatestLine(from: feed.blocks)
+            latestLine = feed.latestDisplayLine
         }
 
         mutating func evictOldest(_ entry: LiveWatchEntry) {
             totalEntries = max(0, totalEntries - 1)
             let rec = entry.record
             if rec.kind == .child {
-                if !childDescs.isEmpty { childDescs.removeFirst() }
+                _ = childDescs.popFirst()
                 return
             }
             if rec.kind == .end {
-                if !endOks.isEmpty { endOks.removeFirst() }
+                _ = endOks.popFirst()
                 return
             }
             _ = feed.evictOldestEntry()
-            latestLine = Self.computeLatestLine(from: feed.blocks)
+            latestLine = feed.latestDisplayLine
         }
 
         func makeGroup() -> LiveWatchHelperGroup {
@@ -713,20 +824,6 @@ public struct LiveWatchHelperBuilder: Sendable {
                 blocks: feed.blocks
             )
         }
-
-        static func computeLatestLine(from blocks: [LiveWatchDisplayBlock]) -> String? {
-            for block in blocks.reversed() {
-                switch block {
-                case .command(let cmd):
-                    return cmd.target.isEmpty ? cmd.kind : "\(cmd.kind): \(cmd.target)"
-                case .note(let note):
-                    return note.text
-                case .timestamp:
-                    continue
-                }
-            }
-            return nil
-        }
     }
 
     public let keep: Int
@@ -735,12 +832,11 @@ public struct LiveWatchHelperBuilder: Sendable {
     internal private(set) var fullRebuildCount: Int = 0
 
     private let formatMinute: @Sendable (Date) -> String
-    private var entries: [LiveWatchEntry] = []
-    private var entriesHead: Int = 0
+    private var entries = CircularDeque<LiveWatchEntry>()
     private var states: [StreamState] = []
     private var indexByStream: [Int: Int] = [:]
 
-    public var recordCount: Int { entries.count - entriesHead }
+    public var recordCount: Int { entries.count }
 
     public init(
         keep: Int = LiveWatchFeedBuilder.defaultKeep,
@@ -750,10 +846,23 @@ public struct LiveWatchHelperBuilder: Sendable {
         self.formatMinute = formatMinute
     }
 
+    public mutating func noteSkipped(_ count: Int, stream: Int) {
+        guard count > 0 else { return }
+        let idx = ensureStream(stream)
+        states[idx].noteSkipped(count)
+        if idx < groups.count {
+            groups[idx] = states[idx].makeGroup()
+        } else {
+            groups.append(states[idx].makeGroup())
+        }
+    }
+
     public mutating func replace(with source: [LiveWatchEntry]) {
-        let trimmed = source.count > keep ? Array(source.suffix(keep)) : source
-        entries = trimmed
-        entriesHead = 0
+        entries.removeAll(keepingCapacity: true)
+        let start = max(0, source.count - keep)
+        for i in start..<source.count {
+            entries.append(source[i])
+        }
         rebuildAll(countAsRebuild: false)
     }
 
@@ -764,17 +873,11 @@ public struct LiveWatchHelperBuilder: Sendable {
     public mutating func append<S: Sequence>(contentsOf incoming: S) where S.Element == LiveWatchEntry {
         var touchedStreams: Set<Int> = []
         for entry in incoming {
-            if recordCount >= keep {
-                let evicted = entries[entriesHead]
-                entriesHead += 1
-                if entriesHead >= keep {
-                    entries.removeFirst(entriesHead)
-                    entriesHead = 0
-                }
+            if entries.count >= keep, let evicted = entries.popFirst() {
                 if let evictedStream = evicted.record.stream, let idx = indexByStream[evictedStream] {
                     let wasActive = states[idx].status == .running
                     states[idx].evictOldest(evicted)
-                    if states[idx].totalEntries == 0 {
+                    if states[idx].totalEntries == 0 && states[idx].feed.skippedBeforeWindow == 0 {
                         if wasActive { activeCount -= 1 }
                         states.remove(at: idx)
                         if idx < groups.count {
@@ -853,7 +956,7 @@ public struct LiveWatchHelperBuilder: Sendable {
         indexByStream.removeAll(keepingCapacity: true)
         groups.removeAll(keepingCapacity: true)
         activeCount = 0
-        for i in entriesHead..<entries.count {
+        for i in 0..<entries.count {
             let entry = entries[i]
             guard let stream = entry.record.stream else { continue }
             let idx = ensureStream(stream)

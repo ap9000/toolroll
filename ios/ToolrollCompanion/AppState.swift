@@ -647,8 +647,6 @@ final class CompanionAppState {
     func inboxBox(_ view: WorkView) -> InboxBox { store.inboxBox(view) }
     func taskBox(_ task: String) -> TaskItemBox { store.taskBox(task) }
     func runBox(_ runId: Int) -> LiveRunBox { store.runBox(runId) }
-    var countsBox: CountsBox { store.counts }
-    var listsBox: ListPreferencesBox { store.lists }
     var hasActiveLocalRun: Bool { store.counts.hasActiveLocalRun }
     var liveFleetBucketOverrides: [String: ThreadBucket] { store.fleet.taskBucketOverrides }
 
@@ -1047,6 +1045,11 @@ final class CompanionAppState {
     /// when the session that is connected is still the one on screen, in the same generation, when it returns.
     @discardableResult
     func reconnect(quiet: Bool) async -> Bool {
+        #if DEBUG
+        if debugBenchSource != nil {
+            return finishAlreadyConnected(promoteIfNeeded: { false })
+        }
+        #endif
         if isDebugFrozen { return connection == .connected }
         guard !isDemoMode, !isTerminal, let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return false }
         // A connect in flight is joined first: `isConnected` turns true only once its hello passed. (Switching Macs
@@ -1062,18 +1065,29 @@ final class CompanionAppState {
             let live = await session.client.liveSession
             guard isCurrent(ticket, session), !isDemoMode, !isTerminal,
                   let record = pairedRecord, pairings.mac(session.id)?.record == record else { return false }
-            if connection != .connected {
+            return finishAlreadyConnected {
                 guard let live, CompanionMacPin(record: live.record) == session.pin else { return false }
                 adopt(live, session: session, record: record)
+                return true
             }
-            flushScrollHold()
-            return true
         }
         let task = Task { await performConnect(quiet: quiet, ticket: ticket, session: session) }
         connectTask = task
         let ok = await task.value
         if connectTask == task { connectTask = nil }
         return ok && isCurrent(ticket, session)
+    }
+
+    /// Completes an already-connected check for both live fetches and `--scroll-bench`.
+    /// Only a genuine transition into `.connected` flushes scroll hold; ordinary reads while already
+    /// connected leave active scroll holds intact.
+    private func finishAlreadyConnected(promoteIfNeeded: () -> Bool) -> Bool {
+        let wasConnected = connection == .connected
+        if !wasConnected {
+            guard promoteIfNeeded() else { return false }
+        }
+        scrollGate.handleConnectionTransition(wasConnected: wasConnected, isNowConnected: connection == .connected)
+        return true
     }
 
     /// Starts dialing in the background and returns immediately so cold open and foreground resume paint cached
@@ -1189,7 +1203,6 @@ final class CompanionAppState {
                 return false
             }
             adopt(result, session: session, record: record)
-            flushScrollHold()
             refreshTick += 1
             return true
         case .failure(let error):
@@ -1308,6 +1321,7 @@ final class CompanionAppState {
         macFeatures = hello.features ?? []
         connectionGeneration &+= 1
         connection = .connected
+        flushScrollHold()
         restartLiveEvents()
         if lockState == .open { Task { await self.payOwedLock() } }
         Task { await self.refreshPasskeyStatus() }
@@ -1565,7 +1579,10 @@ final class CompanionAppState {
     /// the one on screen in the same generation: a switch meanwhile fails it (nothing is re-sent to the new Mac).
     private func fetch<T: Sendable>(_ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
         #if DEBUG
-        if let benchSource = debugBenchSource { return try await read(benchSource) }
+        if let benchSource = debugBenchSource {
+            guard await reconnect(quiet: true) else { throw OfflineError() }
+            return try await read(benchSource)
+        }
         #endif
         if isDemoMode || isDebugFrozen { return try await read(demoSource) }
         guard let ticket = sessions.ticket() else { throw OfflineError() }

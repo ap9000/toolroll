@@ -20,7 +20,7 @@ public final class ScrollPauseGate {
     private var deferred: [String: PendingUpdate] = [:]
     private var acceptedVersions: [String: UInt64] = [:]
     private var nextOrder: UInt64 = 0
-    private var listeners: [UUID: @MainActor (Bool) -> Void] = [:]
+    private var listeners: [@MainActor (Bool) -> Void] = []
 
     public var isScrolling: Bool { !activeSurfaces.isEmpty }
     public var pendingCount: Int { deferred.count }
@@ -29,15 +29,8 @@ public final class ScrollPauseGate {
         self.scope = scope
     }
 
-    @discardableResult
-    public func addListener(_ listener: @escaping @MainActor (Bool) -> Void) -> UUID {
-        let id = UUID()
-        listeners[id] = listener
-        return id
-    }
-
-    public func removeListener(_ id: UUID) {
-        listeners.removeValue(forKey: id)
+    public func addListener(_ listener: @escaping @MainActor (Bool) -> Void) {
+        listeners.append(listener)
     }
 
     /// Updates whether `surface` is currently scrolling. Transitioning from scrolling back to idle
@@ -60,12 +53,20 @@ public final class ScrollPauseGate {
 
     /// Releases every tracked scrolling surface, flushes all deferred updates belonging to the
     /// current scope immediately, and notifies listeners that scrolling is idle.
-    /// Used on tab changes, reconnects, and foreground return so nothing held back while scrolling
-    /// can remain stranded behind an unmounted or replaced scroll view.
+    /// Used on tab changes, real reconnects, and foreground return so nothing held back while
+    /// scrolling can remain stranded behind an unmounted or replaced scroll view.
     public func releaseAllSurfacesAndFlush() {
         activeSurfaces.removeAll()
         flushDeferred()
         notifyListeners(false)
+    }
+
+    /// Releases held scroll updates only on a real connection transition into connected state.
+    /// An ordinary already-connected refresh must keep scrolling surfaces held while the user drags.
+    public func handleConnectionTransition(wasConnected: Bool, isNowConnected: Bool) {
+        if !wasConnected && isNowConnected {
+            releaseAllSurfacesAndFlush()
+        }
     }
 
     /// Runs `work` immediately when idle, or buffers the latest closure for `key` while scrolling.
@@ -147,7 +148,7 @@ public final class ScrollPauseGate {
     }
 
     private func notifyListeners(_ scrolling: Bool) {
-        for listener in listeners.values {
+        for listener in listeners {
             listener(scrolling)
         }
     }

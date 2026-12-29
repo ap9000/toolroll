@@ -213,10 +213,19 @@ extension CompanionGlance {
         // The Mac's own figure once it groups linked tasks: its rows can be more than the things to do.
         let needsCount = source?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, useAllForNeeds ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
 
-        // Prefer the newer of Running and All so switching from Needs you to All never keeps a stale Running page in Live Activity.
-        let useAllForRunning = allIsFresher(than: runningPage, otherAt: runningAt)
-        let runningRows = useAllForRunning ? (allPage?.rows ?? []).filter { $0.rank == 1 } : (runningPage?.rows ?? [])
-        let runningMore = useAllForRunning ? (allPage?.next != nil) : (runningPage?.next != nil)
+        // Running comes from the Running page when it is at least as fresh as All (or when All
+        // truncated before finishing rank 1). Never derive runningMore from All's later pages of
+        // completed work, and never keep Live Activity alive when nothing is running.
+        let allCoversRunning: Bool = {
+            guard let allPage else { return false }
+            if allPage.next == nil { return true }
+            return allPage.rows.contains { ($0.rank ?? 0) > 1 }
+        }()
+        let useAllForRunning = allCoversRunning && allIsFresher(than: runningPage, otherAt: runningAt)
+        let runningRows = useAllForRunning
+            ? (allPage?.rows ?? []).filter { $0.rank == 1 }
+            : (runningPage?.rows ?? [])
+        let runningMore = !useAllForRunning && !runningRows.isEmpty && (runningPage?.next != nil)
         let running = runningRows.map { Self.item($0, showTitles: showTitles) }
 
         let useAllForDone = allIsFresher(than: donePage, otherAt: doneAt)

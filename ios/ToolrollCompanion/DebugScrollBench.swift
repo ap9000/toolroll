@@ -291,8 +291,25 @@ struct DebugScrollBenchHost: View {
             }
             try? await Task.sleep(for: .milliseconds(220))
         }
-        if let sv = scrollView, let prev = previousOffsetY {
-            totalScrollPt += Double(abs(sv.contentOffset.y - prev))
+        // Keep measuring until scroll deceleration/animation settles and held-back updates land.
+        let settleDeadline = ProcessInfo.processInfo.systemUptime + 1.0
+        var settledSamples = 0
+        while ProcessInfo.processInfo.systemUptime < settleDeadline {
+            try? await Task.sleep(for: .milliseconds(40))
+            if let sv = scrollView {
+                let delta = abs(sv.contentOffset.y - (previousOffsetY ?? sv.contentOffset.y))
+                totalScrollPt += Double(delta)
+                previousOffsetY = sv.contentOffset.y
+                if delta < 0.5 && !sv.isDecelerating && !sv.isDragging
+                    && !appState.scrollGate.isScrolling && appState.scrollGate.pendingCount == 0 {
+                    settledSamples += 1
+                    if settledSamples >= 3 { break }
+                } else {
+                    settledSamples = 0
+                }
+            } else if !appState.scrollGate.isScrolling && appState.scrollGate.pendingCount == 0 {
+                break
+            }
         }
 
         let summary = probe.stop()

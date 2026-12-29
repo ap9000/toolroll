@@ -414,4 +414,30 @@ final class ScrollPerformanceTests: XCTestCase {
         XCTAssertNil(RelativeTime.date("2026-02-31T00:00:00Z"))
         XCTAssertNil(RelativeTime.date("not-a-date"))
     }
+
+    func testOrdinaryConnectedRefreshKeepsScrollHoldWhileRealReconnectFlushes() {
+        let gate = ScrollPauseGate(scope: "mac-a")
+        var flushed: [String] = []
+        var pauseEvents: [Bool] = []
+        gate.addListener { pauseEvents.append($0) }
+
+        gate.setScrolling(true, surface: "for-you")
+        gate.applyOrDefer(key: "inbox:all", scope: "mac-a", version: 1) { flushed.append("inbox") }
+        XCTAssertTrue(gate.isScrolling)
+        XCTAssertEqual(gate.pendingCount, 1)
+
+        // Ordinary connected fetch (wasConnected == true -> isNowConnected == true) must NOT release scroll hold.
+        gate.handleConnectionTransition(wasConnected: true, isNowConnected: true)
+        XCTAssertTrue(gate.isScrolling)
+        XCTAssertEqual(gate.pendingCount, 1)
+        XCTAssertEqual(flushed, [])
+        XCTAssertEqual(pauseEvents, [true])
+
+        // Real reconnect transition (wasConnected == false -> isNowConnected == true) releases and flushes.
+        gate.handleConnectionTransition(wasConnected: false, isNowConnected: true)
+        XCTAssertFalse(gate.isScrolling)
+        XCTAssertEqual(gate.pendingCount, 0)
+        XCTAssertEqual(flushed, ["inbox"])
+        XCTAssertEqual(pauseEvents, [true, false])
+    }
 }
