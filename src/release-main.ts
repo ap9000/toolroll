@@ -117,7 +117,7 @@ export function bumpVersion(file: "package.json" | "package-lock.json", text: st
 export function changelogWith(text: string, version: string, notes: string, date: string): string {
   const heading = `## ${version} — ${date}`;
   const entry = `${heading}\n\n${notes.trim()}\n\n`;
-  const at = text.search(/^## /m);
+  const at = text.search(/^## (?!Unreleased[ \t]*\r?$)/m);
   return at === -1 ? `${text.replace(/\s*$/, "\n\n")}${entry}` : `${text.slice(0, at)}${entry}${text.slice(at)}`;
 }
 

@@ -121,6 +121,19 @@ describe("guard rules and root-cause fixes", () => {
     expect(check(file(path, '{"existing":1,"new":10}', '{"existing":1}')).ok).toBe(true);
   });
 
+  test.each([
+    ['{"clock":{"src/a.ts":2},"reads":{}}', false],
+    ['{"clock":{"src/b.ts":1},"reads":{}}', false],
+    ['{"clock":{},"reads":{"src/a.ts":1}}', false],
+    ['{"clock":{},"reads":{}}', true],
+  ] as const)("rule 6 compares every review count with the base including missing keys %s", (after, ok) => {
+    const path = "scripts/review-baseline.json";
+    const change = file(path, after, '{"clock":{"src/a.ts":1},"reads":{}}');
+    expect(check(change).ok).toBe(ok);
+    expect(check(change, [withTrailer("scripts/other.json")]).ok).toBe(ok);
+    expect(check(change, [withTrailer(path)]).ok).toBe(true);
+  });
+
   test("rule 8 accepts literal output and wrapper calls; warns on dynamic multiline output", () => {
     expect(check(file("scripts/ci-example.mjs", 'console.log("fixed words");')).findings).toEqual([]);
     expect(check(file("scripts/gate-changes.mjs", "console.log(\ncandidate\n);")).findings[0]!.severity).toBe("warning");
@@ -196,6 +209,20 @@ describe("diff, bounded matching, and trusted rule loading", () => {
     expect(calls.some(args => args.includes(`${merge}:src/example.ts`))).toBe(true);
     expect(calls.filter(args => args.includes("show")).every(args => args.at(-1)?.startsWith(merge + ":") || args.at(-1)?.startsWith(head + ":"))).toBe(true);
     expect(() => readGuardInput("/placeholder/checkout", "main", head, false, git)).toThrow("full commit ids");
+  });
+  test.each(["", "M"])("a branch cannot restore a count that main lowered after the fork (%s)", status => {
+    const base = "a".repeat(40), head = "b".repeat(40), merge = "c".repeat(40);
+    const path = "scripts/review-baseline.json";
+    const git = (args: string[]) => {
+      if (args[0] === "merge-base") return merge;
+      if (args.includes("--name-status")) return status ? `M\0${path}\0` : "";
+      if (args.includes("ls-tree")) return path + "\0";
+      if (args[0] === "show") return JSON.stringify({ clock: { "src/a.ts": args.at(-1) === base + ":" + path ? 1 : 2 }, reads: {} });
+      if (args.includes("--unified=0")) return "@@ -2 +1,0 @@\n-old\n";
+      if (args[0] === "log") return "Subject\0";
+      throw Error("unexpected read");
+    };
+    expect(checkFiles(readGuardInput(".", base, head, false, git)).ok).toBe(false);
   });
   test("candidate workflow commands stay inside the stop-commands wrapper", () => {
     const result = check(file("src/::error::injected.ts", "debugger;"));
