@@ -14,7 +14,7 @@ const safe = value => String(value ?? "").replace(/[\r\n|<>`]/g, " ").slice(0, 1
 const sum = numbers => numbers.reduce((total, one) => total + (one ?? 0), 0);
 const p = (sorted, fraction) => sorted.length ? sorted[Math.max(0, Math.ceil(sorted.length * fraction) - 1)] : null;
 
-/** Summarize only the requested CI run and its exact latest attempt. */
+/** Summarize only the requested CI run and exactly the requested attempt. */
 export function runMetrics(run, jobs, history, { repository, runId, attempt }) {
   if (run?.id !== runId || run.run_attempt !== attempt || run.repository?.full_name !== repository
     || run.event !== "pull_request" || run.path !== ".github/workflows/ci.yml" || run.status !== "completed"
@@ -64,17 +64,22 @@ export function renderMetrics(m) {
   ].join("\n");
 }
 
-async function fromGitHub({ repository, runId, attempt, token }) {
-  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !id(runId) || !id(attempt) || !token) throw new Error("invalid CI metrics request");
-  const api = async path => {
-    const response = await fetch("https://api.github.com/repos/" + repository + path, {
-      headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
-      redirect: "error", signal: AbortSignal.timeout(15_000),
-    });
-    if (!response.ok) throw new Error("GitHub Actions API returned " + response.status);
-    return response.json();
-  };
-  const run = await api("/actions/runs/" + runId);
+const github = (repository, token) => async path => {
+  const response = await fetch("https://api.github.com/repos/" + repository + path, {
+    headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" },
+    redirect: "error", signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error("GitHub Actions API returned " + response.status);
+  return response.json();
+};
+
+/** Read one finished attempt through `api` (a repository path in, its JSON out). */
+export async function measureAttempt({ repository, runId, attempt }, api) {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository) || !id(runId) || !id(attempt)) throw new Error("invalid CI metrics request");
+  // /runs/<id> always describes the latest attempt, so a rerun started right after this one ended replaces its verdict
+  // and times there. Only the first creation time comes from it: the attempt's own record has the attempt's creation time.
+  const latest = await api("/actions/runs/" + runId);
+  const run = { ...await api("/actions/runs/" + runId + "/attempts/" + attempt), created_at: latest.created_at };
   if (!id(run.workflow_id)) throw new Error("missing CI workflow id");
   const jobs = [];
   for (let page = 1; page <= 10; page++) {
@@ -91,7 +96,8 @@ async function fromGitHub({ repository, runId, attempt, token }) {
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [repository, run, attempt, output] = process.argv.slice(2);
   try {
-    const metrics = await fromGitHub({ repository, runId: Number(run), attempt: Number(attempt), token: process.env.GITHUB_TOKEN });
+    if (!process.env.GITHUB_TOKEN) throw new Error("missing GitHub token");
+    const metrics = await measureAttempt({ repository, runId: Number(run), attempt: Number(attempt) }, github(repository, process.env.GITHUB_TOKEN));
     const summary = renderMetrics(metrics);
     if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
     else if (process.env.GITHUB_ACTIONS !== "true") process.stdout.write(summary + "\n");
