@@ -189,6 +189,7 @@ import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
 import { detectedFillPicks, fillFirstDetected, firstRunAgentDecision, pathFactsFromDetection, readinessSnapshot, type AgentReadiness } from "./first-run-detect.js";
 import { givenRepos } from "./status-probe.js";
+import { startAgentPty } from "./agent-pty.js";
 import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
 import { fastTransportOf as classifyFastTransport, hstsFor, LOOPBACK_PEERS, plainHttpRefusal, requestFromThisComputer, tailnetInterfaceAddresses, transportOf, type FastOwnerTransport } from "./public-access.js";
@@ -233,6 +234,7 @@ import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
 import { leadConfigFor } from './project-lead.js';
 import { createCompanionAgents } from './companion/agents.js';
+import { createAgentSignIn } from './companion/agent-sign-in.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
@@ -3053,8 +3055,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const engineHandlers = createEngineHandlers(handlerRuntime);
   const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const phoneChanged = () => liveBus.publish({ revision: `phone:${Date.now()}` });
+  // Codex's code sign-in for a paired phone starts the same way the Agents screen starts one: agent-pty.ts.
+  const agentSignIn = createAgentSignIn(handlerRuntime, (program, pane, admit) => startAgentPty(store, givenRepos(options),
+    options.agentCommandEnv ?? (() => process.env), program, pane, options.agentSignInSpawn ?? null, admit), phoneChanged);
+  server.once("close", () => agentSignIn.close());
   const companionActions = createCompanionActions({ runtime: handlerRuntime, phoneMerge: true, workspaceLabel: workspaceLabelOf,
-    agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged),
+    agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged, agentSignIn),
     onMutated: phoneChanged });
   phoneReadsByServer.set(server, companionReads);
   phoneActionsByServer.set(server, companionActions);

@@ -75,6 +75,23 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    func testAgentSignInShowsItsCode() {
+        for mode in ["light", "dark"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "agent-signin", "--scheme", mode]
+            app.launch()
+            let code = app.descendants(matching: .any)["signin.code"].firstMatch
+            XCTAssertTrue(code.waitForExistence(timeout: 20))
+            XCTAssertTrue(app.buttons["signin.open"].firstMatch.isHittable)
+            app.buttons["signin.copy"].firstMatch.tap()
+            keep(app, "agent-signin-code-" + mode)
+            XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 30))
+            XCTAssertFalse(code.exists)
+            keep(app, "agent-signin-done-" + mode)
+            app.terminate()
+        }
+    }
+
     func testDemoOpensOnForYou() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]

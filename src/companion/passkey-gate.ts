@@ -489,7 +489,7 @@ export const PHONE_COVERAGE = {
   flow: "live", "flow.workflow": "session", "flow.decide": "session", "flow.choose": "session",
   terminal: "live", "terminal.control": "session", "terminal.start-and-control": "session", "terminal.access": "session",
   browser: "session", workflow: "session", "workflow.tap": "routine", control: "session",
-  policy: "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live",
+  policy: "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live", "policy.agent-sign-in": "live",
   update: "live", "update.start": "live", "update.cancel": "live", "update.rollback": "live",
   unlock: "live", ship: "session", land: "session", release: "live", publish: "session", protected: "live",
   exception: "live", vote: "live", pair: "live", enroll: "live",

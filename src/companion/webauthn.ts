@@ -108,6 +108,8 @@ export type VerbChallengeBinding =
   | { verb: "unlock"; minutes: number; coverage?: 1; idleMinutes?: 15; hardMinutes?: number }
   | { verb: "policy"; action: "secret"; digest: string }
   | { verb: "policy"; action: "phone"; digest: string }
+  /** Start one agent's own sign-in on this computer. */
+  | { verb: "policy"; action: "agent-sign-in"; provider: "codex" }
   /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
   | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
   /** Change the exact Fast settings shown to this owner. */
@@ -227,6 +229,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       if ("action" in binding) {
         if (binding.action === "phone") return "Confirm this change on your iPhone";
         if (binding.action === "secret") return "Confirm this secret request";
+        if (binding.action === "agent-sign-in") return "Sign in to Codex on this Mac";
         if (binding.action === "fast") return binding.on ? "Turn on Fast approvals" : "Restore previous approval settings";
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`

@@ -1,0 +1,152 @@
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test } from "vitest";
+import { CODEX_SIGN_IN_URL, signInCode } from "../../src/companion/agent-sign-in.js";
+import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
+import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
+import type { Pty } from "../../src/live-terminal.js";
+import { addApprover } from "../../src/scope.js";
+import { createDecisionServer, phoneActionsOf } from "../../src/serve.js";
+import { openStore, type Store } from "../../src/store.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
+
+const CODE = "ABCD-" + "EFGHI";
+const PRINTED = `\u001b[94mWelcome to Codex\u001b[0m\r\n1. Open this link\r\n   \u001b[94m${CODEX_SIGN_IN_URL}\u001b[0m\r\n2. Enter this code\r\n   \u001b[94m${CODE}\u001b[0m\r\n`;
+type Program = { args: string[]; cwd: string; env: NodeJS.ProcessEnv; print(text: string): void; exit(code: number): void };
+type View = { state: string; id?: string; url?: string; code?: string; message?: string };
+let dir: string, bins: string, store: Store, server: ReturnType<typeof createDecisionServer>, now: Date, connected: boolean, programs: Program[];
+
+beforeEach(() => {
+  dir = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-")));
+  now = new Date("2026-12-28T10:00:00Z"); connected = false; programs = [];
+  const repo = join(dir, "shop");
+  // Never beside the database: nothing in Toolroll's own folder may run.
+  bins = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-bin-")));
+  mkdirSync(repo);
+  writeFileSync(join(bins, "codex"), "#!/bin/sh\necho stand-in\n"); chmodSync(join(bins, "codex"), 0o755);
+  store = openStore(join(dir, "state.db"));
+  const alex = addApprover(store, "alex", now);
+  if (!alex.ok || !addApprover(store, "kim", now, { name: "alex", token: alex.token }).ok) throw Error("approvers");
+  expect(store.setAccountProjects("kim", [repo], "alex", now)).toEqual({ ok: true });
+  loadOrCreateCompanionHostKeys(store.handle, now);
+  server = createDecisionServer({ store, clock: () => now, repos: [repo], evidenceRoot: dir, configDir: dir, connectionHome: dir,
+    agentCommandEnv: () => ({ PATH: bins, HOME: dir, TOOLROLL_TOKEN: "never-handed-on", OPENAI_API_KEY: "never-handed-on" }),
+    connectionProbe: async () => ({ code: connected ? 0 : 1, stdout: "", stderr: connected ? "Logged in using ChatGPT" : "Not logged in", timedOut: false, notFound: false }),
+    agentSignInSpawn: (_file, args, options): Pty => {
+      let print: (text: string) => void = () => {}, exit: (code: number) => void = () => {};
+      programs.push({ args, cwd: options.cwd, env: options.env, print: text => print(text), exit: code => exit(code) });
+      return { pid: 2_147_000_000, tty: null, pendingInput: () => 0, onData: listen => { print = listen; },
+        onExit: listen => { exit = code => listen({ exitCode: code }); }, write() {}, resize() {}, kill() {} };
+    } });
+});
+afterEach(() => { server.emit("close"); store.close(); for (const one of [dir, bins]) rmSync(one, { recursive: true, force: true }); });
+
+function pair(accountName: string, deviceId: string, byte: number): PairedDevicePrincipal {
+  const { id: workspaceId, recoveryGeneration } = store.workspaceIdentity();
+  const phone = { kind: "paired-device" as const, accountName, deviceId, workspaceId, recoveryGeneration, requestFromThisComputer: false as const };
+  savePendingDevice(store.handle, { ...phone, deviceName: deviceId, phoneStaticPub: Buffer.alloc(32, byte), deviceRelayPub: Buffer.alloc(32, byte + 1),
+    devicePsk: Buffer.alloc(32, byte + 2), accountGeneration: store.accountOf(accountName)!.generation, createdAt: now.toISOString() });
+  expect(activatePendingDevice(store, deviceId, now)).toBe("activated");
+  return phone;
+}
+async function setUp() {
+  const actions = phoneActionsOf(server)!, phone = pair("alex", "first", 1), key = simulatedPasskey();
+  const handle = derivePasskeyUserHandle(phone.workspaceId, "alex");
+  await enrollAndUnlock(actions, phone, key, handle, { coverage: 1 });
+  const signIn = actions.agents!.signIn, provider = "codex";
+  const prove = async () => {
+    const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "agent-sign-in", provider }) as { challenge: string };
+    return { provider, challenge, assertion: assertionPayload(key, challenge, handle) };
+  };
+  const read = (p = phone) => signIn.read(p, { provider }) as View;
+  const start = async () => {
+    const view = await signIn.start(phone, await prove() as never) as View;
+    await expect.poll(() => programs.length, { timeout: 10_000 }).toBeGreaterThan(0);
+    return view;
+  };
+  return { actions, phone, signIn, provider, prove, read, start };
+}
+
+test("only a fresh passkey on an operator's phone starts Codex, once", async () => {
+  const { phone, signIn, provider, prove, read, actions } = await setUp();
+  const refused = (params: Record<string, unknown>, code: string, p = phone) => expect((async () => signIn.start(p, params as never))()).rejects.toMatchObject({ code });
+  // The unlocked session that covers ordinary changes never covers this.
+  const { challenge, assertion } = await prove();
+  await refused({ provider }, "passkey_required");
+  await refused({ provider, challenge, assertion: { useFreshSession: true } }, "passkey_step_up_required");
+  await refused({ provider, challenge, assertion, useFreshSession: true }, "invalid_params");
+  await refused({ provider: "claude", challenge, assertion }, "invalid_params");
+  const other = await actions.approvalChallenge(phone, { verb: "policy", minutes: 15 }) as { challenge: string };
+  await refused({ provider, challenge: other.challenge, assertion }, "passkey_required");
+  const kim = pair("kim", "limited", 8);
+  await refused({ provider, challenge, assertion }, "not_operator", kim);
+  expect(() => read(kim)).toThrow(/operator/i);
+  await refused({ provider, challenge, assertion }, "passkey_required", pair("alex", "second", 4));
+  expect(programs).toHaveLength(0);
+  await signIn.start(phone, { provider, challenge, assertion } as never);
+  await refused({ provider, challenge, assertion }, "busy");
+  await expect.poll(() => programs.length, { timeout: 10_000 }).toBe(1);
+  signIn.cancel(phone, { provider, id: read().id! });
+  await refused({ provider, challenge, assertion }, "passkey_required");
+  expect(programs).toHaveLength(1);
+});
+
+test("the code reaches only the phone that asked, and nothing keeps it", async () => {
+  const { phone, signIn, provider, read, start } = await setUp();
+  const second = pair("alex", "second", 4);
+  await start();
+  const [program] = programs;
+  expect(program!.args.slice(-3).map(one => one.split("/").at(-1))).toEqual(["codex", "login", "--device-auth"]);
+  expect(JSON.stringify(program!.env)).not.toContain("never-handed-on");
+  program!.print("private-line-from-codex\r\n" + PRINTED);
+  expect(read()).toMatchObject({ state: "waiting", url: CODEX_SIGN_IN_URL, code: CODE });
+  expect(JSON.stringify(read())).not.toContain("private-line");
+  expect(read(second)).toEqual({ provider, state: "busy" });
+  signIn.cancel(second, { provider, id: read().id! });
+  expect(read().state).toBe("waiting");
+  // Codex saying it finished isn't enough.
+  program!.exit(0);
+  await expect.poll(() => read().state).toBe("failed");
+  expect(read().code).toBeUndefined();
+  expect(readdirSync(tmpdir())).not.toContain(program!.cwd.split("/").at(-1));
+  const again = await start();
+  await expect.poll(() => programs.length, { timeout: 10_000 }).toBe(2);
+  expect(again.code).toBeUndefined();
+  programs[1]!.print(PRINTED);
+  connected = true;
+  programs[1]!.exit(0);
+  await expect.poll(() => read().state).toBe("done");
+  const saved = store.handle.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()
+    .map(row => JSON.stringify(store.handle.prepare(`SELECT * FROM "${String(row["name"])}"`).all().map(one => Object.values(one).map(String)))).join("\n");
+  expect(saved).toContain("Signed Codex in");
+  expect(saved).not.toContain(CODE);
+  expect(saved).not.toContain("private-line");
+});
+
+test.each(["expired", "revoked", "console closed"] as const)("an %s sign-in ends without its code", async why => {
+  const { phone, read, start } = await setUp();
+  await start();
+  programs[0]!.print(PRINTED);
+  expect(read().code).toBe(CODE);
+  if (why === "expired") now = new Date(now.getTime() + 15 * 60_000);
+  if (why === "console closed") server.emit("close");
+  if (why === "revoked") {
+    revokePairedDeviceRecord(store.handle, phone.deviceId, now);
+    expect(() => read()).toThrow();
+    return;
+  }
+  expect(read()).toMatchObject({ state: "failed" });
+  expect(read().code).toBeUndefined();
+});
+
+test("only OpenAI's exact address, with a finished code after it, is ever passed on", () => {
+  expect(signInCode(PRINTED)).toBe(CODE);
+  for (const text of [
+    PRINTED.replace(CODEX_SIGN_IN_URL, CODEX_SIGN_IN_URL + ".example.com"),
+    PRINTED.replace(CODEX_SIGN_IN_URL, "https://auth.openai.com.example.com/codex/device"),
+    PRINTED.replace(CODEX_SIGN_IN_URL, "See " + CODEX_SIGN_IN_URL),
+    `${CODE}\r\n${CODEX_SIGN_IN_URL}\r\n`, `${CODEX_SIGN_IN_URL}\r\n${CODE}`, `${CODEX_SIGN_IN_URL}\r\ncode ${CODE}\r\n`,
+  ]) expect(signInCode(text)).toBeNull();
+});

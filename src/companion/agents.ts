@@ -9,6 +9,7 @@ import { leadConfigFor, projectLead, saveSubscriptionLead } from "../project-lea
 import type { ServerRuntime } from "../server/runtime.js";
 import { reviewSuggestion } from "../server/review-suggestion.js";
 import type { createSettingsHandlers } from "../server/settings.js";
+import type { createAgentSignIn } from "./agent-sign-in.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { verifyBoundPhoneAction, renewPasskeyLease, sessionRequested, type PasskeyActionProof } from "./passkey-gate.js";
 import { phoneProjects } from "./projects.js";
@@ -20,7 +21,7 @@ const slots = SLOTS.filter(slot => slot.tier === "routine" && slot.phase !== "re
 const fields = ["project", "role", "provider", "model", "effort", "clear", "digest"];
 
 export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnType<typeof createSettingsHandlers>,
-  checkAgents: () => Promise<void>, changed: () => void) {
+  checkAgents: () => Promise<void>, changed: () => void, signIn: ReturnType<typeof createAgentSignIn>) {
   const { store } = runtime;
   const gate = deviceActors(runtime, { sameWorkspace: true });
 
@@ -79,7 +80,8 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const offer = canChange ? reviewSuggestion(runtime, p.accountName, repo, runtime.clock()) : undefined;
     const reports = gate.as(p, () => toolDiagnostics(store, p.accountName, path => path === null ? runtime.visible(null) : gate.canSee(p, path), repo, runtime.clock()));
     return { version: 1, project, projects, canChange, digest, ...(reports.length ? { toolDiagnostics: reports } : {}),
-      agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state })), checkedAt: inventory.checkedAt,
+      agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state,
+        ...(id === "codex" && signIn.offered(p, state) ? { signIn: "code" } : {}) })), checkedAt: inventory.checkedAt,
       roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null,
         ...(shown?.effort ? { effort: shown.effort } : {}), ...(shown?.effortUnavailable ? { effortUnavailable: true } : {}),
         overridden: projectLead(store, repo) !== null }],
@@ -127,6 +129,10 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
 
   return (proofOf: (p: Phone, params: Params) => PasskeyActionProof) => ({
     read,
+    signIn: { ...signIn, start: (p: Phone, params: Params) => {
+      if (!params["assertion"] || !params["challenge"]) refuse("passkey_required", "Confirm this sign-in with your passkey.");
+      return signIn.start(p, params, proofOf(p, params));
+    } },
     check: async (p: Phone, params: Params) => {
       access(p, true);
       onlyKeys(params, ["project"]);

@@ -19,6 +19,7 @@ struct AgentsModelsView: View {
     @State private var showSetup = false
     @State private var didJump = false
     @State private var modelQuery: String
+    @State private var signingIn: AgentSettings.Agent?
 
     init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "") {
         self.appState = appState
@@ -63,6 +64,9 @@ struct AgentsModelsView: View {
             if let settings { setup(settings) }
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
+        .sheet(item: $signingIn) { agent in
+            AgentSignInView(appState: appState, name: agent.name) { Task { await load(check: true) } }
+        }
         .sheet(item: $editing) { choice in
             if let settings, loadedPairing == appState.chatScope {
                 ModelList(appState: appState, settings: settings, choice: choice, pairing: loadedPairing, saved: { [loadedPairing] updated in
@@ -210,8 +214,17 @@ struct AgentsModelsView: View {
                     AgentMark(id: agent.logo)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(agent.name)
-                        Text(agent.state == "signed-in" ? "Signed in" : agent.state == "signed-out" ? "Sign in on your Mac" : "Sign-in unknown")
+                        Text(agent.state == "signed-in" ? (agent.signIn == nil ? "Signed in" : "Sign-in stopped working")
+                             : agent.state == "signed-out" ? (agent.signIn == nil ? "Sign in on your Mac" : "Signed out") : "Sign-in unknown")
                             .font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    if agent.signIn == "code" {
+                        Spacer(minLength: 0)
+                        Button("Sign in") { signingIn = agent }
+                            .buttonStyle(.borderless)
+                            .disabled(checking)
+                            .accessibilityLabel("Sign in to \(agent.name)")
+                            .accessibilityIdentifier("agent.signin.\(agent.id)")
                     }
                 }
                 .frame(minHeight: 44)
@@ -429,7 +442,7 @@ private struct ModelList: View {
                                 AgentMark(id: group.logo)
                                 Text(group.label)
                                 if let agent = settings.agents.first(where: { $0.id == group.logo }) {
-                                    if agent.state == "signed-out" { Text("Sign in on your Mac") }
+                                    if agent.state == "signed-out" { Text(agent.signIn == nil ? "Sign in on your Mac" : "Signed out") }
                                     if choice.role == "lead" && agent.state == "not-installed" {
                                         Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
                                     }

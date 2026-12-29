@@ -1,0 +1,142 @@
+import ToolrollCompanionCore
+import ToolrollShared
+import ToolrollSharedUI
+import SwiftUI
+
+/// Signs Codex in on the Mac: one passkey, then a code to enter on OpenAI's own page. The login never leaves the Mac.
+struct AgentSignInView: View {
+    let appState: CompanionAppState
+    let name: String
+    /// The agent finished signing in.
+    let finished: () -> Void
+    private let provider = "codex"
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
+    @State private var read: AgentSignIn?
+    @State private var problem: String?
+    @State private var copied = 0
+    @State private var attempt = 0
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Group {
+                    if let problem {
+                        Section {
+                            Text(problem)
+                            Button("Try again") { self.problem = nil; read = nil; attempt += 1 }
+                                .accessibilityIdentifier("signin.retry")
+                        }
+                    } else if read?.state == .done {
+                        Section {
+                            Label("\(name) is signed in", systemImage: "checkmark.circle.fill")
+                        } footer: {
+                            Text("Tasks that were waiting for \(name) continue on their own.")
+                        }
+                    } else if read?.state == .waiting, let code = read?.code {
+                        waiting(code)
+                    } else {
+                        Section {
+                            ProgressView(read?.state == .checking ? "Checking…" : "Getting a code…")
+                        }
+                    }
+                }
+                .themedRowSurface()
+            }
+            .themedGroupedSurface()
+            .phoneTitle("Sign in to \(name)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if read?.state == .done {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                } else {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: cancel) }
+                }
+            }
+        }
+        .themedSheetBackground()
+        .presentationDetents([.medium, .large])
+        .interactiveDismissDisabled(read?.isOpen == true)
+        .sensoryFeedback(.success, trigger: copied)
+        .sensoryFeedback(.success, trigger: read?.state == .done)
+        .task(id: attempt) { await run() }
+    }
+
+    @ViewBuilder private func waiting(_ code: String) -> some View {
+        Section {
+            HStack {
+                Text(code)
+                    .font(.title.monospaced().weight(.semibold))
+                    .minimumScaleFactor(0.6)
+                    .lineLimit(1)
+                    .textSelection(.enabled)
+                    .accessibilityLabel(code.map(String.init).joined(separator: " "))
+                    .accessibilityIdentifier("signin.code")
+                Spacer()
+                Button(copied > 0 ? "Copied" : "Copy", systemImage: copied > 0 ? "checkmark" : "doc.on.doc") { copy(code) }
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("signin.copy")
+            }
+            Button("Copy code and open OpenAI", systemImage: "arrow.up.right.square") {
+                copy(code)
+                openURL(AgentSignIn.codexAddress)
+            }
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("signin.open")
+        } header: {
+            Text("Your code").textCase(nil)
+        } footer: {
+            Text("Enter it on OpenAI’s page within 15 minutes. Don’t share it. If OpenAI refuses the code, turn on device code login in ChatGPT’s security settings.")
+        }
+        Section {
+            ProgressView("Waiting for you to finish…")
+        }
+    }
+
+    private func copy(_ code: String) {
+        // The code works for 15 minutes and stays on this iPhone.
+        UIPasteboard.general.setItems([["public.utf8-plain-text": code]], options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(15 * 60)])
+        copied += 1
+    }
+
+    private func cancel() {
+        let open = read
+        dismiss()
+        guard let open, open.isOpen, let id = open.id else { return }
+        Task { _ = try? await appState.cancelAgentSignIn(provider, id: id) }
+    }
+
+    private func run() async {
+        let pairing = appState.chatScope
+        do {
+            let now = try await appState.agentSignIn(provider)
+            if now.state == .busy {
+                problem = "Another iPhone is signing in to \(name). Try again when it finishes."
+                return
+            }
+            read = now.isOpen ? now : try await appState.startAgentSignIn(provider)
+        } catch is CancellationError {
+            dismiss()
+            return
+        } catch {
+            problem = words(error)
+            return
+        }
+        while !Task.isCancelled, let open = read, open.isOpen {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            guard pairing == appState.chatScope else { return dismiss() }
+            // A dropped connection keeps the code on screen; the Mac is asked again.
+            guard let next = try? await appState.agentSignIn(provider) else { continue }
+            guard next.id == open.id else { problem = "This sign-in ended on your Mac. Try again."; return }
+            read = next
+        }
+        if read?.state == .failed { problem = read?.message ?? "\(name) didn’t finish signing in. Try again." }
+        if read?.state == .done { finished() }
+    }
+
+    private func words(_ error: Error) -> String {
+        (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message ?? "Couldn’t reach your Mac."
+    }
+}

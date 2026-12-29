@@ -981,6 +981,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         binding = fastBinding(accountName, params, t);
       } else if (verb === "policy" && params["action"] === "models" && agents) {
         binding = agents.challenge(principal, params);
+      } else if (verb === "policy" && params["action"] === "agent-sign-in" && agents) {
+        binding = agents.signIn.challenge(principal, params);
       } else if (verb === "policy") {
         // Loosening this phone's approvals setting: a live passkey, bound to the exact setting asked for.
         const minutes = params["minutes"];
