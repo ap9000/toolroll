@@ -161,15 +161,25 @@ public struct CompanionChatBook: Codable, Equatable, Sendable {
 }
 
 /// One book file per pairing in Application Support, written atomically with complete file protection, excluded from
-/// backups. `deleteAll()` runs when the pairing is forgotten.
+/// backups. `deleteAll()` runs when the pairing is forgotten. Serialized by `writeGate` so an older detached save
+/// can never overwrite a newer synchronous save or resurrect a deleted pairing.
 public struct CompanionChatBookStore: Sendable {
+    public static let sharedWriteGate = CompanionThreadSnapshotWriteGate()
+
     public let directory: URL
     /// Deleted pairings: a save for one is dropped, atomically with the deletion (it can't come back).
     public let tombstones: CompanionPairingTombstones
+    /// Serializes background and synchronous writes and deletes per pairing with monotonic revision checks.
+    public let writeGate: CompanionThreadSnapshotWriteGate
 
-    public init(directory: URL, tombstones: CompanionPairingTombstones = .shared) {
+    public init(
+        directory: URL,
+        tombstones: CompanionPairingTombstones = .shared,
+        writeGate: CompanionThreadSnapshotWriteGate = CompanionChatBookStore.sharedWriteGate
+    ) {
         self.directory = directory
         self.tombstones = tombstones
+        self.writeGate = writeGate
     }
 
     public static func standard() -> CompanionChatBookStore {
@@ -196,9 +206,35 @@ public struct CompanionChatBookStore: Sendable {
         CanvasPageDraftStore(directory: pageDirectory(scope)) { try tombstones.ifLive(scope, write: $0) }
     }
 
+    /// Claims the next strictly increasing revision for a pairing's chat book writes.
+    public func nextRevision(machineId: String, deviceId: String) -> UInt64 {
+        guard !machineId.isEmpty, !deviceId.isEmpty else { return 0 }
+        return writeGate.nextRevision(for: CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId))
+    }
+
+    /// Saves `kept` only if `revision` is still the latest claimed revision for its pairing (and newer than the
+    /// last committed write or deletion). Returns `true` if written, `false` if superseded or tombstoned.
+    @discardableResult
+    public func save(_ kept: CompanionChatBook, revision: UInt64) throws -> Bool {
+        guard !kept.machineId.isEmpty, !kept.deviceId.isEmpty, revision > 0 else { return false }
+        let book = kept.withoutKeys
+        let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
+        return try writeGate.writeIfCurrent(key, revision: revision) {
+            try writeBookIfLive(book, key: key)
+        }
+    }
+
+    /// Synchronous latest save: claims a fresh revision atomically under the write gate so no earlier detached
+    /// save can overwrite it afterwards.
     public func save(_ kept: CompanionChatBook) throws {
         let book = kept.withoutKeys
         let key = CompanionPairingTombstones.key(machineId: book.machineId, deviceId: book.deviceId)
+        _ = try writeGate.writeLatest(key) {
+            try writeBookIfLive(book, key: key)
+        }
+    }
+
+    private func writeBookIfLive(_ book: CompanionChatBook, key: String) throws -> Bool {
         try tombstones.ifLive(key) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -234,17 +270,21 @@ public struct CompanionChatBookStore: Sendable {
     /// Removes one pairing's book: its drafts, sends and cached conversations (the other Macs' stay).
     public func delete(machineId: String, deviceId: String) {
         let scope = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
-        tombstones.bury(scope) {
-            try? FileManager.default.removeItem(at: pageDirectory(scope))
-            try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+        writeGate.delete(scope) {
+            tombstones.bury(scope) {
+                try? FileManager.default.removeItem(at: pageDirectory(scope))
+                try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+            }
         }
     }
 
     /// Removes every book (any pairing).
     public func deleteAll() {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-        for name in names where name.hasPrefix("chat-") {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        writeGate.deleteAll {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+            for name in names where name.hasPrefix("chat-") {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
         }
     }
 }
@@ -316,16 +356,68 @@ extension ChatAccessRefusal {
 
 /// Which reads may still land: every read takes a ticket; a refusal (or a thread switch) invalidates every ticket
 /// taken before it, so a read that was already in flight can't put refused content back.
+/// Also tracks monotonic read acceptance/commit and transient failure staleness so a passing failure
+/// preserves an already-read (or buffered) conversation as stale while a refusal clears it immediately.
 public struct ChatReadGate: Equatable, Sendable {
+    public enum FailureDisposition: Equatable, Sendable {
+        case ignore
+        case dropAndFail
+        case keepBufferedAndMarkStale
+    }
+
     public private(set) var generation = 0
+    public private(set) var readNumber = 0
+    public private(set) var acceptedRead = 0
+    public private(set) var appliedRead = 0
+    public private(set) var latestTransientFailureRead = 0
+
+    public var hasPendingBuffered: Bool { acceptedRead > appliedRead }
 
     public init() {}
 
     public func ticket() -> Int { generation }
 
-    public mutating func invalidate() { generation += 1 }
+    public mutating func invalidate() {
+        generation += 1
+        acceptedRead = readNumber
+        appliedRead = readNumber
+        latestTransientFailureRead = 0
+    }
 
     public func admits(_ ticket: Int) -> Bool { ticket == generation }
+
+    public mutating func beginRead(ticket: Int) -> Int? {
+        guard admits(ticket) else { return nil }
+        readNumber += 1
+        return readNumber
+    }
+
+    public mutating func acceptRead(_ number: Int, ticket: Int) -> Bool {
+        guard admits(ticket), number > acceptedRead else { return false }
+        acceptedRead = number
+        return true
+    }
+
+    public mutating func commitRead(_ number: Int, ticket: Int) -> (commit: Bool, markStale: Bool) {
+        guard admits(ticket), number == acceptedRead, number > appliedRead else { return (false, false) }
+        appliedRead = number
+        return (true, latestTransientFailureRead > number)
+    }
+
+    public mutating func handleFailure(
+        _ number: Int,
+        ticket: Int,
+        isRefusal: Bool,
+        isUnsupported: Bool,
+        hasShown: Bool
+    ) -> FailureDisposition {
+        guard admits(ticket) else { return .ignore }
+        if isRefusal { return .dropAndFail }
+        guard number > acceptedRead else { return .ignore }
+        if isUnsupported { return .dropAndFail }
+        latestTransientFailureRead = max(latestTransientFailureRead, number)
+        return (hasShown || hasPendingBuffered) ? .keepBufferedAndMarkStale : .dropAndFail
+    }
 }
 
 /// Shared availability predicate for Lead Chat Send, Retry, Stop, and Card actions so displayed controls and model

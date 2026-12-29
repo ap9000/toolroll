@@ -30,6 +30,7 @@ final class SystemSurfaces {
     var liveActivityEnabled: Bool {
         didSet {
             UserDefaults.standard.set(liveActivityEnabled, forKey: Self.liveActivityKey)
+            lastPublishedGlance = nil
             if let lastSources {
                 publish(sources: lastSources)
             } else {
@@ -44,10 +45,14 @@ final class SystemSurfaces {
 
     @ObservationIgnored private let store = ToolrollAppGroup.glanceStore
     @ObservationIgnored private let flag = ToolrollAppGroup.scrubFlag
+    @ObservationIgnored private let orderedWriter = CompanionGlanceOrderedWriter()
     @ObservationIgnored private let activities = LiveActivityController()
     /// Every Mac's snapshot as last published (the Mac on screen first).
     @ObservationIgnored private var lastSources: [(mac: String, snapshot: CompanionSnapshot)]?
     @ObservationIgnored private var lastReloaded: CompanionGlance?
+    @ObservationIgnored private var lastPublishedGlance: CompanionGlance?
+    @ObservationIgnored private var writeGeneration: UInt64 = 0
+    @ObservationIgnored private var writeTask: Task<Void, Never>?
 
     @ObservationIgnored private var activeObserver: (any NSObjectProtocol)?
 
@@ -76,7 +81,7 @@ final class SystemSurfaces {
     /// The glance readers may see (nil while a cleanup is unfinished).
     private func readable() -> CompanionGlance? {
         guard let store, let flag else { return nil }
-        return CompanionGlanceWriter.read(files: store, flag: flag)
+        return orderedWriter.read(files: store, flag: flag)
     }
 
     /// Every paired Mac's last snapshot (the one on screen first). With none left, the surfaces are cleared.
@@ -91,9 +96,13 @@ final class SystemSurfaces {
 
     /// Every pairing is gone (removed, refused, damaged): nothing of them stays on a system surface.
     func clear() {
+        writeGeneration = 0
+        writeTask?.cancel()
+        writeTask = nil
         lastSources = nil
         lastReloaded = nil
-        if let store, let flag { note(CompanionGlanceWriter.remove(files: store, flag: flag)) }
+        lastPublishedGlance = nil
+        if let store, let flag { note(orderedWriter.remove(files: store, flag: flag)) }
         ToolrollAppGroup.shareDraftStore?.clear()
         WidgetCenter.shared.reloadAllTimelines()
         activities.endAll()
@@ -103,9 +112,13 @@ final class SystemSurfaces {
     /// old file is never read back and rewritten, so a removed pairing's glance can't come back.
     func retryScrub() {
         guard let store, let flag else { return }
+        writeGeneration = 0
+        writeTask?.cancel()
+        writeTask = nil
         let fresh = lastSources.flatMap { CompanionGlance(sources: $0, showTitles: showsTitles) }
-        note(CompanionGlanceWriter.refresh(fresh: fresh, files: store, flag: flag))
+        note(orderedWriter.refresh(fresh: fresh, files: store, flag: flag))
         lastReloaded = nil
+        lastPublishedGlance = fresh
         WidgetCenter.shared.reloadAllTimelines()
         if fresh == nil { activities.endAll() }
     }
@@ -113,10 +126,14 @@ final class SystemSurfaces {
     /// Titles on or off. With a fresh snapshot, rewrite from it. Without one, turning titles off removes the glance
     /// (and ends the Live Activity, whose content may hold a title) until the next read; turning them on waits for it.
     private func titlesChanged() {
+        lastPublishedGlance = nil
         if let lastSources {
             publish(sources: lastSources)
         } else if !showsTitles, let store, let flag {
-            note(CompanionGlanceWriter.refresh(fresh: nil, files: store, flag: flag))
+            writeGeneration = 0
+            writeTask?.cancel()
+            writeTask = nil
+            note(orderedWriter.refresh(fresh: nil, files: store, flag: flag))
             lastReloaded = nil
             WidgetCenter.shared.reloadAllTimelines()
             activities.endAll()
@@ -134,13 +151,28 @@ final class SystemSurfaces {
     }
 
     private func write(_ glance: CompanionGlance) {
+        // Skip redundant App Group disk writes and ActivityKit IPC when nothing displayed changed.
+        guard Self.needsReload(old: lastPublishedGlance, new: glance) else { return }
+        lastPublishedGlance = glance
         // A write that stops part-way leaves nothing readable (CompanionGlanceWriter's generation marker).
-        if let store, let flag { note(CompanionGlanceWriter.write(glance, files: store, flag: flag)) }
-        // Reload only when what a widget shows changed, or the "Updated" time moved on by more than a few minutes
-        // (a widget reload from the foreground is free; the extension's own timeline covers the rest).
-        if store != nil, Self.needsReload(old: lastReloaded, new: glance) {
-            lastReloaded = glance
-            WidgetCenter.shared.reloadAllTimelines()
+        if let store, let flag {
+            let rev = orderedWriter.nextRevision()
+            writeGeneration = rev
+            let writer = orderedWriter
+            let previous = writeTask
+            writeTask = Task.detached(priority: .utility) { [weak self] in
+                await previous?.value
+                guard !Task.isCancelled else { return }
+                guard let outcome = writer.writeIfCurrent(glance, revision: rev, files: store, flag: flag) else { return }
+                await MainActor.run {
+                    guard let self, self.writeGeneration == rev else { return }
+                    self.note(outcome)
+                    if Self.needsReload(old: self.lastReloaded, new: glance) {
+                        self.lastReloaded = glance
+                        WidgetCenter.shared.reloadAllTimelines()
+                    }
+                }
+            }
         }
         activities.apply(glance, enabled: liveActivityEnabled)
     }

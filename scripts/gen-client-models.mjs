@@ -1541,7 +1541,8 @@ function generateSwift(contract, schemas, ir) {
 
     for (const f of allFields) {
       const propName = isDirectChatModelOption && f.name === "id" ? "modelId" : f.name;
-      lines.push(`${indent}    public let ${escapeSwiftIdent(propName)}: ${f.swiftType}${f.optional ? "?" : ""}`);
+      const binding = fullName === "WorkRow" && (propName === "age" || propName === "detail") ? "var" : "let";
+      lines.push(`${indent}    public ${binding} ${escapeSwiftIdent(propName)}: ${f.swiftType}${f.optional ? "?" : ""}`);
     }
 
     if (isDirectChatModelOption) {

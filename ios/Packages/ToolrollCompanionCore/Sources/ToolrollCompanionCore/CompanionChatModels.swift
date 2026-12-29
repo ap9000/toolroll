@@ -493,6 +493,12 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let automatic: Bool?
     public let details: [String]?
 
+    /// The Lead can point at one task twice (its findings and its result); here both open the same page.
+    public var taskShortcuts: [PhoneChatCard] {
+        var listed = Set<String?>()
+        return visibleCards.filter { $0.opensTask && listed.insert($0.task).inserted }
+    }
+
     /// Keep every actionable proposal. A plain navigation card to the exact
     /// same task is redundant with the task action’s Open task and Mac menu.
     public var visibleCards: [PhoneChatCard] {
@@ -1172,17 +1178,15 @@ public enum ChatTimeline {
                     sitsAfterLive = false
                 }
             case .pending(let entry):
-                if let askedKey, entry.key == askedKey {
+                switch entry.state {
+                case .sending:
+                    sitsAfterLive = entry.key != askedKey
+                case .saved(_, let delivery):
+                    // The Mac may already be working on another answer when the phone starts a turn.
+                    sitsAfterLive = delivery?.state == .waiting
+                        || (entry.key != askedKey && (delivery == nil || delivery?.state == .saved))
+                case .notSent, .unconfirmed:
                     sitsAfterLive = false
-                } else {
-                    switch entry.state {
-                    case .sending:
-                        sitsAfterLive = true
-                    case .saved(_, let delivery):
-                        sitsAfterLive = delivery == nil || delivery?.state == .waiting || delivery?.state == .saved
-                    case .notSent, .unconfirmed:
-                        sitsAfterLive = false
-                    }
                 }
             }
             if sitsAfterLive { after.append(item) } else { before.append(item) }

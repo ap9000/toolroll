@@ -10,6 +10,8 @@ import class ToolrollShared.ThreadOpening
 
 extension EnvironmentValues {
     @Entry var threadCovered = false
+    /// Set for pages inside the Threads tab, which keep the dock.
+    @Entry var inThreadsTab = false
 }
 
 // A restored navigation destination can load before the person sees it.
@@ -252,7 +254,9 @@ struct ThreadUpdates: ViewModifier {
     }
 
     private var shelfTicket: String? {
-        shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)-\(appState.workProject?.id ?? "")" }
+        // When For you or Threads is on screen with no project filter, its own work refresh already updates shelf tasks.
+        if appState.workProject == nil && (chat.tab == .work || (chat.tab == .threads && chat.threadPath.isEmpty)) { return nil }
+        return shelfScope.map { "\($0)-\(appState.liveWorkTick)-\(appState.refreshTick)-\(appState.workProject?.id ?? "")" }
     }
 
     private var followsList: Bool {
@@ -439,9 +443,9 @@ struct LeadChatView: View {
     @State private var handoffTask: String?
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
-    @State private var phaseScrolling = false
+    @State private var scrollActivity = ScrollActivityFlag()
     @GestureState private var dragging = false
-    private var userScrolling: Bool { phaseScrolling || dragging }
+    private var userScrolling: Bool { scrollActivity.isScrolling || dragging }
     @State private var folds = WorkFolds()
     @State private var replyPages = LeadPageWindow()
     @Environment(\.scenePhase) private var pagePhase
@@ -672,6 +676,11 @@ struct LeadChatView: View {
     }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("LeadChatView")
+            #endif
+        }()
         conversationSheets
         .sheet(item: $workflow, onDismiss: {
             if workflowOnMac { workflowOnMac = false; handoffTask = nil; showOpenOnMac = true }
@@ -702,9 +711,8 @@ struct LeadChatView: View {
         .alert("Terminal unavailable", isPresented: $terminalUnavailable) {
             Button("View terminals") { path.append(.terminals(project: terminalProjectName)) }
         }
-        .task(id: "\(chat.thread.key)-\(chat.tab.rawValue)-\(appState.liveWorkTick)-\(appState.refreshTick)") {
-            guard chat.tab == .lead else { return }
-            if let task = chat.thread.taskId { await appState.loadSteps(task, quiet: true) }
+        .background {
+            LeadTaskStepsObserver(appState: appState, chat: chat)
         }
         .task(id: chat.thread) {
             guard appState.supportsPhoneTerminals else { return }
@@ -734,7 +742,10 @@ struct LeadChatView: View {
         .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
             if macDestination != nil { Button("Check again") { Task { await chat.refresh() } } }
             handoffActions(handoffURL)
-        } message: { macDestination.map { Text("Open Toolroll → \($0.name).") } ?? handoffMessage(handoffURL) }
+        } message: {
+            if let macDestination { Text("Open Toolroll → \(macDestination.name).") }
+            else { handoffMessage(handoffURL) }
+        }
     }
 
     private func openCardTask(_ id: String) {
@@ -1221,7 +1232,7 @@ struct LeadChatView: View {
             .modifier(EndAnchor(following: scrollFollow.followingBottom && !rowOpened()))
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
-                userScrolling: userScrolling,
+                userScrolling: { userScrolling },
                 rowOpened: rowOpened,
                 shelfResizing: { appState.shelfResizing },
                 coordinateSpaceName: "leadChatScroll",
@@ -1233,7 +1244,10 @@ struct LeadChatView: View {
                     }
                 }
             ))
-            .modifier(UserScrollTracker(isScrolling: $phaseScrolling, dragging: $dragging))
+            .modifier(UserScrollTracker(scrollActivity: scrollActivity, dragging: $dragging) {
+                scrollThrottler.cancel()
+            })
+            .scrollPauseGate(appState.scrollGate, surface: "lead-chat")
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             .onAppear {
                 Self.signposter.emitEvent("LeadThreadOpen")
@@ -1253,10 +1267,7 @@ struct LeadChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.manualRefresh() }
             .overlay(alignment: .bottom) {
-                if scrollFollow.showsJumpButton && !items.isEmpty {
-                    JumpToLatestButton(newReply: scrollFollow.newReply) { scroll(proxy) }
-                        .padding(.bottom, 8)
-                }
+                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: !items.isEmpty) { scroll(proxy) }
             }
             .background {
                 LeadScrollObserver(
@@ -1264,7 +1275,8 @@ struct LeadChatView: View {
                     lastItemID: items.last?.id,
                     follow: Bindable(scrollFollow).state,
                     throttler: scrollThrottler,
-                    userScrolling: userScrolling,
+                    dragging: dragging,
+                    userScrolling: { userScrolling },
                     reduceMotion: reduceMotion,
                     proxy: proxy
                 )
@@ -1273,13 +1285,34 @@ struct LeadChatView: View {
     }
 
     @ViewBuilder private func row(_ item: ChatTimelineItem) -> some View {
+        let itemCardIDs: Set<Int> = {
+            if case .message(let message) = item, !message.visibleCards.isEmpty {
+                return Set(message.visibleCards.map(\.id))
+            }
+            return []
+        }()
+        let itemDirectIDs: Set<String> = {
+            if case .message(let message) = item, !message.visibleCards.isEmpty {
+                return Set(message.visibleCards.compactMap { $0.direct?.threadId })
+            }
+            return []
+        }()
+        let rowThreads: [DirectChatSummary] = itemDirectIDs.isEmpty
+            ? []
+            : (chat.directList ?? []).filter { itemDirectIDs.contains($0.id) }
+        let rowActing: Set<Int> = itemCardIDs.isEmpty || chat.actingCards.isEmpty
+            ? []
+            : chat.actingCards.intersection(itemCardIDs)
+        let rowOutcomes: [Int: LeadChatModel.CardOutcome] = itemCardIDs.isEmpty || chat.cardOutcomes.isEmpty
+            ? [:]
+            : chat.cardOutcomes.filter { itemCardIDs.contains($0.key) }
         ChatMessageRow(
             item: item,
             leadName: chat.chat?.leadName ?? "Lead",
             onOpenTask: openCardTask,
             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
             onOpenCardPath: openCardPath,
-            taskLink: { appState.handoffURL(task: $0) },
+            consoleURL: itemCardIDs.isEmpty || appState.isDemoMode ? nil : appState.consoleUrl,
             onRetry: { chat.retry($0) },
             canRetry: chat.canRetry,
             onEdit: { chat.edit($0) },
@@ -1289,17 +1322,17 @@ struct LeadChatView: View {
             onOpenDiff: replyDiff,
             onOpenAttachment: { open($0) },
             canActOnCards: chat.canActOnCards && !chat.thread.isPast,
-            actingCards: chat.actingCards,
+            actingCards: rowActing,
             onDirect: supportsDirect ? { id in
                 if chat.usesTabs { chat.openThread(.direct(id), from: .lead) }
                 else { chat.direct.id = id }
             } : nil,
-            threads: chat.directList ?? [], offline: appState.isOffline,
+            threads: rowThreads, offline: appState.isOffline,
             onWorkflow: { workflow = $0 },
             onConfirmCard: { chat.confirmCard($0) },
             onDismissCard: { chat.dismissCard($0) },
             onApproveCard: { dismissKeyboard(); chat.approve($0) },
-            cardOutcomes: chat.cardOutcomes,
+            cardOutcomes: rowOutcomes,
             approvalAsksPasskey: chat.approvalAsksPasskey,
             askedAt: { if case .message(let message) = item { return chat.askedAtByMessageId[message.id] } else { return nil } }(),
             canAnswer: chat.canSendNow && !chat.thread.isPast && {
@@ -1310,6 +1343,7 @@ struct LeadChatView: View {
             cacheScope: chat.thread.key,
             liveRowFollows: item.sendKey != nil && item.sendKey == chat.asked?.key && chat.askedSince != nil
         )
+        .equatable()
         .id(item.id)
         .geometryGroup()
         if case .message(let message) = item, let refs = message.pageRefs {
@@ -1678,6 +1712,42 @@ final class ChatScrollThrottler {
     }
 }
 
+/// Isolated task-steps live observer so `LeadChatView.body` does not subscribe to `appState.liveWorkTick`.
+private struct LeadTaskStepsObserver: View {
+    let appState: CompanionAppState
+    let chat: LeadChatModel
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .task(id: "\(chat.thread.key)-\(chat.tab.rawValue)-\(appState.liveWorkTick)-\(appState.refreshTick)") {
+                guard chat.tab == .lead else { return }
+                if let task = chat.thread.taskId { await appState.loadSteps(task, quiet: true) }
+            }
+    }
+}
+
+/// Isolated Jump-to-latest overlay so toggling the button does not redraw the conversation stack.
+struct LeadJumpButtonOverlay: View {
+    let scrollFollow: ChatScrollFollowModel
+    let hasItems: Bool
+    let action: () -> Void
+
+    var body: some View {
+        if scrollFollow.showsJumpButton && hasItems {
+            JumpToLatestButton(newReply: scrollFollow.newReply, action: action)
+                .padding(.bottom, 8)
+        }
+    }
+}
+
+/// Non-observable scroll activity flag updated on scroll phase transitions without invalidating
+/// enclosing conversation views.
+@MainActor
+final class ScrollActivityFlag {
+    var isScrolling = false
+}
+
 /// Isolated scroll observer so `chat.replyTick` token updates keep the viewport anchored smoothly without invalidating rows
 /// or dropping throttled updates.
 private struct LeadScrollObserver: View {
@@ -1685,30 +1755,31 @@ private struct LeadScrollObserver: View {
     let lastItemID: String?
     @Binding var follow: ChatScrollFollowState
     let throttler: ChatScrollThrottler
-    let userScrolling: Bool
+    let dragging: Bool
+    let userScrolling: () -> Bool
     let reduceMotion: Bool
     let proxy: ScrollViewProxy
 
     var body: some View {
         Color.clear
             .allowsHitTesting(false)
-            .onChange(of: userScrolling) { _, scrolling in
+            .onChange(of: dragging) { _, scrolling in
                 if scrolling { throttler.cancel() }
             }
             .onChange(of: chat.replyTick) { _, _ in
-                guard follow.noteReplyUpdate(userScrolling: userScrolling) else {
+                guard follow.noteReplyUpdate(userScrolling: userScrolling()) else {
                     throttler.cancel()
                     return
                 }
                 throttler.request(throttled: chat.isStreaming) {
-                    guard follow.followingBottom, !userScrolling else { return }
+                    guard follow.followingBottom, !userScrolling() else { return }
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
                 }
             }
             .onChange(of: lastItemID) { _, newID in
-                guard newID != nil, follow.followingBottom, !userScrolling else { return }
+                guard newID != nil, follow.followingBottom, !userScrolling() else { return }
                 throttler.request(throttled: chat.isStreaming) {
-                    guard follow.followingBottom, !userScrolling else { return }
+                    guard follow.followingBottom, !userScrolling() else { return }
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
                 }
             }
@@ -1716,7 +1787,7 @@ private struct LeadScrollObserver: View {
             .onChange(of: chat.messageTick) { _, _ in
                 guard follow.noteUserSend() else { return }
                 throttler.reset()
-                if !reduceMotion {
+                if !reduceMotion && !chat.isStreaming {
                     withAnimation(interactionSpring) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
                 } else {
                     proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
@@ -1731,15 +1802,22 @@ private struct LeadScrollObserver: View {
 }
 
 struct UserScrollTracker: ViewModifier {
-    @Binding var isScrolling: Bool
+    let scrollActivity: ScrollActivityFlag
     let dragging: GestureState<Bool>
+    var onStartScrolling: (() -> Void)? = nil
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollPhaseChange { _, phase in
-                let active = phase == .tracking || phase == .interacting || phase == .decelerating
-                if active != isScrolling { isScrolling = active }
-            }
+            content
+                .onScrollPhaseChange { _, phase in
+                    let active = phase == .tracking || phase == .interacting || phase == .decelerating
+                    let wasActive = scrollActivity.isScrolling
+                    scrollActivity.isScrolling = active
+                    if active && !wasActive { onStartScrolling?() }
+                }
+                .onDisappear {
+                    scrollActivity.isScrolling = false
+                }
         } else {
             // The system can cancel an interactive drag without delivering onEnded.
             content.simultaneousGesture(DragGesture(minimumDistance: 2)
@@ -1886,7 +1964,7 @@ struct ChatScrollContentProbe: ViewModifier {
 /// geometry fallback), preserving intent across large streaming updates and asynchronous Markdown layout expansions.
 struct BottomTracker: ViewModifier {
     @Binding var follow: ChatScrollFollowState
-    let userScrolling: Bool
+    let userScrolling: () -> Bool
     /// Asked when the size changes: that comes before this view is updated for the row that caused it.
     var rowOpened: () -> Bool = { false }
     let shelfResizing: () -> Bool
@@ -1930,7 +2008,7 @@ struct BottomTracker: ViewModifier {
                             .onChange(of: next) { old, updated in
                                 viewport17 = updated
                                 // Use the keyboard's layout transaction, with no spring or did-show scroll.
-                                if !userScrolling, !rowOpened(), follow.needsEndAnchor(from: old.visibleHeight, to: updated.visibleHeight) {
+                                if !userScrolling(), !rowOpened(), follow.needsEndAnchor(from: old.visibleHeight, to: updated.visibleHeight) {
                                     onResize()
                                 }
                             }
@@ -1950,7 +2028,7 @@ struct BottomTracker: ViewModifier {
 
     private func apply(_ metrics: ChatScrollMetrics, anchoringShelf: Bool = false) {
         let opened = rowOpened()
-        switch follow.observe(metrics, userScrolling: userScrolling, rowOpened: opened, anchoringShelf: anchoringShelf && !opened) {
+        switch follow.observe(metrics, userScrolling: userScrolling(), rowOpened: opened, anchoringShelf: anchoringShelf && !opened) {
         case .none: break
         case .catchUp: onCatchUp()
         case .resize: withTransaction(Transaction(animation: nil)) { onResize() }
@@ -1988,15 +2066,20 @@ struct EndOvershootFix: ViewModifier {
 
 @available(iOS 18.0, *)
 private struct EndOvershootFix18: ViewModifier {
+    @MainActor
+    private final class StateBox {
+        var idle = true
+        var past = false
+    }
+
     let fix: () -> Void
-    @State private var idle = true
-    @State private var past = false
+    @State private var box = StateBox()
 
     func body(content: Content) -> some View {
         content
             .onScrollPhaseChange { _, phase in
-                idle = phase == .idle
-                if idle && past { fix() }
+                box.idle = phase == .idle
+                if box.idle && box.past { fix() }
             }
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 // The furthest the content can rest (the container excludes the insets).
@@ -2004,8 +2087,8 @@ private struct EndOvershootFix18: ViewModifier {
                               geometry.contentSize.height - geometry.containerSize.height - geometry.contentInsets.top)
                 return geometry.contentOffset.y > end + 8
             } action: { _, now in
-                past = now
-                if now && idle { fix() }
+                box.past = now
+                if now && box.idle { fix() }
             }
     }
 }

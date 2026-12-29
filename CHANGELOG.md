@@ -15,6 +15,12 @@ the older format.
 
 ### Fixed
 
+- **Smoother iPhone scrolling.** Progress can wait while you scroll. Replies, decisions and failures appear right away.
+  Task results open at the top, and reopened tasks show saved content right away.
+- **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
+- **Task names on the live shelf.** On iPhone and Mac, one running task shows its name, with its project and step.
+- **The live shelf follows your theme.** On iPhone and Mac, it now matches the message box below it.
+- **One row per task in Lead chat.** On iPhone, a reply about one task no longer lists it twice.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
 - **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,

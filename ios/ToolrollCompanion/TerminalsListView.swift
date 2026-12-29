@@ -7,6 +7,7 @@ struct TerminalsListView: View {
     @Bindable var store: PhoneTerminalStore
     let initialProjectName: String?
 
+    @Environment(\.inThreadsTab) private var inThreadsTab
     @Environment(\.openRoute) private var openRoute
     @Environment(\.toolrollAppearance) private var appearance
     @State private var filterProjectID: String?
@@ -109,7 +110,7 @@ struct TerminalsListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: store.showsMacSubtitle ? store.macName : nil))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .modifier(TerminalsProjectTitleMenu(projects: store.projects, selection: $filterProjectID))
         .toolbar {
             if showsPlusInBar {
@@ -215,6 +216,7 @@ struct TaskTerminalsView: View {
     let commitIsResult: Bool
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.inThreadsTab) private var inThreadsTab
     @Environment(\.openRoute) private var openRoute
     @Environment(\.toolrollAppearance) private var appearance
     @State private var editingAccess = false
@@ -357,7 +359,7 @@ struct TaskTerminalsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: "Run \(runNumber)"))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
             if !matchingSessions.isEmpty, taskTarget != nil {
                 ToolbarItem(placement: .topBarTrailing) {

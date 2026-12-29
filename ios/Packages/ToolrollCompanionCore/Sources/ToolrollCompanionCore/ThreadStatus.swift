@@ -48,11 +48,11 @@ public struct ThreadStep: Decodable, Equatable, Sendable {
     }
 }
 
-public struct ThreadLive: Decodable, Sendable {
+public struct ThreadLive: Decodable, Equatable, Sendable {
     public let state: String
-    public let activity: String?
+    public internal(set) var activity: String?
     public let startedAt: String?
-    public let signalAt: String?
+    public internal(set) var signalAt: String?
     public let problem: String?
     public let steps: [ThreadStep]?
 

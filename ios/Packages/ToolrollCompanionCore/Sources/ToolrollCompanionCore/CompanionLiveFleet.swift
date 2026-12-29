@@ -79,32 +79,49 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let modelChange: String?
     public let seen: Bool?
     public let rootId: String?
-    public let activeStepAt: String?
+    public private(set) var activeStepAt: String?
     public let state: String
-    public let now: String?
+    public private(set) var now: String?
     public private(set) var fileOverlap: String?
     public let plan: LivePlan?
-    public let subagentCount: Int
+    public private(set) var subagentCount: Int
     public private(set) var usage: SessionUsage?
     public var withoutUsage: Self {
         var copy = self
         copy.usage = nil
         return copy
     }
-    public let changedFiles: Int
-    public let insertions: Int?
-    public let deletions: Int?
+    public private(set) var changedFiles: Int
+    public private(set) var insertions: Int?
+    public private(set) var deletions: Int?
     public let startedAt: String?
     public let endedAt: String?
     public let why: String?
     public let stuckWhy: String?
-    public let stepStates: [String]?
-    public let signalAt: String?
-    public let activity: String?
+    public private(set) var stepStates: [String]?
+    public private(set) var signalAt: String?
+    public private(set) var activity: String?
     public let quietSince: String?
     public let local: Bool?
     public let parentRun: Int?
     public let taskHref: String?
+
+    var excludingProgress: Self {
+        guard state == "working", !isQuietOrOffline else { return self }
+        var copy = self
+        copy.activeStepAt = nil
+        copy.now = nil
+        copy.signalAt = nil
+        copy.activity = nil
+        copy.subagentCount = 0
+        copy.changedFiles = 0
+        copy.insertions = nil
+        copy.deletions = nil
+        if stepStates?.allSatisfy({ ["pending", "in_progress", "completed"].contains($0) }) == true {
+            copy.stepStates = nil
+        }
+        return copy
+    }
 
     public init(
         runId: Int,
@@ -323,8 +340,15 @@ public struct LiveRunDiff: Codable, Equatable, Sendable {
     public let version: Int
     public let task: String
     public let run: Int?
-    public let totals: ResultDiffTotals?
-    public let files: [ResultDiffEntry]
+    public private(set) var totals: ResultDiffTotals?
+    public private(set) var files: [ResultDiffEntry]
+    public var excludingProgress: Self {
+        guard live, problem == nil else { return self }
+        var copy = self
+        copy.totals = nil
+        copy.files = []
+        return copy
+    }
     public let patchTruncated: Bool
     public let problem: String?
     public let live: Bool

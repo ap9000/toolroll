@@ -91,6 +91,28 @@ private struct RootView: View {
                 // The pairing flow's last step: turn on approvals with a passkey.
                 TurnOnApprovalsView(appState: appState).readableColumn()
             } else {
+                #if DEBUG
+                if DebugScrollBench.isEnabled {
+                    DebugScrollBenchHost(appState: appState)
+                        .modifier(PhoneAppearance(app: appState))
+                } else {
+                    normalRootContent
+                }
+                #else
+                normalRootContent
+                #endif
+            }
+        }
+        // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
+        .onOpenURL { SystemRouter.shared.open($0) }
+        .animation(interactionSpring, value: appState.pairing)
+        .animation(interactionSpring, value: appState.approvalsSetup == nil)
+        .sensoryFeedback(.success, trigger: appState.pairedCount)
+        .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
+    }
+
+    @ViewBuilder
+    private var normalRootContent: some View {
                 #if DEBUG && targetEnvironment(simulator)
                 if let benchTarget = DebugTerminalBench.targetID {
                     DebugTerminalBenchView(appState: appState, terminalID: benchTarget)
@@ -138,14 +160,6 @@ private struct RootView: View {
                 .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
                 #endif
-            }
-        }
-        // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
-        .onOpenURL { SystemRouter.shared.open($0) }
-        .animation(interactionSpring, value: appState.pairing)
-        .animation(interactionSpring, value: appState.approvalsSetup == nil)
-        .sensoryFeedback(.success, trigger: appState.pairedCount)
-        .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
     }
 }
 

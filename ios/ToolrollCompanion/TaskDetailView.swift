@@ -43,6 +43,7 @@ struct TaskDetailView: View {
     @State private var showFullReport = false
     @ScaledMetric(relativeTo: .footnote) private var termLabelWidth: CGFloat = 62
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+    @Environment(\.inThreadsTab) private var inThreadsTab
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
@@ -139,6 +140,12 @@ struct TaskDetailView: View {
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("TaskDetailView")
+            DebugScrollBenchMetrics.mark("TaskDetailView.body")
+            #endif
+        }()
         ScrollViewReader { proxy in
             ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -200,6 +207,7 @@ struct TaskDetailView: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: approvedFlash)
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
+            .scrollPauseGate(appState.scrollGate, surface: "task:\(taskId)")
             .composerBar {
                 VStack(spacing: 6) {
                     PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan)).equatable()
@@ -219,7 +227,8 @@ struct TaskDetailView: View {
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
         .discardingLinks()
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
+        // By where this page lives, not the tab on show: a task left open in Threads would hide the dock everywhere.
+        .toolbar(inThreadsTab ? .visible : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 ThreadBreadcrumbView(
@@ -240,7 +249,7 @@ struct TaskDetailView: View {
         .background(VisibleThread(app: appState, opening: visibleOpening))
         .onDisappear { loadedTask = nil }
         .task(id: "\(taskId)#\(appState.refreshTick)") {
-            await appState.loadTask(taskId)
+            await appState.loadTask(taskId, quiet: steps.value != nil)
             if !Task.isCancelled { loadedTask = taskId }
             if steps.value?.liveRun != nil || waitingForAnswer || waitingToContinue { await appState.loadLiveFleet() }
             if appState.passkeyStatus == nil {
@@ -270,9 +279,11 @@ struct TaskDetailView: View {
                 if appState.needsTimedRefresh { await appState.loadTask(taskId, quiet: true) }
             }
         }
-        .onChange(of: appState.liveTaskTicks[taskId]) { _, _ in
-            guard appState.canAutoRefresh else { return }
-            Task { await appState.loadTask(taskId, quiet: true) }
+        .background {
+            TaskLiveTickObserver(taskBox: appState.taskBox(taskId)) {
+                guard appState.canAutoRefresh else { return }
+                Task { await appState.loadTask(taskId, quiet: true) }
+            }
         }
         .onDisappear { appState.unfocusLiveTask(taskId) }
         .onChange(of: activeQuestion?.id) { _, id in
@@ -1519,7 +1530,8 @@ struct TaskDetailView: View {
                 }
                 .padding(.horizontal, 2)
 
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
+                    let protected = Set(steps.value?.passkey?.protectedPaths ?? [])
                     ForEach(Array(value.files.enumerated()), id: \.element.file) { index, entry in
                         Button {
                             openRoute(.diff(DiffRoute(
@@ -1527,7 +1539,8 @@ struct TaskDetailView: View {
                                 additions: entry.additions, deletions: entry.deletions
                             )))
                         } label: {
-                            FileRow(entry: entry, protectedPaths: steps.value?.passkey?.protectedPaths ?? [])
+                            FileRow(entry: entry, isProtected: protected.contains(entry.path))
+                                .equatable()
                         }
                         .buttonStyle(.plain)
                         .disabled(entry.binary)
@@ -2842,10 +2855,14 @@ private struct ExceptionAcceptSheet: View {
     }
 }
 
-private struct FileRow: View {
+private struct FileRow: View, Equatable {
     let entry: ResultDiffEntry
-    var protectedPaths: [String] = []
+    var isProtected: Bool = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry && lhs.isProtected == rhs.isProtected
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -2885,8 +2902,6 @@ private struct FileRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(entry.path)\(isProtected ? ", protected" : ""), \(entry.additions) added, \(entry.deletions) removed")
     }
-
-    private var isProtected: Bool { protectedPaths.contains(entry.path) }
 }
 
 extension String {
@@ -2924,6 +2939,16 @@ struct ResultEvidenceSection: View {
 
     private var scope: String? { appState.chatScope }
 
+    private var evidenceLoadKey: String {
+        ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence)
+    }
+
+    private var displayedEvidence: TaskResultEvidence? {
+        if let evidence { return evidence }
+        let cached = appState.taskBox(task).cachedEvidence
+        return cached?.key == evidenceLoadKey ? cached?.evidence : nil
+    }
+
     var body: some View {
         if onDemand && appState.supportsResultEvidence {
             DisclosureGroup("Checks and screenshots", isExpanded: $expanded) {
@@ -2934,12 +2959,26 @@ struct ResultEvidenceSection: View {
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 0) {
-            let shots = evidence?.otherScreenshots ?? []
-            if onDemand && evidence == nil && !failed {
+            let current = displayedEvidence
+            let shots = current?.otherScreenshots ?? []
+            if failed && current != nil {
+                HStack(spacing: 8) {
+                    Text("Couldn’t refresh checks and screenshots.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                    Spacer(minLength: 8)
+                    Button("Retry") { retry += 1 }
+                        .font(.footnote.weight(.medium))
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                }
+                .padding(.bottom, 6)
+            }
+            if onDemand && current == nil && !failed {
                 ProgressView()
-            } else if failed {
+            } else if failed && current == nil {
                 Button("Couldn’t load evidence. Retry") { retry += 1 }
-            } else if let evidence, let rows = evidence.proof, let shown = evidence.run {
+            } else if let evidence = current, let rows = evidence.proof, let shown = evidence.run {
                 let details = VStack(alignment: .leading, spacing: 8) {
                     Text("Build #\(shown)" + (evidence.revision.map { " · " + String($0.prefix(8)) } ?? "")).font(.footnote)
                     ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
@@ -2957,7 +2996,7 @@ struct ResultEvidenceSection: View {
                     beforeAfter(evidence)
                     if onDemand { details } else { DisclosureGroup("Checks and screenshots") { details } }
                 }
-            } else if let evidence, !evidence.isEmpty {
+            } else if let evidence = current, !evidence.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
                     // What it looks like before how it was checked.
                     beforeAfter(evidence)
@@ -2971,22 +3010,33 @@ struct ResultEvidenceSection: View {
                 }
             } else if onDemand { Text("No evidence saved") }
         }
-        .task(id: ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence) + "#\(retry)") {
-            // Another result: nothing of the last one's stays on screen while this one loads.
-            evidence = nil
-            loaded?(nil)
-            viewing = nil
+        .task(id: evidenceLoadKey + "#\(retry)") {
+            let key = evidenceLoadKey
+            let cached = appState.taskBox(task).cachedEvidence
+            if let cached, cached.key == key {
+                evidence = cached.evidence
+                loaded?(cached.evidence)
+            } else {
+                // Another result or scope: nothing of the last one stays on screen while this one loads.
+                evidence = nil
+                loaded?(nil)
+                viewing = nil
+            }
             guard appState.supportsResultEvidence else { return }
             failed = false
             let read = try? await appState.resultEvidence(task: task, run: run, scope: scope)
             guard !Task.isCancelled else { return }
-            guard let read, run == nil || read.run == run else { failed = true; return }
-            evidence = read
+            guard let read, run == nil || read.run == run else {
+                failed = true
+                return
+            }
+            if evidence != read { evidence = read }
+            _ = appState.taskBox(task).setCachedEvidence(CachedTaskEvidence(key: key, evidence: read))
             loaded?(read)
         }
         .fullScreenCover(item: $viewing) { shot in
-            if let shown = evidence?.run {
-                ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: evidence?.screenshots ?? [shot], start: shot)
+            if let shown = displayedEvidence?.run {
+                ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: displayedEvidence?.screenshots ?? [shot], start: shot)
             }
         }
     }
