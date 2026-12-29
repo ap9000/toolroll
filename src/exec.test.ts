@@ -23,6 +23,7 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 /** node itself is the one binary guaranteed to exist wherever these tests run. */
 const NODE = process.execPath;
@@ -236,6 +237,41 @@ describe("the provider process group (M6.12)", () => {
     } finally {
       vi.useRealTimers();
       for (const s of sockets) s.destroy();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
+  test("an ACP agent's quiet limit starts with its prompt: a slow start isn't silence, and silence after it still stops it", async () => {
+    // No processor time to go by: the quiet limit alone decides.
+    const sample = vi.spyOn(quietCheck, "sampleCpu").mockResolvedValue(null);
+    let connected!: (socket: Socket) => void, working!: () => void;
+    const starting = new Promise<Socket>(resolve => { connected = resolve; }), prompted = new Promise<void>(resolve => { working = resolve; });
+    const server = createServer(socket => { socket.on("error", () => {}); connected(socket); });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    const agent = pathToFileURL(join(import.meta.dirname, "..", "test", "fixtures", "fake-acp-agent.mjs")).href;
+    try {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      // The agent reads nothing until it is told to go on, as on a computer too busy to start it.
+      const pending = runAcpSession(NODE, ["-e", `require("node:net").connect(${port}, "127.0.0.1").once("data", function () { this.destroy(); import(${JSON.stringify(agent)}); })`], {
+        idleTimeoutMs: 1_000, processGroup: true, env: { FAKE_ACP: "slow-no-child" }, onStreamEvent: () => working(),
+        acp: { prompt: "sleep 120", model: "fake/model", expect: null },
+      });
+      const peer = await starting;
+      vi.advanceTimersByTime(5_000);
+      expect(sample).not.toHaveBeenCalled();
+      peer.write("go\n");
+      // It works on its prompt, then says nothing more.
+      await Promise.race([prompted, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+      vi.advanceTimersByTime(999);
+      expect(sample).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(sample).toHaveBeenCalledOnce();
+      vi.useRealTimers();
+      expect((await pending).timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      sample.mockRestore();
       await new Promise<void>(resolve => server.close(() => resolve()));
     }
   });
