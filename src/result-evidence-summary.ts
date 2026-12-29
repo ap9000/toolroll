@@ -1,8 +1,10 @@
-import type { ResultDiff, ResultEvidenceSummary } from "./contracts/engine-api.js";
+import type { ResultDiff, ResultEvidenceSummary, TaskResult } from "./contracts/engine-api.js";
+import type { AssignmentChecks } from "./assignment.js";
+import type { Artifact } from "./store.js";
 import { pairBeforeAfterShots, sideNamed } from "./card-presentation.js";
 import { cleanTerminalLine } from "./terminal-text.js";
 import { scanForSecrets } from "./evidence.js";
-import { parseReviewDiff } from "./result-projection.js";
+import { parseReviewDiff, REVIEW_HUNK_HEADER } from "./result-projection.js";
 
 type Shot = { artifact: number; caption: string };
 type File = ResultDiff["files"][number];
@@ -30,13 +32,31 @@ export function leadScreenshots(shots: Shot[]): ResultEvidenceSummary["screensho
   return main ? [ref(main, "main")] : [];
 }
 
+export function previewChecks(checks: AssignmentChecks, proof: NonNullable<TaskResult["proof"]>, artifacts: Artifact[]): ResultEvidenceSummary["checks"] {
+  // A passing receipt can cover a different version or a partial run. Check every row before taking the preview.
+  const matching = proof.filter(row => row.artifact !== null && row.artifact === checks.logArtifactId);
+  const exact = matching.length && matching.every(row => row.result === "Passed");
+  const rows = [...matching, ...proof.filter(row => row.artifact === null || row.artifact !== checks.logArtifactId)]
+    .slice(0, 4).map(row => ({ ...row, label: short(row.label), result: short(row.result) }));
+  const logs = new Set(proof.map(row => row.artifact));
+  return {
+    status: checks.status === "passed" && !exact ? "unavailable" : checks.status,
+    level: checks.level ?? null, exitCode: checks.exitCode,
+    logArtifactId: matching.length ? checks.logArtifactId : null,
+    skipped: checks.level === "off" || proof.some(row => /\bskipped\b/i.test(row.result)),
+    stale: checks.cause === "command-changed" || proof.some(row => /^(Another version|Version changed)/.test(row.result)),
+    shortened: artifacts.some(file => file.truncated && logs.has(file.id)),
+    rows, omittedRows: proof.length - rows.length,
+  };
+}
+
 const secondary = ({ path }: File) =>
   /(?:^|\/)(?:__tests__|tests?|specs?|generated|dist|build|vendor|node_modules)\//i.test(path)
   || /[._-](?:test|spec|generated|gen|min|g)\.|(?:Tests?|Generated)\.swift$|\.snap$|\.lock$|(?:^|\/)(?:package-lock\.json|pnpm-lock\.yaml)$/i.test(path);
 
 // Prefer source, then tests and generated files. Within a group take one hunk per file
 // before returning for more, in patch order. Share the lines so one large edit can't crowd out the rest.
-export function previewChanges(files: File[], parts: string[]) {
+export function previewChanges(files: File[], parts: string[], fileCount: number) {
   const ranked = [...files].sort((a, b) => Number(secondary(a)) - Number(secondary(b)));
   const shown = ranked.slice(0, 10);
   const candidates = shown.flatMap(file => {
@@ -58,15 +78,18 @@ export function previewChanges(files: File[], parts: string[]) {
   // Count even the lines past the full review parser's display cap.
   let lineCount = 0;
   for (const part of parts) {
-    const start = part.search(/^@@ -/m);
-    if (start >= 0) lineCount += part.slice(start).split("\n").filter(line => !line.startsWith("@@ ")).length;
+    let inHunk = false;
+    for (const line of part.split("\n")) {
+      if (REVIEW_HUNK_HEADER.test(line)) inHunk = true;
+      else if (inHunk) lineCount++;
+    }
   }
   return {
     files: shown.map(file => ({ ...file, path: short(file.path), oldPath: file.oldPath === null ? null : short(file.oldPath) })),
     hunks,
-    omittedFiles: files.length - shown.length,
+    omittedFiles: Math.max(files.length, fileCount) - shown.length,
     omittedHunks: files.reduce((n, file) => n + file.hunks, 0) - hunks.length,
-    omittedLines: lineCount - (40 - remaining),
+    omittedLines: Math.max(0, lineCount - (40 - remaining)),
     shortenedLines,
   };
 }

@@ -33,14 +33,14 @@ import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { prefetchResultRuns } from "./work-index.js";
 import { workReadsOf } from "./work-reads.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
-import { leadScreenshots, previewChanges } from "./result-evidence-summary.js";
+import { leadScreenshots, previewChanges, previewChecks } from "./result-evidence-summary.js";
 import { resultProof } from "./result-proof.js";
-import { parseReviewDiff, proofBundleView } from "./result-projection.js";
+import { parseReviewDiff, screenshotView } from "./result-projection.js";
 import { parseReport } from "./scout-report.js";
 import { revisionSourceOf } from "./result-review.js";
 import { DIFF_CONTEXT_MAX, ENGINE_API_VERSION, type AgentsRead, type ResultDiff, type ResultEvidenceSummary, type ResultDiffContext, type ResultDiffFile, type StepCard, type StepCards, type TaskResult } from "./contracts/engine-api.js";
 import { agentSetupOf, agentUsesOf, detectionLines, NO_AGENT_YET, npmRegistryOf, type AgentDetection, type AgentUseFacts } from "./agent-detect.js";
-import { cleanSourcePathsFromNumstat, isTransientDiffBloat, readVerifiedArtifact, redactPatchLines, savedPatch, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
+import { cleanSourcePathsFromNumstat, forDisplay, isTransientDiffBloat, readVerifiedArtifact, readVerifiedProofForRun, verifyArtifact, redactPatchLines, savedPatch, reportShotsOf, scanPatchForSecrets } from "./evidence.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { hideKeyFiles, hiddenKeyLine, HIDDEN_LINE, HIDDEN_NAME, keyBodyShaped, keyMaterialIn, patchLines } from "./diff-keys.js";
 import { cleanLiveText } from "./live-records.js";
@@ -498,10 +498,11 @@ function diffSourceOf(store: Store, evidenceRoot: string, run: Run, view = termi
 }
 
 function resultScreensOf(store: Store, root: string, run: Run, artifacts: Artifact[]) {
-  const proof = proofBundleView(store, run, artifacts, root, false);
-  const shots = (proof?.screenshots ?? [])
-    .filter(one => one.problem === null && artifacts.some(file => file.id === one.artifactId && !file.truncated && file.captureStatus !== "failed"));
-  return { shots, unavailable: (proof?.uncapturedScreenshots.length ?? 0) + (proof?.screenshots.length ?? 0) - shots.length };
+  const proof = artifacts.some(file => file.kind === "proof") ? forDisplay(() => readVerifiedProofForRun(store, root, run.id)) : null;
+  const files = artifacts.filter(file => file.kind === "screenshot");
+  const { screenshots, uncapturedScreenshots } = screenshotView(run, files, root, proof?.ok ? proof.proof : null, verifyArtifact);
+  const shots = screenshots.filter(one => one.problem === null && files.some(file => file.id === one.artifactId && !file.truncated && file.captureStatus !== "failed"));
+  return { shots, unavailable: uncapturedScreenshots.length + screenshots.length - shots.length };
 }
 
 type ReviewRead = { family: TaskFamily; access: WorkSummaryAccess; now: Date };
@@ -518,31 +519,37 @@ function patchIndex(patch: string) {
 
 // The deck already has the receipt it offers to Accept. Never join another run's
 // evidence to it, or substitute a fresh checkout diff for missing saved bytes.
-export function resultEvidenceOf(store: Store, root: string, run: Run, assignment: AssignmentSnapshot | null,
-  saved: { artifacts?: Artifact[]; screens?: ReturnType<typeof resultScreensOf>; view?: ReturnType<typeof terminalDiffView>; index?: ReturnType<typeof patchIndex> } = {}): { evidence?: ResultEvidenceSummary } {
+export function resultEvidenceOf(store: Store, root: string, run: Run, assignment: AssignmentSnapshot | null, now: Date | undefined,
+  saved: { artifacts?: Artifact[]; proof?: TaskResult["proof"]; screens?: ReturnType<typeof resultScreensOf>; view?: ReturnType<typeof terminalDiffView>; index?: ReturnType<typeof patchIndex> } = {}): { evidence?: ResultEvidenceSummary } {
   const receipt = assignment?.receipt;
   const commit = validSha(run.headRevision);
-  if (assignment?.state !== "ready-to-check" || !receipt || receipt.runId !== run.id || !commit || receipt.head !== commit ||
+  if (!now || assignment?.state !== "ready-to-check" || !receipt || receipt.runId !== run.id || !commit || receipt.head !== commit ||
     receipt.taskId !== store.externalIdFor(run.taskRef)) return {};
   const artifacts = saved.artifacts ?? store.artifactsFor(run.id);
   if (receipt.artifacts.length !== artifacts.length || artifacts.some((file, i) =>
     file.id !== receipt.artifacts[i]?.id || file.sha256 !== receipt.artifacts[i]?.sha256)) return {};
   const { shots, unavailable } = saved.screens ?? resultScreensOf(store, root, run, artifacts);
   const screenshots = leadScreenshots(shots.map(one => ({ artifact: one.artifactId, caption: one.caption })));
-  const view = saved.view === undefined ? terminalDiffView(artifacts, root) : saved.view;
+  const proof = saved.proof ?? forDisplay(() => resultProof(store, root, run, artifacts, now).proof);
+  const view = saved.view === undefined ? forDisplay(() => terminalDiffView(artifacts, root)) : saved.view;
   const stat = view?.stat;
   // A resumed build's patch starts at the whole task's base, which can predate this attempt.
-  const mismatch = stat && !("problem" in stat) && stat.head !== commit;
+  const inventory = artifacts.find(file => file.kind === "diff-stat");
+  const valid = stat && !("problem" in stat) && inventory && !inventory.truncated && inventory.captureStatus !== "failed"
+    && Number.isSafeInteger(stat.fileCount) && stat.fileCount >= 0 ? stat : null;
   const patch = view?.patch;
-  const problem = mismatch ? "The saved changes belong to another commit."
-    : patch && "problem" in patch ? "The saved changes couldn’t be verified."
+  const unverified = (view && !valid) || (patch && "problem" in patch);
+  const problem = valid && valid.head !== commit ? "The saved changes belong to another commit."
+    : unverified ? "The saved changes couldn’t be verified."
     : !patch && run.outcome !== "no-change" ? "No changes were saved." : null;
-  const verified = !mismatch && patch && "text" in patch ? patch : null;
+  const verified = !problem && patch && "text" in patch ? patch : null;
   const { files, parts } = verified ? saved.index ?? patchIndex(verified.text) : { files: [], parts: [] };
   return { evidence: {
     task: receipt.taskId, run: run.id, commit, receipt: receipt.digest, screenshots,
+    checks: previewChecks(receipt.checks, proof ?? [], artifacts),
     omittedScreenshots: shots.length - screenshots.length, unavailableScreens: unavailable,
-    ...previewChanges(files, parts), patchTruncated: verified?.truncated ?? false, problem,
+    ...previewChanges(files, parts, valid?.head === commit ? valid.fileCount : 0),
+    patchTruncated: patch && "text" in patch ? patch.truncated : false, problem,
   } };
 }
 
@@ -553,16 +560,16 @@ export function resultDiffOf(store: Store, evidenceRoot: string, taskId: string,
   if (run === null) return empty("No result yet.");
   const review = reviewFor(store, evidenceRoot, run, read);
   const artifacts = store.artifactsFor(run.id);
-  const view = terminalDiffView(artifacts, evidenceRoot);
+  const view = forDisplay(() => terminalDiffView(artifacts, evidenceRoot));
   const source = diffSourceOf(store, evidenceRoot, run, view);
-  if (!source.ok) return { ...empty(source.problem), ...resultEvidenceOf(store, evidenceRoot, run, review, { artifacts, view }) };
+  if (!source.ok) return { ...empty(source.problem), ...resultEvidenceOf(store, evidenceRoot, run, review, read?.now, { artifacts, view }) };
   const index = patchIndex(source.patch);
   const { files } = index;
   const stat = source.stat?.stat;
   const totals = stat == null || "problem" in stat ? null
     : { files: stat.fileCount, additions: stat.additions, deletions: stat.deletions, binary: stat.binaryCount, filesTruncated: stat.filesTruncated };
   return { version: ENGINE_API_VERSION, task: taskId, run: run.id, totals, files, patchTruncated: source.truncated, problem: null,
-    ...resultEvidenceOf(store, evidenceRoot, run, review, { artifacts, view, index }) };
+    ...resultEvidenceOf(store, evidenceRoot, run, review, read?.now, { artifacts, view, index }) };
 }
 
 /** A patch's file as the list shows it: its counts read from its own lines, its names as `shown` says them. */
@@ -752,6 +759,7 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
     notDone: handoffView.report.notDone,
     risks: handoffView.report.risks,
   };
+  const proof = forDisplay(() => resultProof(store, evidenceRoot, run, artifacts, now));
   const screens = resultScreensOf(store, evidenceRoot, run, artifacts);
   const screenshots = screens.shots.map(one => ({
     caption: one.caption, path: one.path, url: `/r/${run.id}/evidence/${one.artifactId}`,
@@ -760,8 +768,8 @@ export function taskResultOf(store: Store, evidenceRoot: string, family: TaskFam
   const verdictRow = store.proofVerdictFor(run.id);
   const summary = (report !== null && report.ok ? report.summary : null) ?? handoff?.conclusion ?? null;
   return { version: ENGINE_API_VERSION, task: family.root.id, deliverable, run: run.id, role: run.role, outcome: run.outcome, verdict: verdictRow?.verdict ?? null, summary, report, handoff, screenshots,
-    ...resultEvidenceOf(store, evidenceRoot, run, review, { artifacts, screens }),
-    ...resultProof(store, evidenceRoot, run, artifacts, now), ...(unavailableScreens ? { unavailableScreens } : {}) };
+    ...resultEvidenceOf(store, evidenceRoot, run, review, now, { artifacts, screens, proof: proof.proof }),
+    ...proof, ...(unavailableScreens ? { unavailableScreens } : {}) };
 }
 
 /** An agent's setup as the agents read says it: Toolroll's own commands (agent-detect.ts AGENT_SETUP). */

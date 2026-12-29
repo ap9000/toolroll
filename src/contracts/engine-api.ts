@@ -541,11 +541,25 @@ const diffProblemSchema = z.string().nullable();
 const diffEntrySchema = z.object({ file: z.number().int(), path: z.string(), oldPath: z.string().nullable(), additions: z.number().int(), deletions: z.number().int(), binary: z.boolean(),
   hunks: z.number().int() });
 const count = z.int().nonnegative();
+const evidenceChecksSchema = z.strictObject({
+  status: z.enum(["passed", "failed", "not-run", "unavailable"]),
+  level: z.enum(["quick", "full", "off"]).nullable(),
+  exitCode: z.int().nullable(),
+  logArtifactId: z.int().positive().nullable(),
+  skipped: z.boolean(),
+  stale: z.boolean(),
+  shortened: z.boolean(),
+  rows: z.array(z.strictObject({
+    label: z.string().max(160), result: z.string().max(160), artifact: z.int().positive().nullable(),
+  })).max(4),
+  omittedRows: count,
+});
 const resultEvidenceSchema = z.strictObject({
   task: z.string(),
   run: z.int().positive(),
   commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
   receipt: z.string().regex(/^[a-f0-9]{64}$/),
+  checks: evidenceChecksSchema,
   screenshots: z.array(z.strictObject({
     artifact: z.int().positive(), caption: z.string().max(160), side: z.enum(["before", "after", "main"]),
   })).max(2),

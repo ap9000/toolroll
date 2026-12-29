@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "3dc9e3dbbb8564af88afa2be21fd4ab82dec06d3d40d213b676c1335120d084d"
+    public static let engineContractDigest = "1a23f270d39330a1ad98e40fcd213c4068879569b400a3a0dcfd6df3a7026970"
     public static let engineAPIVersion = 1
 }
 
@@ -1801,6 +1801,42 @@ public struct ResultDiffEntry: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct EvidenceCheckRow: Codable, Equatable, Sendable {
+    public let label: String
+    public let result: String
+    public let artifact: Int?
+
+    public init(label: String, result: String, artifact: Int? = nil) {
+        self.label = label
+        self.result = result
+        self.artifact = artifact
+    }
+}
+
+public struct EvidenceChecks: Codable, Equatable, Sendable {
+    public let status: String
+    public let level: String?
+    public let exitCode: Int?
+    public let logArtifactId: Int?
+    public let skipped: Bool
+    public let stale: Bool
+    public let shortened: Bool
+    public let rows: [EvidenceCheckRow]
+    public let omittedRows: Int
+
+    public init(status: String, level: String? = nil, exitCode: Int? = nil, logArtifactId: Int? = nil, skipped: Bool, stale: Bool, shortened: Bool, rows: [EvidenceCheckRow] = [], omittedRows: Int) {
+        self.status = status
+        self.level = level
+        self.exitCode = exitCode
+        self.logArtifactId = logArtifactId
+        self.skipped = skipped
+        self.stale = stale
+        self.shortened = shortened
+        self.rows = rows
+        self.omittedRows = omittedRows
+    }
+}
+
 public struct EvidenceScreenshot: Codable, Equatable, Sendable {
     public let artifact: Int
     public let caption: String
@@ -1830,6 +1866,7 @@ public struct ResultEvidenceSummary: Codable, Equatable, Sendable {
     public let run: Int
     public let commit: String
     public let receipt: String
+    public let checks: EvidenceChecks
     public let screenshots: [EvidenceScreenshot]
     public let omittedScreenshots: Int
     public let unavailableScreens: Int
@@ -1842,11 +1879,12 @@ public struct ResultEvidenceSummary: Codable, Equatable, Sendable {
     public let patchTruncated: Bool
     public let problem: String?
 
-    public init(task: String, run: Int, commit: String, receipt: String, screenshots: [EvidenceScreenshot] = [], omittedScreenshots: Int, unavailableScreens: Int, files: [ResultDiffEntry] = [], hunks: [EvidenceHunk] = [], omittedFiles: Int, omittedHunks: Int, omittedLines: Int, shortenedLines: Int, patchTruncated: Bool, problem: String? = nil) {
+    public init(task: String, run: Int, commit: String, receipt: String, checks: EvidenceChecks, screenshots: [EvidenceScreenshot] = [], omittedScreenshots: Int, unavailableScreens: Int, files: [ResultDiffEntry] = [], hunks: [EvidenceHunk] = [], omittedFiles: Int, omittedHunks: Int, omittedLines: Int, shortenedLines: Int, patchTruncated: Bool, problem: String? = nil) {
         self.task = task
         self.run = run
         self.commit = commit
         self.receipt = receipt
+        self.checks = checks
         self.screenshots = screenshots
         self.omittedScreenshots = omittedScreenshots
         self.unavailableScreens = unavailableScreens

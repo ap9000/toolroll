@@ -1192,7 +1192,7 @@ function buildResultCard(input: {
   return {
     id: `task:${item.rootId}`,
     kind: "result",
-    ...(input.withEvidence && lastBuilder && lastBuilder.taskRef === ref?.id ? resultEvidenceOf(store, evidenceRoot, lastBuilder, assignment) : {}),
+    ...(input.withEvidence && lastBuilder && lastBuilder.taskRef === ref?.id ? resultEvidenceOf(store, evidenceRoot, lastBuilder, assignment, now) : {}),
     source: "needs-you",
     title: item.title,
     summary: oneLineOf(lastBuilder?.handoff ?? item.status.detail ?? "Check the result, then accept it or send it back.", 220),

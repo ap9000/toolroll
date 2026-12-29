@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "3dc9e3dbbb8564af88afa2be21fd4ab82dec06d3d40d213b676c1335120d084d";
+    "1a23f270d39330a1ad98e40fcd213c4068879569b400a3a0dcfd6df3a7026970";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1037,6 +1037,28 @@ pub struct DiffFile {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct EvidenceCheckRow {
+    pub label: String,
+    pub result: String,
+    pub artifact: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct EvidenceChecks {
+    pub status: String,
+    pub level: Option<String>,
+    pub exit_code: Option<i64>,
+    pub log_artifact_id: Option<i64>,
+    pub skipped: bool,
+    pub stale: bool,
+    pub shortened: bool,
+    pub rows: Vec<EvidenceCheckRow>,
+    pub omitted_rows: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EvidenceScreenshot {
     pub artifact: i64,
     pub caption: String,
@@ -1058,6 +1080,7 @@ pub struct ResultEvidenceSummary {
     pub run: i64,
     pub commit: String,
     pub receipt: String,
+    pub checks: EvidenceChecks,
     pub screenshots: Vec<EvidenceScreenshot>,
     pub omitted_screenshots: i64,
     pub unavailable_screens: i64,

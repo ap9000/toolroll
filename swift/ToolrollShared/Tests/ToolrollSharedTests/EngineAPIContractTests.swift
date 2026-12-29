@@ -187,6 +187,9 @@ func resultEvidenceIdentity() throws {
     let payload = """
     {"version":1,"task":"cart","deliverable":"code","run":17,"screenshots":[],
      "evidence":{"task":"cart","run":17,"commit":"\(commit)","receipt":"\(receipt)",
+      "checks":{"status":"failed","level":"quick","exitCode":1,"logArtifactId":41,
+       "skipped":true,"stale":false,"shortened":true,"omittedRows":2,
+       "rows":[{"label":"Unit tests","result":"Failed (exit 1)","artifact":41}]},
       "screenshots":[{"artifact":42,"caption":"Cart","side":"main"}],"omittedScreenshots":1,"unavailableScreens":0,
       "files":[{"file":2,"path":"cart.swift","additions":1,"deletions":1,"binary":false,"hunks":1}],
       "hunks":[{"file":2,"header":"@@ -1 +1 @@","lines":["-old","+new…"]}],
@@ -194,6 +197,10 @@ func resultEvidenceIdentity() throws {
     """
     let result = try JSONDecoder().decode(TaskResultResponse.self, from: Data(payload.utf8))
     let evidence = try #require(result.evidence)
+    #expect(evidence.checks.status == "failed" && evidence.checks.exitCode == 1)
+    #expect(evidence.checks.rows.first?.artifact == evidence.checks.logArtifactId)
+    #expect(evidence.checks.skipped && evidence.checks.shortened && !evidence.checks.stale)
+    #expect(evidence.checks.omittedRows == 2)
     #expect(evidence.screenshots.first?.artifact == 42)
     #expect(evidence.hunks.first?.lines == ["-old", "+new…"])
     #expect(evidence.files.first?.file == evidence.hunks.first?.file)

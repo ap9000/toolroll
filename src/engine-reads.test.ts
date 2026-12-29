@@ -2,11 +2,12 @@
  * run_spend.microusd (the web facts and the StepCard.costUsd the Mac, TUI and iPhone read), never "unmeasured"; a
  * subscription build keeps its API-price-equivalent wording. */
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
-import { storeEvidence } from "./evidence.js";
+import { budgetedStatJson, parseNumstat, storeEvidence } from "./evidence.js";
+import { addApprover, propose } from "./scope.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { checkScreenshotCapture } from "./check-screenshots.js";
 import { runFacts, stepCardsOf, taskResultOf } from "./engine-reads.js";
@@ -156,12 +157,20 @@ test("subscription wording is unchanged, and an unpriced API-key build beside it
   expect(runSpendWords(subTokens, null)).toBe("unmeasured — 2k tokens, no dollar figure reported");
 });
 
-test.each(["complete", "other commit", "stopped", "skipped", "short log", "partial", "with skips", "failed"] as const)(
+test.each(["complete", "other commit", "stopped", "skipped", "short log", "partial", "with skips", "failed", "unreadable"] as const)(
   "result evidence binds check output and screens to the selected build (%s)", scenario => {
     const ref = build({ authMode: "subscription", costUsd: null, spend: null });
     const repo = join(dir, "project"), head = "a".repeat(40), other = "a".repeat(39) + "b";
     store.placeTask(ref, repo, {}, AT);
     const run = store.runsFor(ref)[0]!.id;
+    const taskId = `t-${serial}`;
+    for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", AT);
+    addApprover(store, "alex", AT);
+    const scope = propose(store, { taskId, goal: "Check the build", touches: ["a.ts"],
+      acceptance: [{ id: "c1", statement: "Checks run", how: null, evidence: ["manual-review"] }], now: AT });
+    expect(store.sealScopeApproval(taskId, "alex", AT)).toBe(true);
+    store.stampRun(run, { scopeDigest: scope.digest });
+    store.setTaskState(taskId, "done", AT);
     store.recordOutcomeFacts(run, { headRevision: head });
     store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 60000, approvedBy: "operator" }, AT);
     const log = storeEvidence(store, dir, run, "check-log", "check.txt", Buffer.from("(exit 0)"), "npm test", AT,
@@ -171,7 +180,9 @@ test.each(["complete", "other commit", "stopped", "skipped", "short log", "parti
       scenario === "stopped" ? { configured: true, ran: false, attemptFailed: true, failure: "stopped-by-toolroll" }
         : { configured: true, ran: true, exitCode }, AT);
     const status = scenario === "skipped" ? "not-run" : exitCode ? "failed" : "passed";
-    store.recordRunCheck(run, { status, exitCode, suites: [{ name: "Project check", status, exitCode }] }, AT);
+    const suites = scenario === "failed" ? ["Unit", "Integration", "Contract", "App", "Flow"] : ["Project check"];
+    store.recordRunCheck(run, { status, exitCode, suites: suites.map(name => ({ name, status, exitCode })) }, AT);
+    if (scenario === "unreadable") appendFileSync(join(dir, store.getArtifact(log)!.key), "changed");
     if (scenario === "partial" || scenario === "with skips") {
       const empty = { state: "unknown" as const, passed: 0, skipped: 0, failed: 0, total: null };
       store.saveCheckProgress(run, { version: 1, final: true, line: `unit ✓ ${scenario === "partial" ? "1" : "1/2"} · flows ? · app ?`, suites: { flows: empty, app: empty,
@@ -181,11 +192,25 @@ test.each(["complete", "other commit", "stopped", "skipped", "short log", "parti
       storeEvidence(store, dir, run, "screenshot", name + ".png", Buffer.from("89504e470d0a1a0a", "hex"),
         checkScreenshotCapture("evidence/checks/" + name + ".png", revision, "png"), AT, { captureStatus: "ok" });
     }
-    const result = taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run), AT);
+    if (scenario === "complete") {
+      const start = "diff --git a/a.ts b/a.ts\n@@ -1 +1 @@\n+";
+      const patch = start + "a".repeat(256 * 1024 - start.length - 4) + "\n@@ -2 +2 @@\n+b";
+      storeEvidence(store, dir, run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", AT);
+      storeEvidence(store, dir, run, "diff-stat", "stat.json", budgetedStatJson(parseNumstat("2\t0\ta.ts\0", other, head)), "git diff --numstat (exit 0)", AT);
+    }
+    const result = taskResultOf(store, dir, store.taskFamilyOf(taskId, [repo], false)!, store.getRun(run), AT, { principal: "operator", repos: [repo] });
+    if (scenario === "complete") expect.soft(result.evidence).toMatchObject({ patchTruncated: true, omittedLines: 0 });
     expect(result.screenshots.map(one => one.path)).toEqual(["evidence/checks/phone.png"]);
     const state = { complete: /passed/i, "other commit": /another version/i, stopped: /cut short/i, skipped: /skipped/i,
-      "short log": /shortened/i, partial: /incomplete/i, "with skips": /incomplete/i, failed: /failed/i }[scenario];
-    expect(result.proof?.[0]).toMatchObject({ artifact: log, result: expect.stringMatching(state) });
+      "short log": /shortened/i, partial: /incomplete/i, "with skips": /incomplete/i, failed: /failed/i, unreadable: /unavailable/i }[scenario];
+    expect(result.proof?.[0]).toMatchObject({ artifact: scenario === "unreadable" ? null : log, result: expect.stringMatching(state) });
+    expect.soft(result.evidence).toMatchObject({ checks: {
+      status: scenario === "complete" ? "passed" : scenario === "failed" ? "failed" : scenario === "stopped" ? "not-run" : "unavailable",
+      stale: scenario === "other commit", shortened: scenario === "short log", skipped: scenario === "skipped" || scenario === "with skips",
+      rows: result.proof?.slice(0, 4), omittedRows: scenario === "failed" ? 1 : 0,
+      ...(scenario === "unreadable" ? { logArtifactId: null } : {}),
+      ...(scenario === "failed" ? { exitCode: 1, logArtifactId: log } : {}),
+    } });
     if (scenario === "partial" || scenario === "with skips") expect(result.proof?.[1]?.result).toMatch(scenario === "partial" ? /cut short/i : /skipped/i);
     if (scenario !== "complete") expect(JSON.stringify(result.proof)).not.toMatch(/passed/i);
     if (scenario === "complete") {

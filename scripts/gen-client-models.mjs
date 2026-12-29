@@ -547,6 +547,8 @@ const PATH_TYPE_NAMES = {
 for (const parent of ["resultDiff", "taskResult", "decideDeck.cards[]", "roadmapReorderProposal.card", "roadmapBatch.card", "chatTray.items[].card"]) {
   const path = `responses.${parent}.evidence`;
   PATH_TYPE_NAMES[path] = { rust: "ResultEvidenceSummary", swift: "ResultEvidenceSummary" };
+  PATH_TYPE_NAMES[`${path}.checks`] = { rust: "EvidenceChecks", swift: "EvidenceChecks" };
+  PATH_TYPE_NAMES[`${path}.checks.rows[]`] = { rust: "EvidenceCheckRow", swift: "EvidenceCheckRow" };
   PATH_TYPE_NAMES[`${path}.screenshots[]`] = { rust: "EvidenceScreenshot", swift: "EvidenceScreenshot" };
   PATH_TYPE_NAMES[`${path}.files[]`] = PATH_TYPE_NAMES["responses.resultDiff.files[]"];
   PATH_TYPE_NAMES[`${path}.hunks[]`] = { rust: "EvidenceHunk", swift: "EvidenceHunk" };
