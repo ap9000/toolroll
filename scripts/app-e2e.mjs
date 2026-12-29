@@ -1356,11 +1356,9 @@ async function sendBack(id, note) {
   }
   await plannerDrafted(child, "the planner's updated plan");
   // The open page reloads itself with the finished plan. Going anywhere before that would race its reload.
-  await page.waitForFunction(() => {
-    const row = document.querySelector('.k-steprows .k-steprow[data-step-row="plan"]');
-    return row !== null && !/Updating the plan/.test(row.textContent ?? "");
-  }, null, { timeout: 30_000 });
-  await page.waitForLoadState("load");
+  // What it comes back as (the plan to approve, or its steps) differs, so only the old state has to be gone.
+  await page.waitForFunction(() => document.readyState === "complete"
+    && !/Updating the plan/.test(document.querySelector('.k-steprows .k-steprow[data-step-row="plan"]')?.textContent ?? ""), null, { timeout: 30_000 });
   return child;
 }
 const branchFile = (runId, file) => execFileSync("git", ["-C", repo, "show", `refs/heads/${rows(`SELECT branch FROM run WHERE id = ${runId}`)[0].branch}:${file}`], { encoding: "utf8" });
