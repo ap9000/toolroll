@@ -233,6 +233,23 @@ test.skipIf(loadPtySpawn() === null)("a start stopped at any moment leaves nothi
   }
 });
 
+// A person who reads "too long" tries again for ever, and so does a retry. Only a start that truly ran out of time says it.
+test.skipIf(loadPtySpawn() === null)("an error heard after the deadline keeps its own words, and only a missed deadline says too slow", async () => {
+  const start = (binary: string) => startAgentPty(store, () => [join(dir, "shop")], () => ({ PATH: bins, HOME: dir }), { binary, args: [] }, { cwd: dir, cols: 80, rows: 24 }, null, () => null);
+  const real = Date.now;
+  try {
+    const missing = start("no-such-agent");
+    // The console hears the answer with its three seconds already gone.
+    Date.now = () => real() + 60_000;
+    await expect(missing).rejects.toThrow("isn't installed on this computer");
+    // This job is already past its deadline when the worker reads it.
+    Date.now = () => real() - 60_000;
+    const late = start("no-such-agent");
+    Date.now = real;
+    await expect(late).rejects.toThrow(TOO_SLOW);
+  } finally { Date.now = real; }
+});
+
 test("a console that stops while Codex is being asked starts nothing", async () => {
   const { phone, signIn, prove } = await setUp();
   const asked = await prove();

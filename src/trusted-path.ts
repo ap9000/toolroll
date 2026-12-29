@@ -21,7 +21,8 @@ const ACL_CHANGE: ReadonlySet<string> = new Set(["write", "append", "add_file", 
 const ACL_RIGHTS: ReadonlySet<string> = new Set([...ACL_CHANGE, "read", "execute", "readattr", "readextattr", "readsecurity", "list", "search", "file_inherit", "directory_inherit", "limit_inherit", "only_inherit"]);
 const ACL_READ_MS = 3_000;
 
-export type AclVerdict = { ok: true } | { ok: false; why: string };
+/** `late`: refused only because the time to read it ran out. */
+export type AclVerdict = { ok: true } | { ok: false; why: string; late?: true };
 export type AclReader = (path: string) => AclVerdict;
 type Verdict = { ok: true } | { ok: false; why: string };
 
@@ -40,7 +41,7 @@ export function boundedAcl(deadline: number, read: ((path: string, ms: number) =
     let verdict = seen.get(path);
     if (verdict === undefined) {
       const left = deadline - Date.now();
-      verdict = left <= 0 ? { ok: false, why: "can't be read in time" } : read(path, Math.min(left, ACL_READ_MS));
+      verdict = left <= 0 ? { ok: false, why: "can't be read in time", late: true } : read(path, Math.min(left, ACL_READ_MS));
       seen.set(path, verdict);
     }
     return verdict;
@@ -179,6 +180,8 @@ function macAclWithin(path: string, ms: number): AclVerdict {
   // A name with a control character could forge an entry line: refused before asking.
   if (/[\u0000-\u001f\u007f]/.test(path)) return { ok: false, why: "can't be read (a control character in the path)" };
   const ran = spawnSync("/bin/ls", ["-lde", "--", path], { encoding: "utf8", timeout: Math.max(1, Math.floor(ms)), env: { LC_ALL: "C", PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
-  if (ran.status !== 0 || typeof ran.stdout !== "string") return { ok: false, why: "can't be read" };
+  if (ran.status !== 0 || typeof ran.stdout !== "string") {
+    return { ok: false, why: "can't be read", ...((ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? { late: true as const } : {}) };
+  }
   return aclVerdictOf(ran.stdout);
 }

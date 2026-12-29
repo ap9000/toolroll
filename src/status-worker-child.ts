@@ -21,14 +21,15 @@ async function admit(job: StatusJob | SetupJob, store: ExclusionRecords | null):
   return await answer && process.connected && !stop.signal.aborted && Date.now() < job.deadline;
 }
 
+const notStarted = "The terminal didn't start.";
 const unreadable = "Toolroll couldn't read its own records, so it won't start a program.";
-function refused(message: string): void {
-  send({ kind: "error", message });
+function refused(message: string, late = false): void {
+  send({ kind: "error", message, ...(late ? { late } : {}) });
   if (process.connected) process.disconnect?.();
 }
 
 async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | void> {
-  if (Date.now() >= job.deadline || stop.signal.aborted) return null;
+  if (Date.now() >= job.deadline || stop.signal.aborted) return "pane" in job ? refused(notStarted, true) : null;
   const store = job.database === null ? null : openExclusionRecords(job.database, job.identity, job.schema);
   try {
     if (job.database !== null && !store) {
@@ -40,17 +41,24 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
     const unchanged = async (before: string[]) => {
       const now = await excludedFolders(source, job.extra);
       return now !== null && now.length === before.length && now.every((path, index) => path === before[index])
-        && (!store || store.databaseFileCurrent()) && Date.now() < deadline;
+        && (!store || store.databaseFileCurrent());
     };
     if ("pane" in job) {
       const { runAgentPty } = await import("./agent-pty-worker.js");
       const untrusted = await excludedFolders(source, job.extra);
       if (!untrusted) return refused(unreadable);
-      const launch = prepareCommand(binary, env, untrusted, deadline);
+      // Only a check that ran out of time makes a refusal late. Anything found wrong keeps its own words, however slow.
+      let late = false;
+      const launch = prepareCommand(binary, env, untrusted, deadline, process.getuid?.(), at => {
+        const read = boundedAcl(at);
+        return read && (path => { const verdict = read(path); if (!verdict.ok && verdict.late) late = true; return verdict; });
+      });
       const changed = `\`${binary}\` changed while it was being checked. Try again.`;
-      if (!launch.ok) return refused(launch.missing ? `\`${binary}\` isn't installed on this computer.` : `Toolroll won't run \`${binary}\`: ${launch.why}.`);
+      if (!launch.ok) return refused(launch.missing ? `\`${binary}\` isn't installed on this computer.` : `Toolroll won't run \`${binary}\`: ${launch.why}.`, late);
       const found = launch.confirm();
-      if (!found || !await unchanged(untrusted)) return refused(changed);
+      if (!found) return refused(changed, late);
+      if (!await unchanged(untrusted)) return refused(changed);
+      if (Date.now() >= deadline) return refused(changed, true); // wall-clock: the console's deadline, read in another process
       const at = { cwd: job.pane.cwd, terminal: true };
       const start: ReturnType<typeof npmCommand> = binary === "npm" ? npmCommand(job.args, { ...at, env: { ...found.env, PATH: env["PATH"] } }) : ownStart(binary, found, job.args, at);
       const command = { ...start, env: { ...start.env, TERM: "xterm-256color", COLORTERM: "truecolor",
@@ -61,7 +69,7 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
     const probe = statusProbe({
       ...source, untrusted: () => job.extra, env, deadline, signal: stop.signal,
       group: (pid, cwd, timedOut = false) => send({ kind: "group", pid, cwd, timedOut }),
-      admit: () => admit(job, store), unchanged,
+      admit: () => admit(job, store), unchanged: async before => await unchanged(before) && Date.now() < deadline,
     });
     const result = await probe(binary, job.args);
     const value = signInFacts(provider, result);
@@ -85,7 +93,7 @@ process.on("message", function receive(job: StatusJob | SetupJob | "stop" | bool
   if (typeof job === "boolean") return;
   if ("pane" in job) {
     process.off("message", receive);
-    void run(job).catch(() => refused("The terminal didn't start."));
+    void run(job).catch(async error => refused(notStarted, error instanceof (await import("./agent-pty-worker.js")).Late));
   } else {
     void run(job).catch(() => null).then(answer => send({ kind: "result", answer }));
   }

@@ -12,7 +12,7 @@ export type SetupJob = ReturnType<typeof statusSource> & Program & { pane: Pane;
 export type Command = { file: string; args: string[]; env: Record<string, string> };
 type Exit = { exitCode: number; signal?: number };
 export type Output = { kind: "started"; pid: number; tty: string | null } | { kind: "data"; data: string }
-  | { kind: "drained"; bytes: number } | { kind: "exit"; exit: Exit } | { kind: "error"; message: string }
+  | { kind: "drained"; bytes: number } | { kind: "exit"; exit: Exit } | { kind: "error"; message: string; late?: true }
   | { kind: "standIn"; command: Command };
 export type Input = { kind: "write"; data: string } | { kind: "resize"; cols: number; rows: number }
   | { kind: "kill"; signal: string | undefined } | { kind: "pause" | "resume" | "drop" } | { kind: "read"; bytes: number };
@@ -87,7 +87,7 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
         return;
       }
       switch (message.kind) {
-        case "error": return fail(Date.now() >= deadline ? TOO_SLOW : message.message);
+        case "error": return fail(message.late ? TOO_SLOW : message.message);
         case "started":
           clearTimeout(timer);
           resolve({

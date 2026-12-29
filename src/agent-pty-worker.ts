@@ -2,6 +2,9 @@ import type { Command, Input, Output, SetupJob } from "./agent-pty.js";
 import { loadPtySpawn } from "./pty-spawn.js";
 import { killGroup } from "./status-executor.js";
 
+/** The deadline ended this start, not anything wrong with the program. */
+export class Late extends Error {}
+
 /** Worker side. Keep both directions bounded across the worker hop. Input counts until the native write queue
  * drains. Pause reads while a window of output is in transit, independently of viewer flow control. */
 export async function runAgentPty(job: SetupJob, command: Command, admit: () => Promise<boolean>): Promise<void> {
@@ -14,8 +17,10 @@ export async function runAgentPty(job: SetupJob, command: Command, admit: () => 
     return;
   }
   const spawn = loadPtySpawn();
-  if (!spawn || !await admit()) throw Error("refused");
-  if (Date.now() >= job.deadline || !process.connected) throw Error("refused"); // wall-clock: the console's deadline, read in another process
+  if (!spawn) throw Error("refused");
+  const admitted = await admit();
+  if (Date.now() >= job.deadline) throw new Late(); // wall-clock: the console's deadline, read in another process
+  if (!admitted || !process.connected) throw Error("refused");
   const pty = spawn(command.file, command.args, { ...job.pane, env: command.env });
   // For its first moments a program doesn't lead its group yet, so end it by its own number first. It is still this
   // worker's child, so that number can't be anyone else's.
