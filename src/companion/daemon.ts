@@ -182,6 +182,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "agents.signin.read.v1",
   "agents.signin.start.v1",
   "agents.signin.cancel.v1",
+  "agents.signin.code.v1",
 ]);
 
 /** Lead chat from a paired iPhone (ADR 0006): approvers only (the handlers refuse anyone else), on only when the console
@@ -1770,6 +1771,7 @@ export class CompanionDaemonEngine {
               "agents.signin.read.v1": () => a.agents!.signIn.read(p, params),
               "agents.signin.start.v1": () => a.agents!.signIn.start(p, params),
               "agents.signin.cancel.v1": () => a.agents!.signIn.cancel(p, params),
+              "agents.signin.code.v1": () => a.agents!.signIn.code(p, params),
             } : {}),
             "passkey.policy": () => a.passkeyPolicy(p, params),
             "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.new": () => c.chatNew(p, params), "team.leads.v1": () => c.teamLeads!(p, params), "team.lead.create.v1": () => c.teamLeadCreate!(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.queued.remove": () => c.chatQueuedRemove(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),

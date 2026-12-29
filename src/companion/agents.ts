@@ -81,7 +81,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const reports = gate.as(p, () => toolDiagnostics(store, p.accountName, path => path === null ? runtime.visible(null) : gate.canSee(p, path), repo, runtime.clock()));
     return { version: 1, project, projects, canChange, digest, ...(reports.length ? { toolDiagnostics: reports } : {}),
       agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state,
-        ...(id === "codex" && signIn.offered(p, state) ? { signIn: "code" } : {}) })), checkedAt: inventory.checkedAt,
+        ...(signIn.offered(p, id, state) ? { signIn: id === "codex" ? "code" : "link" } : {}) })), checkedAt: inventory.checkedAt,
       roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null,
         ...(shown?.effort ? { effort: shown.effort } : {}), ...(shown?.effortUnavailable ? { effortUnavailable: true } : {}),
         overridden: projectLead(store, repo) !== null }],

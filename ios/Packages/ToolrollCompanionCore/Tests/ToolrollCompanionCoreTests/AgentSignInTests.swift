@@ -17,6 +17,23 @@ func signInCodeNeedsTheRealAddress() throws {
     #expect(throws: CompanionRPCError.self) { try read(provider: "claude") }
 }
 
+@Test("Claude's link opens only its own sign-in page, and only a whole code is sent back")
+func claudeSignInLinkAndCode() throws {
+    let link = "https://claude.ai/oauth/authorize?z-6zz_made-up-sign-in-for-this-test"
+    func read(_ url: String, code: String? = nil) throws -> AgentSignIn {
+        try AgentSignIn(provider: "claude", state: .waiting, id: "one", url: url, code: code).validated(for: "claude")
+    }
+    #expect(try read(link).claudeLink?.absoluteString == link)
+    for url in ["https://claude.ai.example.com/oauth/authorize?" + String(repeating: "z", count: 40), link.replacingOccurrences(of: "https", with: "http"),
+                "https://claude.ai@example.com/oauth/authorize?" + String(repeating: "z", count: 40), link + "#elsewhere", link + "\n", "https://claude.ai/share"] {
+        #expect(throws: CompanionRPCError.self) { try read(url) }
+    }
+    #expect(throws: CompanionRPCError.self) { try read(link, code: "ABCD-12345") }
+    #expect(throws: CompanionRPCError.self) { try AgentSignIn(provider: "codex", state: .waiting, url: link, code: "ABCD-12345").validated(for: "codex") }
+    #expect(AgentSignIn.claudeCode("  made-up_code#its-state\n") == "made-up_code#its-state")
+    for bad in ["", "short", "two words", "made-up\nrm -rf", "made-up#one#two", String(repeating: "x", count: 1025)] { #expect(AgentSignIn.claudeCode(bad) == nil) }
+}
+
 @Test("Starting a sign-in signs exactly that act, and never uses the unlocked session")
 func signInChallengeContract() throws {
     func challenge(_ binding: String, eligible: Bool = false) throws -> ApprovalChallengeResponse {

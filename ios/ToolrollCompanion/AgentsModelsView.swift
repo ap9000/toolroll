@@ -65,7 +65,7 @@ struct AgentsModelsView: View {
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
         .sheet(item: $signingIn) { agent in
-            AgentSignInView(appState: appState, name: agent.name) { Task { await load(check: true) } }
+            AgentSignInView(appState: appState, provider: agent.id, name: agent.name) { Task { await load(check: true) } }
         }
         .sheet(item: $editing) { choice in
             if let settings, loadedPairing == appState.chatScope {
@@ -218,7 +218,7 @@ struct AgentsModelsView: View {
                              : agent.state == "signed-out" ? "Signed out" : "Sign-in unknown")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
-                    if agent.signIn == "code" {
+                    if agent.signIn == "code" || agent.signIn == "link" {
                         Spacer(minLength: 0)
                         Button("Sign in") { signingIn = agent }
                             .buttonStyle(.borderless)

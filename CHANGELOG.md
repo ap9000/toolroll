@@ -11,8 +11,8 @@ the older format.
 
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
-- **Sign in to Codex from your iPhone.** In Settings → Agents & Models, confirm with your passkey and enter the code
-  on OpenAI’s page. The login stays on your Mac.
+- **Sign in agents from your iPhone.** Sign Claude or Codex in again from Settings → Agents & Models, with your passkey.
+  The login stays on your Mac.
 - **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
   GPT-6.3 Astra offers Persistent when Codex lists it.
 

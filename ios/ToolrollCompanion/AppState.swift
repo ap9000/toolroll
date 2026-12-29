@@ -626,10 +626,16 @@ final class CompanionAppState {
         return try await fetch { try await $0.cancelAgentSignIn(provider, id: id) }
     }
 
+    /// Gives Claude's one-time code to the sign-in waiting on that Mac. It is never saved here.
+    func sendAgentSignInCode(_ provider: String, id: String, code: String, pairing: String?) async throws -> AgentSignIn {
+        guard pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.sendAgentSignInCode(provider, id: id, code: code) }
+    }
+
     /// Starts an agent's own sign-in on the Mac on screen. Always a passkey of its own, never the unlocked session.
     func startAgentSignIn(_ provider: String, pairing opened: String?) async throws -> AgentSignIn {
         guard opened == chatScope else { throw CompanionMacRoutingError.notActive }
-        if isDemoMode { return await demoSource.startSampleSignIn() }
+        if isDemoMode { return await demoSource.startSampleSignIn(provider) }
         guard !actionInFlight, supportsModels, canRunActions, let pairing = chatScope,
               let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
         actionInFlight = true

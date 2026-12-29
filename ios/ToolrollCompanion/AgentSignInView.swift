@@ -3,19 +3,25 @@ import ToolrollShared
 import ToolrollSharedUI
 import SwiftUI
 
-/// Signs Codex in on the Mac: one passkey, then a code to enter on OpenAI's own page. The login never leaves the Mac.
+/// Signs an agent in on the Mac after one passkey. Codex gives a code to enter on OpenAI's own page; Claude's page gives
+/// one to bring back. The login never leaves the Mac.
 struct AgentSignInView: View {
     let appState: CompanionAppState
+    let provider: String
     let name: String
     /// The agent finished signing in.
     let finished: () -> Void
-    private let provider = "codex"
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var read: AgentSignIn?
     @State private var problem: String?
     @State private var copied = 0
     @State private var attempt = 0
+    /// Claude's code, only while it's being entered.
+    @State private var pasted = ""
+    @State private var sending = false
+    @State private var sent = false
+    @State private var codeProblem: String?
     /// The Mac that was on screen when this opened: nothing here ever acts on another one.
     @State private var pairing: String?
 
@@ -26,7 +32,7 @@ struct AgentSignInView: View {
                     if let problem {
                         Section {
                             Text(problem)
-                            Button("Try again") { self.problem = nil; read = nil; attempt += 1 }
+                            Button("Try again") { self.problem = nil; read = nil; sent = false; codeProblem = nil; attempt += 1 }
                                 .accessibilityIdentifier("signin.retry")
                         }
                     } else if read?.state == .done {
@@ -37,9 +43,11 @@ struct AgentSignInView: View {
                         }
                     } else if read?.state == .waiting, let code = read?.code {
                         waiting(code)
+                    } else if read?.state == .waiting, let link = read?.claudeLink {
+                        claude(link)
                     } else {
                         Section {
-                            working(read?.state == .checking ? "Checking…" : "Getting a code…")
+                            working(read?.state == .checking ? "Checking…" : provider == "claude" ? "Getting your link…" : "Getting a code…")
                         }
                     }
                 }
@@ -94,6 +102,67 @@ struct AgentSignInView: View {
         }
         Section {
             working("Waiting for you to finish…")
+        }
+    }
+
+    @ViewBuilder private func claude(_ link: URL) -> some View {
+        Section {
+            Button("Open Claude", systemImage: "arrow.up.right.square") { openURL(link) }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("signin.open")
+        } footer: {
+            Text("Sign in there, then copy the code it shows.")
+        }
+        Section {
+            HStack {
+                TextField("Paste the code", text: $pasted)
+                    .font(.body.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .textContentType(.oneTimeCode)
+                    .submitLabel(.continue)
+                    .onSubmit(send)
+                    .accessibilityIdentifier("signin.paste")
+                if pasted.isEmpty {
+                    PasteButton(payloadType: String.self) { words in pasted = words.first ?? "" }
+                        .labelStyle(.titleOnly)
+                        .buttonBorderShape(.capsule)
+                }
+            }
+            .frame(minHeight: 44)
+            .disabled(sending)
+            if sending {
+                working("Sending…")
+            } else {
+                Button("Continue", action: send)
+                    .frame(minHeight: 44)
+                    .disabled(AgentSignIn.claudeCode(pasted) == nil)
+                    .accessibilityIdentifier("signin.continue")
+            }
+        } header: {
+            Text("Claude’s code").textCase(nil)
+        } footer: {
+            if let codeProblem { Text(codeProblem).foregroundStyle(ToolrollTheme.danger) }
+            else { Text("It works once, only for this sign-in, and goes only to your Mac.") }
+        }
+    }
+
+    private func send() {
+        guard !sending, let id = read?.id, let code = AgentSignIn.claudeCode(pasted) else { return }
+        sending = true
+        codeProblem = nil
+        let pairing = pairing
+        Task {
+            defer { sending = false }
+            do {
+                let next = try await appState.sendAgentSignInCode(provider, id: id, code: code, pairing: pairing)
+                guard next.id == read?.id else { return }
+                sent = true
+                pasted = ""
+                read = next
+            } catch {
+                codeProblem = words(error)
+            }
         }
     }
 
@@ -169,6 +238,8 @@ struct AgentSignInView: View {
                 continue
             }
             guard next.id == open.id else { problem = "This sign-in ended. Try again."; return }
+            // An answer asked for before the code went out would show the field again.
+            if sent, next.state == .waiting { continue }
             read = next
         }
         if read?.state == .failed { problem = read?.message ?? "\(name) didn’t finish signing in. Try again." }

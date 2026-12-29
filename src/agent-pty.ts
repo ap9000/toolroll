@@ -6,7 +6,8 @@ import { BACKGROUND_STATUS_TIMEOUT_MS } from "./status-probe.js";
 import type { Store } from "./store.js";
 
 type Pane = { cwd: string; cols: number; rows: number };
-type Program = { binary: string; args: readonly string[] };
+/** `browser: false` keeps the program from opening a page on this computer: the person is on their phone. */
+type Program = { binary: string; args: readonly string[]; browser?: false };
 export type SetupJob = ReturnType<typeof statusSource> & Program & { pane: Pane; native: boolean };
 type Command = { file: string; args: string[]; env: Record<string, string> };
 type Exit = { exitCode: number; signal?: number };
