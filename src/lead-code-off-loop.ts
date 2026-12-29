@@ -22,6 +22,9 @@ import type { Store } from "./store.js";
 export const MAX_LEAD_CODE_THREADS = 2;
 const IDLE_WORKER_TTL_MS = 60_000;
 const CANCEL_GRACE_MS = 150;
+/** How long a cancelled read's worker has to collect its killed git. Only that worker can: ended first, it leaves a
+ * dead process behind for as long as the console runs. Past this (git stuck in the kernel), it is ended anyway. */
+const CANCEL_REAP_MS = 5_000;
 const CANCELLED_RESULT: LeadToolResult = { ok: false, message: "That read was cancelled." };
 
 export type LeadCodeOffLoopInput = {
@@ -35,6 +38,8 @@ export type LeadCodeOffLoopOptions = {
   timeoutMs?: number | undefined;
   regexTimeoutMs?: number | undefined;
   signal?: AbortSignal | undefined;
+  /** How long a cancelled read may take to end itself before its git is killed (tests: 0, as on a busy computer). */
+  cancelGraceMs?: number | undefined;
 };
 
 type PooledWorker = {
@@ -47,6 +52,7 @@ type QueuedJob = {
   id: number;
   job: LeadCodeWorkerJob;
   signal?: AbortSignal | undefined;
+  cancelGraceMs: number;
   resolve: (result: LeadToolResult) => void;
   removeAbort?: (() => void) | undefined;
   cancelled: boolean;
@@ -73,13 +79,11 @@ function killProcessGroup(pid: number, signal: NodeJS.Signals): void {
   } catch { /* already gone */ }
 }
 
-function processAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
+/** Whether `said` came within `ms`. */
+async function within(said: Promise<true>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>(done => { timer = setTimeout(() => done(false), ms); timer.unref?.(); });
+  try { return await Promise.race([said, late]); } finally { clearTimeout(timer); }
 }
 
 function currentWorkerEnv(): { env: NodeJS.ProcessEnv; envKey: string } {
@@ -218,8 +222,10 @@ async function executeQueuedJob(queued: QueuedJob): Promise<void> {
       ackCancel?.();
       return;
     }
-    if (msg.type === "result" && !cancelling) {
-      finish(msg.result, true);
+    if (msg.type === "result") {
+      // Finished just as it was stopped: its git is collected, so this answers the cancel too.
+      if (cancelling) ackCancel?.();
+      else finish(msg.result, true);
     }
   };
 
@@ -251,26 +257,12 @@ async function executeQueuedJob(queued: QueuedJob): Promise<void> {
     try { worker.postMessage(cancelMsg); } catch { /* already exiting */ }
 
     void (async () => {
-      await new Promise<void>(done => {
-        let resolved = false;
-        const complete = (): void => {
-          if (resolved) return;
-          resolved = true;
-          clearTimeout(grace);
-          ackCancel = null;
-          done();
-        };
-        ackCancel = complete;
-        const grace = setTimeout(complete, CANCEL_GRACE_MS);
-        grace.unref?.();
-      });
-
-      for (const pid of childPids) {
-        killProcessGroup(pid, "SIGTERM");
-      }
-      if ([...childPids].some(processAlive)) {
+      const acked = new Promise<true>(done => { ackCancel = () => done(true); });
+      if (!await within(acked, queued.cancelGraceMs)) {
         for (const pid of childPids) killProcessGroup(pid, "SIGKILL");
+        await within(acked, CANCEL_REAP_MS);
       }
+      ackCancel = null;
       liveWorkers.delete(worker);
       try { await worker.terminate(); } catch { /* already ended */ }
       for (const pid of childPids) killProcessGroup(pid, "SIGKILL");
@@ -325,6 +317,7 @@ export function runLeadCodeOffLoop(
       id: nextJobId++,
       job,
       signal: options?.signal,
+      cancelGraceMs: options?.cancelGraceMs ?? CANCEL_GRACE_MS,
       resolve,
       cancelled: false,
     };
