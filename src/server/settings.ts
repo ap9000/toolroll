@@ -1,7 +1,8 @@
 import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
 import { cardButtonProject } from "../chat-card.js";
-import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
+import { leadCatalog, effortProblem, leadEfforts } from "../lead-effort.js";
+import { leadConfigFor, projectLead, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { projectCanvas } from "./library.js";
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
@@ -1020,13 +1021,17 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { url, response, now, project } = ctx;
     const who = browserCaller(ctx.who);
     const config = store.getChatConfig();
+    const effortsFor = leadCatalog(providerHome);
+    const codexModels = modelOptions(store, "codex", now, providerHome);
     const facts: LeadFormFacts = {
       keyFacts: (["anthropic-api", "openrouter-api"] as const).map(one => {
         const found = chatKeyFor(one);
         return { provider: one, state: found === null ? "none" : found.source, tail: found === null || found.source === "environment" ? null : redactToken(found.key) };
       }),
       openrouterModels: chatCatalogKnown()?.map(one => one.id) ?? null,
-      liveModels: [...modelOptions(store, "claude", now, providerHome), ...modelOptions(store, "codex", now, providerHome)],
+      liveModels: [...modelOptions(store, "claude", now, providerHome), ...codexModels],
+      claudeEfforts: effortsFor("claude-subscription", "opus"),
+      codexEfforts: Object.fromEntries(codexModels.map(({ value }) => [value, effortsFor("codex-subscription", value)])),
       csrf: who.session.csrf,
       returnTo: "/settings/lead",
     };
@@ -1044,7 +1049,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       kind: "settings-lead",
       data: {
         facts,
-        current: config === null ? null : { provider: config.provider, model: config.model, weeklyCeilingMicrousd: config.weeklyCeilingMicrousd, dailyTurns: config.dailyTurns },
+        current: config === null ? null : { provider: config.provider, model: config.model, effort: config.effort ?? null, effortUnavailable: config.effortUnavailable === true, weeklyCeilingMicrousd: config.weeklyCeilingMicrousd, dailyTurns: config.dailyTurns },
         signedIn,
         command: agentSignInCommand(),
         words: leadWords(),
@@ -2962,7 +2967,15 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const current = own === null ? "" : `${own.provider}|${own.model ?? ""}`;
       return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups, tier: slot.tier !== "routine" };
     });
-    return { roles, scope };
+    const effortsFor = leadCatalog(providerHome);
+    const leadGroups = availableLeadProviders().flatMap(({ provider, agent, label }) => {
+      if (!isSubscriptionChatProvider(provider)) return [];
+      const options = optionsOf(agent as ProviderId).filter(one => one.value !== "default");
+      return [{ provider, logo: agent, label, roles: ["lead"],
+        options: [{ value: "default", label: "Default" }, ...options].map(({ value, label }) =>
+          ({ value, label, efforts: effortsFor(provider, value) })) }];
+    });
+    return { roles, scope, leadGroups };
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
@@ -3454,12 +3467,25 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const done = count === 0 ? "Nothing changed." : `${what}: ${count} change${count === 1 ? "" : "s"} saved for tasks filed from now on.`;
     return { key: "said", words: result.unresolved === null ? done : `${done} Some roles have no model yet, so new tasks can't be filed here.` };
   }
+  function leadSettings(scope: string) {
+    const repo = scope === INSTALLATION_SCOPE ? null : scope;
+    const current = leadConfigFor(store, repo);
+    const override = projectLead(store, repo);
+    const digest = createHash("sha256").update(JSON.stringify([scope, current, override])).digest("hex");
+    return { scope, digest, provider: current?.provider, model: current?.model, effort: current?.effort,
+      effortUnavailable: current?.effortUnavailable, overridden: override !== null };
+  }
   /** Keep the native /engine/models wire format. Native clients post starter routes to the same guarded save. */
   async function modelsRead(ctx: HandlerContext): Promise<void> {
     const { who, response, now } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
     const canChange = operator && (who.authority === "full" || ownerMode(store, now) === "fast");
+    const wantsLead = canChange && ctx.url.searchParams.get("lead") === "1";
+    const scope = ctx.url.searchParams.get("scope") ?? INSTALLATION_SCOPE;
+    if (wantsLead && scope !== INSTALLATION_SCOPE && (!consoleProjects().includes(scope) || !store.accountCanAccess(who.name, scope))) {
+      return respond(response, 404, "application/json", JSON.stringify({ error: "Project unavailable." }));
+    }
     const view = roleMenus(now, new URLSearchParams());
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
@@ -3478,6 +3504,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("models", {
       version: ENGINE_API_VERSION, canChange, digest: stateDigest(store, INSTALLATION_SCOPE), problem: checked.kind === "ok" ? null : browserWords(checked.problem),
       roles, defaultAgent: build?.provider ?? null, presets,
+      ...(wantsLead ? { lead: {
+        ...leadSettings(scope), catalog: view.leadGroups,
+        projects: consoleProjects().filter(repo => store.accountCanAccess(who.name, repo)).map(repo => ({ id: repo, name: projectName(repo) })),
+      } } : {}),
       // Older terminal clients reject unknown fields.
       ...(canChange && ctx.url.searchParams.get("reviewSuggestion") === "1"
         ? { reviewSuggestion: reviewSuggestion(runtime, who.name, null, now) } : {}),
@@ -3493,6 +3523,34 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (["scope", "password", "digest", ...ALL_SLOTS.flatMap(slot => [slotKey(slot), `${slotKey(slot)}-effort`])].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
+    if (body.has("lead") || body.has("lead-effort")) {
+      const choice = body.get("lead");
+      const level = body.get("lead-effort");
+      if (!choice || body.getAll("lead").length !== 1 || body.getAll("lead-effort").length > 1 ||
+          ALL_SLOTS.some(slot => body.sent.has(slotKey(slot)) || body.sent.has(slotKey(slot) + "-effort"))) {
+        return back("problem", "Save one Lead choice at a time.");
+      }
+      const problem = store.transact(() => {
+        if (!verifyModelAuthority(store, modelsAuthority(who, proved.method), now) || store.isDemo()) return "Only a workspace operator can change the Lead.";
+        const repo = scope === INSTALLATION_SCOPE ? null : scope;
+        if (repo !== null && (!consoleProjects().includes(repo) || !store.accountCanAccess(who.name, repo))) return "Project unavailable.";
+        if (leadSettings(scope).digest !== body.get("digest")) return "The Lead changed. Reload and try again.";
+        if (choice === "clear" && repo !== null && level === null) saveSubscriptionLead(store, repo, null, who.name, now);
+        else {
+          const [raw, model, extra] = choice.split("|");
+          const provider = normalizeLeadProvider(raw);
+          if (!provider || raw !== provider || !isSubscriptionChatProvider(provider) || !model || !validModelId(model) || extra !== undefined) return "Choose a subscription and model.";
+          if (repo !== null && !store.getChatConfig()) return "Choose a Lead for All projects first.";
+          const effort = level === "auto" ? null : leadEfforts(provider, model).find(one => one === level);
+          if (effort === undefined) return effortProblem;
+          saveSubscriptionLead(store, repo, { provider, model, effort }, who.name, now);
+        }
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, source: "policy",
+          action: "Set Lead model", outcome: "changed", detail: [choice, level].filter(Boolean).join(" · ") });
+        return null;
+      });
+      return problem ? back("problem", problem) : back("said", "Lead saved.");
+    }
     const change: ModelChange[] = [];
     for (const slot of ALL_SLOTS) {
       const value = body.sent.get(slotKey(slot));

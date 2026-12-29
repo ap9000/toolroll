@@ -1,0 +1,8 @@
+{
+  "challenge": "proof", "verb": "policy", "userVerification": "required", "expiresAt": "later", "rpId": "test",
+  "wording": "All projects: use codex-subscription · gpt-6.3-astra for lead · Effort: Persistent",
+  "binding": {
+    "verb": "policy", "action": "models", "title": "All projects", "project": "all", "role": "lead",
+    "digest": "shown", "provider": "codex-subscription", "model": "gpt-6.3-astra", "effort": "persistent", "repairFollowed": []
+  }
+}

@@ -118,15 +118,7 @@ public struct AgentChatProvider: RawRepresentable, Codable, Hashable, Identifiab
 
 public enum DirectChatEffortDisplay {
     public static func label(for effort: String) -> String {
-        switch effort.lowercased() {
-        case "low": return "Low"
-        case "medium": return "Medium"
-        case "high": return "High"
-        case "xhigh": return "XHigh"
-        case "max": return "Max"
-        case "ultra": return "Ultra"
-        default: return effort.capitalized
-        }
+        LeadModel.label(for: effort.lowercased())
     }
 
     public static func formatTokens(_ count: Int) -> String {

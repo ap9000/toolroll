@@ -3,7 +3,8 @@
  * `file: "sub"`, and `task.pause` / `task.resume` (live-pause vs Gate 2 stopped-run preservation).
  */
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { leadModels } from "../../test/lead-effort.js";
+import { readFileSync, appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -588,6 +589,23 @@ test("paired model settings use the console roles and exact single-use passkey, 
     expect(store.getChatConfig()?.provider).toBe("claude-subscription");
     expect(await session.call("models.set.v1", await signed({ project, role: "lead", clear: true, digest: (await read(project)).digest }))).toMatchObject({ ok: true });
     expect(await read(project)).toMatchObject({ roles: expect.arrayContaining([{ role: "lead", provider: "claude-subscription", model, overridden: false }]) });
+    leadModels();
+    const fixture = JSON.parse(readFileSync(new URL("../../test/fixtures/lead-effort.json", import.meta.url), "utf8"));
+    const { provider, model: slug, effort } = fixture.binding;
+    const select = { provider, model: slug, role: "lead", project: "all" };
+    const choose = async () => ({ ...select, digest: (await read("all")).digest });
+    const picked = { ...await choose(), effort };
+    const challenge = await session.call("approval.challenge", { ...picked, verb: "policy", action: "models" });
+    expect(challenge).toMatchObject({ ok: true, result: { wording: fixture.wording, binding: { ...fixture.binding, digest: picked.digest } } });
+    const confirmed = await signed(picked);
+    expect(await session.call("models.set.v1", { ...confirmed, effort: "auto" })).toMatchObject({ ok: false, code: "passkey_required" });
+    expect(await session.call("models.set.v1", confirmed)).toMatchObject({ ok: true });
+    expect(await session.call("models.set.v1", await signed(await choose()))).toMatchObject({ ok: true });
+    expect(store.getChatConfig()?.effort).toBe("persistent");
+    expect(await session.call("models.set.v1", await signed({ ...await choose(), effort: "auto" }))).toMatchObject({ ok: true });
+    expect(store.getChatConfig()?.effort).toBeNull();
+    expect(await session.call("approval.challenge", { ...picked, digest: (await read("all")).digest, model: "gpt-6.2-astra",
+      verb: "policy", action: "models" })).toMatchObject({ ok: false, code: "invalid_params" });
     const pending = await signed({ ...plan, role: "build", project, digest: (await read(project)).digest });
     store.handle.prepare("UPDATE approver SET projects_json = ? WHERE name = 'alex'").run(JSON.stringify([repoA]));
     expect(await session.call("models.set.v1", pending)).toMatchObject({ ok: false, code: "not_operator" });

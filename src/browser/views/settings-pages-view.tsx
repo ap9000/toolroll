@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
+import { effortWords } from "../direct-chat/helpers.js";
 import { WindowsProjectAccess } from "./windows-project-access.js";
 import { TurboSettings } from "./turbo-settings.js";
 import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../../terminal-grants.js";
@@ -2722,6 +2723,41 @@ function OpenRouterKeyChoice() {
   );
 }
 
+function LeadModelField({ current, facts }: Pick<LeadViewData, "current" | "facts">) {
+  const [provider, setProvider] = useState(current?.provider ?? "claude-subscription");
+  const [model, setModel] = useState(current?.model ?? "default");
+  const [effort, setEffort] = useState(current?.effort ?? "auto");
+  const levelsFor = (agent: string, id: string) => {
+    if (!id || id === "default") return [];
+    if (agent === "claude-subscription") return facts.claudeEfforts ?? [];
+    return agent === "codex-subscription" && Object.hasOwn(facts.codexEfforts ?? {}, id) ? facts.codexEfforts![id]! : [];
+  };
+  const levels = levelsFor(provider, model);
+  const selected = levels.includes(effort) ? effort : "auto";
+  return <>
+    <KFormRow label="Provider">
+      <KSelect id="lead-provider" name="provider" aria-label="Provider" value={provider} onChange={event => {
+        const next = event.target.value;
+        setProvider(next);
+        if (!levelsFor(next, model).includes(effort)) setEffort("auto");
+      }} items={[["codex-subscription", "Codex membership (signed-in CLI)"], ["claude-subscription", "Anthropic membership (signed-in CLI)"],
+        ["gemini-subscription", "Gemini membership"], ["grok-subscription", "Grok membership"],
+        ["anthropic-api", "Anthropic API (direct)"], ["openrouter-api", "OpenRouter API (direct)"]]} />
+    </KFormRow>
+    <KFormRow label="Model" hint="Use default for your membership’s current model. A direct API model needs a pinned price.">
+      <KInput id="lead-model" name="model" aria-label="Model" value={model} list="lead-model-options"
+        onChange={event => setModel(event.target.value)} onBlur={() => setEffort(selected)} />
+      <datalist id="lead-model-options">{facts.liveModels?.map(one => <option key={one.value} value={one.value}>{one.label}</option>)}</datalist>
+    </KFormRow>
+    {levels.length ? <KFormRow label="Effort" hint={selected === "persistent" ? "Works longer and looks for follow-ups. Uses more of your plan." : undefined}>
+      <KSelect name="effort" aria-label="Effort" value={selected} onChange={event => setEffort(event.target.value)}
+        items={["auto", ...levels].map(level => [level, effortWords(level)] as const)} />
+    </KFormRow> : <input type="hidden" name="effort" value="auto" />}
+    {current?.effortUnavailable && current.model === model && current.provider === provider && selected === "auto"
+      ? <KNote>The saved effort is unavailable. Using Auto.</KNote> : null}
+  </>;
+}
+
 export function LeadPageView({ data, said, problem }: { data: LeadViewData; said: string | null; problem: string | null }): React.ReactElement {
   const cur = data.current;
   const returnTo = data.facts.returnTo;
@@ -2876,6 +2912,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
         }
       >
         <SettingsSectionForm
+          leadingFields={<LeadModelField current={cur} facts={data.facts} />}
           form={{
             id: "lead-config-form",
             proof: "lead-config",
@@ -2885,27 +2922,6 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
             save: { label: cur === null ? "Turn the lead on" : "Save" },
             confirm: cur === null ? "Turn the lead on" : "Change the lead's model and limits",
             fields: [
-              {
-                kind: "select",
-                id: "lead-provider",
-                name: "provider",
-                label: "Provider",
-                current: cur?.provider ?? "claude-subscription",
-                items: [
-                  ["codex-subscription", "Codex membership (signed-in CLI)"],
-                  ["claude-subscription", "Anthropic membership (signed-in CLI)"],
-                  ["anthropic-api", "Anthropic API (direct)"],
-                  ["openrouter-api", "OpenRouter API (direct)"],
-                ],
-              },
-              {
-                kind: "input",
-                id: "lead-model",
-                name: "model",
-                label: "Model",
-                hint: "Use default for your membership's current model. A direct API model needs a pinned price.",
-                value: cur?.model ?? "default",
-              },
               {
                 kind: "input",
                 id: "lead-weekly",

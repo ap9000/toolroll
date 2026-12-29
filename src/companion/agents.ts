@@ -1,4 +1,5 @@
 import { INSTALLATION_SCOPE, resolvePhaseAgent } from "../agentconfig.js";
+import { effortProblem, leadEfforts, type LeadEffort } from "../lead-effort.js";
 import { isSubscriptionChatProvider } from "../converse.js";
 import { agentsReadOf } from "../engine-reads.js";
 import { deviceActors, onlyKeys, refuse, sha256, stringOf } from "../engine-service.js";
@@ -13,9 +14,9 @@ import { phoneProjects } from "./projects.js";
 import { canonicalJson, passkeyProofDetail, type RepairPreview } from "./webauthn.js";
 
 type Params = Record<string, unknown>;
-type Catalog = { provider: string; label: string; logo: string; roles: string[]; options: { value: string; label: string }[] };
+type Catalog = { provider: string; label: string; logo: string; roles: string[]; options: { value: string; label: string; efforts?: readonly string[] }[] };
 const slots = SLOTS.filter(slot => slot.tier === "routine" && slot.phase !== "repair");
-const fields = ["project", "role", "provider", "model", "clear", "digest"];
+const fields = ["project", "role", "provider", "model", "effort", "clear", "digest"];
 
 export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnType<typeof createSettingsHandlers>,
   checkAgents: () => Promise<void>, changed: () => void) {
@@ -49,17 +50,13 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       for (const role of view.roles) {
         if (!slots.some(slot => slot.phase === role.key)) continue;
         for (const { provider, label, options } of role.groups) {
-          const group = catalog.get(provider) ?? { provider, logo: provider, label, options, roles: [] };
+          const group: Catalog = catalog.get(provider) ?? { provider, logo: provider, label, options, roles: [] };
           group.roles.push(role.key);
           catalog.set(provider, group);
         }
       }
       // The paired channel is subscription-only. API keys and metered Lead chat stay on the Mac.
-      for (const { provider, agent, label } of settings.availableLeadProviders()) {
-        if (!isSubscriptionChatProvider(provider)) continue;
-        const options = catalog.get(agent)?.options.filter(option => option.value !== "default") ?? [];
-        catalog.set(provider, { provider, logo: agent, label, roles: ["lead"], options: [{ value: "default", label: "Default" }, ...options] });
-      }
+      for (const group of view.leadGroups) catalog.set(group.provider, group);
       return [...catalog.values()];
     });
   }
@@ -79,7 +76,9 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const offer = canChange ? reviewSuggestion(runtime, p.accountName, repo, runtime.clock()) : undefined;
     return { version: 1, project, projects, canChange, digest,
       agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state })), checkedAt: inventory.checkedAt,
-      roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null, overridden: projectLead(store, repo) !== null }],
+      roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null,
+        ...(lead?.effort ? { effort: lead.effort } : {}), ...(lead?.effortUnavailable ? { effortUnavailable: true } : {}),
+        overridden: projectLead(store, repo) !== null }],
       catalog, ...(offer && catalog.some(group => group.provider === offer.provider && group.roles.includes("review") &&
         group.options.some(option => option.value === offer.model)) ? { reviewSuggestion: offer } : {}) };
   }
@@ -108,7 +107,11 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const repairFollowed: RepairPreview[] = slot ? withRepairFollowing(store, scope, [{ slot, to }]).followed
       .map(row => ({ tier: row.slot.tier, clear: row.to === null, provider: row.effective.provider,
         ...(row.effective.model === null ? {} : { model: row.effective.model }) })) : [];
-    const binding = { verb: "policy", action: "models", project, title, digest, role, provider, model, repairFollowed } as const;
+    const requested = params["effort"];
+    const effort: "auto" | LeadEffort | undefined = requested === "auto" ? "auto" : leadEfforts(provider ?? "", model ?? "").find(one => one === requested);
+    if (requested !== undefined && (slot || clear || !effort)) refuse("invalid_params", effortProblem);
+    const binding = { verb: "policy", action: "models", project, title, digest, role, provider, model,
+      ...(effort ? { effort } as const : {}), repairFollowed } as const;
     return { binding, repo, scope, state, slot };
   }
 
@@ -154,7 +157,9 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
         } else {
           const lead = settings.availableLeadProviders().find(one => one.provider === provider);
           if (provider === null) saveSubscriptionLead(store, repo, null, actor, now);
-          else if (lead && isSubscriptionChatProvider(lead.provider) && model !== null) saveSubscriptionLead(store, repo, { provider: lead.provider, model }, actor, now);
+          else if (lead && isSubscriptionChatProvider(lead.provider) && model !== null) saveSubscriptionLead(store, repo, {
+            provider: lead.provider, model, ...(binding.effort ? { effort: binding.effort === "auto" ? null : binding.effort } : {}),
+          }, actor, now);
           else return refuse("invalid_params", "Choose a subscription for Lead.");
         }
         store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, source: "request",

@@ -377,7 +377,7 @@ function problemFromHtml(page: string): string | null {
   }
 }
 
-export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec; children?: React.ReactNode }): React.ReactElement {
+export function SettingsSectionForm({ form, leadingFields, children }: { form: SettingsFormSpec; leadingFields?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
   const pagePath = usePagePath();
   const [stepUpValue, setStepUpValue] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -444,6 +444,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
   if (!form.proof || !proofRow) {
     return (
       <HiddenPostForm action={form.action} id={formId} hiddenFields={form.hidden}>
+        {leadingFields}
         {form.fields.map((field, idx) => (
           <SettingsFieldView key={idx} field={field} />
         ))}
@@ -661,6 +662,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
         }}
         onSubmit={handleSubmit}
       >
+        {leadingFields}
         {form.fields.map((field, idx) => (
           <SettingsFieldView key={idx} field={field} />
         ))}

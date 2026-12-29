@@ -9,6 +9,9 @@ the older format.
 
 ### New
 
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
+
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
   see how long the current step has been running or open a thread that needs you.
 

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { astra, leadModels } from "../test/lead-effort.js";
 import { deterministicJson } from "./canonical-json.js";
 import { run } from "./exec.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
@@ -563,7 +564,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   });
 
-  test("Codex live session resumes thread in a reply-private CODEX_HOME (not --ephemeral), records cached_input_tokens, and deletes CODEX_HOME on close", async () => {
+  test.each([null, "high", "persistent"] as const)("Codex effort %s: live session resumes thread in a reply-private CODEX_HOME (not --ephemeral), records cached_input_tokens, and deletes CODEX_HOME on close", async effort => {
+    leadModels();
+    const chosen = { model: astra, ...(effort ? { effort } : {}) };
     const sourceHome = mkdtempSync(join(tmpdir(), "so-codex-src-"));
     try {
       writeFileSync(join(sourceHome, "auth.json"), '{"access_token":"dummy-auth-copy"}', { mode: 0o600 });
@@ -572,7 +575,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 
       const calls: { args: readonly string[]; stdin: string; codexHome: string | undefined }[] = [];
       const session = createSubscriptionLeadSession(
-        { provider: "codex-subscription", model: "gpt-5.2", system: "SYSTEM-CANARY", coreTools: TOOLS },
+        { provider: "codex-subscription", ...chosen, system: "SYSTEM-CANARY", coreTools: TOOLS },
         {
           codexHomeSource: () => sourceHome,
           runner: async (_file, args, options) => {
@@ -622,6 +625,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       expect(r2).toMatchObject({ ok: true, answer: { text: "Done.", tokensIn: 9250, cacheReadTokens: 9000, uncachedInputTokens: 250 } });
 
+      const tail = [...LEAD_NATIVE_TOOLS_OFF.codex, "--model", astra, ...(effort ? ["-c", 'model_reasoning_effort="' + effort + '"'] : []), "-"];
+      const flags = ["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"];
+      const schema = ["--output-schema", expect.stringMatching(/response-schema\.json$/)];
+      const first = ["--sandbox", "read-only", ...schema];
+      expect(calls[0]!.args).toEqual(["exec", "--json", ...flags, ...first, ...tail]);
+      expect(calls[1]!.args).toEqual(["exec", "resume", "thr_reply_1", "--json", ...flags, "-c", 'sandbox_mode="read-only"', ...schema, ...tail]);
+      let oneShot: readonly string[] = [];
+      await performSubscriptionLeadRequest({ ...request("codex-subscription"), ...chosen }, async (_, args) => {
+        oneShot = args;
+        return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false };
+      });
+      expect(oneShot).toEqual(["exec", "--json", "--ephemeral", ...flags, ...first,
+        "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "features.shell_tool=false",
+        "-c", "features.unified_exec=false", "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false", ...tail]);
       expect(calls[0]!.args).not.toContain("--ephemeral");
       expect(calls[1]!.args.slice(0, 3)).toEqual(["exec", "resume", "thr_reply_1"]);
       expect(calls[1]!.codexHome).toBe(calls[0]!.codexHome);

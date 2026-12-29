@@ -18,7 +18,9 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import type { Store } from "./store.js";
 import { fetchOpenRouterModels, type OpenRouterModel } from "./openrouter-models.js";
-import { codexModelSchema, codexModelsCacheSchema, npmLatestSchema } from "./contracts/model-catalog.js";
+import { codexCatalog } from "./lead-effort.js";
+export { codexCatalog } from "./lead-effort.js";
+import { npmLatestSchema } from "./contracts/model-catalog.js";
 import { MODEL_ID } from "./contracts/provider.js";
 import { isDirectChatProvider, isSupersededFallbackPrice, priceOf, readCappedBody } from "./converse.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -71,19 +73,6 @@ function claudeIdOf(openrouterId: string): string | null {
 function geminiIdOf(openrouterId: string): string | null {
   const hit = /^google\/(gemini-[0-9a-z][0-9a-z.-]*)$/.exec(openrouterId);
   return hit === null || /image|tts|audio|embed/.test(hit[1]!) ? null : hit[1]!;
-}
-
-/** The Codex CLI's own list — account-specific, maintained by the CLI. */
-export function codexCatalog(home = homedir()): { id: string; name: string }[] {
-  try {
-    const path = join(home, ".codex", "models_cache.json");
-    if (lstatSync(path).size >= 2_000_000) return [];
-    const data = codexModelsCacheSchema.safeParse(JSON.parse(readFileSync(path, "utf8")));
-    return (data.success ? data.data.models : []).flatMap(entry => {
-      const one = codexModelSchema.safeParse(entry);
-      return one.success ? [one.data] : [];
-    }).slice(0, 30).map(one => ({ id: one.slug, name: typeof one.display_name === "string" ? one.display_name.slice(0, 80) : one.slug }));
-  } catch { return []; }
 }
 
 type Row = Omit<SeenModel, "firstSeenAt">;

@@ -1513,6 +1513,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(scrollToExist(app.buttons["model.codex-subscription.default"]), "the lead's model list has the seeded provider")
         shot("29c-model-search")
         tap("model.codex-subscription.default")
+        tap("Save")
         waitGone("Using defaults")
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.navigationBars.firstMatch.staticTexts["app"].waitForExistence(timeout: 20)

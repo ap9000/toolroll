@@ -2052,6 +2052,30 @@ public struct ModelRoleSummary: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct LeadSettings: Decodable, Sendable {
+    public struct Project: Decodable, Identifiable, Sendable {
+        public let id, name: String
+    }
+    public struct Agent: Decodable, Identifiable, Sendable {
+        public var id: String { provider }
+        public let provider, label: String
+        public let options: [ToolrollShared.LeadModel]
+    }
+    public let scope, digest: String
+    public let provider, model, effort: String?
+    public let effortUnavailable: Bool?
+    public let overridden: Bool
+    public let projects: [Project]
+    public let catalog: [Agent]
+    public var selection: ToolrollShared.LeadSelection { .init(provider: provider, model: model, effort: effort) }
+
+    public static func sample(_ effort: String?) -> Self {
+        .init(scope: "installation", digest: "demo", provider: "codex-subscription",
+              model: ToolrollShared.LeadModel.sample.value, effort: effort, effortUnavailable: false,
+              overridden: false, projects: [], catalog: [.init(provider: "codex-subscription", label: "Codex", options: [.sample])])
+    }
+}
+
 public struct ModelsReadResponse: Codable, Sendable, Equatable {
     public let version: Int
     public let canChange: Bool

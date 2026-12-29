@@ -10,6 +10,7 @@
  * are still interpreted and executed by lead.ts, where every act remains a
  * proposal that needs a human confirmation card.
  */
+import { resolveLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { ownCommand } from "./toolroll-guard.js";
 import { deterministicJson } from "./canonical-json.js";
@@ -60,7 +61,12 @@ function geminiLaunch(request: SubscriptionLeadRequest, ownKeys = false) {
   };
 }
 
-export type SubscriptionLeadEffort = "low" | "medium" | "high";
+export type SubscriptionLeadEffort = LeadEffort;
+
+function codexEffort({ model, effort }: { model: string; effort?: LeadEffort }): string[] {
+  const listed = resolveLeadEffort("codex-subscription", model, effort).effort;
+  return listed ? ["-c", `model_reasoning_effort="${listed}"`] : [];
+}
 
 export type SubscriptionLeadRequest = {
   /** The Lead step's durable dispatch witness, invoked only at the actual launch. */
@@ -80,7 +86,7 @@ export type SubscriptionLeadRequest = {
    * `--json-schema` (Codex's `--output-schema`) in place of the lead envelope, and its JSON text comes back as the
    * answer's text, unread, for the caller's own schema to parse. */
   outputSchema?: Record<string, unknown>;
-  /** Thinking effort for Claude subscription turns (`low` for wake/status/one-shot turns, `medium` for operator turns). */
+  /** Omit for the model’s default. */
   effort?: SubscriptionLeadEffort;
   /** Optional Claude prompt-cache TTL override (`5m` for one-shot helpers whose prefix never repeats). */
   cacheTtl?: "5m" | "1h";
@@ -540,6 +546,7 @@ export async function performSubscriptionLeadRequest(
         "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false",
         ...LEAD_NATIVE_TOOLS_OFF.codex,
         ...(request.model === "default" ? [] : ["--model", request.model]),
+        ...codexEffort(request),
         "-",
       ];
     } else if (request.provider === "gemini-subscription") {
@@ -1217,6 +1224,7 @@ function createCodexResumeSession(
           ...imageArgs,
           ...LEAD_NATIVE_TOOLS_OFF.codex,
           ...(init.model === "default" ? [] : ["--model", init.model]),
+          ...codexEffort(init),
           "-",
         ];
       } else {
@@ -1229,6 +1237,7 @@ function createCodexResumeSession(
           "-c", 'sandbox_mode="read-only"', "--output-schema", schemaFile!,
           ...LEAD_NATIVE_TOOLS_OFF.codex,
           ...(init.model === "default" ? [] : ["--model", init.model]),
+          ...codexEffort(init),
           "-",
         ];
       }

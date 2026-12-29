@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import ToolrollApp
 import ToolrollCore
@@ -45,6 +46,27 @@ struct DemoWorkspaceTests {
         #expect(store.discoverProjectMarkdownFiles().isEmpty)
         await store.addLocalProject(path: local.path, from: store.sender)
         #expect(store.activeProject == nil)
+    }
+
+    @Test("The Lead editor saves a sample effort without changing task models")
+    func leadSettings() async throws {
+        let store = WorkbenchStore(demoMode: true)
+        let read = LeadSettings.sample(nil)
+        var choice = read.selection
+        #expect(read.catalog.first?.options.first?.efforts?.contains("persistent") == true)
+        choice.effort = "persistent"
+        let screen = Screen(Form { LeadSettingsEditor(store: store, read: read, selection: .constant(choice)) })
+        defer { screen.close() }
+        let end = ContinuousClock.now + .seconds(10)
+        while !screen.press("Save Lead") {
+            try #require(ContinuousClock.now < end, "Waiting for Save Lead")
+            await Task.yield()
+        }
+        while store.sampleLeadEffort != "persistent" {
+            try #require(ContinuousClock.now < end, "Waiting for the saved effort")
+            await Task.yield()
+        }
+        #expect(store.modelsRead == DemoFixtures.models)
     }
 
     @Test("A preview has sample agents and models before setup is opened")

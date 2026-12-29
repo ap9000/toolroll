@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ToolrollShared
 @testable import ToolrollCompanionCore
 
 @Test("Changing or clearing one model signs exactly the versioned scope and choice that is submitted")
@@ -13,6 +14,7 @@ func modelChallengeContract() throws {
     #expect(read.groups(for: "lead", search: "codex").map(\.provider) == ["codex-subscription"])
     #expect(read.groups(for: "build", search: "").isEmpty)
     #expect(read.groups(for: "lead", search: "missing").isEmpty)
+    #expect(!read.offersLeadEffort)
     let request = ModelChange(settings: read, role: "lead", provider: "codex-subscription", model: "default")
     let assertion = WebAuthnAssertion(credentialId: "id", clientDataJSON: "data", authenticatorData: "auth", signature: "sig", userHandle: "user")
     let ask = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(request.params())) as? [String: String])
@@ -49,6 +51,37 @@ func modelChallengeContract() throws {
     #expect(reviewed.repairFollowed.map(\.tier) == [.routine, .strong])
     #expect(!ModelChange(settings: read, role: "build", provider: "codex-subscription", model: "default").matches(response))
     #expect(throws: (any Error).self) { try read.validate(project: "all") }
+}
+
+@Test("The passkey covers the chosen Lead effort, including clearing it")
+func leadEffortContract() async throws {
+    let source = DemoCompanionSource(latency: .zero)
+    let data = try await source.agentSettings(project: "all", check: false)
+    let lead = try #require(data.roles.first { $0.role == "lead" })
+    var selection = lead.selection
+    #expect(data.offersLeadEffort)
+    #expect(data.leadModel(selection)?.efforts?.contains("persistent") == true)
+    #expect(LeadModel.label(for: "xhigh") == "Extra high")
+    #expect(LeadModel.label(for: "persistent") == "Persistent")
+    selection.effort = "persistent"
+    selection.select(selection.provider, .init(label: "Default", value: "default", efforts: []))
+    #expect(selection.effort == "auto")
+    let challenge = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: repoFixture("lead-effort.json"))
+    let read = try JSONDecoder().decode(AgentSettings.self, from: Data(#"""
+    {"version":1,"project":"all","projects":[],"canChange":true,"digest":"shown","agents":[],"roles":[],
+     "catalog":[{"provider":"codex-subscription","label":"Codex","logo":"codex","roles":["lead"],
+       "options":[{"label":"Astra","value":"gpt-6.3-astra","efforts":["high","persistent"]}]}]}
+    """#.utf8))
+    #expect(read.leadModel(lead.selection)?.efforts == ["high", "persistent"])
+    func change(_ effort: String?) -> ModelChange {
+        .init(settings: read, role: "lead", provider: lead.provider, model: lead.model, effort: effort)
+    }
+    #expect(change("persistent").reviewing(challenge) != nil)
+    #expect(!change(nil).matches(challenge))
+    #expect(!change("auto").matches(challenge))
+    #expect(change("auto").params(challenge: "proof").effort == "auto")
+    let saved = try await source.saveSampleLead(change("persistent"))
+    #expect(saved.roles.first { $0.role == "lead" }?.effort == "persistent")
 }
 
 @Test("Demo settings use Work’s project IDs and never offer a live check or change")

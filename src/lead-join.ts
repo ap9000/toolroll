@@ -53,6 +53,7 @@ export type RunningTurnJoinMeta = {
   ceilingDigest: string;
   provider: string;
   model: string;
+  effort?: string | null;
   stepModel: string;
   isQuick: boolean;
   channel: string;
@@ -317,7 +318,8 @@ function checkJoinEligibility(
     return { joinable: false, reason: "model", detail: "Different model" };
   }
   if (currentConfig !== undefined && currentConfig !== null && running.provider !== "" && running.model !== "") {
-    if (currentConfig.provider !== running.provider || currentConfig.model !== running.model) {
+    if (currentConfig.provider !== running.provider || currentConfig.model !== running.model ||
+        (running.effort ?? null) !== (currentConfig.effort ?? null)) {
       return { joinable: false, reason: "model", detail: "Different model" };
     }
   }
