@@ -16,12 +16,16 @@ import {
 } from "./lead.js";
 import {
   STOPPED_HISTORY_CAP_BYTES,
-  WILL_BE_READ_NEXT,
+  WILL_BE_READ_NEXT, waitingDetailForRow,
   cancelFallenJoinedPhoneWork,
   stoppedTurnHistoryText,
-  takeJoinableMessages,
+  takeJoinableMessages, unregisterRunningLeadTurn,
   type RunningTurnJoinMeta,
 } from "./lead-join.js";
+import { readTimeline } from "./chat-v2/timeline.js";
+import { threadWindowExtras } from "./server/chat-thread.js";
+import { recordThreadOpening } from "./thread-opening.js";
+import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
 import { createPersonalQueueRuntime } from "./lead-queue-runtime.js";
@@ -33,14 +37,15 @@ import { addApprover, machineActing } from "./scope.js";
 import type { ChatEnablement, LiveTurn } from "./server/chat-projection.js";
 import { chatSnapshot } from "./server/live.js";
 import {
-  LEAD_STOPPED_NOTICE,
+  LEAD_STOPPED_NOTICE, LEAD_FOLLOW_MESSAGE,
   openStore,
   type ChatConfig,
   type LeadSession,
   type LeadThread,
   type Store,
 } from "./store.js";
-import { createSubscriptionLeadSession, type SubscriptionLeadRunner } from "./subscription-chat.js";
+import { astra, leadModels } from "../test/lead-effort.js";
+import { createSubscriptionLeadSession, performSubscriptionLeadRequest, type SubscriptionLeadRunner } from "./subscription-chat.js";
 
 const T0 = new Date("2026-12-20T10:00:00.000Z");
 const REPO = "/repo/alpha";
@@ -357,55 +362,68 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   });
 
-  test("joins on warm Codex resume-thread session and delivers joined text in resumed stdin", async () => {
-    const cfg = SUB_CONFIG("codex-subscription");
+  test.each([false, true])("delivers joined text on warm Codex, with effort withdrawn before resume: %s", async withdrawn => {
+    const cfg = { ...SUB_CONFIG("codex-subscription"), model: astra, effort: "persistent" as const };
     store.setChatConfig(cfg, "alex", T0);
     const queue = new PersonalQueue(store);
     const session = openSession(alex, cfg, null);
     const thread = openThread(alex);
 
-    const sourceHome = mkdtempSync(join(tmpdir(), "so-join-codex-"));
+    const root = mkdtempSync(join(tmpdir(), "so-join-codex-"));
+    const sourceHome = join(root, ".codex");
     try {
+      leadModels(root);
       writeFileSync(join(sourceHome, "auth.json"), JSON.stringify({ token: "test" }));
       mkdirSync(join(sourceHome, "sessions"), { recursive: true });
       const stdins: string[] = [];
       const argsSeen: (readonly string[])[] = [];
 
+      const runner: NonNullable<Parameters<typeof performSubscriptionLeadRequest>[1]> = async (_file, args, options) => {
+        argsSeen.push(args);
+        stdins.push(options?.stdin ?? "");
+        if (stdins.length === 1) {
+          enqueue(queue, alex, session, thread, "Warm Codex steer text", 5);
+          return {
+            code: 0, stderr: "", timedOut: false, notFound: false,
+            stdout: [
+              JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
+              JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Checking.", calls: [{ id: "cx1", name: "list_repos", argumentsJson: "{}" }] }) } }),
+              JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 10 } }),
+            ].join("\n"),
+          };
+        }
+        return {
+          code: 0, stderr: "", timedOut: false, notFound: false,
+          stdout: [
+            JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
+            JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Warm Codex read your joined note.", calls: [] }) } }),
+            JSON.stringify({ type: "turn.completed", usage: { input_tokens: 120, output_tokens: 10 } }),
+          ].join("\n"),
+        };
+      };
+
       const outcome = await runLeadTurn({
         store, who: alex, session, thread, config: cfg, key: null,
-        message: "Start codex check", clock,
-        subscriptionSessionFactory: init => createSubscriptionLeadSession(init, {
-          codexHomeSource: () => sourceHome,
-          runner: async (_file, args, options) => {
-            argsSeen.push(args);
-            stdins.push(options?.stdin ?? "");
-            if (stdins.length === 1) {
-              enqueue(queue, alex, session, thread, "Warm Codex steer text", 5);
-              return {
-                code: 0, stderr: "", timedOut: false, notFound: false,
-                stdout: [
-                  JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
-                  JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Checking.", calls: [{ id: "cx1", name: "list_repos", argumentsJson: "{}" }] }) } }),
-                  JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 10 } }),
-                ].join("\n"),
-              };
-            }
-            return {
-              code: 0, stderr: "", timedOut: false, notFound: false,
-              stdout: [
-                JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
-                JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Warm Codex read your joined note.", calls: [] }) } }),
-                JSON.stringify({ type: "turn.completed", usage: { input_tokens: 120, output_tokens: 10 } }),
-              ].join("\n"),
-            };
-          },
-        }),
+        message: "Start codex check", clock, codexHome: sourceHome,
+        onProgress: event => {
+          if (withdrawn && event.kind === "step" && event.step === 2) leadModels(root, false);
+        },
+        subscriptionRunner: request => performSubscriptionLeadRequest(request, runner),
+        subscriptionSessionFactory: init => createSubscriptionLeadSession(init, { codexHomeSource: () => sourceHome, runner }),
       });
       expect(outcome).toMatchObject({ ok: true, reply: "Warm Codex read your joined note.", steps: 2 });
-      expect(argsSeen[1]!.slice(0, 3)).toEqual(["exec", "resume", "thr_join_1"]);
-      expect(stdins[1]).toContain("OPERATOR MESSAGE (sent while you were working):\nWarm Codex steer text");
+      expect(argsSeen).toHaveLength(2);
+      expect(argsSeen[0]).toContain('model_reasoning_effort="persistent"');
+      if (withdrawn) {
+        expect(argsSeen[1]).toContain("--ephemeral");
+        expect(argsSeen[1]!.some(arg => arg.startsWith("model_reasoning_effort="))).toBe(false);
+        expect(stdins[1]).toContain("Warm Codex steer text");
+      } else {
+        expect(argsSeen[1]!.slice(0, 3)).toEqual(["exec", "resume", "thr_join_1"]);
+        expect(stdins[1]).toContain("OPERATOR MESSAGE (sent while you were working):\nWarm Codex steer text");
+      }
     } finally {
-      rmSync(sourceHome, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -754,7 +772,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(ranOrder[4]).toBe("Plain follow-up behind attachments");
   });
 
-  test("automatic updates never take a person's message and a waiting message says why while it runs", async () => {
+  test.each([true, false])("a crew post precedes the queued question and its answer, with live registration %s", async registered => {
     const cfg = SUB_CONFIG("claude-subscription");
     store.setChatConfig(cfg, "alex", T0);
     const queue = new PersonalQueue(store);
@@ -766,22 +784,150 @@ for await (const line of createInterface({ input: process.stdin })) {
     const subscriptionRunner: SubscriptionLeadRunner = async req => {
       steps++;
       if (steps === 1) {
+        clockMs += 2000;
+        const live = store.liveLeadTurnFor("alex")!;
+        if (!registered) unregisterRunningLeadTurn(live.id, live.generation);
         const queued = enqueue(queue, alex, session, thread, "User message during automatic update", 70);
+        const stale = {
+          turnId: live.id, generation: live.generation, approver: "alex", approverGeneration: alex.generation,
+          session: session.id, thread: thread.id, ceilingDigest: alex.ceilingDigest, provider: cfg.provider,
+          model: cfg.model, stepModel: cfg.model, isQuick: false, channel: "console", automatic: false, context: null,
+        };
+        expect(takeJoinableMessages(store, { who: alex, meta: stale, now: clock() })).toEqual([]);
         userMsgId = queued.message;
         expect(queued.error).toBe("Waiting: Waiting for automatic update to finish");
         return { ok: true, answer: { text: "", calls: [{ id: "a1", name: "list_repos", args: {} }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
       }
       expect(req.history.some(h => h.role === "operator" && h.text.includes("User message during automatic update"))).toBe(false);
+      clockMs += 3000;
       return { ok: true, answer: { text: "Automatic update summary.", calls: [], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
     };
 
     const outcome = await runLeadTurn({
       store, who: alex, session, thread, config: cfg, key: null,
-      message: "Summarize updates", automatic: true, updateTasks: ["t-1"],
+      message: LEAD_FOLLOW_MESSAGE, automatic: true, updateTasks: ["t-1"],
+      crewFacts: [{ task: "t-1", active: "t-1", state: "stalled", result: null, checks: null, run: null, action: null, decision: null }],
       subscriptionRunner, clock,
     });
     expect(outcome).toMatchObject({ ok: true, steps: 2 });
     expect(queue.get(userMsgId)).toMatchObject({ status: "queued", turnId: null });
+    const post = store.listLeadMessages(thread.id, 10).find(row => row.role === "assistant")!;
+    expect(post).toMatchObject({ role: "assistant", createdAt: clock().toISOString() });
+    expect(displayLeadMessages(store.listLeadMessages(thread.id, 10)).map(m => m.id)).toEqual([post.id, userMsgId]);
+    expect(store.listLeadMessages(thread.id, 1)[0]!.id).toBe(userMsgId);
+    expect(queue.get(userMsgId)?.createdAt).toBe(new Date(T0.getTime() + 2000).toISOString());
+    // A quick answer may arrive on the very tick the queue was released.
+    if (registered) clockMs += 5000;
+    const runtime = createPersonalQueueRuntime({
+      store, evidenceRoot: "/nowhere", clock, provider: () => ({ config: cfg, key: null }),
+      admittedReposFor: () => [REPO, OTHER_REPO], contextStands: () => true, names: { project: p => p, modes: {} },
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "Your answer.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }),
+    });
+    try { await runtime.drain(); } finally { await runtime.close(); }
+    const answer = store.listLeadMessages(thread.id, 10).at(-1)!;
+    expect(answer.text).toBe("Your answer.");
+    const order = [post.id, userMsgId, answer.id];
+    expect(displayLeadMessages(store.listLeadMessages(thread.id, 10)).map(m => m.id)).toEqual(order);
+    expect(displayLeadMessages(store.listVisibleLeadMessages(thread.id, 2)).map(m => m.id)).toEqual(order.slice(1));
+    let before: string | null = null;
+    for (const id of order.reverse()) {
+      const page = readTimeline(store, alex, "lead:" + thread.id, { limit: 1, ...(before ? { before } : {}) });
+      if (!page.ok) throw Error(page.reason);
+      expect(page.window.items.map(m => m.key)).toEqual(["lm:" + id]);
+      before = page.window.older;
+    }
+    expect(before).toBeNull();
+  });
+
+  async function crewPost(end: "posted" | "timeout" | "swept" = "posted") {
+    const cfg = SUB_CONFIG("claude-subscription");
+    store.setChatConfig(cfg, "alex", T0);
+    const session = openSession(alex, cfg, null), thread = openThread(alex);
+    let step = 0, waiting = 0, swept = 0;
+    const result = await runLeadTurn({
+      store, who: alex, session, thread, config: cfg, key: null, clock, message: LEAD_FOLLOW_MESSAGE, automatic: true, updateTasks: ["t-1"],
+      subscriptionRunner: async () => {
+        if (++step === 1) {
+          clockMs += 2000;
+          if (end !== "posted") waiting = enqueue(new PersonalQueue(store), alex, session, thread, "What should I check?", 91).message;
+          return { ok: true, answer: { text: "", tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null,
+            calls: [{ id: "hold", name: "propose_hold", args: { task: "t-1", reason: "Wait for review" } }] } };
+        }
+        clockMs += 3000;
+        if (end === "swept") {
+          clockMs = Date.parse(store.liveLeadTurnFor("alex")!.deadlineAt) + 1;
+          swept = store.sweepStaleLeadTurns(clock());
+        }
+        return end === "posted"
+          ? { ok: true, answer: { text: "Review the hold.", calls: [], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } }
+          : { ok: false, problem: "timeout" };
+      },
+    });
+    if (end === "swept") expect(swept).toBe(1);
+    else if (end === "timeout") expect(result).toMatchObject({ ok: false, failed: "timeout" });
+    else expect(result).toMatchObject({ ok: true });
+    const post = store.listLeadMessages(thread.id, 10).find(m => m.role === "assistant")!;
+    expect(post).toMatchObject({ createdAt: clock().toISOString() });
+    return { thread: thread.id, key: "lead:" + thread.id, waiting, post };
+  }
+
+  test("a crew post at the oldest visible boundary never repeats on the previous page", async () => {
+    const { thread, key, post } = await crewPost();
+    clockMs += 1000;
+    const aside = store.handle.prepare("INSERT INTO thread_aside(thread_key, account, text, origin, created_at) VALUES (?, 'alex', 'Review this', 'console', ?)")
+      .run(key, clock().toISOString()).lastInsertRowid;
+    clockMs += 1000;
+    const newer = store.appendLeadMessage({ thread, turn: null, role: "operator", text: "Thanks" }, clock());
+    const shown = displayLeadMessages(store.listVisibleLeadMessages(thread, 2));
+    expect(shown.map(m => m.id)).toEqual([post.id, newer]);
+    const window = () => threadWindowExtras(store, alex, key, {}, 2, shown);
+    expect(window()).toMatchObject({ older: null, extras: [{ key: "aside:" + aside }] });
+    const earlier = store.appendLeadMessage({ thread, turn: null, role: "operator", text: "Earlier note" }, new Date(T0.getTime() - 1000));
+    const page = readTimeline(store, alex, key, { before: window().older });
+    expect(page.ok && page.window.items.map(m => m.key)).toEqual(["lm:" + earlier]);
+  });
+
+  test("reading a crew update on the timeline keeps it out of the next update on another device", async () => {
+    const { thread, key, post } = await crewPost();
+    const read = readTimeline(store, alex, key, { limit: 1 });
+    if (!read.ok) throw Error(read.reason);
+    const item = read.window.items[0]!;
+    expect(item.key).toBe("lm:" + post.id);
+    expect(recordThreadOpening(store, alex, key, { key: item.key, at: item.at }, clock(), {}, () => true, () => true)?.changed).toBe(true);
+    clockMs += 1000;
+    store.appendLeadMessage({ thread, turn: null, role: "assistant", text: "Done", activity: "Automatic update · 1 task" }, clock());
+    const shown = displayLeadMessages(store.listLeadMessages(thread, 10));
+    expect(shown[0]?.earlierUpdate).toBeUndefined();
+    expect(shown[1]?.carried).toBeUndefined();
+    expect(item.at).toBe(post.createdAt);
+  });
+
+  test.each(["timeout", "swept"] as const)("a stopped crew turn keeps its proposal above a waiting question (%s)", async end => {
+    const { thread, key, waiting, post } = await crewPost(end);
+    const expected = [post.id, waiting];
+    const shown = displayLeadMessages(store.listLeadMessages(thread, 10));
+    expect(shown.map(m => m.id)).toEqual(expected);
+    expect(proposalsFor(shown[0]!, store.listLeadProposals(thread))).toMatchObject([{ kind: "hold", state: "pending" }]);
+    expect(displayLeadMessages(store.listVisibleLeadMessages(thread, 2)).map(m => m.id)).toEqual(expected);
+    const read = readTimeline(store, alex, key, { limit: 2 });
+    expect(read.ok && read.window.items.map(m => m.key)).toEqual(expected.map(id => "lm:" + id));
+  });
+
+  test("a crew turn swept before it posts leaves no orphaned chat reply", async () => {
+    const cfg = SUB_CONFIG("claude-subscription");
+    store.setChatConfig(cfg, "alex", T0);
+    const session = openSession(alex, cfg, null), thread = openThread(alex);
+    let swept = 0;
+    await runLeadTurn({
+      store, who: alex, session, thread, config: cfg, key: null, clock, message: LEAD_FOLLOW_MESSAGE, automatic: true,
+      subscriptionRunner: async () => {
+        clockMs = Date.parse(store.liveLeadTurnFor("alex")!.deadlineAt) + 1;
+        swept = store.sweepStaleLeadTurns(clock());
+        return { ok: false, problem: "timeout" };
+      },
+    });
+    expect(swept).toBe(1);
+    expect(store.listLeadMessages(thread.id, 10)).toEqual([]);
   });
 
   test("joined message updates ctx.operatorMessage verbatim (used by propose_task) and narrows authority", async () => {
@@ -984,15 +1130,19 @@ for await (const line of createInterface({ input: process.stdin })) {
 
     // engine-chat defaults queued detail to "Will be read next" while a turn is pending.
     const queue = new PersonalQueue(store);
-    const session = openSession(alex, ANTHROPIC_CONFIG, API_KEY);
+    const cfg = { ...SUB_CONFIG("claude-subscription"), model: "opus", effort: "high" as const };
+    store.setChatConfig(cfg, "alex", T0);
+    const session = openSession(alex, cfg, null);
     const thread = openThread(alex);
     const opened = store.openLeadTurn({
       approver: "alex", principal: alex, session: session.id, thread: thread.id,
-      credentialKey: credentialKeyOf("anthropic-api", API_KEY), provider: "anthropic-api",
+      credentialKey: subscriptionCredentialKey("claude-subscription"), provider: cfg.provider,
       reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000,
     }, clock());
     if (!opened.ok) throw new Error("open failed");
     const row = enqueue(queue, alex, session, thread, "Queued while live", 90);
+    expect(row.error).toBe("Waiting: " + WILL_BE_READ_NEXT);
+    expect(waitingDetailForRow(store, row, store.getLeadTurn(opened.id), [], { ...cfg, effort: null })).toBe("Different model");
     const projected = leadChatOf({
       room: "chat", session: session.id, leadName: "Lead", canSend: true, problem: null, project: null,
       messages: store.listLeadMessages(thread.id, 10), proposals: [], decisions: new Map(),

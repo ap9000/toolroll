@@ -919,7 +919,7 @@ export class WorktreePool {
     const attemptOf = (one: Run | null): Run | null =>
       one !== null && one.role === "repair" && one.parentRun !== null ? this.store.getRun(one.parentRun) ?? one : one;
     const brokeTree = (one: Run | null): boolean =>
-      one !== null && one.outcome === "failed" && !leftItsWork(one) && !cutOff(one) && one.reason !== "auth-expired";
+      one !== null && one.outcome === "failed" && !leftItsWork(one) && !cutOff(one) && one.reason !== "auth-expired" && one.reason !== "auth-refused";
     const attempt = attemptOf(prior)!;
     const later = latestRun !== null && latestRun > runId ? attemptOf(this.store.getRun(latestRun)) : null;
     const unhanded = leftItsWork(attempt)

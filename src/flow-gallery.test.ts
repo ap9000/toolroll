@@ -22,7 +22,7 @@ import { NewFlowView, GalleryUseView } from "./browser/views/flows-extra-view.js
 import { newFlowViewData, galleryUseViewData } from "./server/flows.js";
 import { BLANK, buildFromGallery, galleryAdmitsAnyone, GALLERY, galleryDiagram, galleryToolsOf, LINEAR_KEY, previewGallery, useGalleryTemplate, SEND_RESULT, type GalleryAnswers } from "./flow-gallery.js";
 import { codeOutput } from "./flow-code.js";
-import { addToolTo } from "./project-tools.js";
+import { addToolTo, setToolSecrets } from "./project-tools.js";
 import { connectedSpec, connectionsOf, ONE_CLICK } from "./mcp-connect.js";
 
 const T0 = new Date("2026-10-01T09:00:00.000Z");
@@ -157,6 +157,9 @@ describe("flow gallery", () => {
       expect(template.never, template.id).toMatch(/^Never/);
       // Its preview names its tools, the zones that use them, and that this project hasn't connected them.
       expect(preview.tools, template.id).toEqual(want.tools.map(id => ({ id, label: expect.any(String), state: "open", zones: want.uses })));
+      for (const state of ["unreachable", "unchecked", "sign-in"] as const) {
+        expect(galleryToolsOf(template, definition, want.tools.map(id => ({ id, state }))).map(row => row.state)).toEqual(want.tools.map(() => state));
+      }
       // Research names its tool and only reads.
       for (const stage of definition.stages.filter(one => one.kind === "report")) {
         expect(stage.instructions, `${template.id} ${stage.id}`).toMatch(/[Rr]ead only/);
@@ -186,16 +189,21 @@ describe("flow gallery", () => {
     expect(buildFromGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, SAMPLE).triggers).toEqual([{ kind: "schedule", schedule: expect.stringMatching(/^weekdays 03:00/), title: "Metrics digest" }]);
     // Connected, the preview says so and names no missing tool.
     expect(addToolTo(store, repo, connectedSpec("posthog")!, "connected by signing in", "alex", T0, { home: dir })).toMatchObject({ ok: true });
-    expect(previewGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, {}, "alex").tools).toEqual([{ id: "posthog", label: "PostHog", state: "connected", zones: ["Read the numbers"] }]);
+    const previewTools = () => previewGallery(store, GALLERY.find(one => one.id === "metrics-digest")!, repo, {}, "alex", dir).tools;
+    expect(previewTools()[0]?.state).toBe("not-connected");
+    setToolSecrets(repo, "posthog", { OAUTH_ACCESS_TOKEN: "fixture" }, dir);
+    expect(previewTools()[0]?.state).toBe("unchecked");
+    store.recordProjectToolTest(repo, "posthog", JSON.stringify({ at: T0.toISOString(), ok: true, tools: [], problem: null }));
+    expect(previewTools()).toEqual([{ id: "posthog", label: "PostHog", state: "connected", zones: ["Read the numbers"] }]);
     // The card: each tool's mark and state for the chosen project; without one, the mark alone.
     const emptyRecipes = { error: null, rows: [], project: null, projectName: null, revision: 0, recent: [] };
     const html = renderToStaticMarkup(createElement(NewFlowView, {
-      view: newFlowViewData({ store, repo, projects: [{ path: repo, name: "shop" }], canUse: true, group: "all", connections: connectionsOf(store, repo), ask: { value: "", error: null }, recipes: emptyRecipes, starters: null, said: null, problem: null }),
+      view: newFlowViewData({ store, repo, projects: [{ path: repo, name: "shop" }], canUse: true, group: "all", connections: connectionsOf(store, repo, dir), ask: { value: "", error: null }, recipes: emptyRecipes, starters: null, said: null, problem: null }),
     }));
     expect(html).toMatch(/<li data-tool="posthog" data-state="connected"[^>]*><span class="brand-mark" data-connected="true" aria-hidden="true">/);
     expect(html).toMatch(/<li data-tool="figma-desktop" data-state="open"[^>]*><span class="brand-mark" data-connected="false" aria-hidden="true"><svg/);
     const unchosen = renderToStaticMarkup(createElement(NewFlowView, {
-      view: newFlowViewData({ store, repo: null, projects: [{ path: repo, name: "shop" }], canUse: true, group: "all", connections: connectionsOf(store, repo), ask: { value: "", error: null }, recipes: emptyRecipes, starters: null, said: null, problem: null }),
+      view: newFlowViewData({ store, repo: null, projects: [{ path: repo, name: "shop" }], canUse: true, group: "all", connections: connectionsOf(store, repo, dir), ask: { value: "", error: null }, recipes: emptyRecipes, starters: null, said: null, problem: null }),
     }));
     expect(unchosen).toContain('<li data-tool="posthog" data-state="unknown">');
   });

@@ -34,7 +34,8 @@ import { randomUUID } from "node:crypto";
 import { INFRASTRUCTURE_TERMINALS } from "./route-store.js";
 import { RUN_REASON_WORDS } from "./needs-you.js";
 import { authenticate, drainOf } from "./runner.js";
-import { pauseForAuth } from "./provider-auth.js";
+import { pauseForAuth, providerName, signInWorkingElsewhere } from "./provider-auth.js";
+import { LAUNCH_HOLD_PREFIX, launchHoldOwner } from "./launch-failures.js";
 import {
   missingCapability,
   scopeApprovedForDispatch,
@@ -1093,7 +1094,7 @@ export type FailureDisposition =
   | { ok: true; disposition: "backoff"; strikes: number; until: string }
   | { ok: true; disposition: "stalled"; strikes: number; incidentId: number }
   | { ok: true; disposition: "commit-incident"; incidentId: number }
-  | { ok: true; disposition: "auth-expired"; provider: string }
+  | { ok: true; disposition: "auth-expired" | "auth-refused"; provider: string }
   | { ok: true; disposition: "fallback"; provider: string }
   /** Out of quota with no fallback to move to: requeued without a strike; the dispatch tick holds it until the reset. */
   | { ok: true; disposition: "out-of-quota"; provider: string }
@@ -1407,18 +1408,21 @@ export type FailureSeal = {
   now: Date;
 };
 
-/**
- * The auth-expired ending, inside the caller's fenced transaction (claim
- * already released): the run fails as `auth-expired`, the task goes back to
- * the queue with no strike and no backoff, and dispatch for the run's
- * provider pauses — the first such run of an incident tells a person once.
- */
-function sealAuthExpired(store: Store, run: Run, taskId: string, now: Date): { disposition: "auth-expired"; provider: string } {
-  store.finishRun(run.id, { outcome: "failed", reason: "auth-expired", now });
+/** Only pause the whole provider when the same sign-in isn't answering elsewhere. */
+function sealAuthExpired(store: Store, run: Run, taskId: string, now: Date): { disposition: "auth-expired" | "auth-refused"; provider: string } {
+  const local = signInWorkingElsewhere(store, run, now);
+  const disposition = local ? "auth-refused" : "auth-expired";
+  if (local) {
+    const reason = `${providerName(run.provider)} refused the sign-in for this task. Other tasks can still run.`;
+    store.recordOutcomeFacts(run.id, { handoff: reason });
+    store.holdOwned({ taskRef: run.taskRef, ownerKind: "backoff", ownerId: launchHoldOwner(run.taskRef),
+      reason: `${LAUNCH_HOLD_PREFIX}sign-in p0 c0: ${reason}`, until: null }, now);
+  }
+  store.finishRun(run.id, { outcome: "failed", reason: disposition, now });
   moveTask(store.handle, taskId, "requeue", now);
-  pauseForAuth(store, { provider: run.provider, authMode: run.authMode ?? null, runId: run.id, taskRef: run.taskRef, now });
+  if (!local) pauseForAuth(store, { provider: run.provider, authMode: run.authMode ?? null, runId: run.id, taskRef: run.taskRef, now });
   store.bumpWake();
-  return { disposition: "auth-expired", provider: run.provider };
+  return { disposition, provider: run.provider };
 }
 
 /**
@@ -1847,7 +1851,7 @@ export type PlanFailureDisposition =
   | { ok: true; disposition: "malformed-incident"; incidentId: number }
   | { ok: true; disposition: "backoff"; strikes: number }
   | { ok: true; disposition: "exhausted"; incidentId: number; strikes: number }
-  | { ok: true; disposition: "auth-expired" | "out-of-quota"; provider: string }
+  | { ok: true; disposition: "auth-expired" | "auth-refused" | "out-of-quota"; provider: string }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
 
 /**
@@ -2049,7 +2053,7 @@ export type ScoutFailureDisposition =
   | { ok: true; disposition: "backoff"; strikes: number }
   | { ok: true; disposition: "stalled"; incidentId: number; strikes: number }
   | { ok: true; disposition: "closed"; strikes: number; state: ClosedState }
-  | { ok: true; disposition: "auth-expired" | "out-of-quota"; provider: string }
+  | { ok: true; disposition: "auth-expired" | "auth-refused" | "out-of-quota"; provider: string }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
 
 /**

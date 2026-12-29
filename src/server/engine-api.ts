@@ -69,6 +69,8 @@ import type { PlanContractView, RevisionView } from "../task-projection.js";
 import { matchTaskPath, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
+import { agentDiagnosticsSchema } from "../contracts/engine-api.js";
+import { toolDiagnostics } from "../harness-problems.js";
 import { agentInventoryOf } from "./welcome.js";
 import { acpModelsHere } from "../welcome-facts.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
@@ -161,7 +163,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const { url, who, response } = ctx;
     if (who.via !== "cookie") return refusal(response, 403, "session");
     if ([...url.searchParams.keys()].some(key => key !== "project")) return refusal(response, 400, "request");
-    return agentsAnswer(response, who, url.searchParams.get("project"));
+    return agentsAnswer(response, who, url.searchParams.get("project"), ctx.request.headers["x-toolroll-diagnostics"] === "1");
   }
 
   /** POST /engine/agents/check (the Agents screen's Check again): this computer's agent CLIs asked again through the same
@@ -172,7 +174,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const { who, response } = ctx;
     if (who.via !== "cookie") return refusal(response, 403, "session");
     await checkAgents();
-    return agentsAnswer(response, who, ctx.url.searchParams.get("project"));
+    return agentsAnswer(response, who, ctx.url.searchParams.get("project"), ctx.request.headers["x-toolroll-diagnostics"] === "1");
   }
 
   async function checkAgents(): Promise<void> {
@@ -816,11 +818,15 @@ export function createEngineHandlers(runtime: ServerRuntime) {
 
   /** GET /engine/agents' answer (the inventory policy /welcome shares, welcome.ts agentInventoryOf): each agent for an
    * instance operator, who the first task goes to for anyone else's session. */
-  const agentsAnswer = (response: JsonResponse, who: Who, project: string | null): void => {
+  const agentsAnswer = (response: JsonResponse, who: Who, project: string | null, diagnostics: boolean): void => {
     const view = agentInventoryOf(who, store);
     const repo = project === null ? null : runtime.managedRepos().find(repo => runtime.visible(repo) && store.accountCanAccess(who.name, repo) && (repo === project || projectName(repo).toLowerCase() === project.toLowerCase())) ?? null;
-    return sendChecked(response, 200, "agents", agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
-      view === "full" ? { ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) } : {}));
+    const inventory = agentsReadOf(runtime.localAgents, view === "full" ? "full" : "summary", view === "full" ? process.env["HOME"] ?? homedir() : null, threadsStatusNote(store, who.name),
+      view === "full" ? { ...(repo === null ? {} : { geminiLocalServices: geminiChatAllowed(store, repo) }), acpModels: acpModelsHere(store), acpChatModels: acpChatModels(store), piChatModels: () => readPiConfiguredModels(), openRouterChatModels: () => openRouterChatModels(store) } : {});
+    const reports = diagnostics && who.via === "cookie" && who.role === "approver" && (!project || repo)
+      ? toolDiagnostics(store, who.name, runtime.visible, repo, runtime.clock()) : [];
+    if (reports.length) return json(response, 200, agentDiagnosticsSchema.parse({ ...inventory, toolDiagnostics: reports }));
+    return sendChecked(response, 200, "agents", inventory);
   };
   /** An admitted terminal-remote API token, admitted again after the read (anyone else: nothing to re-prove here). A
    * refused one has its refusal sent, and the read sends nothing it read. */

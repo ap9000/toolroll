@@ -24,7 +24,8 @@ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
 import type { EffortLevel } from "./contracts/provider.js";
-import { GUARD_REFUSAL } from "./toolroll-guard.js";
+import { readClaudePipe } from "./claude-pipe.js";
+import { agentNamed, GUARD_REFUSAL } from "./toolroll-guard.js";
 import type { FenceGrants } from "./agent-fence.js";
 import { type LoopbackMode, type RunNetworkRecord } from "./egress.js";
 import {
@@ -32,7 +33,7 @@ import {
   type EngineChannel, type RolePushEvent,
 } from "./engine-launch.js";
 import {
-  DEFAULT_STREAM_IDLE_TIMEOUT_MS,
+  DEFAULT_STREAM_IDLE_TIMEOUT_MS, sendClaudeToken, takeClaudeToken, watchClaudePipe,
   run as runPlain, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runStreamJsonl,
   terminateOwnedProcesses, type ExecResult, type RunOptions,
 } from "./exec.js";
@@ -84,8 +85,7 @@ export type RunHostPiRenewalSpec = {
   personHome: string;
 };
 
-/** Sealed launch spec written by the worker (0600, private folder). Never holds secrets: secrets ride `secretEnv`
- * in the host's spawn environment and are moved exclusively to the agent's environment. */
+/** The sealed launch spec names credentials only. Claude's access token travels separately on a pipe. */
 export type RunHostSpec = {
   v: 1;
   runId: number;
@@ -777,6 +777,13 @@ export function distSupportsCustodyReceipts(dist: string): boolean {
   }
 }
 
+export function distSupportsClaudePipe(dist: string): boolean {
+  try {
+    const raw = JSON.parse(readFileSync(join(dist, "capabilities.json"), "utf8")) as Record<string, unknown>;
+    return raw["v"] === 1 && raw["claudePipe"] === true;
+  } catch { return false; }
+}
+
 /** Whether a staged runtime `dist` runs the Rust engine supervisor and can adopt engine-owned live hosts. */
 export const distSupportsEngineSupervision = distSupportsCustodyReceipts;
 
@@ -804,7 +811,7 @@ export function defaultRunHostCommand(specPath: string, gated = true): { file: s
 const CREDENTIAL_PARTS = new Set(["KEY", "KEYS", "APIKEY", "TOKEN", "TOKENS", "SECRET", "SECRETS", "PASSWORD", "PASSWD", "PASS", "PASSPHRASE",
   "CREDENTIAL", "CREDENTIALS", "CREDS", "AUTH", "COOKIE", "COOKIES", "SESSION", "PRIVATE", "PAT", "BEARER", "SIGNATURE", "DSN"]);
 /** Whether `name` looks like a credential. Generous on purpose: a value wrongly taken for one still reaches the agent
- * (through the host's spawn environment), it just is never written to the sealed spec on disk. */
+ * without ever being written to the sealed spec on disk. */
 export function isCredentialEnvName(name: string): boolean {
   const upper = name.toUpperCase();
   if (/TOKEN|SECRET|PASSW|APIKEY|API_KEY|CREDENTIAL|PRIVATE_KEY|ACCESS_KEY|AUTH/.test(upper)) return true;
@@ -865,23 +872,28 @@ export function spawnRunHost(
     probe?: ProcessProbe;
   } = {},
 ): SpawnRunHostResult {
-  // Never the worker's whole environment: the host gets a minimal one plus this launch's secrets, and the agent gets
-  // exactly what the spec names (its env and its secrets). No credential is written to spec.json.
+  // The host needs only credentials named by the spec. Claude's pipe stays empty until custody is recorded.
   const sealed = withoutCredentialEnv(spec, options.secrets ?? {});
   const { specPath, digest } = writeRunHostSpec(sealed.spec);
   const cmd = (options.command ?? defaultRunHostCommand)(specPath, true);
   const env = runHostProcessEnv(sealed.secrets);
+  const claude = spec.transport === "claude-stream-jsonl" || (spec.fenceGrants?.guard?.agent ?? agentNamed(spec.file)) === "claude";
+  const token = claude ? takeClaudeToken(env) : undefined;
   const child = spawn(cmd.file, cmd.args, {
     cwd: spec.hostDir,
     env,
     detached: true,
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: token ? ["pipe", "ignore", "ignore", "pipe"] : ["pipe", "ignore", "ignore"],
   } satisfies SpawnOptions);
+  child.stdin?.on("error", () => {});
   if (child.pid === undefined) {
+    child.once("error", () => {});
+    child.stdio?.[3]?.destroy();
+    child.stdin?.destroy();
     throw Error(`Could not start run host for run #${spec.runId}.`);
   }
+  if (token) watchClaudePipe(child, 3);
   const pid = child.pid;
-  child.stdin?.on("error", () => {});
   let gateClosed = false;
   const abortGate = async (): Promise<boolean> => {
     if (gateClosed) return child.exitCode !== null || child.signalCode !== null;
@@ -900,12 +912,15 @@ export function spawnRunHost(
       timer.unref?.();
       child.once("exit", onExit);
     });
-    try { child.stdin?.destroy(); } catch { /* ignore */ }
+    child.stdio[3]?.destroy();
+    child.stdin?.destroy();
     return exited;
   };
   const probe = options.probe ?? realProcessProbe;
-  const started = probe.start(pid);
+  let started: string | null;
+  try { started = probe.start(pid); } catch { started = null; }
   if (started === null) {
+    child.stdio[3]?.destroy();
     const err = Error(`Could not read process identity for run host ${pid} (run #${spec.runId}).`) as Error & {
       hostSpawnAttempted?: boolean;
       abortGate?: () => Promise<boolean>;
@@ -917,8 +932,15 @@ export function spawnRunHost(
   const releaseGate = () => {
     if (gateClosed) return;
     gateClosed = true;
-    try { child.stdin?.end(JSON.stringify({ start: started }) + "\n"); } catch { /* ignore */ }
-    try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* ignore */ }
+    const start = () => {
+      try { child.stdin?.end(JSON.stringify({ start: started, ...(token ? { claudePipe: true } : {}) }) + "\n"); }
+      catch { child.stdin?.destroy(); }
+      try { (child.stdin as unknown as { unref?: () => void } | null)?.unref?.(); } catch { /* Already closed. */ }
+    };
+    if (token) {
+      try { sendClaudeToken(child, token, 3, start); }
+      catch { child.stdin?.destroy(); }
+    } else start();
     child.unref();
   };
   return { pid, started, specPath, specDigest: digest, releaseGate, abortGate };
@@ -1990,7 +2012,7 @@ export async function tailLegacyRunHost(
 
 // ---- the detached host process itself (`toolroll internal run-host`) -------
 
-function waitForStartGate(): Promise<string | null> {
+function waitForStartGate(): Promise<{ start: string; claudePipe: boolean } | null> {
   return new Promise(done => {
     let data = "";
     const finish = () => {
@@ -1998,7 +2020,7 @@ function waitForStartGate(): Promise<string | null> {
       process.stdin.pause();
       try {
         const gate: unknown = JSON.parse(data);
-        done(isObj(gate) && typeof gate.start === "string" && gate.start ? gate.start : null);
+        done(isObj(gate) && typeof gate.start === "string" && gate.start ? { start: gate.start, claudePipe: gate.claudePipe === true } : null);
       } catch { done(null); }
     };
     process.stdin.setEncoding("utf8");
@@ -2039,7 +2061,10 @@ export async function runHostProcess(
     writeExitFile?: (path: string, record: RunHostExitRecord) => void;
   } = {},
 ): Promise<number> {
-  const hostStarted = options.gated ? await waitForStartGate() : processStart(process.pid);
+  const gate = options.gated ? await waitForStartGate() : null;
+  const piped = gate?.claudePipe ? await readClaudePipe(3) : null;
+  if (gate?.claudePipe && (!piped || process.platform !== "darwin")) return 125;
+  const hostStarted = options.gated ? gate?.start ?? null : processStart(process.pid);
   if (options.gated && !hostStarted) return 125;
   const doFsync = options.fsyncFd ?? fsyncSync;
   const doWriteExit = options.writeExitFile ?? writeAtomicPrivateJson;
@@ -2064,6 +2089,10 @@ export async function runHostProcess(
     const val = process.env[name];
     delete process.env[name];
     if (val !== undefined && val !== "") secrets[name] = val;
+  }
+  if (piped) {
+    if (!spec.secretEnv.includes("CLAUDE_CODE_OAUTH_TOKEN")) return 125;
+    secrets["CLAUDE_CODE_OAUTH_TOKEN"] = piped;
   }
   // The copied Pi sign-in is the host's alone (for its carry-back), never the agent's.
   let piCopied: unknown = null;

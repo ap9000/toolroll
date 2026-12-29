@@ -5,6 +5,25 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### New
+
+- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
+
+### Fixed
+
+- **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
+- **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
+- **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
+  and a question stays with its answer.
+- **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages, tries a slow project folder
+  again and carries on after a bad tool call.
+- **Claude can plan tasks again.** Read-only tasks on Mac use the current sign-in. If setup fails, another task
+  can check the sign-in right away. Setup errors show the last error instead of an npm warning.
+
 ## 0.9.262 — 2026-12-28
 
 Watch terminals from your iPhone without setting anything up, follow live work above the message box, and archive

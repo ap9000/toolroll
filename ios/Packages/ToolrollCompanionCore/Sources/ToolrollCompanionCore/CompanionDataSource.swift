@@ -1351,6 +1351,7 @@ enum SavedReads {
 
 /// The built-in demo workspace: fixed fixtures in the Engine API shapes, a simulated live watch.
 public struct DemoCompanionSource: CompanionDataSource {
+    let sampleLead = DemoLeadChoices()
     /// Simulated latency, so loading states are real in the demo too.
     private let latency: Duration
     private let recordInterval: Duration

@@ -990,7 +990,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
         </Alert>}
         {workspace.signIn?.map(item => <Alert key={item.provider} className="so-sign-in" data-sign-in={item.provider}>
           <p className="so-sign-in-title">{item.title}</p>
-          <p className="so-sign-in-detail">Run <code>{item.command}</code> on this computer, then resume.{item.detail === "" ? "" : ` ${item.detail}`}</p>
+          {item.command !== "" && <p className="so-sign-in-detail">Run <code>{item.command}</code> on this computer, then resume.{item.detail === "" ? "" : ` ${item.detail}`}</p>}
           <PostForm action={item.resumeHref}><ViewButton className="max-[761px]:h-11 max-[761px]:min-h-11" size="sm" type="submit">{item.resumeLabel}</ViewButton></PostForm>
         </Alert>)}
         {workspace.notices.map((notice, index) => <Alert key={index}>{notice}</Alert>)}

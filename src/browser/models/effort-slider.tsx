@@ -1,5 +1,5 @@
 import { useRef, useState, type PointerEvent } from "react";
-import { effortWords } from "../direct-chat/helpers.js";
+import { effortWords } from "../../claude-efforts.js";
 
 const clamp = (position: number) => Math.min(1, Math.max(0, position));
 

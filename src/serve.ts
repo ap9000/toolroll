@@ -59,6 +59,7 @@ import { asReadOnlyRequest } from './read-only-request.js';
 import { connectionsOf,localConnectOf,oneClickOf,type ConnectVisit } from "./mcp-connect.js";
 import { MOBILE_VIEWPORT_SCRIPT } from "./mobile-viewport.js";
 import { projectAuthority } from "./project-access.js";
+import { quietOwnToolAlerts } from "./harness-problems.js";
 import { discoverTools,projectToolsOf,savedProjectMcp,secretsSetFor,TOOL_CATALOG,toolSecretStorage,toolStanding } from "./project-tools.js";
 import { lookProjectMcp } from "./folder-look.js";
 import { toolRefusal } from "./policy.js";
@@ -373,6 +374,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const reads = pageReadsOf(store);
     return reads === null ? serverClock() : new Date(reads.value("page-now", () => serverClock().getTime()));
   };
+  quietOwnToolAlerts(store);
   // Heavy reads (the work index behind `task list`) run on read-only worker connections, off the request loop.
   const readFile = store.isDemo() ? null : store.databaseFile();
   const readWorkers = options.readWorkers === 0 && process.env["VITEST"] !== undefined ? 0
@@ -747,7 +749,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return {
       repo, project: repo.split(/[\\/]/).filter(Boolean).at(-1) ?? repo,
       // Secrets that can't be read (a refused folder, a locked keychain) read as none set: the page says why once (storage).
-      tools: tools.map(tool => { let secretsSet: string[] = []; try { secretsSet = secretsSetFor(repo, tool.spec, toolHome); } catch { secretsSet = []; } return { tool, secretsSet }; }),
+      tools: tools.sort((a, b) => Number(b.lastTest?.connection === "sign-in") - Number(a.lastTest?.connection === "sign-in")).map(tool => { let secretsSet: string[] = []; try { secretsSet = secretsSetFor(repo, tool.spec, toolHome); } catch { secretsSet = []; } return { tool, secretsSet }; }),
       // A service that connects by signing in (or an app's own Connect) is offered only that way.
       catalog: TOOL_CATALOG.filter(one => !names.has(one.name) && oneClickOf(one.name) === null && localConnectOf(one.name) === null),
       connections: connectionsOf(store, repo, toolHome), kit, wanted,
@@ -794,7 +796,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       },
     },
   );
-  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
+  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
     provider: teamChatProvider,
@@ -2754,7 +2756,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
         live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
           end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
-        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
+        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; },
         fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
         // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
         ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });

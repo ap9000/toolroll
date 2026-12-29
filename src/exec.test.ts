@@ -59,12 +59,15 @@ describe("run", () => {
   });
   test.each([run, runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, gatedAcp])("a failed custody callback reaps the spawned child before returning (%#)", async transport => {
     let pid: number | null = null;
+    const token = transport === run || transport === runClaudeStreamJsonl ? "fixture-spruce-access" : "";
     const result = await transport(NODE, ["-e", "console.log('agent started');setInterval(()=>{},1000)"], {
+      ...(token ? { own: { agent: "claude" }, env: { CLAUDE_CODE_OAUTH_TOKEN: token } } : {}),
       processGroup: true, timeoutMs: 10_000,
-      onSpawn: value => { pid = value; throw new Error("cannot record provider custody"); },
+      onSpawn: value => { pid = value; throw new Error("cannot record provider custody " + token); },
     });
     expect(result).toMatchObject({ code: 1, timedOut: false, notFound: false });
-    expect(result.stderr).toContain("cannot record provider custody");
+    expect(result.stderr.includes("cannot record provider custody")).toBe(true);
+    if (token) expect(result.stderr.includes(token)).toBe(false);
     if (transport === gatedAcp) expect(result.stdout).toBe("");
     expect(pid).not.toBeNull();
     expect(() => process.kill(pid!, 0)).toThrow();

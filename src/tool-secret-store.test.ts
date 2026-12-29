@@ -20,8 +20,9 @@ import type { Server } from "node:http";
 import { addToolTo, clearToolSecrets, credentialModeOf, prepareRunTools, readToolSecrets, secretsSetFor, setToolSecret, setToolSecrets, startToolSecrets, toolSecretStorage, toolSecretsDir, type ToolSpec } from "./project-tools.js";
 import {
   SECRET_TOOL_PATHS, STORE_TIMED_OUT, SecretStoreError, UNANSWERED_WORDS, asyncBackend, chooseSecretStore, detectSecretStore, forgetSecretFolders, macosKeychain, memoryAnchor, prepareSecretFolder,
-  readValue, readValueAsync, registerSecretFolder, removeValueAsync, secretService, trustedProgram, writeHeldSecret, writeValue, writeValueAsync, type SecretBackend,
+  readValue, readValueAsync, registerSecretFolder, removeValueAsync, secretService, trustedProgram, writeHeldSecret, writeValue, writeValueAsync,
 } from "./tool-secret-store.js";
+import { memoryKeychain } from "../test/memory-keychain.js";
 import { readLinearKey, readHookSecret, saveLinearKey } from "./flow-triggers.js";
 import { readGoogleMail } from "./google-mail.js";
 import { agentFence, fenceFor, macosFenceAvailable, runFolders, sandboxedSpawn } from "./agent-fence.js";
@@ -72,18 +73,6 @@ const started = (anchor = memoryAnchor()) => {
 /** Every file under `root`, read whole. */
 const filesUnder = (root: string): { path: string; text: string }[] => !existsSync(root) ? [] : readdirSync(root, { recursive: true, withFileTypes: true })
   .filter(one => one.isFile()).map(one => { const path = join(one.parentPath, one.name); return { path, text: readFileSync(path, "utf8") }; });
-
-/** A keychain kept in memory, with a fault to inject. */
-function memoryKeychain(fault: { read?: (value: string) => string; fail?: boolean } = {}): SecretBackend & { items: Map<string, string> } {
-  const items = new Map<string, string>();
-  const key = (item: { service: string; account: string }) => `${item.service}/${item.account}`;
-  return {
-    kind: "macos-keychain", limit: 3_000, items,
-    get: item => { if (fault.fail) throw new SecretStoreError("The macOS Keychain refused to read a tool's secrets. Unlock it and try again."); const value = items.get(key(item)); return value === undefined ? null : fault.read?.(value) ?? value; },
-    set: (item, value, options = {}) => { if (fault.fail) throw new SecretStoreError("The macOS Keychain refused to save a tool's secrets. Unlock it and try again."); if (options.create && items.has(key(item))) return "exists"; items.set(key(item), value); return "ok"; },
-    remove: item => { items.delete(key(item)); },
-  };
-}
 
 // ---- stand-ins for the store's programs, which record their own arguments and can wait to be seen ------------------
 

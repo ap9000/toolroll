@@ -35,6 +35,16 @@ final class Screen {
         return own + (read(node, "accessibilityChildren") as? [Any] ?? []).flatMap { buttons(in: $0) }
     }
 
+    func containsIdentifier(_ id: String) -> Bool {
+        func contains(_ node: Any?) -> Bool {
+            guard let node = node as? NSObject else { return false }
+            if read(node, "accessibilityIdentifier") as? String == id { return true }
+            return (read(node, "accessibilityChildren") as? [Any] ?? []).contains(where: contains)
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        return contains(window.contentView)
+    }
+
     func press(_ title: String) -> Bool {
         window.contentView?.layoutSubtreeIfNeeded()
         window.attachedSheet?.contentView?.layoutSubtreeIfNeeded()
@@ -114,6 +124,40 @@ extension AccountSwitchTests {
             #expect(screen.window.attachedSheet == nil && !passwordSent)
             #expect(sentBy(path) == (place.hasSuffix("waiting") ? [] : ["alice"]))
         }
+    }
+
+    @Test("Pinning inherited Lead effort signs the project on the original Mac", arguments: ["same", "sam"])
+    func projectLead(account: String) async throws {
+        let path = "/settings/models/agent"
+        let agent = "codex-subscription", model = "gpt-6.3-astra"
+        let option: [String: Any] = ["label": "Astra", "value": model, "efforts": ["high", "persistent"]]
+        let lead: [String: Any] = [
+            "scope": "shop", "digest": "shop-read", "overridden": false,
+            "provider": agent, "model": model, "effort": "persistent",
+            "projects": [["id": "shop", "name": "Shop"]],
+            "catalog": [["provider": agent, "label": "Codex", "options": [option]] as [String: Any]]
+        ]
+        let store = opened(["/engine/models": ["lead": lead], path: ["status": 400, "outcome": "refused", "words": "Enter your password again."]])
+        let screen = Screen(Form { LeadSettingsSection(store: store, scope: "shop") })
+        defer { screen.close() }
+        try await until("the effort picker") { screen.containsIdentifier("lead.effort") }
+        try await until("saving the project") { screen.press("Save Lead") }
+        try await until("the password prompt") { store.modelPasswordPrompt != nil }
+        if account == "same" {
+            AccountEngine.with { $0.replies[path] = ["ok": true, "outcome": "done", "words": "Saved."] }
+        } else {
+            connect(store, as: account)
+            #expect(store.modelPasswordPrompt == nil && !store.changingLead)
+        }
+        await store.retryPendingModelChange(password: typed)
+        let posts = AccountEngine.with { $0.posts.filter { $0.path == path } }
+        #expect(posts.count == (account == "same" ? 2 : 1))
+        for post in posts {
+            let body = post.raw.removingPercentEncoding ?? post.raw
+            #expect(post.account == "alice" && body.contains("digest=shop-read") && body.contains("scope=shop"))
+            #expect(body.contains("lead=codex-subscription|gpt-6.3-astra") && body.contains("lead-effort=persistent"))
+        }
+        #expect(!store.changingLead && (account == "same") == passwordSent)
     }
 
     @Test("Changing a model asks for the password only on the connection where it was chosen", arguments: ["same", "alice", "sam"], ["choosing", "typing"])

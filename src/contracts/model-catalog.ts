@@ -9,7 +9,7 @@ import { z } from "zod";
 import { modelIdSchema } from "./provider.js";
 
 /** One listed Codex model: a usable id, shown in the picker. Its display name is used when it is text. */
-export const codexModelSchema = z.object({ slug: modelIdSchema, visibility: z.literal("list"), display_name: z.unknown().optional() });
+export const codexModelSchema = z.object({ slug: modelIdSchema, visibility: z.literal("list"), display_name: z.unknown().optional(), supported_reasoning_levels: z.unknown().optional() });
 
 /** The Codex cache file: its `models` list, entries read one by one with `codexModelSchema`. */
 export const codexModelsCacheSchema = z.object({ models: z.array(z.unknown()) });

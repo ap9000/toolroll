@@ -20,6 +20,8 @@ function leadData(current: LeadViewData["current"]): LeadViewData {
         { provider: "openrouter-api", state: "none", tail: null },
       ],
       openrouterModels: null,
+      codexEfforts: { astra: ["high"] },
+      claudeEfforts: ["low", "medium", "high", "xhigh", "max"],
       csrf: "0".repeat(64),
       returnTo: "/settings/lead",
     },
@@ -64,7 +66,7 @@ afterEach(async () => {
 
 async function renderLead(current: LeadViewData["current"]) {
   await act(async () => {
-    root = createRoot(host);
+    root ??= createRoot(host);
     root.render(
       createElement(
         FormToken.Provider,
@@ -161,5 +163,15 @@ describe("Settings → Lead provider switch turn-limit clearing", () => {
     selectValue(provider, "claude-subscription");
     expect(turns.value).toBe("25");
     expect(new FormData(form).get("daily-turns")).toBe("25");
+    const same = { provider: "codex-subscription", model: "astra", dailyTurns: 25, weeklyCeilingMicrousd: 0 };
+    const missing = await renderLead({ ...same, effortUnavailable: true });
+    typeValue(missing.turns, "23");
+    expect(missing.provider.value).toBe("codex-subscription");
+    expect(new FormData(form).get("effort")).toBeNull();
+    selectValue(form.querySelector<HTMLSelectElement>('select[aria-label="Effort"]')!, "high");
+    expect(new FormData(form).get("effort")).toBe("high");
+    await renderLead({ ...same, provider: "claude-subscription", model: "haiku", effort: "medium" });
+    expect(new FormData(form).get("effort")).toBe("medium");
+    expect(form.querySelector('option[value="max"]')).toBeNull();
   });
 });

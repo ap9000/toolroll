@@ -82,13 +82,13 @@ export async function underStopWatch<T>(
   store: Store,
   runId: number,
   body: () => Promise<T>,
-  options: { intervalMs?: number; onStop?: () => void } = {},
+  options: { intervalMs?: number; onStop?: () => void; shouldStop?: () => boolean } = {},
 ): Promise<T> {
   let fired = false;
   const look = (): void => {
     let applies = false;
     try {
-      applies = store.applicableStopFor(runId) !== null;
+      applies = stopRequestedFor(store, runId, options.shouldStop);
     } catch {
       // A read that cannot reach the database proves nothing; the next
       // beat asks again, and settlement asks one last time.

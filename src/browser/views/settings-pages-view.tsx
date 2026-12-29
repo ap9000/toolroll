@@ -1,11 +1,13 @@
 import React, { useContext, useEffect, useState } from "react";
+import { claudeEfforts, effortWords } from "../../claude-efforts.js";
 import { WindowsProjectAccess } from "./windows-project-access.js";
 import { TurboSettings } from "./turbo-settings.js";
 import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../../terminal-grants.js";
 import { RECOMMENDED_PLUGINS } from "../../recommended-plugins.js";
 import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
-import type { ProjectTool, ToolSpec } from "../../project-tools.js";
+import { CONNECTION_WORDS, toolStanding } from "../../tool-connection.js";
+import type { ToolSpec } from "../../project-tools.js";
 import { qualityModeTitle } from "../../quality.js";
 import { money } from "../../settings-shared.js";
 import type { AcpCheckSectionView, ApprovalRulesView, AutoFinishView, ModePageView, ModelsView, ProjectSettingsView, ReleaseApprovalView, SettingsFacts, ToolsView } from "../../settings-data.js";
@@ -19,6 +21,7 @@ import {
   KField,
   KFormRow,
   KIcon,
+  RowStatusGlyph,
   KInfoLine,
   KInput,
   KLinkButton,
@@ -997,14 +1000,6 @@ function toolCmdLine(spec: ToolSpec): string {
   return [spec.command, ...spec.args].map((part) => (/^[A-Za-z0-9@%+=:,./_-]+$/.test(part ?? "") ? part : JSON.stringify(part))).join(" ");
 }
 
-function toolStandingView(tool: ProjectTool, secretsSet: readonly string[]): { ready: boolean; words: string } {
-  const missing = tool.spec.secrets.filter((one) => !one.optional && !secretsSet.includes(one.name)).map((one) => one.name);
-  if (missing.length > 0) return { ready: false, words: `Needs ${missing.join(", ")}` };
-  if (tool.lastTest === null) return { ready: true, words: "Not tested yet" };
-  if (!tool.lastTest.ok) return { ready: false, words: "Last test failed" };
-  return { ready: true, words: `Working · ${tool.lastTest.tools.length} tool${tool.lastTest.tools.length === 1 ? "" : "s"}` };
-}
-
 function credentialModeView(
   spec: ToolSpec,
   secretsSet: readonly string[],
@@ -1067,7 +1062,8 @@ export function ToolsPageView({
           <div className="k-srecs">
             {view.tools.map((one) => {
               const { tool, secretsSet } = one;
-              const standing = toolStandingView(tool, secretsSet);
+              const standing = toolStanding(tool, secretsSet);
+              const reconnect = view.connections.find(c => c.id === tool.name && c.state === "sign-in");
               const mode = credentialModeView(tool.spec, secretsSet);
               const research = view.connections.find((c) => c.id === tool.name && c.state === "connected")?.research ?? null;
               const tested = tool.lastTest?.ok
@@ -1081,7 +1077,8 @@ export function ToolsPageView({
                   data-ready={String(standing.ready)}
                   title={
                     <>
-                      <span>{tool.name}</span> <KChip word={standing.words} tone={standing.ready ? "done" : ""} />
+                      {reconnect ? <RowStatusGlyph tone="needs" /> : null}
+                      <span>{tool.name}</span> {manage && reconnect ? null : <KChip word={standing.words} tone={standing.ready ? "done" : ""} />}
                     </>
                   }
                   sub={
@@ -1096,13 +1093,20 @@ export function ToolsPageView({
                     </>
                   }
                   action={
-                    manage ? (
+                    manage && reconnect ? (
+                      <SettingsSectionForm form={{
+                        id: `renew-${tool.name}`, proof: "tools-connect", action: "/settings/tools/connect", native: true,
+                        hidden: { ...base, service: tool.name, ...(view.kit ? { kit: view.kit } : {}) },
+                        save: { label: CONNECTION_WORDS["sign-in"], variant: "tinted" },
+                        confirm: `Sign in to ${reconnect.label} again for ${view.project}`, fields: [],
+                      }} />
+                    ) : manage ? (
                       <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: tool.name }} aria-label={`Test ${tool.name} in ${view.project}`} label="Test" />
                     ) : null
                   }
                 >
                   <>
-                    {tool.lastTest !== null && !tool.lastTest.ok ? <KNotice>{tool.lastTest.problem ?? "The last test failed."}</KNotice> : null}
+                    {!reconnect && tool.lastTest !== null && !tool.lastTest.ok ? <KNotice>{tool.lastTest.problem ?? "The last test failed."}</KNotice> : null}
                     {research !== null ? (
                       <>
                         <KInfoLine>{research}</KInfoLine>
@@ -1194,8 +1198,10 @@ export function ToolsPageView({
             {ordered.map((conn) => {
               const connected = conn.state === "connected";
               if (conn.state === "taken") { return <KSettingsRecord key={conn.id} id={`connect-${conn.id}`} data-state={conn.state} title={conn.label} sub="Added another way" />; }
-              const label = connected ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
-              const confirm = connected && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
+              const needs = conn.state === "sign-in";
+              const recheck = conn.state === "unreachable" || conn.state === "unchecked";
+              const label = recheck ? "Check connection" : connected || needs ? (conn.local ? "Connect again" : "Sign in again") : "Connect";
+              const confirm = (connected || needs) && !conn.local ? `Sign in to ${conn.label} again for ${view.project}` : `Connect ${conn.label}${to}`;
               return (
                 <KSettingsRecord
                   key={conn.id}
@@ -1203,11 +1209,13 @@ export function ToolsPageView({
                   data-state={conn.state}
                   title={
                     <>
-                      <span>{conn.label}</span> {connected ? <KChip word="Connected" tone="done" /> : null}
+                      {needs ? <RowStatusGlyph tone="needs" /> : null}
+                      <span>{conn.label}</span> {conn.state === "unchecked" || conn.state === "unreachable" || conn.state === "not-connected" ? <KChip word={CONNECTION_WORDS[conn.state]} /> : connected ? <KChip word="Connected" tone="done" /> : null}
                     </>
                   }
-                  sub={connected ? "" : conn.about}
+                  sub={needs ? view.project : connected || recheck ? "" : conn.about}
                   action={
+                    recheck ? <PostButton action="/settings/tools/change" fields={{ ...base, action: "test", name: conn.id }} label={label} /> :
                     <SettingsSectionForm
                       form={{
                         id: `connect-${conn.id}-form`,
@@ -2722,6 +2730,45 @@ function OpenRouterKeyChoice() {
   );
 }
 
+function LeadModelField({ current, facts }: Pick<LeadViewData, "current" | "facts">) {
+  const [provider, setProvider] = useState(current?.provider ?? "claude-subscription");
+  const [model, setModel] = useState(current?.model ?? "default");
+  const [effort, setEffort] = useState(current?.effort ?? "auto");
+  const [touched, setTouched] = useState(false);
+  const preserve = !touched && current?.effortUnavailable && current.model === model && current.provider === provider;
+  const levelsFor = (agent: string, id: string) => {
+    if (!id || id === "default") return [];
+    if (agent === "claude-subscription") return claudeEfforts(id, facts.claudeEfforts ?? []);
+    return agent === "codex-subscription" && Object.hasOwn(facts.codexEfforts ?? {}, id) ? facts.codexEfforts![id]! : [];
+  };
+  const levels = levelsFor(provider, model);
+  const selected = levels.includes(effort) ? effort : "auto";
+  return <>
+    <KFormRow label="Provider">
+      <KSelect id="lead-provider" name="provider" aria-label="Provider" value={provider} onChange={event => {
+        const next = event.target.value;
+        setProvider(next);
+        if (!levelsFor(next, model).includes(effort)) setEffort("auto");
+      }} items={[["codex-subscription", "Codex membership (signed-in CLI)"], ["claude-subscription", "Anthropic membership (signed-in CLI)"],
+        ["gemini-subscription", "Gemini membership"], ["grok-subscription", "Grok membership"],
+        ["anthropic-api", "Anthropic API (direct)"], ["openrouter-api", "OpenRouter API (direct)"]]} />
+    </KFormRow>
+    <KFormRow label="Model" hint="Use default for your membership’s current model. A direct API model needs a pinned price.">
+      <KInput id="lead-model" name="model" aria-label="Model" value={model} list="lead-model-options"
+        onChange={event => setModel(event.target.value)} onBlur={() => setEffort(selected)} />
+      <datalist id="lead-model-options">{facts.liveModels?.map(one => <option key={one.value} value={one.value}>{one.label}</option>)}</datalist>
+    </KFormRow>
+    {levels.length ? <KFormRow label="Effort" hint={selected === "persistent" ? "Works longer and looks for follow-ups. Uses more of your plan." : undefined}>
+      <KSelect name={preserve ? undefined : "effort"} aria-label="Effort" value={selected} onChange={event => { setTouched(true); setEffort(event.target.value); }}
+        items={["auto", ...levels].map(level => [level, effortWords(level)] as const)} />
+    </KFormRow> : null}
+    {preserve
+      ? <><KNote>The saved effort is unavailable. Using Auto.</KNote>
+        <KActs><KButton label="Keep Auto" onClick={() => { setTouched(true); setEffort("auto"); }} /></KActs></> : null}
+    {touched && !levels.length ? <input type="hidden" name="effort" value="auto" /> : null}
+  </>;
+}
+
 export function LeadPageView({ data, said, problem }: { data: LeadViewData; said: string | null; problem: string | null }): React.ReactElement {
   const cur = data.current;
   const returnTo = data.facts.returnTo;
@@ -2876,6 +2923,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
         }
       >
         <SettingsSectionForm
+          leadingFields={<LeadModelField key={JSON.stringify([cur?.provider, cur?.model, cur?.effort, cur?.effortUnavailable])} current={cur} facts={data.facts} />}
           form={{
             id: "lead-config-form",
             proof: "lead-config",
@@ -2885,27 +2933,6 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
             save: { label: cur === null ? "Turn the lead on" : "Save" },
             confirm: cur === null ? "Turn the lead on" : "Change the lead's model and limits",
             fields: [
-              {
-                kind: "select",
-                id: "lead-provider",
-                name: "provider",
-                label: "Provider",
-                current: cur?.provider ?? "claude-subscription",
-                items: [
-                  ["codex-subscription", "Codex membership (signed-in CLI)"],
-                  ["claude-subscription", "Anthropic membership (signed-in CLI)"],
-                  ["anthropic-api", "Anthropic API (direct)"],
-                  ["openrouter-api", "OpenRouter API (direct)"],
-                ],
-              },
-              {
-                kind: "input",
-                id: "lead-model",
-                name: "model",
-                label: "Model",
-                hint: "Use default for your membership's current model. A direct API model needs a pinned price.",
-                value: cur?.model ?? "default",
-              },
               {
                 kind: "input",
                 id: "lead-weekly",

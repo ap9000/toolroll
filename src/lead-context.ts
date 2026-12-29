@@ -77,6 +77,17 @@ const CHANNEL_WORDS: Record<LeadChannel, string> = {
   teams: `A Microsoft Teams thread: a few short lines; teammates may read it.${within('teams')}`,
 };
 
+// Keep the original context for the request receipt. Only the composer knows which slots
+// came from saved task identities, so it supplies the model view at the same time.
+export type ContextView = (redact: (text: string) => string, task: (id: string) => string) => string;
+export function taskComposerContext(task: string, mode: string, result: { run: number; execution: string | null } | null) {
+  const contextView: ContextView = (redact, show) => {
+    const viewed = result === null ? "" : ` The operator is viewing result #${result.run} from execution ${show(result.execution ?? "")}. Use get_result for that exact execution and run when responding to feedback; do not substitute another result.`;
+    return `Current task: ${show(task)}. Read it with get_task before answering or proposing changes. Read its currentExecution next and bind new actions to that exact execution. Never replace the target of a prior proposal with a newer revision. Keep this turn about that task unless the operator explicitly asks to broaden it.${viewed}${redact(mode)}`;
+  };
+  return { context: contextView(text => text, id => id), contextView };
+}
+
 export type LeadContextOptions = {
   updateTasks?: readonly string[];
   evidenceRoot?: string;
@@ -93,6 +104,7 @@ export type LeadContextOptions = {
   /** Scrubs every string in the bundle (paths, digests, account names); the person's first name and the project
    * labels are put back afterwards, on purpose. */
   redact?: (text: string) => string;
+  taskIdentifier?: (id: string) => string;
   /** A project's display name, already safe to show; the bundle never carries paths. */
   projectName?: (path: string, index: number) => string;
   /** The operator's current message, used to pre-fetch relevant memory hits into DATA up front. */
@@ -284,6 +296,15 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   const checked = leadContextSchema.safeParse(bundle, { reportInput: true });
   if (!checked.success) console.warn(`The lead's catch-up does not match its contract: ${contractError(checked.error).join('; ')}`);
   const data = scrubbed(bundle, redact);
+  const identifier = options.taskIdentifier;
+  if (identifier) {
+    for (const [before, after] of [[bundle.needsYou, data.needsYou], [bundle.rest.tasks, data.rest.tasks]] as const) {
+      after.forEach((row, i) => {
+        row.id = identifier(before[i]!.id);
+        row.currentExecution = identifier(before[i]!.currentExecution);
+      });
+    }
+  }
   data.you.firstName = firstName;
   data.people = people;
   // The owner confirmed every line (secret-checked when saved), so they read as written, names included.

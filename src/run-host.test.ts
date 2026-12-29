@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createServer, type AddressInfo, type Socket } from "node:net";
 import { DEFAULT_TIMEOUT_MS } from "./exec.js";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, existsSync, fsyncSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   createRunHostDir,
   distSupportsAdopt,
+  distSupportsClaudePipe,
   distSupportsCustodyReceipts,
   drainLegacyRunHostEvents,
   inspectRunHost,
@@ -37,7 +38,7 @@ import { OwnEngine } from "./engine-launch.js";
 import { openStore } from "./store.js";
 import { processGone, realProcessProbe } from "./runner-process.js";
 import { withoutLeadTokenEnv } from "./names.js";
-import { createRunHostTracker, hostGuard, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
+import { createRunHostTracker, hostGuard, pollUntil, sandboxAwareProbe, waitForHostExit } from "../test/toolroll-update-kit.js";
 
 const dirs: string[] = [];
 const hosts = createRunHostTracker();
@@ -424,6 +425,55 @@ describe("detached run host (src/run-host.ts)", () => {
     }
   });
 
+  test("the host receives Claude’s sign-in only through the gated pipe on a Mac", async () => {
+    const state = scratch(), hostDir = createRunHostDir(state, 72);
+    const token = "alder-fixture-access";
+    const proof = createHash("sha256").update(token).digest("hex");
+    const probe = sandboxAwareProbe(), tracker = createRunHostTracker(probe);
+    const host = spawnRunHost({
+      v: 1, runId: 72, runtimeDist: state, hostDir, transport: "claude-stream-jsonl", file: "claude",
+      args: [], env: {}, secretEnv: [], owner: "alder", processGroup: true,
+    }, {
+      probe, secrets: { CLAUDE_CODE_OAUTH_TOKEN: token },
+      command: () => ({ file: process.execPath, args: ["--input-type=module", "-e", `
+        import { writeFileSync } from "node:fs";
+        import { createHash } from "node:crypto";
+        import { readClaudePipe } from "${new URL("../dist/claude-pipe.js", import.meta.url).href}";
+        let gate = "";
+        for await (const chunk of process.stdin) gate += chunk;
+        const mac = process.platform === "darwin";
+        const env = process.env.CLAUDE_CODE_OAUTH_TOKEN;
+        const value = mac ? await readClaudePipe(3) : env;
+        const safe = (!mac || env === undefined && JSON.parse(gate).claudePipe === true)
+          && value && createHash("sha256").update(value).digest("hex") === "${proof}";
+        writeFileSync("receipt", safe ? "ok" : "failed");
+      `] }),
+    });
+    tracker.track({ pid: host.pid, started: host.started, hostDir });
+    try {
+      host.releaseGate();
+      await pollUntil(() => existsSync(join(hostDir, "receipt")));
+      expect(readFileSync(join(hostDir, "receipt"), "utf8")).toBe("ok");
+      expect(readFileSync(host.specPath, "utf8").includes(token)).toBe(false);
+    } finally { await tracker.cleanup(); }
+  });
+
+  test.each(["oversized", "unfinished"])("the host closes an %s Claude pipe and rejects partial input", async mode => {
+    const child = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { readClaudePipe } from "${new URL("../dist/claude-pipe.js", import.meta.url).href}";
+      import { fstatSync } from "node:fs";
+      if (await readClaudePipe(3) !== null) process.exit(1);
+      try { fstatSync(3); process.exit(2); } catch {}
+    `], { stdio: ["ignore", "ignore", "ignore", "pipe"], cwd: scratch() });
+    const code = new Promise((resolve, reject) => { child.once("exit", resolve); child.once("error", reject); });
+    const pipe = child.stdio[3] as Socket;
+    pipe.on("error", () => {});
+    if (mode === "oversized") pipe.end("x".repeat(8193));
+    else pipe.write("partial");
+    try { expect(await code).toBe(0); }
+    finally { pipe.destroy(); child.kill(); }
+  });
+
   test("distSupportsAdopt and distSupportsCustodyReceipts read capabilities.json strictly", () => {
     const dir = scratch();
     expect(distSupportsAdopt(dir)).toBe(false);
@@ -436,6 +486,9 @@ describe("detached run host (src/run-host.ts)", () => {
     writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: true, custodyReceipts: true, runHostProtocol: [1] }));
     expect(distSupportsAdopt(dir)).toBe(true);
     expect(distSupportsCustodyReceipts(dir)).toBe(true);
+    expect(distSupportsClaudePipe(dir)).toBe(false);
+    writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, claudePipe: true }));
+    expect(distSupportsClaudePipe(dir)).toBe(true);
     writeFileSync(join(dir, "capabilities.json"), JSON.stringify({ v: 1, adoptRunHost: false, custodyReceipts: true }));
     expect(distSupportsAdopt(dir)).toBe(false);
     expect(distSupportsCustodyReceipts(dir)).toBe(false);

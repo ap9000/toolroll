@@ -298,12 +298,25 @@ test("each MCP tool says how its runs get credentials, by name only; the CLI and
     expect(JSON.stringify(list)).not.toContain(secret);
     expect(lines.join("\n")).not.toContain(secret);
   }
-  // `toolroll integrations --json` says where secrets are kept, the same words.
+  store.upsertProject(repo, "Orchard", T0);
+  for (const [name, connection] of [["linear", "sign-in"], ["notion", "unreachable"]] as const) {
+    store.recordProjectToolTest(repo, name, JSON.stringify({ at: T0.toISOString(), ok: false, tools: [], connection, problem: "Check failed" }));
+  }
   store.close();
   try {
     const out: string[] = [];
     expect(await runOperate("integrations", ["--json", "--saved"], line => out.push(line), { databaseFile: join(dir, "orders.db"), now: T0, integrationIo: { toolHome: dir } } as Parameters<typeof runOperate>[3])).toBe(0);
-    expect((JSON.parse(out.join("\n")) as { secrets: unknown }).secrets).toEqual({ kind: "files", words: "Secrets are protected by owner-only files on this computer." });
+    const wire = JSON.parse(out.join("\n")) as { integrations: { key: string; state: string; connectionState?: string }[]; secrets: unknown };
+    const states = (name: string) => wire.integrations.filter(row => row.key === `mcp:${repo}:${name}`).map(row => [row.state, row.connectionState]);
+    expect(states("linear")).toEqual([["broken", "sign-in"]]);
+    expect(states("notion")).toEqual([["broken", "unreachable"]]);
+    expect(states("docs")).toEqual([["not-set-up", "unchecked"]]);
+    out.length = 0;
+    await runOperate("status", ["--json"], line => out.push(line), { databaseFile: join(dir, "orders.db"), now: T0, integrationIo: { toolHome: dir },
+      releaseIo: { fetch: async () => { throw new Error("offline"); } } } as Parameters<typeof runOperate>[3]);
+    const status = JSON.parse(out.join("\n")) as { integrations: { broken: { key: string }[] } };
+    expect(status.integrations.broken.map(one => one.key)).toEqual(expect.arrayContaining([`mcp:${repo}:linear`, `mcp:${repo}:notion`]));
+    expect(wire.secrets).toEqual({ kind: "files", words: "Secrets are protected by owner-only files on this computer." });
   } finally { store = openStore(join(dir, "orders.db")); }
 });
 

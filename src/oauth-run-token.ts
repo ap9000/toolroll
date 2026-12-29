@@ -24,7 +24,7 @@ export const mintsRunTokens = (values: Readonly<Record<string, string>> | readon
 
 const loopback = (url: URL) => url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname);
 /** A sign-in address Toolroll will send a token to: https, or a stand-in on this computer. */
-const signInAddress = (value: unknown): value is string => {
+export const signInAddress = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   try { const url = new URL(value); return url.protocol === "https:" || loopback(url); } catch { return false; }
 };
@@ -87,12 +87,12 @@ const revokes = (values: Readonly<Record<string, string>>): boolean => signInAdd
  * Revoke an access token at the sign-in's revoke address, when it saved one (else it runs out at its own expiry).
  * Sent only there, in the request body, within ten seconds; never fails, and never repeats the service's answer.
  */
-export async function revokeAccessToken(values: Readonly<Record<string, string>>, access: string, options: { fetcher?: Fetch } = {}): Promise<void> {
+export async function revokeAccessToken(values: Readonly<Record<string, string>>, access: string, options: { fetcher?: Fetch; hint?: "refresh_token" } = {}): Promise<void> {
   if (!revokes(values) || access === "") return;
   const fetcher = options.fetcher ?? fetch;
   try {
     const answer = await fetcher(values[REVOKE_URL]!, { method: "POST", redirect: "error", headers: { "content-type": "application/x-www-form-urlencoded" }, signal: AbortSignal.timeout(10_000),
-      body: new URLSearchParams({ token: access, token_type_hint: "access_token", client_id: values[CLIENT]!, ...(values[CLIENT_SECRET] ? { client_secret: values[CLIENT_SECRET] } : {}) }) });
+      body: new URLSearchParams({ token: access, token_type_hint: options.hint ?? "access_token", client_id: values[CLIENT]!, ...(values[CLIENT_SECRET] ? { client_secret: values[CLIENT_SECRET] } : {}) }) });
     await answer.body?.cancel();
   } catch { /* it runs out at its own expiry */ }
 }

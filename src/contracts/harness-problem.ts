@@ -117,7 +117,9 @@ export function sanitizeHarnessProblems(raw: unknown): HarnessProblem[] {
     const kind = normalizeKind(rec["kind"]);
     const summary = cleanField(rec["summary"], HARNESS_PROBLEM_LIMITS.summary);
     if (kind === null || summary === null) continue;
-    const target = cleanField(rec["target"], HARNESS_PROBLEM_LIMITS.target);
+    // Keep the MCP namespace unambiguous before stripping Markdown emphasis.
+    const rawTarget = rec["target"];
+    const target = cleanField(typeof rawTarget === "string" ? rawTarget.replace(/^mcp__toolroll__([a-z0-9_]+)$/, "toolroll.$1") : rawTarget, HARNESS_PROBLEM_LIMITS.target);
     const detail = cleanField(rec["detail"], HARNESS_PROBLEM_LIMITS.detail);
     const problem: HarnessProblem = {
       kind,

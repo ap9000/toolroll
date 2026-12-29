@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.LeadSelection
 
 public struct SetupWorkbenchView: View {
     @Bindable var store: WorkbenchStore
@@ -172,6 +173,113 @@ extension AgentRow {
     }
 }
 
+struct LeadSettingsSection: View {
+    @Bindable var store: WorkbenchStore
+    @State var scope = "installation"
+    @State private var projects: [LeadSettings.Project] = []
+    @State private var read: LeadSettings?
+    @State private var selection = LeadSelection(provider: nil, model: nil, effort: nil)
+    @State private var problem: String?
+    @State private var reload = 0
+
+    var body: some View {
+        Section("Lead") {
+            if !projects.isEmpty {
+                Picker("Project", selection: Binding(get: { scope }, set: { next in
+                    guard next != scope else { return }
+                    read = nil
+                    scope = next
+                })) {
+                    Text("All projects").tag("installation")
+                    ForEach(projects) { project in Text(project.name).tag(project.id) }
+                }
+            }
+            if let problem {
+                Text(problem).foregroundStyle(.secondary)
+                Button("Reload") { reload += 1 }
+                if !store.activeProfile.isDemo {
+                    Button("Open in browser") { store.openInBrowser(path: "/settings/lead") }
+                }
+            } else if let read, read.scope == scope {
+                LeadSettingsEditor(store: store, read: read, selection: $selection)
+            } else {
+                ProgressView("Loading Lead…")
+            }
+        }
+        .disabled(store.modelPasswordPrompt != nil || store.busyLabel != nil)
+        .task(id: [scope, String(store.leadSettingsRevision), String(reload)]) {
+            let client = store.client
+            let requested = scope
+            read = nil
+            problem = nil
+            do {
+                let result: LeadSettings
+                if store.activeProfile.isDemo { result = .sample(store.sampleLeadEffort) }
+                else if let client { result = try await client.fetchLead(scope: requested) }
+                else { throw ToolrollClientError.refused("Connect to a workspace.") }
+                guard !Task.isCancelled, store.client === client, result.scope == scope else { return }
+                projects = result.projects
+                read = result
+                selection = result.selection
+            } catch {
+                if !Task.isCancelled, store.client === client, requested == scope { problem = error.localizedDescription }
+            }
+        }
+        if store.changingLead && (store.modelPasswordPrompt != nil || store.modelChangeError != nil) {
+            Section {
+                ModelChangeFeedback(store: store)
+                if store.modelChangeError != nil {
+                    Button("Reload Lead") {
+                        store.cancelModelChange()
+                        reload += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct LeadSettingsEditor: View {
+    let store: WorkbenchStore
+    let read: LeadSettings
+    @Binding var selection: LeadSelection
+
+    var body: some View {
+        let agent = read.catalog.first { $0.provider == selection.provider }
+        let model = agent?.options.first { $0.value == selection.model }
+        Picker("Agent", selection: Binding(get: { selection.provider }, set: { id in
+            if let option = read.catalog.first(where: { $0.provider == id })?.options.first {
+                selection.select(id, option)
+            }
+        })) {
+            if agent == nil { Text(read.provider ?? "Choose an agent").tag(read.provider ?? "") }
+            ForEach(read.catalog) { Text($0.label).tag($0.provider) }
+        }
+        if let agent {
+            Picker("Model", selection: Binding(get: { selection.model }, set: { id in
+                if let next = agent.options.first(where: { $0.value == id }) { selection.select(agent.provider, next) }
+            })) {
+                if model == nil { Text(selection.model).tag(selection.model) }
+                ForEach(agent.options) { Text($0.label).tag($0.value) }
+            }
+            LeadEffortPicker(model: model, effort: $selection.effort,
+                             unavailable: read.effortUnavailable == true && selection == read.selection)
+        }
+        HStack {
+            if read.overridden {
+                Button("Reset to defaults") {
+                    Task { [sender = store.sender] in await store.saveLead(read, selection: nil, from: sender) }
+                }
+            }
+            Spacer()
+            Button("Save Lead") {
+                Task { [sender = store.sender, selection] in await store.saveLead(read, selection: selection, from: sender) }
+            }
+            .disabled(model == nil || (selection == read.selection && read.effortUnavailable != true && (read.overridden || read.scope == "installation")))
+        }
+    }
+}
+
 struct AgentsSection: View {
     @Bindable var store: WorkbenchStore
     private var showMoreAgents: Bool { store.expandAgentSetup }
@@ -183,6 +291,9 @@ struct AgentsSection: View {
     var body: some View {
         let agents = store.agentsRead.agents
         let available = agents.filter { $0.state == "not-installed" && !$0.ready }
+        if store.modelsRead.canChange {
+            LeadSettingsSection(store: store).id(store.client.map(ObjectIdentifier.init)).id(store.activeProfile.isDemo)
+        }
         Section("Agents") {
             if agents.isEmpty {
                 if store.isLoading || store.isAutoConnectingLocal {
@@ -223,7 +334,7 @@ struct AgentsSection: View {
             if let problem = store.modelsRead.problem {
                 Text(problem).foregroundStyle(.secondary)
             }
-            if searchRole == nil {
+            if searchRole == nil && !store.changingLead {
                 ModelChangeFeedback(store: store)
             }
             if !available.isEmpty {

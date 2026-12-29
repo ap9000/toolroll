@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { astra, leadModels } from "../test/lead-effort.js";
 import { deterministicJson } from "./canonical-json.js";
 import { run } from "./exec.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
@@ -54,6 +55,15 @@ describe("subscription chat's isolated harness adapter", () => {
     }
   });
 
+  test("only the provider's own authentication error asks the person to sign in", async () => {
+    const run = (result: string, extra = {}) => performSubscriptionLeadRequest(request("claude-subscription"), async () => ({
+      code: 1, stdout: JSON.stringify({ type: "result", is_error: true, result, ...extra }), stderr: "", timedOut: false, notFound: false,
+    }));
+    expect(await run("Not logged in. Please run /login")).toEqual({ ok: false, problem: "sign-in" });
+    expect(await run("Not logged in.", { parent_tool_use_id: "child" })).toEqual({ ok: false, problem: "status-1" });
+    expect(await run("The login test failed.")).toEqual({ ok: false, problem: "status-1" });
+  });
+
   test("the prompt gives the harness no ambient-state authority", () => {
     const prompt = composeSubscriptionLeadPrompt(request("codex-subscription"));
     expect(prompt).toContain("Do not use any harness tools or inspect the computer");
@@ -95,7 +105,42 @@ describe("subscription chat's isolated harness adapter", () => {
     if (valid.ok) expect(valid.answer.calls).toEqual([{ id: "c1", name: "recap", args: {} }]);
     expect(parseSubscriptionLeadAnswer('{"text":"a","text":"b","calls":[]}')).toMatchObject({ ok: false, problem: "duplicate-key" });
     expect(parseSubscriptionLeadAnswer('{"text":"a","calls":[],"extra":true}')).toMatchObject({ ok: false, problem: "wrong-shape" });
-    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "a", calls: [{ id: "c", name: "recap", argumentsJson: "[]" }] }))).toMatchObject({ ok: false, problem: "bad-tool-call" });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "a", calls: [{ id: "c", name: "recap", argumentsJson: "[]" }] }))).toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.any(String), args: {} }] } });
+    const page = (name: string, length: number) => ({ id: name, name, argumentsJson: JSON.stringify({ body: "a".repeat(length) }) });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [
+      page("page_create", 8901), page("page_write", 8901), page("page_edit", 8901), page("show_control", 8901),
+    ] }))).toMatchObject({ ok: true, answer: { calls: [
+      { args: { body: "a".repeat(8901) } }, { args: { body: "a".repeat(8901) } },
+      { refusal: expect.stringContaining("8 KB"), args: {} }, { refusal: expect.stringContaining("8 KB"), args: {} },
+    ] } });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 33000)] })))
+      .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringMatching(/32 KB.*page_edit/), args: {} }] } });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 65536), page("page_write", 100)] })))
+      .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringMatching(/32 KB.*page_edit/), args: {} }, { name: "page_write" }] } });
+    const bad = { id: "bad", name: "use_tool", argumentsJson: '{"name":"page_write","input":' + page("page_write", 12000).argumentsJson + ',"input":{}}' };
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [bad] })))
+      .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringContaining("malformed"), args: {} }] } });
+  });
+
+  test("two full Page calls and full text fit through both JSON layers up to the exact envelope boundary", () => {
+    const calls = ["page_create", "page_write"].map((name, index) => {
+      const id = "p" + index, args = { body: "" };
+      const room = 32768 - Buffer.byteLength(JSON.stringify({ id, name, args }));
+      args.body = "\\".repeat(Math.floor(room / 2)) + "a".repeat(room % 2);
+      expect(Buffer.byteLength(JSON.stringify({ id, name, args }))).toBe(32768);
+      return { id, name, argumentsJson: JSON.stringify(args) };
+    });
+    const output = JSON.stringify({ text: "\u0001".repeat(8192), calls });
+    const overhead = JSON.stringify({ text: "", calls: Array(4).fill({ id: "", name: "", argumentsJson: "" }) }).length;
+    const edge = output.padEnd(2 * 65536 + 6 * 8192 + overhead);
+    expect(parseSubscriptionLeadAnswer(edge)).toMatchObject({ ok: true, answer: { calls: calls.map(call => ({
+      name: call.name, args: JSON.parse(call.argumentsJson),
+    })) } });
+    expect(parseSubscriptionLeadAnswer(edge + " ")).toEqual({ ok: false, problem: "over-size" });
+    const extra = { id: "next", name: "recap", argumentsJson: "{}" };
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [...calls, extra] }))).toMatchObject({
+      ok: true, answer: { calls: [{ name: "page_create" }, { name: "page_write" }, { refusal: expect.stringContaining("together") }] },
+    });
   });
 
   test("Codex runs ephemerally in a deleted empty directory with tools, web, apps, rules, and credential env disabled", async () => {
@@ -431,7 +476,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           system: "SYSTEM-CANARY",
           coreTools: TOOLS,
           allSessionTools: [...TOOLS, { name: "find_tools", description: "find", inputSchema: { type: "object", properties: {} } }],
-          effort: "medium",
+          effort: "high",
           streamingText: true,
         },
         {
@@ -488,6 +533,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       await exitedPromise;
       expect(spawns).toBe(1);
       expect(childExitCode).toBe(0);
+      expect(spawnedArgs[spawnedArgs.indexOf("--effort") + 1]).toBe("high");
       expect(spawnedArgs).toEqual(expect.arrayContaining(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--exclude-dynamic-system-prompt-sections"]));
       for (const secretKey of ALL_CREDENTIAL_ENV) expect(spawnedEnv?.[secretKey]).toBeUndefined();
 
@@ -563,8 +609,11 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   });
 
-  test("Codex live session resumes thread in a reply-private CODEX_HOME (not --ephemeral), records cached_input_tokens, and deletes CODEX_HOME on close", async () => {
-    const sourceHome = mkdtempSync(join(tmpdir(), "so-codex-src-"));
+  test.each([null, "high", "persistent"] as const)("Codex effort %s: live session resumes thread in a reply-private CODEX_HOME (not --ephemeral), records cached_input_tokens, and deletes CODEX_HOME on close", async effort => {
+    const root = mkdtempSync(join(tmpdir(), "so-codex-src-"));
+    leadModels(root);
+    const sourceHome = join(root, ".codex");
+    const chosen = { model: astra, ...(effort ? { effort } : {}) };
     try {
       writeFileSync(join(sourceHome, "auth.json"), '{"access_token":"dummy-auth-copy"}', { mode: 0o600 });
       mkdirSync(join(sourceHome, "sessions"), { recursive: true });
@@ -572,7 +621,7 @@ for await (const line of createInterface({ input: process.stdin })) {
 
       const calls: { args: readonly string[]; stdin: string; codexHome: string | undefined }[] = [];
       const session = createSubscriptionLeadSession(
-        { provider: "codex-subscription", model: "gpt-5.2", system: "SYSTEM-CANARY", coreTools: TOOLS },
+        { provider: "codex-subscription", ...chosen, system: "SYSTEM-CANARY", coreTools: TOOLS },
         {
           codexHomeSource: () => sourceHome,
           runner: async (_file, args, options) => {
@@ -622,6 +671,20 @@ for await (const line of createInterface({ input: process.stdin })) {
       });
       expect(r2).toMatchObject({ ok: true, answer: { text: "Done.", tokensIn: 9250, cacheReadTokens: 9000, uncachedInputTokens: 250 } });
 
+      const tail = [...LEAD_NATIVE_TOOLS_OFF.codex, "--model", astra, ...(effort ? ["-c", 'model_reasoning_effort="' + effort + '"'] : []), "-"];
+      const flags = ["--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"];
+      const schema = ["--output-schema", expect.stringMatching(/response-schema\.json$/)];
+      const first = ["--sandbox", "read-only", ...schema];
+      expect(calls[0]!.args).toEqual(["exec", "--json", ...flags, ...first, ...tail]);
+      expect(calls[1]!.args).toEqual(["exec", "resume", "thr_reply_1", "--json", ...flags, "-c", 'sandbox_mode="read-only"', ...schema, ...tail]);
+      let oneShot: readonly string[] = [];
+      await performSubscriptionLeadRequest({ ...request("codex-subscription"), ...chosen, codexHome: sourceHome }, async (_, args) => {
+        oneShot = args;
+        return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false };
+      });
+      expect(oneShot).toEqual(["exec", "--json", "--ephemeral", ...flags, ...first,
+        "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "features.shell_tool=false",
+        "-c", "features.unified_exec=false", "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false", ...tail]);
       expect(calls[0]!.args).not.toContain("--ephemeral");
       expect(calls[1]!.args.slice(0, 3)).toEqual(["exec", "resume", "thr_reply_1"]);
       expect(calls[1]!.codexHome).toBe(calls[0]!.codexHome);
@@ -632,7 +695,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       await session.close();
       expect(existsSync(privateHome)).toBe(false);
     } finally {
-      rmSync(sourceHome, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

@@ -92,6 +92,8 @@ test("a post from a page that showed another project is refused, and nothing sta
 
 test("a connected service is connected to another project with one action: a fresh sign-in there", async () => {
   expect(addToolTo(store, BENTO, connectedSpec("stripe")!, "connected by signing in", "alex", T0, { home })).toMatchObject({ ok: true });
+  setToolSecrets(BENTO, "stripe", { OAUTH_ACCESS_TOKEN: "fixture" }, home);
+  store.recordProjectToolTest(BENTO, "stripe", JSON.stringify({ at: T0.toISOString(), ok: true, tools: [], problem: null }));
   const cookie = await login();
   const html = await page(cookie, `?repo=${encodeURIComponent(BENTO)}`);
   const fields = formOf(html.slice(html.indexOf('id="connect-elsewhere"')), "/settings/tools/connect");

@@ -114,7 +114,7 @@ export type VerbChallengeBinding =
   | { verb: "policy"; minutes: number }
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
-  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; repairFollowed: RepairPreview[] }
+  | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; effort?: string; repairFollowed: RepairPreview[] }
   /** A workflow card decided from a paired iPhone (companion/flow-card.ts): the card exactly as shown (`sawDigest`, which
    * covers its visit), the decision, and the note and any edited draft by hash. Always a live tap, never the window.
    * `title` and `flowName` are shown in the confirmation only. */
@@ -224,7 +224,8 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`
           : `${binding.title}: use ${binding.provider} · ${binding.model} for ${binding.role}`;
-        return [choice, ...binding.repairFollowed.map(row =>
+        const effort = binding.effort === "xhigh" ? "Extra high" : binding.effort;
+        return [effort ? choice + " · Effort: " + effort.charAt(0).toUpperCase() + effort.slice(1) : choice, ...binding.repairFollowed.map(row =>
           `${row.tier === "strong" ? "Strong" : "Routine"} repair: ${row.clear ? "reset to" : "use"} ${row.provider} · ${row.model ?? "default"}`)].join("\n");
       }
       return "ownerMode" in binding

@@ -32,7 +32,7 @@ import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run, terminateOwnedProcesses } from "./exec.js";
 import { claudeAccessToken } from "./invoke.js";
-import { ALL_CREDENTIAL_ENV } from "./provider.js";
+import { ALL_CREDENTIAL_ENV, claudePluginEnv } from "./provider.js";
 import { authPauseOf } from "./provider-auth.js";
 import { codexCertificates, codexHomeDir, isolatedCodexHome, type CodexHome } from "./provider-home.js";
 import { claudeLimitsOf, noteLimits } from "./provider-limits.js";
@@ -788,7 +788,7 @@ export function buildWebSearcherFence(options: {
 
   const baseGrants: FenceGrants = {
     ...NO_GRANTS,
-    ...(options.databaseFile ? { guard: { databaseFile: options.databaseFile, ...(options.provider === "codex" ? { agent: "codex" } : {}) } } : {}),
+    ...(options.databaseFile ? { guard: { databaseFile: options.databaseFile, agent: options.provider, home } } : {}),
     readable: [...exactFiles, ...(program === null ? [] : [program])],
     exactFiles: [...exactFiles],
     exactRegular: [...exactFiles],
@@ -1283,7 +1283,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
 
       let claudeToken: string | null = null;
       if (provider === "claude") {
-        const tokenReader = deps.claudeToken ?? ((now, opts) => claudeAccessToken(now, opts));
+        const tokenReader = deps.claudeToken ?? ((now, opts) => claudeAccessToken(now, { ...opts, store, clock }));
         const looked = await readClaudeTokenBounded(tokenReader, clock(), beforeTokenMs, input.signal);
         if (deps.stillAllowed?.() === false) {
           return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE, revoked: true };
@@ -1296,7 +1296,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           break;
         }
         if (looked.token === null) {
-          failures.push(looked.timedOut ? "claude: sign-in check timed out" : "claude: signed out, or its sign-in has to be renewed");
+          failures.push(looked.timedOut ? "claude: sign-in check timed out" : "claude: couldn’t check the sign-in");
           continue;
         }
         claudeToken = looked.token;
@@ -1336,7 +1336,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           ...proxyEnv,
           ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
           ...(codexHome === null ? {} : codexCertificates()),
-          ...(claudeToken === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: claudeToken }),
+          ...(claudeToken === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: claudeToken, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }),
         };
         const command = binaryPath ?? provider;
         const args = provider === "claude"
@@ -1364,7 +1364,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           ...(input.signal === undefined ? {} : { signal: input.signal }),
           maxBuffer: WEB_SEARCH_MAX_BUFFER_BYTES,
           env,
-          omitEnv: [...ALL_CREDENTIAL_ENV, ...PROXY_BYPASS_ENV, "CLAUDE_CONFIG_DIR"].filter(name => !(name in env)),
+          omitEnv: [...ALL_CREDENTIAL_ENV, ...PROXY_BYPASS_ENV, ...claudePluginEnv(process.env), "CLAUDE_CONFIG_DIR"].filter(name => !(name in env)),
           processGroup: true,
           owner,
           beforeSpawn: () => deps.stillAllowed?.() !== false && input.signal?.aborted !== true,
@@ -1381,8 +1381,9 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           return { ok: false, message: "Web search was stopped." };
         }
 
+        const clean = (text: string) => claudeToken ? text.replaceAll(claudeToken, "[redacted]") : text;
         const parsed = provider === "claude"
-          ? parseClaudeSearchStdout(result.stdout, result.stderr)
+          ? parseClaudeSearchStdout(clean(result.stdout), clean(result.stderr))
           : parseCodexSearchStdout(result.stdout, result.stderr);
 
         const hasPartialOnTimeout = result.timedOut;

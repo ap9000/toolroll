@@ -3,6 +3,9 @@ import { defaults as defaultAppearance, savedAppearance } from "./appearance.js"
 import { canvasEnrollment, readAgentCanvas } from "./canvas-agent.js";
 import { isCanvasTool, type CanvasTool } from "./contracts/canvas.js";
 import { reproveApprover } from "./principal.js";
+import { folderAnswers, FolderUnavailable, scopedFolderIdentities } from "./folder-gate.js";
+import { LEAD_FOLDER_UNAVAILABLE } from "./lead-progress.js";
+import { logEvent } from "./log.js";
 import { localOwnerBinding, projectRowKnown } from "./store.js";
 import { sessionStandsIn } from "./install-mode.js";
 import { tryStuckWorkAgain } from "./lead-unstick.js";
@@ -65,6 +68,7 @@ import { releaseFactsOf, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS 
 import type { VerifiedApprover } from "./principal.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
+import { SECRET_PATTERNS } from "./secret-shapes.js";
 import { readDisplayArtifact, readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
@@ -75,7 +79,8 @@ import { limitsView, usageChipOf } from "./settings-data.js";
 import { projectName } from "./project.js";
 import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
-import { agentChoicesFor, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE } from "./agentconfig.js";
+import { fallbackSettingOf } from "./fallback.js";
+import { configuredSpecsForPhase, agentChoicesFor, routeOfTask, validateTaskAgentChoice, INSTALLATION_SCOPE } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
 import { prepareReplyPage, recordReplyPage } from "./lead-pages.js";
@@ -89,7 +94,7 @@ import type { RoadmapPriority } from "./roadmap-types.js";
 import { isNewModel, modelWords, priceWords, runtimeStates, seenModels } from "./model-catalog.js";
 import { agentsSummary, chosenWords, PHASES, postureWords, routeProblems, sameSpec, sizeSourceWords, sizeWords, specWords, type PhaseRoute, type TaskSize } from "./phase-routing.js";
 import type { Phase } from "./provider.js";
-import { TOOL_CATALOG, credentialModeOf, discoverTools, projectToolsOf, secretsSetFor, toolCommandLine, toolSecretStorage, toolStanding, type FoundTool } from "./project-tools.js";
+import { TOOL_CATALOG, credentialModeOf, discoverTools, projectToolsOf, savedProjectMcp, secretsSetFor, toolCommandLine, toolSecretStorage, toolStanding, type FoundTool } from "./project-tools.js";
 import { deciderOf, durationWords, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowFromSteps, stepsFor, withKeptSteps, type FlowDefinition } from "./flows.js";
 import { parseContract, toModelSchema, type ContractResult } from "./contracts/contract.js";
 import { mergeChecklistOf } from "./merge-checklist.js";
@@ -237,7 +242,7 @@ export function redactForLead(text: string, view: LeadViewContext): string {
 /** The choke point: every string inside a tool result, recursively, scrubbed. */
 export function leadView<T>(value: T, view: LeadViewContext): T {
   const walk = (node: unknown): unknown => {
-    if (typeof node === "string") return redactForLead(node, view);
+    if (typeof node === "string") return redactForLead(redactSecretLines(node, scanForSecrets(node)), view);
     if (Array.isArray(node)) return node.map(walk);
     if (typeof node === "object" && node !== null) {
       const out: Record<string, unknown> = {};
@@ -296,7 +301,9 @@ function expandMachineRoot(raw: string | undefined, out: Set<string>): void {
     out.add(`/private${trimmed}`);
   }
   try {
-    const real = realpathSync(trimmed).replace(/[\\/]+$/, "");
+    const resolved = folderAnswers(trimmed) ? realpathSync(trimmed) : scopedFolderIdentities()?.known(trimmed);
+    if (!resolved) return;
+    const real = resolved.replace(/[\\/]+$/, "");
     if (real.length >= 2) {
       out.add(real);
       if (real.startsWith("/private/var/") || real.startsWith("/private/tmp/")) {
@@ -641,13 +648,13 @@ export function decisionOver(store: Store, repos: readonly string[], decisionId:
   };
 }
 
-export function queueOver(store: Store, repo: string, now: Date): Record<string, unknown> {
+export function queueOver(store: Store, repo: string, now: Date, readableRepos: readonly string[] | null = null): Record<string, unknown> {
   const rows = store.queueScoped(repo, now).filter(one => one.repo === repo);
   const columns = new Map<string, { position: number; task: string; title: string; approved: boolean; blockers: unknown; beingTaken: boolean; dispatch: ReturnType<typeof diagnoseTaskDispatch> }[]>();
   for (const one of rows) {
     const column = one.assignedRunner ?? "shared";
     const list = columns.get(column) ?? [];
-    list.push({ position: list.length + 1, task: one.id, title: one.title, approved: one.approved, blockers: one.blockers, beingTaken: one.taken, dispatch: diagnoseTaskDispatch(store, one.id, now) });
+    list.push({ position: list.length + 1, task: one.id, title: one.title, approved: one.approved, blockers: one.blockers, beingTaken: one.taken, dispatch: diagnoseTaskDispatch(store, one.id, now, readableRepos) });
     columns.set(column, list);
   }
   const ordered = [...columns.entries()].sort(([a], [b]) => (a === "shared" ? -1 : b === "shared" ? 1 : a.localeCompare(b)));
@@ -916,7 +923,10 @@ function controlTarget(ctx: LeadToolContext, args: Record<string, unknown>): { o
   const perProject = control === "skills" || control === "tools";
   const project = perProject ? repoPathOf(ctx.who,args["repo"]) : null;
   if (perProject && !project) return {ok:false,message:`Choose the project from list_repos before opening ${control === "tools" ? "Tools" : "Skills"}.`};
-  if (args["repo"] !== undefined && !perProject) return {ok:false,message:"A project argument is only supported by Skills and Tools."};
+  if (args["repo"] !== undefined && !perProject) {
+    const supplied = repoPathOf(ctx.who, args["repo"]);
+    if (!supplied || !ctx.store.accountCanAccess(ctx.who.name, supplied)) return { ok: false, message: "Choose an available project from list_repos." };
+  }
   const task = taskIdOf(args);
   if (task !== null && admittedRef(ctx, task) === null) return notFound() as { ok: false; message: string };
   if ("target" in entry && (task === null || admittedRef(ctx, task) === null)) return notFound() as { ok: false; message: string };
@@ -1023,6 +1033,16 @@ const sectionTooLarge = { ok: false as const, message: "This section is too larg
 function pageDetail(ctx: LeadToolContext, project: string, page: Parameters<typeof pageReturns>[2]) {
   const includeUnscoped = ctx.store.accountOf(ctx.who.name)?.projects === null;
   return { notice: pageNotice, page, options: pageOptions(page.body, page.frontmatter.genre), returns: pageReturns(ctx.store, project, page, ctx.who.name, includeUnscoped) };
+}
+
+function agentChoiceProblem(store: Store, repo: string, role: "builder" | "reviewer", problem: string): string {
+  if (!problem.startsWith("--")) return problem;
+  const configured = configuredSpecsForPhase(store, repo, role === "builder" ? "build" : "review");
+  const fallback = role === "builder" ? fallbackSettingOf(store, repo)?.entries ?? [] : [];
+  const choices = [...new Set([...configured, ...fallback].map(one => one.provider + "/" + one.model))]
+    .filter(choice => validateTaskAgentChoice(store, repo, role, choice).ok);
+  const options = choices.length ? "Choose " + choices.join(" or ") + "." : "No " + role + " is available.";
+  return "That " + role + " isn't available for this project. " + options + " Change agents in Settings → Models.";
 }
 
 const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
@@ -1471,7 +1491,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const tools = projectToolsOf(ctx.store, repo);
       const names = new Set(tools.map(one => one.name));
       let found: FoundTool[] = [];
-      try { found = discoverTools(repo, null); } catch { found = []; }
+      const config = folderAnswers(repo) ? undefined : savedProjectMcp.get(repo) ?? null;
+      try { found = discoverTools(repo, null, undefined, undefined, config); } catch { found = []; }
       return { ok: true, body: {
         rule: "Builds in this project get exactly these tools and nothing else configured on this computer. A tool reaches work approved after it was added; earlier approvals need approving again. Reviewers and this chat never get tools; Gemini builds get none.",
         tools: tools.map(tool => {
@@ -2129,19 +2150,20 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const words = searchWords(typeof args["search"] === "string" ? args["search"] : "");
       if (typeof args["search"] === "string" && words.length === 0) return { ok: false, message: "search needs a word that names the work, such as a page, feature or file" };
       // A search reads further back than the newest page, then ranks by how many of the words each task's title and goal hold.
-      const listed = ctx.store.taskFamiliesAdmitted(repo === null ? ctx.who.repos : [repo], false, { limit: words.length === 0 ? limit + 1 : SEARCH_FAMILIES, order: words.length === 0 ? "created" : "updated", ...(args["state"] === undefined ? {} : { states: [args["state"] as import("./store.js").TaskState] }) });
+      const offset = args.offset ?? 0;
+      const listed = ctx.store.taskFamiliesAdmitted(repo === null ? ctx.who.repos : [repo], false, { offset: words.length === 0 ? offset : 0, limit: words.length === 0 ? limit + 1 : SEARCH_FAMILIES, order: words.length === 0 ? "created" : "updated", ...(args["state"] === undefined ? {} : { states: [args["state"] as import("./store.js").TaskState] }) });
       // A put-away task (v145) is out of every list, the lead's included.
       const families = (words.length === 0 ? listed : listed
         .map((one, index) => ({ one, index, hits: searchHits(words, [one.root.id, one.root.title, one.current.title, ctx.store.getScope(one.current.id)?.goal ?? "", ctx.store.getScope(one.root.id)?.goal ?? ""]) }))
         .filter(match => match.hits > 0)
         .sort((a, b) => b.hits - a.hits || a.index - b.index)
-        .map(match => match.one)).filter(one => !refArchived(ctx.store, one.current.refId));
+        .map(match => match.one).slice(offset)).filter(one => !refArchived(ctx.store, one.current.refId));
       const tasks = families.slice(0, limit).map(one => ({
         repo: `r${ctx.who.repos.indexOf(one.current.repo!) + 1}`, task: one.root.id, execution: one.current.id,
         ...fileOverlapOf(ctx.store, one.current.id),
         title: one.root.title, state: one.current.state, historyProblem: one.problem, otherActive: one.otherActive.map(version => version.id),
         ageHours: Math.max(0, Math.round((ctx.now.getTime() - Date.parse(one.current.updatedAt)) / 3_600_000)),
-        strikes: ctx.store.lookupRef(one.current.id)?.strikes ?? 0, dispatch: diagnoseTaskDispatch(ctx.store, one.current.id, ctx.now),
+        strikes: ctx.store.lookupRef(one.current.id)?.strikes ?? 0, dispatch: diagnoseTaskDispatch(ctx.store, one.current.id, ctx.now, ctx.who.repos),
       }));
       return { ok: true, body: { tasks, truncated: families.length > limit } };
     },
@@ -2260,7 +2282,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     handle: (ctx, args) => {
       const repo = repoPathOf(ctx.who, args["repo"]);
       if (repo === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
-      return { ok: true, body: { repo: args["repo"], ...queueOver(ctx.store, repo, ctx.now) } };
+      return { ok: true, body: { repo: args["repo"], ...queueOver(ctx.store, repo, ctx.now, ctx.who.repos) } };
     },
   },
   propose_task: {
@@ -2292,12 +2314,12 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       let reviewerAgent: { provider: string; model: string } | undefined;
       if (typeof args["builder"] === "string" && args["builder"].trim() !== "") {
         const chk = validateTaskAgentChoice(ctx.store, repo, "builder", args["builder"].trim());
-        if (!chk.ok) return { ok: false, message: chk.problem };
+        if (!chk.ok) return { ok: false, message: agentChoiceProblem(ctx.store, repo, "builder", chk.problem) };
         builderAgent = chk.spec;
       }
       if (typeof args["reviewer"] === "string" && args["reviewer"].trim() !== "") {
         const chk = validateTaskAgentChoice(ctx.store, repo, "reviewer", args["reviewer"].trim());
-        if (!chk.ok) return { ok: false, message: chk.problem };
+        if (!chk.ok) return { ok: false, message: agentChoiceProblem(ctx.store, repo, "reviewer", chk.problem) };
         reviewerAgent = chk.spec;
       }
       const rawHandoffIntent = parsedIntent.hasExplicitFields || parsedIntent.intent.userWords !== undefined
@@ -2688,15 +2710,15 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (args["repo"] !== undefined && repoFilter === null) return { ok: false, message: "repo must be one of the ids from list_repos" };
       const includeArchived = args["include_archived"] === true;
       const limit = typeof args["limit"] === "number" ? Math.min(40, Math.max(1, Math.floor(args["limit"]))) : 20;
+      const offset = args.offset ?? 0;
+      const allowed = JSON.stringify(repoFilter === null ? ctx.who.repos : [repoFilter]);
+      const filter = `WHERE owner = ? AND repo IN (SELECT value FROM json_each(?)) ${includeArchived ? "" : "AND archived_at IS NULL"}`;
+      const total = Number(ctx.store.handle.prepare(`SELECT COUNT(*) AS n FROM direct_chat_thread ${filter}`).get(ctx.who.name, allowed)?.["n"]);
       const rows = ctx.store.handle.prepare(
         `SELECT id, title, repo, branch, provider, model_id, effort, usage_json, archived_at, updated_at
-         FROM direct_chat_thread
-         WHERE owner = ? ${includeArchived ? "" : "AND archived_at IS NULL"}
-         ORDER BY updated_at DESC`,
-      ).all(ctx.who.name) as Record<string, unknown>[];
-      const allowedRepos = repoFilter === null ? ctx.who.repos : [repoFilter];
-      const admitted = rows.filter(row => typeof row["repo"] === "string" && allowedRepos.includes(row["repo"]));
-      const chats = admitted.slice(0, limit).map(row => {
+         FROM direct_chat_thread ${filter} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
+      ).all(ctx.who.name, allowed, limit, offset);
+      const chats = rows.map(row => {
         const chatId = String(row["id"]), turns = directChatLastTurn(ctx.store, chatId);
         return {
           chat: chatId,
@@ -2717,7 +2739,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
           updatedAt: String(row["updated_at"] ?? ""),
         };
       });
-      return { ok: true, body: { chats, total: admitted.length, truncated: admitted.length > limit } };
+      return { ok: true, body: { chats, total, truncated: total > offset + limit } };
     },
   },
   get_direct_chat: {
@@ -3277,7 +3299,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "Create a Page (docs/pages/<slug>.md) as note, spec, roadmap, user-journey, design, ab-decision or deck. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
+    description: "The whole call must fit in 32 KB. For longer pages, add sections with page_edit. Create a Page (docs/pages/<slug>.md) as note, spec, roadmap, user-journey, design, ab-decision or deck. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
@@ -3301,7 +3323,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_write: {
-    description: "Edit a Page's title, genre, status or body, or set chosen_option (null reopens it). Only a person's pick on the Page records a project decision. Say why in rationale; you are recorded as its writer. Read with page_read first and pass page.digest as expected_digest. Use page_edit for one section. Cite up to 40 of this project's results: [[run:482|Build]], [[check:482|Checks]], [[pr:482|Pull request]], [[file:482/3|Checkout.swift]] (run ID, zero-based index in its diff). Up to six live blocks, each on its own line (limits 1–20): [[live:tasks limit=8]], [[roadmap:board=global view=list]], [[live:pr-ci limit=5]], [[live:spend period=month limit=10]] (operators only), [[live:memory limit=6]]. Describe them briefly for plain Markdown readers. Chat shows the Page card. Don’t paste its text or path.",
+    description: "32 KB per call. Edit title, genre, status, body or chosen_option (null reopens). Only a person's pick records a project decision. Give rationale. Read with page_read first and pass page.digest as expected_digest. Add sections with page_edit. Cite up to 40 of this project's results: [[run:482|Build]], [[check:482|Checks]], [[pr:482|Pull request]], [[file:482/3|Checkout.swift]] (run ID, zero-based index in its diff). Up to six live blocks, each on its own line (limits 1–20): [[live:tasks limit=8]], [[roadmap:board=global view=list]], [[live:pr-ci limit=5]], [[live:spend period=month limit=10]] (operators only), [[live:memory limit=6]]. Describe them briefly for plain Markdown readers. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
@@ -3816,7 +3838,7 @@ function rememberAboutYou(ctx: LeadToolContext, args: Record<string, unknown>): 
 
 /** A screen ID is an argument to the next call. Scrub the quoted display fields on a validated copy
  * so a project name in an ID, version or status cannot change its meaning. */
-function canvasView(name: CanvasTool, body: unknown, view: LeadViewContext): LeadToolResult | null {
+function canvasView(store: Store, name: CanvasTool, body: unknown, view: LeadViewContext): LeadToolResult | null {
   const parsed = LEAD_TOOL_OUTPUTS[name].safeParse(body);
   if (!parsed.success) return null;
   const data = parsed.data;
@@ -3832,7 +3854,10 @@ function canvasView(name: CanvasTool, body: unknown, view: LeadViewContext): Lea
       pin.element = leadView(pin.element, view);
       pin.selector = leadView(pin.selector, view);
       pin.file = leadView(pin.file, view);
-      if (pin.task !== null) pin.task.title = redactForLead(pin.task.title, view);
+      if (pin.task !== null) {
+        pin.task.title = leadView(pin.task.title, view);
+        pin.task.id = leadTaskIdentifier(store, view, pin.task.id);
+      }
     }
   }
   return { ok: true, body: data };
@@ -3852,28 +3877,97 @@ function personNamesBack(raw: LeadToolResult, scrubbed: LeadToolResult): LeadToo
   return scrubbed;
 }
 
-/** Direct Chat thread IDs are 32-hex identifiers that Lead must pass back into get_direct_chat/manage_direct_chat/propose_direct_chat.
- * Restore only the structured `chat` key on Direct Chat responses after `leadView` scrubs all untrusted text. */
-function directChatIdsBack(name: string, raw: LeadToolResult, scrubbed: LeadToolResult): LeadToolResult {
-  if (!raw.ok || !scrubbed.ok) return scrubbed;
-  const before = raw.body as Record<string, unknown>;
-  const after = scrubbed.body as Record<string, unknown>;
-  if ((name === "get_direct_chat" || name === "get_direct_chat_diff" || name === "manage_direct_chat") && typeof before["chat"] === "string") {
-    after["chat"] = before["chat"];
-  } else if (name === "list_direct_chats" && Array.isArray(before["chats"]) && Array.isArray(after["chats"])) {
-    const rawList = before["chats"] as Record<string, unknown>[];
-    const outList = after["chats"] as Record<string, unknown>[];
-    rawList.forEach((one, idx) => {
-      if (typeof one["chat"] === "string" && outList[idx] !== undefined) outList[idx]!["chat"] = one["chat"];
-    });
-  } else if (name === "get_recent_updates" && Array.isArray(before["directChatsUpdated"]) && Array.isArray(after["directChatsUpdated"])) {
-    const rawList = before["directChatsUpdated"] as Record<string, unknown>[];
-    const outList = after["directChatsUpdated"] as Record<string, unknown>[];
-    rawList.forEach((one, idx) => {
-      if (typeof one["chat"] === "string" && outList[idx] !== undefined) outList[idx]!["chat"] = one["chat"];
-    });
+// Only the result producer knows which fields are handles. A matching word in a title,
+// Page body, tool payload or other arbitrary object must never pick up the same exemption.
+const taskFields: Partial<Record<LeadToolName, string[]>> = {
+  get_person: ["person.openTasks.*.task"],
+  get_task: ["root", "currentExecution", "dispatch.blockerTaskId", "versions.*.task", "dependencies.*.task", "work.taskId",
+    "work.primaryAction.target.taskId", "work.nextActions.*.target.taskId", "assignment.rootId",
+    "assignment.activeTaskId", "assignment.primaryAction.target.taskId", "assignment.result.taskId"],
+  get_result: ["root", "currentExecution"], get_acceptance_evidence: ["root", "currentExecution"],
+  get_result_images: ["root", "currentExecution"], propose_dependency_repair: ["blocker"],
+  list_tasks: ["tasks.*.task", "tasks.*.execution", "tasks.*.otherActive.*", "tasks.*.dispatch.blockerTaskId"],
+  get_brief: ["assignments.*.taskId", "assignments.*.rootId", "assignments.*.nextAction.target.taskId"],
+  get_project_activity: ["families.*.task", "families.*.root"],
+  get_recent_updates: ["tasksReady.*.task", "tasksReady.*.execution", "tasksFailed.*.task", "tasksCompleted.*.task", "openDecisions.*.task", "recentActions.*.task"],
+  get_flows: ["cards.*.task"], get_sweep: ["items.*.task"], get_findings: ["findings.*.task"],
+  queue: ["columns.*.tasks.*.task", "columns.*.tasks.*.dispatch.blockerTaskId"],
+  list_decisions: ["decisions.*.task"], tidy_preview: ["groups.*.tasks.*.task"],
+  recap: ["waitsOnYou.decisions.*.task", "waitsOnYou.scopesAwaitingApproval.*.task", "running.*.task"],
+  list_roadmap: ["columns.*.items.*.linkedTasks.*.taskId"],
+};
+
+// In an ID an underscore can delimit a credential and also be part of it.
+const ID_SECRETS = SECRET_PATTERNS.map(({ pattern }) =>
+  new RegExp(pattern.source.replaceAll("\\b", "(?:(?<![A-Za-z0-9])|(?![A-Za-z0-9]))"), pattern.flags));
+
+function leadIdentifier(id: string, view: LeadViewContext, chat = false): string {
+  if (!honest(id, 200) || !/^[a-z0-9][a-z0-9._-]*$/i.test(id) || ID_SECRETS.some(pattern => pattern.test(id))) return "[redacted]";
+  if (/[0-9a-f]{32,}/i.test(id) && !(chat && /^[a-f0-9]{32}$/.test(id))) return "[redacted]";
+  for (const name of view.names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (name.length >= 2 && new RegExp("(?:^|[._-])" + escaped + "(?=$|[._-])", "i").test(id)) return "[redacted]";
   }
-  return scrubbed;
+  return id;
+}
+
+export function leadTaskIdentifier(store: Store, view: LeadViewContext, id: string): string {
+  const repo = store.lookupRef(id)?.repo;
+  return repo && view.repos.includes(repo) && TASK_ID.test(id) ? leadIdentifier(id, view) : "[redacted]";
+}
+
+function resultView<T>(ctx: LeadToolContext, tool: LeadToolName, raw: T, view: LeadViewContext): T {
+  const out = leadView(raw, view);
+  // Walk only these exact paths, never a key supplied by a document that happens to spell a path.
+  const field = (path: string, show: (id: string) => string) => {
+    const visit = (from: unknown, to: unknown, [key, ...rest]: string[]) => {
+      if (!key || !from || !to || typeof from !== "object" || typeof to !== "object") return;
+      const source = from as Record<string, unknown>, target = to as Record<string, unknown>;
+      for (const k of key === "*" ? Array.isArray(from) ? Object.keys(from) : [] : [key]) {
+        if (!Object.hasOwn(source, k)) continue;
+        if (rest.length) visit(source[k], target[k], rest);
+        else if (typeof source[k] === "string") target[k] = show(source[k]);
+      }
+    };
+    visit(raw, out, path.split("."));
+  };
+  const task = (id: string) => leadTaskIdentifier(ctx.store, view, id);
+  if (["offer_approval", "get_task", "get_result", "get_diff", "get_check_log", "get_acceptance_evidence",
+    "get_result_images", "get_task_conversation", "get_decision", "get_agents", "propose_next", "propose_reserve",
+    "propose_hold", "propose_unhold", "propose_steer", "propose_dependency_repair", "propose_scope", "propose_agents",
+    "propose_cancel", "propose_report_followups"].includes(tool)) field("task", task);
+  for (const path of taskFields[tool] ?? []) field(path, task);
+  if (tool === "get_result_images") {
+    const { task: id } = raw as { task: string };
+    const shown = out as { task: string; label: string; title: string; images: { caption: string }[] };
+    if (shown.task !== id) {
+      // Captions and the fallback title can repeat an ID that is private only in the Lead's view.
+      shown.label = shown.label.replaceAll(id, shown.task);
+      shown.title = shown.title.replaceAll(id, shown.task);
+      for (const image of shown.images) image.caption = image.caption.replaceAll(id, shown.task);
+      // Local delivery binds the exact task. A private ID must stay out of both JSON encoders.
+      if (ctx.mediaDelivery === "documents") Object.defineProperty(shown, "task", { value: id, enumerable: false });
+    }
+  }
+  const chat = (id: string) => leadIdentifier(id, view, true);
+  if (["get_direct_chat", "get_direct_chat_diff", "manage_direct_chat"].includes(tool)) field("chat", chat);
+  if (tool === "list_direct_chats") field("chats.*.chat", chat);
+  if (tool === "get_recent_updates") field("directChatsUpdated.*.chat", chat);
+  if (tool === "page_list" || tool === "page_read" || PAGE_SAVES.has(tool)) {
+    for (const path of ["pages.*.slug", "page.slug", "backlinks.*.slug"]) field(path, id => leadIdentifier(id, view));
+    for (const path of ["pages.*.taskIds.*", "page.frontmatter.task_ids.*"]) field(path, task);
+    const visibleChat = (id: string) => ctx.store.handle.prepare(
+      "SELECT 1 FROM direct_chat_thread WHERE id=? AND owner=? AND repo IN (SELECT value FROM json_each(?))"
+    ).get(id, ctx.who.name, JSON.stringify(ctx.who.repos)) ? chat(id) : "[redacted]";
+    for (const path of ["pages.*.threadIds.*", "page.frontmatter.thread_ids.*"]) field(path, visibleChat);
+    const links = (raw as { links?: { kind: string; exists: boolean }[] }).links;
+    links?.forEach((row, i) => {
+      if (row.kind === "page" && row.exists) field(`links.${i}.target`, id => leadIdentifier(id, view));
+    });
+    const returns = (raw as { returns?: { visible: boolean; kind: string }[] }).returns;
+    returns?.forEach((row, i) => field(`returns.${i}.id`, id => !row.visible ? "[redacted]" : row.kind === "thread" ? chat(id) : task(id)));
+  }
+  return out;
 }
 
 export const LEAD_TOOL_SCHEMAS: LeadToolSchema[] = [...LEAD_TOOLS]
@@ -3884,9 +3978,103 @@ export function isLeadTool(name: string): boolean {
   return LEAD_TOOLS.some(one => one.name === name);
 }
 
-/** Scrub every result. Only list_repos then adds validated display metadata
- * from the same admitted project list; no user-authored result gets an exemption. */
-export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record<string, unknown>, view?: LeadViewContext): LeadToolResult {
+// An exception can quote arbitrary file contents or tool input, even without a path or a
+// recognizable secret. Keep fixed diagnostics and system error prefixes, never the quoted data.
+const DIAGNOSTICS = [
+  /^(?:ENOENT|EACCES|EPERM|EIO|ENOTDIR|EISDIR|ELOOP|ETIMEDOUT|ENOSPC|EMFILE|EPIPE)\b/,
+  /^(?:database is (?:locked|closed|busy)|database disk image is malformed|no such (?:table|column)|attempt to write a readonly database)/,
+  /^(?:Cannot read properties of (?:undefined|null)|Maximum call stack size exceeded|Unexpected (?:token|end of JSON input))/,
+  /^(?:Project identity changed|Project knowledge (?:is outside your access|could not be verified)|Skills are outside your project access)\./,
+  /^That (?:reference|decision) is unavailable\./,
+  /^git (?:rev-parse|cat-file|ls-tree) failed\b/,
+  /^the checkout's (?:git config (?:includes another file|couldn't be checked|sets)|repository couldn't be verified|HEAD couldn't be read as a plain file)/,
+  /^(?:its config couldn't be read|the read's deadline passed|the git version couldn't be checked)/,
+];
+const recentFailures = new WeakMap<Store, Map<string, number>>();
+
+function logToolFailure({ store, now }: LeadToolContext, tool: string, error: unknown): void {
+  const type = error instanceof Error ? error.constructor?.name : undefined;
+  const errorClass = type && /^[A-Za-z]{0,40}Error$/.test(type) ? type : "Unknown";
+  const text = error instanceof Error && typeof error.message === "string" ? error.message.slice(0, 256) : "";
+  let message = "[redacted]";
+  for (const pattern of DIAGNOSTICS) {
+    const match = pattern.exec(text);
+    if (match) { message = match[0]; break; }
+  }
+  const recent = recentFailures.get(store) ?? new Map<string, number>();
+  const key = `${tool}:${errorClass}:${message}`;
+  const at = now.getTime();
+  const last = recent.get(key);
+  if (last !== undefined && at >= last && at - last < 60_000) return;
+  if (recent.size >= 64) recent.delete(recent.keys().next().value!);
+  recent.set(key, at);
+  recentFailures.set(store, recent);
+  logEvent("error", "lead.tool-failed", { tool, errorClass, message }, { now });
+}
+
+// These handlers also open files directly or translate an unavailable folder into an access
+// denial. Check before either happens. Database-only answers stay available during a miss.
+const FOLDER_READS: ReadonlySet<string> = new Set<LeadToolName>([
+  "get_project_context", "canvas_list_screens", "canvas_read_pins", "page_list", "page_read",
+  "get_project_knowledge", "get_skills",
+]);
+
+function projectReadProblem(repo: string | null): FolderUnavailable | { ok: false; message: string } | null {
+  if (repo === null) return null;
+  const known = scopedFolderIdentities()?.known(repo);
+  if (typeof known === "string" && known !== repo) return { ok: false, message: "Choose an available project from list_repos." };
+  return folderAnswers(repo) ? null : new FolderUnavailable(repo);
+}
+
+// Fit the escaped bytes that actually travel. The offset counts returned rows, not the larger
+// slice we read. A source's own upper bound (e.g. the decision snapshot) is still final.
+const listRows = new Map([["list_tasks", "tasks"], ["list_direct_chats", "chats"], ["page_list", "pages"],
+  ["list_decisions", "decisions"], ["list_repos", "repos"]]);
+function fitList(name: string, body: unknown, offset: number) {
+  const key = listRows.get(name);
+  if (!key) return;
+  const page = body as Record<string, unknown>;
+  const paged = name === "list_tasks" || name === "list_direct_chats";
+  const rows = (page[key] as Record<string, unknown>[]).slice(paged ? 0 : offset);
+  page[key] = rows;
+  const more = (length: number) => {
+    page["truncated"] = true;
+    page["nextOffset"] = offset + length;
+    page["next"] = "Call " + name + " again with the same filters and offset set to nextOffset.";
+  };
+  if (paged && page["truncated"]) more(rows.length);
+  const fits = () => toolResultBytes(JSON.stringify(page)) <= LEAD_TOOL_RESULT_CAP_BYTES;
+  if (fits()) return;
+  if (key === "pages") {
+    page["invalid"] = [];
+    page["truncated"] = true;
+    if (fits()) return;
+  }
+  let low = 0, high = rows.length;
+  while (low < high) {
+    const count = Math.ceil((low + high) / 2);
+    page[key] = rows.slice(0, count);
+    more(count);
+    if (fits()) low = count;
+    else high = count - 1;
+  }
+  if (low === 0 && rows.length) {
+    // Keep the handle even when a single row's preview would take the entire answer.
+    const keep = ["repo", "task", "execution", "state", "ageHours", "strikes", "chat", "decision", "slug"];
+    page[key] = [Object.fromEntries(Object.entries(rows[0]!).filter(([k]) => keep.includes(k)))];
+    more(1);
+  } else {
+    page[key] = rows.slice(0, low);
+    more(low);
+  }
+}
+
+export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record<string, unknown>, view?: LeadViewContext,
+  held?: (error: FolderUnavailable) => void): LeadToolResult {
+  if (["task", "task_id", "blocker", "replacement", "dependency"].some(key =>
+      typeof args[key] === "string" && /\[(?:path|digest|approver|redacted[^\]]*)\]/i.test(args[key]))) {
+    return { ok: false, message: "That task ID was cut short. Use the ID from list_tasks." };
+  }
   const tool = LEAD_TOOLS.find(one => one.name === name);
   const scrub = view ?? leadViewContextFor(ctx.store, ctx.who);
   if (tool === undefined) return { ok: false, message: `no tool named ${redactForLead(name, scrub)}` };
@@ -3898,14 +4086,26 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     if (!read.ok) {
       result = { ok: false, message: read.issues.map(one => one.line).join("\n") };
     } else {
+      if (FOLDER_READS.has(name)) {
+        const id = read.value["repo"];
+        const repo = id === undefined && ctx.who.repos.length === 1 ? ctx.who.repos[0]! : repoPathOf(ctx.who, id);
+        const problem = projectReadProblem(repo);
+        if (problem instanceof FolderUnavailable) throw problem;
+        if (problem) return problem;
+      }
       result = tool.handle(ctx, read.value);
     }
-  } catch {
-    result = { ok: false, message: "that tool refused — the plane could not answer it right now" };
+  } catch (error) {
+    if (error instanceof FolderUnavailable) {
+      held?.(error);
+      return { ok: false, message: LEAD_FOLDER_UNAVAILABLE };
+    }
+    logToolFailure(ctx, tool.name, error);
+    return { ok: false, message: "that tool refused — the plane could not answer it right now" };
   }
   // A result is checked against its output schema before it is scrubbed; a disagreement is reported, never refused.
   if (result.ok && isCanvasTool(name)) {
-    const canvas = canvasView(name, result.body, scrub);
+    const canvas = canvasView(ctx.store, name, result.body, scrub);
     if (canvas !== null) return canvas;
   }
   if (result.ok) reportToolOutput("lead", name, LEAD_TOOL_OUTPUTS[name as LeadToolName], result.body);
@@ -3916,7 +4116,7 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     const raw = result.body as Read & { page: PageRecord };
     const { body, ...details } = raw.page;
     const full = raw.section === undefined && raw.nextOffset === undefined && !args.offset && Buffer.byteLength(body) <= LEAD_TOOL_RESULT_CAP_BYTES;
-    const shown: Read = leadView(full ? raw : { ...raw, page: details }, scrub);
+    const shown: Read = resultView(ctx, name, full ? raw : { ...raw, page: details }, scrub);
     shown.page.digest = raw.page.digest;
     shown.sections.forEach((section, i) => {
       section.sectionId = raw.sections[i]!.sectionId;
@@ -3942,7 +4142,7 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     }
     return { ok: true, body: shown };
   }
-  const scrubbed = leadView(result, scrub);
+  const scrubbed: LeadToolResult = result.ok ? { ok: true, body: resultView(ctx, name as LeadToolName, result.body, scrub) } : leadView(result, scrub);
   if (PAGE_SAVES.has(name) && scrubbed.ok && toolResultBytes(JSON.stringify(scrubbed.body)) > LEAD_TOOL_RESULT_CAP_BYTES) {
     const { page, ...rest } = scrubbed.body as { page: PageRecord };
     return { ok: true, body: { ...Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, Array.isArray(value) ? [] : value])), page: { slug: page.slug }, truncated: true } };
@@ -3951,12 +4151,13 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     ? personNamesBack(result, scrubbed)
     : isLeadCodeTool(name)
       ? applyCodeViewExemptions(name, result, scrubbed, scrub)
-      : directChatIdsBack(name, result, scrubbed);
+      : scrubbed;
   if (name === "list_repos" && sanitized.ok) {
-    return { ok: true, body: { repos: ctx.who.repos.map((path, index) => ({
+    sanitized.body = { repos: ctx.who.repos.map((path, index) => ({
       repo: `r${index + 1}`, name: projectLabelForLead(path, index, scrub.names),
-    })) } };
+    })) };
   }
+  if (sanitized.ok) fitList(name, sanitized.body, Number(args.offset ?? 0));
   return sanitized;
 }
 
@@ -4018,7 +4219,7 @@ export function codeReadInputOf(
   ctx: LeadToolContext,
   name: LeadCodeToolName,
   args: Record<string, unknown>,
-): { ok: true; input: { repo: string; call: LeadCodeCall } } | { ok: false; message: string } {
+): { ok: true; input: { repo: string; call: LeadCodeCall } } | { ok: false; message: string } | FolderUnavailable {
   const tool = LEAD_TOOLS.find(one => one.name === name);
   if (tool === undefined) return { ok: false, message: `${name} isn't available.` };
   const read = tool.read(ctx, args);
@@ -4031,6 +4232,8 @@ export function codeReadInputOf(
   const valid = validateLeadCodeInput(call);
   if (!valid.ok) return valid;
   const repo = repoPathOf(ctx.who, call.args.repo);
+  const problem = projectReadProblem(repo);
+  if (problem) return problem;
   if (!hasCodeReadAccess(ctx.store, ctx.who, repo)) return { ok: false, message: "not found" };
   return { ok: true, input: { repo, call } };
 }
