@@ -1254,7 +1254,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     : (message === LEAD_FOLLOW_MESSAGE ? [] : [message]);
   const dispatchTurn: Parameters<typeof createLeadDispatcher<LeadTurnOutcome>>[0] = {
     turn: turnId, thread: thread.id, view, clock, progress, watched: input.onProgress !== undefined,
-    recheck: async () => guard(await revalidated()), signal: turnStop.signal,
+    recheck: async () => guard(await revalidated()), signal: turnStop.signal, deadlineLeft,
     context: {
       store, who, draft, selectEvidence, ask, findTools, thread: thread.id, turn: turnId,
       ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }),

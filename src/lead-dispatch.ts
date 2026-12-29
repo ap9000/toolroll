@@ -12,9 +12,14 @@ import { preparePluginInstallAction } from "./chat-actions.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, LEAD_USE_TOOL } from "./converse.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
+import { folderAnswers, scopedFolderIdentities, FolderUnavailable } from "./folder-gate.js";
+import { reproveApprover } from "./principal.js";
+import { projectRowKnown } from "./store.js";
+import { canonicalProject } from "./project.js";
+import { QUICK_READ_TOOLS } from "./lead-route.js";
 import { executeLocalInstantProposal } from "./lead-doors.js";
 import { teamRoomOf } from "./lead-people.js";
-import { leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
+import { LEAD_FOLDER_UNAVAILABLE, leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
 import { executeLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
 // Code
 import { hasCodeReadAccess } from "./lead-code.js";
@@ -24,6 +29,14 @@ import { answeredWords, callWords } from "./lead-words.js";
 import { envValue } from "./names.js";
 
 const READ_TOOLS = new Set(["get_brief", "get_project_context", "canvas_list_screens", "canvas_read_pins", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates", "list_files", "search_code", "read_code"]);
+
+// Counting a read for activity doesn't make it safe to replay. In particular get_result_images
+// reserves evidence for delivery, and prepared web and browser calls have already run.
+const REPLAYABLE = new Set([
+  ...QUICK_READ_TOOLS, "page_list", "page_read", "list_roadmap", "roadmap_schema", "tidy_preview",
+  "list_direct_chats", "get_direct_chat", "get_direct_chat_diff", "get_usage_limits", "get_recent_updates",
+]);
+REPLAYABLE.delete("get_result_images");
 
 /** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
 function capped(value: unknown): string {
@@ -38,6 +51,7 @@ type LeadDispatchTurn<Ended> = {
   thread: number;
   view: LeadViewContext;
   clock: () => Date;
+  deadlineLeft?: () => number;
   progress: (event: LeadProgress) => void;
   /** Someone is watching: the labels of finished calls are kept for the saved activity. */
   watched: boolean;
@@ -69,6 +83,40 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
   const readPages: NonNullable<LeadToolContext["readPages"]> = new Map();
   const readDecisions = new Map<number, number>();
   const readResults = new Map<number, { step: number; snapshot: ReviewSnapshot }>();
+  const looks = new Map<string, Promise<string | null>>();
+  const unavailable = { ok: false, message: LEAD_FOLDER_UNAVAILABLE } as const;
+  const denied = { ok: false, message: "Choose an available project from list_repos." } as const;
+  const stopped = () => turn.signal?.aborted || (turn.deadlineLeft?.() ?? Infinity) <= 0;
+  async function retryRead<T>(repo: string, step: number, retry: () => T): Promise<T | typeof denied | typeof unavailable | { ended: Ended }> {
+    const identities = scopedFolderIdentities();
+    if (!identities || stopped()) return unavailable;
+    // Only a path admitted for this turn, never a checkout pointer, a model argument or a new target.
+    if (!who.repos.includes(repo) || !reproveApprover(store, who).ok) return denied;
+    const known = identities.known(repo);
+    if (typeof known === "string" && known !== repo) return denied;
+    const registered = projectRowKnown(store, repo);
+    const key = JSON.stringify([step, repo]);
+    let looked = looks.get(key);
+    if (!looked) {
+      looked = identities.resolveNow(repo, turn.deadlineLeft?.()).catch(() => "no-answer");
+      looks.set(key, looked);
+    }
+    const real = await looked;
+    const changed = await turn.recheck();
+    if (changed !== null) return { ended: changed };
+    if (stopped() || real === "no-answer" || real === null) return unavailable;
+    if (real !== repo || identities.known(repo) !== repo || !reproveApprover(store, who).ok
+        || (registered && !projectRowKnown(store, repo))) return denied;
+    if (!identities.answering(repo) || !folderAnswers(repo)) return unavailable;
+    try {
+      if (!store.accountCanAccess(who.name, repo) || canonicalProject(repo) !== repo) return denied;
+    } catch (error) {
+      if (error instanceof FolderUnavailable) return unavailable;
+      throw error;
+    }
+    // No further await between these checks and the full input and access checks in the tool.
+    return retry();
+  }
   let reads = 0;
   let shownControl = false;
   const call: LeadDispatcher<Ended>["call"] = async (call, { step, index, advertised }) => {
@@ -158,8 +206,15 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     // result to executeLeadTool.
     let codeReadResult: LeadToolResult | undefined;
     if (isLeadCodeTool(call.name) && advertised.has(call.name)) {
-      const checked = codeReadInputOf(toolContext(), call.name, call.args);
-      if (!checked.ok) {
+      const name = call.name;
+      const check = () => codeReadInputOf(toolContext(), name, call.args);
+      const first = check();
+      // A scoped account's access check itself needs the folder. Never replay a started worker.
+      const checked = first instanceof FolderUnavailable ? await retryRead(first.path, step, check) : first;
+      if ("ended" in checked) return checked;
+      if (checked instanceof FolderUnavailable) {
+        codeReadResult = unavailable;
+      } else if (!checked.ok) {
         codeReadResult = { ok: false, message: checked.message };
       } else {
         const initialTurn = turnId > 0 ? store.getLeadTurn(turnId) : null;
@@ -212,13 +267,28 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       const changed = await turn.recheck();
       if (changed !== null) return { ended: changed };
     }
-    const outcome = call.name === LEAD_USE_TOOL.name
+    let held: FolderUnavailable | undefined;
+    const run = () => executeLeadTool({
+      ...toolContext(),
+      ...(pluginInstallAction ? { pluginInstallAction } : {}),
+      ...(pluginInstallError ? { pluginInstallError } : {}),
+      ...(startPrepared === undefined ? {} : { startPrepared }),
+      ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }),
+      ...(codeReadResult === undefined ? {} : { codeReadResult }),
+      ...(webResult === undefined ? {} : { webResult }),
+    }, call.name, call.args, view, error => { held = error; });
+    let outcome = call.name === LEAD_USE_TOOL.name
       ? { ok: false as const, message: "Nothing ran: `name` must be a tool's exact name. Call find_tools with what you want to do, then use a name it lists from your next step." }
       : !advertised.has(call.name)
       ? { ok: false as const, message: turn.context.findTools !== undefined && loadLeadTool(turn.context.findTools.found, call.name)
           ? `${call.name} isn't available in this step, so nothing ran. It is loaded now: check its inputs and call it from your next step.`
           : `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
-      : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }), ...(codeReadResult === undefined ? {} : { codeReadResult }), ...(webResult === undefined ? {} : { webResult }) }, call.name, call.args, view);
+      : run();
+    if (held && REPLAYABLE.has(call.name)) {
+      const retried = await retryRead(held.path, step, run);
+      if ("ended" in retried) return retried;
+      outcome = retried;
+    }
     let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
     if (
       outcome.ok

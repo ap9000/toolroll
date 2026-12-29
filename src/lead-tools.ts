@@ -3,6 +3,9 @@ import { defaults as defaultAppearance, savedAppearance } from "./appearance.js"
 import { canvasEnrollment, readAgentCanvas } from "./canvas-agent.js";
 import { isCanvasTool, type CanvasTool } from "./contracts/canvas.js";
 import { reproveApprover } from "./principal.js";
+import { folderAnswers, FolderUnavailable, scopedFolderIdentities } from "./folder-gate.js";
+import { LEAD_FOLDER_UNAVAILABLE } from "./lead-progress.js";
+import { logEvent } from "./log.js";
 import { localOwnerBinding, projectRowKnown } from "./store.js";
 import { sessionStandsIn } from "./install-mode.js";
 import { tryStuckWorkAgain } from "./lead-unstick.js";
@@ -89,7 +92,7 @@ import type { RoadmapPriority } from "./roadmap-types.js";
 import { isNewModel, modelWords, priceWords, runtimeStates, seenModels } from "./model-catalog.js";
 import { agentsSummary, chosenWords, PHASES, postureWords, routeProblems, sameSpec, sizeSourceWords, sizeWords, specWords, type PhaseRoute, type TaskSize } from "./phase-routing.js";
 import type { Phase } from "./provider.js";
-import { TOOL_CATALOG, credentialModeOf, discoverTools, projectToolsOf, secretsSetFor, toolCommandLine, toolSecretStorage, toolStanding, type FoundTool } from "./project-tools.js";
+import { TOOL_CATALOG, credentialModeOf, discoverTools, projectToolsOf, savedProjectMcp, secretsSetFor, toolCommandLine, toolSecretStorage, toolStanding, type FoundTool } from "./project-tools.js";
 import { deciderOf, durationWords, FLOW_KIND_WORDS, FLOW_TEMPLATES, flowFromSteps, stepsFor, withKeptSteps, type FlowDefinition } from "./flows.js";
 import { parseContract, toModelSchema, type ContractResult } from "./contracts/contract.js";
 import { mergeChecklistOf } from "./merge-checklist.js";
@@ -296,7 +299,9 @@ function expandMachineRoot(raw: string | undefined, out: Set<string>): void {
     out.add(`/private${trimmed}`);
   }
   try {
-    const real = realpathSync(trimmed).replace(/[\\/]+$/, "");
+    const resolved = folderAnswers(trimmed) ? realpathSync(trimmed) : scopedFolderIdentities()?.known(trimmed);
+    if (!resolved) return;
+    const real = resolved.replace(/[\\/]+$/, "");
     if (real.length >= 2) {
       out.add(real);
       if (real.startsWith("/private/var/") || real.startsWith("/private/tmp/")) {
@@ -1471,7 +1476,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       const tools = projectToolsOf(ctx.store, repo);
       const names = new Set(tools.map(one => one.name));
       let found: FoundTool[] = [];
-      try { found = discoverTools(repo, null); } catch { found = []; }
+      const config = folderAnswers(repo) ? undefined : savedProjectMcp.get(repo) ?? null;
+      try { found = discoverTools(repo, null, undefined, undefined, config); } catch { found = []; }
       return { ok: true, body: {
         rule: "Builds in this project get exactly these tools and nothing else configured on this computer. A tool reaches work approved after it was added; earlier approvals need approving again. Reviewers and this chat never get tools; Gemini builds get none.",
         tools: tools.map(tool => {
@@ -3884,9 +3890,58 @@ export function isLeadTool(name: string): boolean {
   return LEAD_TOOLS.some(one => one.name === name);
 }
 
+// An exception can quote arbitrary file contents or tool input, even without a path or a
+// recognizable secret. Keep fixed diagnostics and system error prefixes, never the quoted data.
+const DIAGNOSTICS = [
+  /^(?:ENOENT|EACCES|EPERM|EIO|ENOTDIR|EISDIR|ELOOP|ETIMEDOUT|ENOSPC|EMFILE|EPIPE)\b/,
+  /^(?:database is (?:locked|closed|busy)|database disk image is malformed|no such (?:table|column)|attempt to write a readonly database)/,
+  /^(?:Cannot read properties of (?:undefined|null)|Maximum call stack size exceeded|Unexpected (?:token|end of JSON input))/,
+  /^(?:Project identity changed|Project knowledge (?:is outside your access|could not be verified)|Skills are outside your project access)\./,
+  /^That (?:reference|decision) is unavailable\./,
+  /^git (?:rev-parse|cat-file|ls-tree) failed\b/,
+  /^the checkout's (?:git config (?:includes another file|couldn't be checked|sets)|repository couldn't be verified|HEAD couldn't be read as a plain file)/,
+  /^(?:its config couldn't be read|the read's deadline passed|the git version couldn't be checked)/,
+];
+const recentFailures = new WeakMap<Store, Map<string, number>>();
+
+function logToolFailure({ store, now }: LeadToolContext, tool: string, error: unknown): void {
+  const type = error instanceof Error ? error.constructor?.name : undefined;
+  const errorClass = type && /^[A-Za-z]{0,40}Error$/.test(type) ? type : "Unknown";
+  const text = error instanceof Error && typeof error.message === "string" ? error.message.slice(0, 256) : "";
+  let message = "[redacted]";
+  for (const pattern of DIAGNOSTICS) {
+    const match = pattern.exec(text);
+    if (match) { message = match[0]; break; }
+  }
+  const recent = recentFailures.get(store) ?? new Map<string, number>();
+  const key = `${tool}:${errorClass}:${message}`;
+  const at = now.getTime();
+  const last = recent.get(key);
+  if (last !== undefined && at >= last && at - last < 60_000) return;
+  if (recent.size >= 64) recent.delete(recent.keys().next().value!);
+  recent.set(key, at);
+  recentFailures.set(store, recent);
+  logEvent("error", "lead.tool-failed", { tool, errorClass, message }, { now });
+}
+
+// These handlers also open files directly or translate an unavailable folder into an access
+// denial. Check before either happens. Database-only answers stay available during a miss.
+const FOLDER_READS: ReadonlySet<string> = new Set<LeadToolName>([
+  "get_project_context", "canvas_list_screens", "canvas_read_pins", "page_list", "page_read",
+  "get_project_knowledge", "get_skills",
+]);
+
+function projectReadProblem(repo: string | null): FolderUnavailable | { ok: false; message: string } | null {
+  if (repo === null) return null;
+  const known = scopedFolderIdentities()?.known(repo);
+  if (typeof known === "string" && known !== repo) return { ok: false, message: "Choose an available project from list_repos." };
+  return folderAnswers(repo) ? null : new FolderUnavailable(repo);
+}
+
 /** Scrub every result. Only list_repos then adds validated display metadata
  * from the same admitted project list; no user-authored result gets an exemption. */
-export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record<string, unknown>, view?: LeadViewContext): LeadToolResult {
+export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record<string, unknown>, view?: LeadViewContext,
+  held?: (error: FolderUnavailable) => void): LeadToolResult {
   const tool = LEAD_TOOLS.find(one => one.name === name);
   const scrub = view ?? leadViewContextFor(ctx.store, ctx.who);
   if (tool === undefined) return { ok: false, message: `no tool named ${redactForLead(name, scrub)}` };
@@ -3898,10 +3953,22 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     if (!read.ok) {
       result = { ok: false, message: read.issues.map(one => one.line).join("\n") };
     } else {
+      if (FOLDER_READS.has(name)) {
+        const id = read.value["repo"];
+        const repo = id === undefined && ctx.who.repos.length === 1 ? ctx.who.repos[0]! : repoPathOf(ctx.who, id);
+        const problem = projectReadProblem(repo);
+        if (problem instanceof FolderUnavailable) throw problem;
+        if (problem) return problem;
+      }
       result = tool.handle(ctx, read.value);
     }
-  } catch {
-    result = { ok: false, message: "that tool refused — the plane could not answer it right now" };
+  } catch (error) {
+    if (error instanceof FolderUnavailable) {
+      held?.(error);
+      return { ok: false, message: LEAD_FOLDER_UNAVAILABLE };
+    }
+    logToolFailure(ctx, tool.name, error);
+    return { ok: false, message: "that tool refused — the plane could not answer it right now" };
   }
   // A result is checked against its output schema before it is scrubbed; a disagreement is reported, never refused.
   if (result.ok && isCanvasTool(name)) {
@@ -4018,7 +4085,7 @@ export function codeReadInputOf(
   ctx: LeadToolContext,
   name: LeadCodeToolName,
   args: Record<string, unknown>,
-): { ok: true; input: { repo: string; call: LeadCodeCall } } | { ok: false; message: string } {
+): { ok: true; input: { repo: string; call: LeadCodeCall } } | { ok: false; message: string } | FolderUnavailable {
   const tool = LEAD_TOOLS.find(one => one.name === name);
   if (tool === undefined) return { ok: false, message: `${name} isn't available.` };
   const read = tool.read(ctx, args);
@@ -4031,6 +4098,8 @@ export function codeReadInputOf(
   const valid = validateLeadCodeInput(call);
   if (!valid.ok) return valid;
   const repo = repoPathOf(ctx.who, call.args.repo);
+  const problem = projectReadProblem(repo);
+  if (problem) return problem;
   if (!hasCodeReadAccess(ctx.store, ctx.who, repo)) return { ok: false, message: "not found" };
   return { ok: true, input: { repo, call } };
 }

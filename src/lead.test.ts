@@ -1,4 +1,10 @@
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fixtureRepository } from "../test/bound-checkout.js";
+import { inFolderScope } from "./folder-gate.js";
+import { consoleFolderGate, projectIdentities } from "./project-identity.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
 import { scanForSecrets } from "./evidence.js";
@@ -979,6 +985,51 @@ describe("the lead's turn", () => {
     expect(results.map(event => event.id)).toEqual(starts.map(event => event.id));
     expect(results[2]).toMatchObject({ step: 2, outcome: { state: "failed", reason: "No such flow in your projects." } });
     expect(events.every(event => event.turn === outcome.turn)).toBe(true);
+  });
+
+  test("one fresh look recovers both Lead reads of r3 in the same step", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "lead-project-")));
+    try {
+      const repo = fixtureRepository(join(base, "ledger"));
+      store.upsertProject(repo, "Ledger", clock());
+      who = principal("alex", [INSIDE, OTHER, repo]);
+      const looks: string[][] = [];
+      const identities = projectIdentities({ runner: request => {
+        if (request.op !== "identities") throw Error("unexpected look");
+        looks.push([...request.paths]);
+        if (looks.length === 2) return { answer: new Promise(() => {}), ended: Promise.resolve() };
+        const paths = request.paths.map(path => ({ path, real: path }));
+        return { answer: Promise.resolve({ ok: true, value: { paths } }), ended: Promise.resolve() };
+      } }, () => clockAt);
+      await identities.refresh(who.repos);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const missed = identities.resolveNow(repo);
+        vi.advanceTimersByTime(4_000);
+        expect(await missed).toBe("no-answer");
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(identities.answering(repo)).toBe(false);
+      const events: leadProgress.LeadProgress[] = [];
+      const script = scripted([
+        load("get_project_knowledge", "get_skills"),
+        answer([call("get_project_knowledge", { repo: "r3" }), call("get_skills", { repo: "r3" })]),
+        text("There are no saved instructions or skills."),
+      ]);
+      const result = await inFolderScope(consoleFolderGate(identities, []), () =>
+        turn("Check Ledger instructions and skills", script.fetcher, { onProgress: event => events.push(event) }));
+      expect(result).toMatchObject({ ok: true, proposals: 0, activity: expect.stringContaining("read 2") });
+      expect(events.flatMap(event => event.kind === "tool-result" && event.step === 2 ? event.outcome.state : []))
+        .toEqual(["succeeded", "succeeded"]);
+      expect(looks.slice(2)).toEqual([[repo]]);
+      const blocks = JSON.parse(script.bodies[2]!).messages.slice(-2).flatMap((row: { content: unknown }) => row.content);
+      const results = blocks.filter((block: { type: string }) => block.type === "tool_result");
+      expect(results.map((block: { content: string }) => JSON.parse(block.content)))
+        .toMatchObject([{ instructions: "", references: [] }, { skills: [] }]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 
   test('project knowledge reads are counted without granting a write tool',async()=>{

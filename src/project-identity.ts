@@ -19,7 +19,7 @@
 
 import { resolve } from "node:path";
 import { insideFolder, type FolderGate } from "./folder-gate.js";
-import { lookIdentities, type FolderLookOptions } from "./folder-look.js";
+import { FOLDER_LOOK_MS, lookIdentities, type FolderLookOptions } from "./folder-look.js";
 import { canonicalProject } from "./project.js";
 
 export type ProjectIdentities = {
@@ -35,7 +35,7 @@ export type ProjectIdentities = {
    * itself proved and admitted); else undefined. */
   vouched: (path: string, saved: () => Iterable<string>) => string | undefined;
   /** This path's identity now, off the thread: a real folder path, null, or "no-answer" past the deadline. */
-  resolveNow: (path: string) => Promise<string | null | "no-answer">;
+  resolveNow: (path: string, remainingMs?: number) => Promise<string | null | "no-answer">;
   /** Resolve `paths`, everything asked about since, and answers older than a minute. False when some didn't answer. */
   refresh: (paths: Iterable<string>) => Promise<boolean>;
   /** Moves whenever a known identity changes or goes: a decision made before an await is re-checked against it right
@@ -84,10 +84,12 @@ export function projectIdentities(look: FolderLookOptions = {}, now: () => numbe
       if (real !== null && (answers.get(real)?.seq ?? -1) <= seq) put(real, real, at, seq);
     }
   };
-  const resolveNow = async (path: string): Promise<string | null | "no-answer"> => {
+  const resolveNow: ProjectIdentities["resolveNow"] = async (path, remainingMs) => {
     const key = resolve(path);
-    const looked = await lookIdentities([key], look);
-    if (!looked.ok) { suspect.add(key); return "no-answer"; }
+    const options = remainingMs === undefined ? look
+      : { ...look, deadlineMs: Math.min(look.deadlineMs ?? FOLDER_LOOK_MS, remainingMs) };
+    const looked = await lookIdentities([key], options);
+    if (!looked.ok || !looked.value.has(key)) { suspect.add(key); return "no-answer"; }
     suspect.delete(key);
     // No start known: older than every answer, so it only fills what nothing answered yet.
     store(looked.value, looked.started ?? 0);
@@ -198,5 +200,6 @@ export function syncProjectIdentities(): ProjectIdentities {
  * while `answering` vouches for where it leads. */
 export function consoleFolderGate(identities: ProjectIdentities, own: readonly (string | undefined)[]): FolderGate {
   const folders = [...new Set(own.filter((one): one is string => typeof one === "string" && one !== "").map(one => resolve(one)))];
-  return (path, pointer) => (!pointer && folders.some(folder => insideFolder(path, folder))) || identities.answering(path);
+  const gate: FolderGate = (path, pointer) => (!pointer && folders.some(folder => insideFolder(path, folder))) || identities.answering(path);
+  return Object.assign(gate, { identities });
 }

@@ -2,7 +2,16 @@
  * Which tools a reply starts with is presentation: moving one behind find_tools must never change who may use it, what
  * it may do, or whether it can be reached. The table is the whole list as it was while 45 tools were always loaded.
  */
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { FolderUnavailable, inFolderScope } from "./folder-gate.js";
+import { consoleFolderGate, projectIdentities } from "./project-identity.js";
+import type { FolderLookRunner } from "./folder-look.js";
+import { canonicalProject } from "./project.js";
+import { serverRequest } from "../test/server-request.js";
+import { createDecisionServer } from "./serve.js";
 import { CHAT_ACTION_PARITY } from "./chat-channel.js";
 import { parseContract } from "./contracts/contract.js";
 import { LEAD_TOOL_INPUTS } from "./contracts/lead-tools.js";
@@ -12,7 +21,7 @@ import { leadToolLabel } from "./lead-progress.js";
 import { QUICK_READ_TOOLS } from "./lead-route.js";
 import { findLeadTools, leadViewContextFor, LEAD_CORE_TOOLS, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { callWords } from "./lead-words.js";
-import { verifyApproverByPassword, type VerifiedApprover } from "./principal.js";
+import { verifyApproverByPassword, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
@@ -44,6 +53,192 @@ beforeEach(() => {
   drafts = [];
 });
 afterEach(() => store.close());
+
+const folderMessage = "This project's folder didn't answer. Try again in a moment.";
+const generic = "that tool refused — the plane could not answer it right now";
+
+function folderStep(runner: FolderLookRunner, options: {
+  recheck?: () => Promise<string | null>;
+  integrations?: () => never[];
+  remaining?: () => number;
+  clock?: () => Date;
+} = {}) {
+  const clock = options.clock ?? (() => NOW);
+  const identities = projectIdentities({ runner }, () => clock().getTime());
+  const gate = consoleFolderGate(identities, []);
+  const dispatcher = createLeadDispatcher<string>({
+    turn: 0, thread: 0, view: leadViewContextFor(store, who), clock, watched: true, progress: () => {},
+    recheck: options.recheck ?? (async () => null), deadlineLeft: options.remaining ?? (() => 60_000),
+    context: {
+      store, who, integrations: options.integrations ?? (() => []), authMode: () => "subscription",
+      draft: kind => { drafts.push(kind); throw new FolderUnavailable(who.repos[0]!); },
+    },
+  });
+  let index = 0;
+  const read = async (name: string, args: Record<string, unknown> = { repo: "r1" }, step = 1) => {
+    const done = await inFolderScope(gate, () => dispatcher.call({ name, args }, { step, index: index++, advertised: new Set(ALL) }));
+    return "result" in done ? JSON.parse(done.result) : done.ended;
+  };
+  return { read, dispatcher, identities };
+}
+
+test("the console still answers while two Lead reads share the rest of a step's time", async () => {
+  const standing = verifyApproverStanding(store, who.name, who.generation, ["/repo/one", "/repo/two", ...who.repos]);
+  if (!standing.ok) throw Error(standing.reason);
+  who = standing.who;
+  const started = Promise.withResolvers<void>();
+  const looks: number[] = [];
+  const { read, dispatcher, identities } = folderStep((_, ms) => {
+    looks.push(ms);
+    started.resolve();
+    return { answer: new Promise(() => {}), ended: Promise.resolve() };
+  }, { remaining: () => 37 });
+  const root = mkdtempSync(join(tmpdir(), "lead-health-"));
+  const server = createDecisionServer({ store, identities, evidenceRoot: root, configDir: root, rehearsal: true, terminalHost: null });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = read("get_project_knowledge", { repo: "r3" });
+    await started.promise;
+    expect((await serverRequest(server, "/healthz", { host: "localhost" })).status).toBe(200);
+    expect(dispatcher.finished).toHaveLength(0);
+    vi.advanceTimersByTime(37);
+    expect([await first, await read("get_skills", { repo: "r3" })]).toEqual(Array(2).fill({ ok: false, message: folderMessage }));
+    expect(dispatcher.finished).toMatchObject(Array(2).fill({ state: "failed", reason: folderMessage }));
+    expect(looks).toEqual([37]);
+    expect(identities.answering(who.repos[2]!)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+    await new Promise<void>(done => server.close(() => done()));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("all project read contracts survive a closed gate and only the named project gets a second look", async () => {
+  const looks: string[][] = [];
+  const { read } = folderStep(request => {
+    if (request.op === "identities") looks.push([...request.paths]);
+    return { answer: Promise.resolve({ ok: false }), ended: Promise.resolve() };
+  });
+  const otherReads = ["page_list", "page_read", "list_roadmap", "list_direct_chats", "get_recent_updates", "list_files", "search_code", "read_code"];
+  const extra: Record<string, Record<string, string>> = {
+    get_project_context: { query: "refunds" }, get_code_map: { view: "overview" }, canvas_read_pins: { screen: "home" },
+    search_project_memory: { query: "refunds" }, page_read: { slug: "refunds" },
+    search_code: { text: "refunds" }, read_code: { path: "README.md" },
+  };
+  const seen = new Set<string>();
+  for (const { name, inputSchema } of LEAD_TOOL_SCHEMAS) {
+    if (!QUICK_READ_TOOLS.has(name) && !otherReads.includes(name)) continue;
+    if (!(inputSchema as Shape).properties?.repo) continue;
+    const args = { repo: "r1", ...extra[name] };
+    expect(parseContract(LEAD_TOOL_INPUTS[name as keyof typeof LEAD_TOOL_INPUTS] as never, args).ok, name).toBe(true);
+    const result = await read(name, args);
+    expect(result.message, name).not.toBe(generic);
+    if (["get_skills", "get_project_knowledge", "get_project_context", "page_read", "page_list",
+      "canvas_list_screens", "canvas_read_pins", "list_files", "search_code", "read_code"].includes(name)) {
+      expect(result, name).toEqual({ ok: false, message: folderMessage });
+    }
+    if (name === "list_tasks") expect(result.tasks).toEqual([]);
+    seen.add(name);
+  }
+  expect(seen).toEqual(new Set([
+    ...otherReads, "get_brief", "get_project_activity", "get_project_context", "canvas_list_screens", "canvas_read_pins",
+    "get_code_map", "get_findings", "get_project_tools", "get_flows", "get_subagents", "get_flow_insights",
+    "get_skills", "get_project_knowledge", "get_flaky_tests", "get_capabilities", "search_project_memory", "list_tasks", "queue",
+  ]));
+  expect(looks).toEqual([["/repo/alpha"]]);
+});
+
+test.each(["revoked", "moved", "forgotten", "expired", "channel ended", "missed again", "answered"] as const)(
+  "a blocked read checks standing and the same project again after the wait (%s)", async state => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "lead-access-")));
+    try {
+      const repo = join(base, "ledger");
+      mkdirSync(repo);
+      store.upsertProject(repo, "Ledger", NOW);
+      store.saveApprover("root", "a".repeat(64), NOW);
+      expect(store.setAccountProjects("alex", [repo], "root", NOW).ok).toBe(true);
+      const proof = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+      if (!proof.ok) throw Error(proof.reason);
+      who = proof.who;
+      const answer = Promise.withResolvers<unknown>();
+      const started = Promise.withResolvers<void>();
+      let remaining = 30_000, attempts = 0, looks = 0;
+      const { read } = folderStep(() => {
+        looks++;
+        started.resolve();
+        return { answer: answer.promise, ended: answer.promise.then(() => {}) };
+      }, {
+        remaining: () => remaining,
+        recheck: async () => state === "channel ended" ? "revoked" : null,
+        integrations: () => {
+          attempts++;
+          canonicalProject(repo);
+          if (state === "missed again") throw new FolderUnavailable(repo);
+          return [];
+        },
+      });
+      const pending = read("get_integrations", {});
+      await started.promise;
+      if (state === "revoked") expect(store.setAccountProjects("alex", [], "root", NOW).ok).toBe(true);
+      if (state === "forgotten") store.forgetProject(repo);
+      if (state === "expired") remaining = 0;
+      const real = state === "moved" ? join(base, "other") : repo;
+      answer.resolve({ ok: true, value: { paths: [{ path: repo, real }] } });
+      const result = await pending;
+      if (state === "answered") expect(result).toMatchObject({ integrations: [] });
+      else if (state === "channel ended") expect(result).toBe("revoked");
+      else if (state === "expired" || state === "missed again") expect(result).toEqual({ ok: false, message: folderMessage });
+      else expect(result).toEqual({ ok: false, message: "Choose an available project from list_repos." });
+      if (state === "moved") expect(await read("get_skills")).toEqual(result);
+      expect(attempts).toBe(state === "answered" || state === "missed again" ? 2 : 1);
+      expect(looks).toBe(1);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a draft never replays, and a failed read shares only this step's look", async () => {
+  const deadlines: number[] = [];
+  const { read } = folderStep((_, ms) => {
+    deadlines.push(ms);
+    return { answer: Promise.resolve({ ok: false }), ended: Promise.resolve() };
+  });
+  expect(await read("show_control", { control: "skills", repo: "r1" })).toEqual({ ok: false, message: folderMessage });
+  expect(drafts).toEqual(["control"]);
+  expect(deadlines).toEqual([]);
+  const both = await Promise.all([read("get_project_knowledge"), read("get_skills")]);
+  expect(both).toEqual(Array(2).fill({ ok: false, message: folderMessage }));
+  expect(deadlines).toEqual([4_000]);
+  await read("get_project_knowledge", { repo: "r1" }, 2);
+  expect(deadlines).toEqual([4_000, 4_000]);
+});
+
+test("unexpected failures log one bounded diagnostic without arguments, secrets or project text", async () => {
+  let at = NOW.getTime();
+  const { read, dispatcher } = folderStep(() => { throw Error("unexpected look"); }, {
+    clock: () => new Date(at),
+    integrations: () => {
+      throw new TypeError("Cannot read properties of undefined (reading 'private plan') /repo/alpha\npassword=secret-value " + "x".repeat(2000));
+    },
+  });
+  const lines: string[] = [];
+  const capture = vi.spyOn(process.stderr, "write").mockImplementation(chunk => { lines.push(String(chunk)); return true; });
+  try {
+    const fail = () => read("get_capabilities", { repo: "r1", extra: "argument-canary" });
+    for (let n = 0; n < 3; n++) expect(await fail()).toEqual({ ok: false, message: generic });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/get_capabilities.*TypeError.*Cannot read properties of undefined/);
+    expect(lines[0]!.trim()).not.toMatch(/[\r\n]/);
+    expect(lines[0]!.length).toBeLessThan(500);
+    expect(JSON.stringify([lines, dispatcher.finished])).not.toMatch(/alpha|private plan|secret-value|argument-canary|r1/);
+    at += 60_000;
+    await fail();
+    expect(lines).toHaveLength(2);
+  } finally {
+    capture.mockRestore();
+  }
+});
 
 test("the list is the same 103 tools with the same access; only what a reply starts with is smaller", () => {
   expect([...ALL].sort()).toEqual(Object.values(BEFORE).flatMap(one => [...words(one.read), ...words(one.act)]).sort());

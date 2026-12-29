@@ -20,7 +20,7 @@ import { resolve } from "node:path";
 import type { FolderSeen } from "./project.js";
 
 /** How long the console waits for a look before saying the folder didn't answer. */
-const FOLDER_LOOK_MS = 4_000;
+export const FOLDER_LOOK_MS = 4_000;
 
 /** The `url` of `[remote "origin"]` in a git config's text. Plain JavaScript with no outside names: the look's child
  * runs this same function (its source is sent along), so the parent and the child read a config one way. */
@@ -289,6 +289,21 @@ try { answer = { ok: true, value: look() }; } catch (error) { answer = { ok: fal
 process.stdout.write(JSON.stringify(answer));
 `;
 
+// After a busy turn the timers can run before a reply already waiting in the pipe. Both the
+// child and its callers must allow that poll, or the first timer still discards the answer.
+function lookDeadline(ms: number, expire: () => void, unref = false): () => void {
+  let pending: NodeJS.Immediate | undefined;
+  const timer = setTimeout(() => {
+    pending = setImmediate(expire);
+    if (unref) pending.unref();
+  }, ms);
+  if (unref) timer.unref();
+  return () => {
+    clearTimeout(timer);
+    if (pending) clearImmediate(pending);
+  };
+}
+
 /** The production look: the script above in a child process of this same Node (or Electron as Node), killed at its
  * deadline. Its environment carries nothing of this process's (no NODE_OPTIONS, no secrets). At the deadline its pipe
  * is closed and nothing of it keeps this process alive; `ended` settles only when the process has really gone. */
@@ -306,23 +321,31 @@ export const childLook: FolderLookRunner = (request, deadlineMs) => {
   const answer = new Promise<unknown>((resolveAnswer, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
-    const timer = setTimeout(() => {
+    const cancel = lookDeadline(deadlineMs, () => {
       child.kill("SIGKILL");
       // A child stuck in the kernel can't be reaped yet: its pipe is closed now, so it holds nothing here.
       child.stdout.destroy();
       reject(new Error("the look didn't answer"));
-    }, deadlineMs);
-    timer.unref();
+    }, true);
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > 8 * 1024 * 1024) { child.kill("SIGKILL"); child.stdout.destroy(); return; }
       chunks.push(chunk);
     });
-    child.once("error", error => { clearTimeout(timer); reject(error); });
-    child.once("close", code => {
-      clearTimeout(timer);
+    child.once("error", error => { cancel(); reject(error); });
+    // Pipe close can follow the check phase. EOF and a successful exit already prove the reply complete.
+    const finish = () => {
+      if (!child.stdout.readableEnded || child.exitCode === null) return;
+      cancel();
+      const code = child.exitCode;
       if (code !== 0) { reject(new Error(`the look ended with ${code}`)); return; }
       try { resolveAnswer(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch (error) { reject(error); }
+    };
+    child.stdout.once("end", finish);
+    child.once("exit", finish);
+    child.once("close", () => {
+      cancel();
+      if (!child.stdout.readableEnded || child.exitCode === null) reject(new Error("the look ended without an answer"));
     });
   });
   answer.catch(() => {});
@@ -373,8 +396,8 @@ export async function lookFolders(request: FolderLookRequest, options: { runner?
     const forget = () => { if (inFlight.get(key) === mine) inFlight.delete(key); };
     mine.ended.then(forget, forget);
   }
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<"late">(resolveLate => { timer = setTimeout(() => resolveLate("late"), deadlineMs); });
+  let cancel: (() => void) | undefined;
+  const late = new Promise<"late">(done => { cancel = lookDeadline(deadlineMs, () => done("late")); });
   try {
     const first = await Promise.race([run.answer.then(value => ({ value }), () => "failed" as const), late]);
     if (first === "late") return { ok: false, why: "no-answer" };
@@ -383,7 +406,7 @@ export async function lookFolders(request: FolderLookRequest, options: { runner?
     if (answer === null || typeof answer !== "object" || answer.ok !== true) return { ok: false, why: "failed" };
     return { ok: true, value: answer.value, started: run.started };
   } finally {
-    clearTimeout(timer);
+    cancel?.();
   }
 }
 
