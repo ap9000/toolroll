@@ -7,8 +7,10 @@
  * force what it cannot prove, and never reboots anything.
  */
 
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { hostname } from "node:os";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +22,10 @@ import { injectBootIdentity } from "./boot-identity.js";
 import { installedServiceDefinition, planDaemon, type DaemonPlan } from "./daemon.js";
 import { assertNoSecret, recordRestartBaseline as recordBaseline, RESTART_LIMITS, restartRuntimeDigest, verifyRestartRecovery as verifyRecovery, type BaselineInputs, type VerifyInputs } from "./restart-certification.js";
 import { runOperate, EXIT } from "./operate.js";
+// `tick` loads this whole graph before its first step: loaded here with the rest, never on one test's clock.
+import "./operate-services.js";
+import { OwnEngine } from "./engine-launch.js";
+import { setActiveGitEngineClient } from "./teardown-git.js";
 import { run as exec } from "./exec.js";
 import type { Runner } from "./builder.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -256,6 +262,33 @@ describe("worker restart auto-resume on no-budget tasks", () => {
   let db: string;
   let pool: string;
   let lines: string[] = [];
+
+  // A worker's own engine answers its git guards' checks (operate.ts startEngineDispatch). Without one, every git
+  // command starts three or more one-shot check processes: hundreds a build, seconds on a busy computer. This one's
+  // database is its own, so it takes no part in the ticks themselves.
+  let engine: OwnEngine;
+  let engineDir: string;
+  beforeAll(async () => {
+    engineDir = realpathSync(mkdtempSync(join(tmpdir(), "so-restart-engine-")));
+    const dbPath = join(engineDir, "engine.db");
+    openStore(dbPath).close();
+    engine = await OwnEngine.start({ dbPath, stateDir: engineDir, disableCheckpointer: true });
+    setActiveGitEngineClient(engine);
+  });
+  afterAll(async () => {
+    setActiveGitEngineClient(null);
+    await engine?.stop();
+    rmSync(engineDir, { recursive: true, force: true });
+  });
+
+  /** Every process started off this thread's loop while `work` ran, as its command line. */
+  async function processesDuring(work: () => Promise<void>): Promise<string[]> {
+    const started: ChildProcess[] = [];
+    const note = (message: unknown): void => { started.push((message as { process: ChildProcess }).process); };
+    subscribe("child_process", note);
+    try { await work(); } finally { unsubscribe("child_process", note); }
+    return started.map(child => (child.spawnargs ?? []).join(" "));
+  }
 
   const runCli = (argv: string[], opts: { now?: Date; agentRunner?: Runner; shouldStop?: () => boolean } = {}) => {
     const [command = "", ...rest] = argv;
@@ -512,6 +545,26 @@ describe("worker restart auto-resume on no-budget tasks", () => {
     } finally {
       doneStore.close();
     }
+  }, 20_000);
+
+  test("a build's git guards ask the worker's own engine, never a process for each check", async () => {
+    const { runnerToken, approverToken } = await initWorld();
+    await queueNoBudgetApproved("t-guards", approverToken);
+    const builder: Runner = async (_file, args, options) => {
+      const cwd = options?.cwd ?? "";
+      writeFileSync(join(cwd, "done.ts"), "export const done = true;\n");
+      await concludeDone(cwd, args);
+      return { ...TICK_OK, stdout: AGENT_SAID };
+    };
+    const started = await processesDuring(async () => {
+      expect(await runCli(
+        ["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"],
+        { agentRunner: builder },
+      ), lines.join("\n")).toBe(EXIT.ok);
+    });
+    expect(payload().dispatched).toEqual([expect.objectContaining({ id: "t-guards", outcome: "built" })]);
+    expect(started.some(line => line.includes("symbolic-ref"))).toBe(true);
+    expect(started.filter(line => line.includes(" git-check "))).toEqual([]);
   }, 20_000);
 
   test("a person's stop still wins over a simultaneous restart and shows Paused by a person", async () => {
