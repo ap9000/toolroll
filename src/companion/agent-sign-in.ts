@@ -86,8 +86,8 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       } };
     const open = () => one.state === "starting" || one.state === "waiting";
     const over = () => one.state === "done" || one.state === "failed";
-    const problem = (): string | null => runtime.clock().getTime() >= one.expiresAt ? "The code expired. Try again."
-      : !gate.stands(p) || !store.isInstanceOperator(p.accountName) ? "This iPhone's access changed." : blocked();
+    const standing = (): string | null => !gate.stands(p) || !store.isInstanceOperator(p.accountName) ? "This iPhone's access changed." : blocked();
+    const problem = (): string | null => runtime.clock().getTime() >= one.expiresAt ? "The code expired. Try again." : standing();
     const watch = setInterval(() => one.check(), WATCH_MS);
     watch.unref();
     current = one;
@@ -105,18 +105,23 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       pty.onExit(({ exitCode }) => {
         pty = null;
         if (over()) return;
+        one.check();
+        if (over()) return;
         if (exitCode !== 0 || one.code === null) return one.end("failed", FAILED);
         one.state = "checking"; one.code = null;
         changed();
-        void finish(one, p).catch(() => one.end("failed", FAILED));
+        void finish(one, p, () => over() ? FAILED : standing()).catch(() => one.end("failed", FAILED));
       });
-    }).catch(() => one.end("failed", "Codex couldn't start its sign-in on this Mac. Update Codex, then try again."));
+    }).catch(() => one.end("failed", "Codex couldn't start its sign-in. Try again in a moment."));
   }
 
   /** Codex says it finished. Its own status command decides, and only then does its paused work start again. */
-  async function finish(one: Attempt, p: Phone): Promise<void> {
+  async function finish(one: Attempt, p: Phone, refused: () => string | null): Promise<void> {
     const answer = await runtime.connectionCheck("codex", true);
     if (answer.state !== "connected") return one.end("failed", FAILED);
+    // The account could have lost its access while Codex answered. Its pause then stays for a current operator.
+    const why = refused();
+    if (why !== null) return one.end("failed", why);
     const now = runtime.clock();
     store.recordAction({ at: now.toISOString(), actor: p.accountName, repo: null, taskId: null, runId: null, source: "request",
       action: "Signed Codex in", outcome: "connected", detail: "from a paired iPhone" });
@@ -148,8 +153,8 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       operator(p);
       const why = blocked();
       if (why !== null) refuse("refused", why);
-      if (before.state === "not-installed") refuse("refused", "Codex isn't installed on this Mac.");
-      if (before.mode !== "subscription") refuse("refused", "Codex runs on an API key here, so there is nothing to sign in to.");
+      if (before.state === "not-installed") refuse("refused", "Codex isn't installed.");
+      if (before.mode !== "subscription") refuse("refused", "Codex uses an API key, so there is nothing to sign in to.");
       if (before.state === "connected" && authPauseOf(store, "codex") === null) refuse("refused", "Codex is already signed in.");
       current?.check();
       if (current !== null && current.state !== "done" && current.state !== "failed") refuse("busy", "A Codex sign-in is already open. Finish or cancel it first.");

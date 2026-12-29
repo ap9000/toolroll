@@ -634,7 +634,7 @@ final class CompanionAppState {
         defer { actionInFlight = false }
         let challenge = try await session.source.agentSignInChallenge(provider)
         guard isCurrent(ticket, session), pairing == chatScope, AgentSignIn.matches(challenge, provider: provider) else {
-            throw ApprovalLocalRefusal("Update Toolroll on your Mac to sign in from here.")
+            throw ApprovalLocalRefusal("Update Toolroll in Settings to sign in from here.")
         }
         let assertion = try await confirmWithPasskey(challenge, demo: false)
         guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }

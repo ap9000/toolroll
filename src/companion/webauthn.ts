@@ -229,7 +229,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       if ("action" in binding) {
         if (binding.action === "phone") return "Confirm this change on your iPhone";
         if (binding.action === "secret") return "Confirm this secret request";
-        if (binding.action === "agent-sign-in") return "Sign in to Codex on this Mac";
+        if (binding.action === "agent-sign-in") return "Sign in to Codex";
         if (binding.action === "fast") return binding.on ? "Turn on Fast approvals" : "Restore previous approval settings";
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`

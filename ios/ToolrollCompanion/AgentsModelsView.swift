@@ -215,7 +215,7 @@ struct AgentsModelsView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(agent.name)
                         Text(agent.state == "signed-in" ? (agent.signIn == nil ? "Signed in" : "Sign-in stopped working")
-                             : agent.state == "signed-out" ? (agent.signIn == nil ? "Sign in on your Mac" : "Signed out") : "Sign-in unknown")
+                             : agent.state == "signed-out" ? "Signed out" : "Sign-in unknown")
                             .font(.subheadline).foregroundStyle(.secondary)
                     }
                     if agent.signIn == "code" {
@@ -442,7 +442,7 @@ private struct ModelList: View {
                                 AgentMark(id: group.logo)
                                 Text(group.label)
                                 if let agent = settings.agents.first(where: { $0.id == group.logo }) {
-                                    if agent.state == "signed-out" { Text(agent.signIn == nil ? "Sign in on your Mac" : "Signed out") }
+                                    if agent.state == "signed-out" { Text("Signed out") }
                                     if choice.role == "lead" && agent.state == "not-installed" {
                                         Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
                                     }

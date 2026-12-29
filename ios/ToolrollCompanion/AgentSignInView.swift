@@ -129,7 +129,7 @@ struct AgentSignInView: View {
             guard pairing == appState.chatScope else { return dismiss() }
             // A dropped connection keeps the code on screen; the Mac is asked again.
             guard let next = try? await appState.agentSignIn(provider) else { continue }
-            guard next.id == open.id else { problem = "This sign-in ended on your Mac. Try again."; return }
+            guard next.id == open.id else { problem = "This sign-in ended. Try again."; return }
             read = next
         }
         if read?.state == .failed { problem = read?.message ?? "\(name) didn’t finish signing in. Try again." }

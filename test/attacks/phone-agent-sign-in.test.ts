@@ -7,20 +7,21 @@ import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
 import type { Pty } from "../../src/live-terminal.js";
+import { authPauseOf, pauseForAuth } from "../../src/provider-auth.js";
 import { addApprover } from "../../src/scope.js";
 import { createDecisionServer, phoneActionsOf } from "../../src/serve.js";
 import { openStore, type Store } from "../../src/store.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../webauthn-test-support.js";
 
-const CODE = "ABCD-" + "EFGHI";
+const CODE = "ABCD-EFGHI";
 const PRINTED = `\u001b[94mWelcome to Codex\u001b[0m\r\n1. Open this link\r\n   \u001b[94m${CODEX_SIGN_IN_URL}\u001b[0m\r\n2. Enter this code\r\n   \u001b[94m${CODE}\u001b[0m\r\n`;
 type Program = { args: string[]; cwd: string; env: NodeJS.ProcessEnv; print(text: string): void; exit(code: number): void };
 type View = { state: string; id?: string; url?: string; code?: string; message?: string };
-let dir: string, bins: string, store: Store, server: ReturnType<typeof createDecisionServer>, now: Date, connected: boolean, programs: Program[];
+let dir: string, bins: string, store: Store, server: ReturnType<typeof createDecisionServer>, now: Date, connected: boolean, answering: () => void, programs: Program[];
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-")));
-  now = new Date("2026-12-28T10:00:00Z"); connected = false; programs = [];
+  now = new Date("2026-12-28T10:00:00Z"); connected = false; programs = []; answering = () => {};
   const repo = join(dir, "shop");
   // Never beside the database: nothing in Toolroll's own folder may run.
   bins = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-bin-")));
@@ -33,7 +34,7 @@ beforeEach(() => {
   loadOrCreateCompanionHostKeys(store.handle, now);
   server = createDecisionServer({ store, clock: () => now, repos: [repo], evidenceRoot: dir, configDir: dir, connectionHome: dir,
     agentCommandEnv: () => ({ PATH: bins, HOME: dir, TOOLROLL_TOKEN: "never-handed-on", OPENAI_API_KEY: "never-handed-on" }),
-    connectionProbe: async () => ({ code: connected ? 0 : 1, stdout: "", stderr: connected ? "Logged in using ChatGPT" : "Not logged in", timedOut: false, notFound: false }),
+    connectionProbe: async () => (answering(), { code: connected ? 0 : 1, stdout: "", stderr: connected ? "Logged in using ChatGPT" : "Not logged in", timedOut: false, notFound: false }),
     agentSignInSpawn: (_file, args, options): Pty => {
       let print: (text: string) => void = () => {}, exit: (code: number) => void = () => {};
       programs.push({ args, cwd: options.cwd, env: options.env, print: text => print(text), exit: code => exit(code) });
@@ -94,7 +95,7 @@ test("only a fresh passkey on an operator's phone starts Codex, once", async () 
 });
 
 test("the code reaches only the phone that asked, and nothing keeps it", async () => {
-  const { phone, signIn, provider, read, start } = await setUp();
+  const { signIn, provider, read, start } = await setUp();
   const second = pair("alex", "second", 4);
   await start();
   const [program] = programs;
@@ -139,6 +140,24 @@ test.each(["expired", "revoked", "console closed"] as const)("an %s sign-in ends
   }
   expect(read()).toMatchObject({ state: "failed" });
   expect(read().code).toBeUndefined();
+});
+
+test("losing access while Codex answers leaves its paused work paused", async () => {
+  const { phone, start } = await setUp();
+  pauseForAuth(store, { provider: "codex", authMode: "subscription", runId: 0, taskRef: store.refFor("built-in", "t-1").id, now });
+  // Codex says it is signed in while its work fails: only a person's finished sign-in may resume that work.
+  connected = true;
+  await start();
+  programs[0]!.print(PRINTED);
+  let answered = false;
+  answering = () => { answering = () => {}; answered = true; revokePairedDeviceRecord(store.handle, phone.deviceId, now); };
+  const saved = () => store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action = 'Signed Codex in'").get()!["n"];
+  programs[0]!.exit(0);
+  await expect.poll(() => answered).toBe(true);
+  const next = pair("alex", "second", 4), signIn = phoneActionsOf(server)!.agents!.signIn;
+  await expect.poll(() => (signIn.read(next, { provider: "codex" }) as View).state).toBe("none");
+  expect(authPauseOf(store, "codex")).not.toBeNull();
+  expect(saved()).toBe(0);
 });
 
 test("only OpenAI's exact address, with a finished code after it, is ever passed on", () => {

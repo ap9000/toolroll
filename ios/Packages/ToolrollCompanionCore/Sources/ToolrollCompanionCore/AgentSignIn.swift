@@ -34,7 +34,7 @@ public struct AgentSignIn: Decodable, Equatable, Sendable {
     public func validated(for provider: String) throws -> Self {
         let codeIsPlain = code?.wholeMatch(of: /[A-Z0-9]{4}-[A-Z0-9]{4,6}/) != nil
         guard self.provider == provider, state != .waiting || (codeIsPlain && url == Self.codexAddress.absoluteString) else {
-            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Update Toolroll on your Mac to sign in from here.")
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Update Toolroll in Settings to sign in from here.")
         }
         return self
     }
@@ -78,7 +78,7 @@ public extension LiveCompanionSource {
 
 public extension CompanionDataSource {
     private var unsupportedSignIn: CompanionRPCError {
-        CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to sign in from here.")
+        CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll in Settings to sign in from here.")
     }
     func agentSignIn(_ provider: String) async throws -> AgentSignIn { throw unsupportedSignIn }
     func agentSignInChallenge(_ provider: String) async throws -> ApprovalChallengeResponse { throw unsupportedSignIn }
