@@ -397,9 +397,10 @@ private struct SessionMenu: View {
                     .accessibilityElement(children: .combine)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .fixedSize()
             }
             .buttonStyle(.plain)
+            .tint(.secondary)
             .accessibilityIdentifier("session.indicator")
         }
     }
