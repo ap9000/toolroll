@@ -2740,9 +2740,9 @@ async function readClaudeToken(options: TokenRead, generation?: number): Promise
       if ((options.read || options.binary) && !options.renew) return null;
       const refused = await settleSecretRead(() => requestRenewal(options, generation), options);
       if (options.signal.aborted) return null;
-      const fresh = await readClaudeToken(options);
-      if (!fresh && refused && !options.signal.aborted) options.onRefused?.();
-      return fresh;
+      const renewed = await readClaudeToken(options);
+      if (!renewed && refused && !options.signal.aborted) options.onRefused?.();
+      return renewed;
     }
   } catch { return null; }
   const token = entry.token(secret);

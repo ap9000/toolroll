@@ -1221,10 +1221,13 @@ export function sandboxedSpawn(file: string, args: readonly string[], _fence: re
   // Hide just the obsolete file. Claude still needs its project transcripts to resume a planning correction.
   if (process.platform === "darwin" && grants.guard.agent === "claude" && !grants.guard.keychain) {
     const dir = resolvedPath(join(grants.guard.home ?? homedir(), ".claude"));
-    for (const name of namesOf(join(dir, ".credentials.json"))) {
+    const names = namesOf(join(dir, ".credentials.json"));
+    for (const [at, name] of names.entries()) {
       const file = lstatSync(name, { throwIfNoEntry: false });
       if (file && !file.isSymbolicLink() && (!file.isFile() || file.nlink !== 1)) throw Error(GUARD_REFUSAL);
-      denyOnMac(launch, "(deny file-read* file-write* (literal " + JSON.stringify(name) + "))");
+      // A link on the way there may be a shared folder: keep it readable, but never repointed.
+      const rules = at === 0 || at === names.length - 1 ? "file-read* file-write*" : "file-write*";
+      denyOnMac(launch, "(deny " + rules + " (literal " + JSON.stringify(name) + "))");
     }
   }
   return launch;
