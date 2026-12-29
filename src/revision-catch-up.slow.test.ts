@@ -72,11 +72,18 @@ describe("work behind main gets a working way forward", () => {
   const said = () => lines.join("\n");
   const payload = () => JSON.parse(said());
   let runner = "", approver = "";
-  const tick = (now: Date) => run(["tick", "--runner", "builder-1", "--token", runner, "--repo", repo, "--pool", pool, "--json"], now);
+  /** What each tick said, so an attempt that didn't finish says why. */
+  let ticks: string[] = [];
+  const tick = async (now: Date) => {
+    const code = await run(["tick", "--runner", "builder-1", "--token", runner, "--repo", repo, "--pool", pool, "--json"], now);
+    ticks.push(said());
+    return code;
+  };
   const as = () => ["--as", "alex", "--token", approver];
 
   beforeEach(async () => {
     updateSays = null;
+    ticks = [];
     base = realpathSync(mkdtempSync(join(tmpdir(), "so-catch-up-")));
     repo = join(base, "repo");
     db = join(base, "queue.db");
@@ -102,7 +109,7 @@ describe("work behind main gets a working way forward", () => {
     await run(["task", "approve", id, "--yes", "--digest", payload().scope.digest as string, ...termsArgs(db, id), ...as()]);
   };
   const complete = async (id: string, now: Date) => {
-    expect(await run(["task", "complete", id, ...as()], now), said()).toBe(EXIT.ok);
+    expect(await run(["task", "complete", id, ...as()], now), [said(), ...ticks].join("\n")).toBe(EXIT.ok);
   };
   /** Land through the CLI: the look, then the yes; main is checked out in the project folder, so the person brings the
    * kept commit in with the exact command it shows. Returns the look's refusal words, or null when it landed. */
