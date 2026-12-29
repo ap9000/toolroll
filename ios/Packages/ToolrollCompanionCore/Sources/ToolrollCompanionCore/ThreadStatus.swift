@@ -19,6 +19,8 @@ public enum ThreadGroup: String, CaseIterable, Sendable {
 public typealias ThreadStatus = ToolrollShared.ThreadStatus
 
 public extension ThreadStatus {
+    var canArchiveChat: Bool { self != .asking && self != .working && self != .stuck }
+
     var group: ThreadGroup {
         switch self {
         case .asking, .stuck: .waiting
@@ -26,6 +28,14 @@ public extension ThreadStatus {
         case .fine: .finished
         case .unknown: .busy
         }
+    }
+}
+
+public extension DirectChatSummary {
+    var threadStatus: ThreadStatus {
+        if readOnly { return .fine }
+        if sessionView?.needsAnswer == true { return .asking }
+        return live?.status ?? .unknown
     }
 }
 
@@ -133,8 +143,9 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         }
         title = chat.title
         let live = chat.readOnly ? nil : chat.live
-        let needsAnswer = !chat.readOnly && (chat.sessionView?.needsAnswer == true || live?.state == "asking")
-        status = chat.readOnly ? .fine : (needsAnswer ? .asking : live?.status ?? .unknown)
+        let status = chat.threadStatus
+        self.status = status
+        let needsAnswer = status == .asking
         steps = (!needsAnswer && live?.state == "running") ? live?.steps ?? [] : []
         signal = signalDate
         if needsAnswer {

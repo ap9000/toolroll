@@ -58,6 +58,20 @@ public final class MacSession {
     /// This Mac's keys for task controls and card acts (answer, unhold, retry, steer, stop, card confirm): a request
     /// kept for a retry here is only ever re-sent to this Mac.
     public let workKeys = ActionKeyLedger<WorkAction>()
+    // Only operations that can open the same approvals window need to wait for each other.
+    private var openingWindow = false
+    private var waitingForWindow: [CheckedContinuation<Void, Never>] = []
+
+    public func takeApprovalTurn() async {
+        guard openingWindow else { openingWindow = true; return }
+        await withCheckedContinuation { waitingForWindow.append($0) }
+    }
+
+    public func endApprovalTurn() {
+        if waitingForWindow.isEmpty { openingWindow = false }
+        else { waitingForWindow.removeFirst().resume() }
+    }
+
     /// This Mac's approvals window may be open: the lock is sent over this session at the next chance. A new session
     /// starts owing one: this process can't know whether the last one left a window open (killed or crashed before its
     /// leave-time lock), so its first contact with the Mac closes it. An unlock asks after that lock, never before.

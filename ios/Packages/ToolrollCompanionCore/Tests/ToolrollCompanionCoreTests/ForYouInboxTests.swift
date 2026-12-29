@@ -56,6 +56,11 @@ func groupsOutliveTheirPage() throws {
     // It is saved with the page, and a refresh brings its own (or none, from a Mac with nothing linked).
     #expect(try JSONDecoder().decode(InboxPage.self, from: JSONEncoder().encode(loaded)) == loaded)
     #expect(InboxMerge.refreshed(current: loaded, firstPage: page([row("broken", rank: 0)], next: "2")).forYou == nil)
+    var archived = loaded
+    archived.removeArchived(["task:broken", "task:tail"])
+    #expect(archived.groups?.groups.map(\.id) == ["next"])
+    #expect(!archived.rows.contains { $0.id == "tail" })
+    #expect(!archived.firstPageIds.contains("broken"))
 }
 
 @Test("The widget and the list of Macs count and lead as the list does")

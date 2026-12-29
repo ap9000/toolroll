@@ -184,6 +184,7 @@ struct RootTabs: View {
         .onDisappear { chat.usesTabs = false }
         .onChange(of: chat.tab) { _, tab in savedTab = tab.rawValue }
         .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: false))
+        .modifier(ArchiveFeedback(app: appState))
     }
 }
 
