@@ -634,7 +634,8 @@ describe("tick, against real git", () => {
     expect(payload().runs[0]).toMatchObject({ outcome: "failed", reason: "auth-expired" });
     expect(payload().dispatch).toMatchObject({ code: "signed-out", summary: "Claude needs you to sign in again" });
     await run(["task", "show", failedId]);
-    expect(lines.join("\n")).toContain("dispatch: Claude needs you to sign in again. Run `claude auth login`, then it starts again by itself.");
+    expect(lines.join("\n")).toContain("dispatch: Claude needs you to sign in again.");
+    expect(lines.join("\n")).not.toContain("claude auth login");
     const store = allowWhereUnfenced(openStore(db));
     try {
       expect(store.lookupRef(failedId)?.strikes).toBe(0);
@@ -649,10 +650,10 @@ describe("tick, against real git", () => {
 
     // status and ready say it plainly, first.
     await run(["status"]);
-    expect(lines.join("\n").split("\n")[0]).toBe("Claude needs you to sign in again — run `claude /login`. Its tasks wait until then.");
+    expect(lines.join("\n").split("\n")[0]).toBe("Claude needs you to sign in again.");
     expect(lines.join("\n")).toContain("t-1 (Claude needs you to sign in again)");
     await run(["ready"]);
-    expect(lines.join("\n").split("\n")[0]).toContain("Claude needs you to sign in again. Run `claude /login` on this computer");
+    expect(lines.join("\n").split("\n")[0]).toBe("Claude needs you to sign in again.");
     await run(["ready", "--json"]);
     expect(payload().signIn).toMatchObject([{ provider: "claude" }]);
     expect((payload().tasks as { id: string }[]).map(one => one.id).sort()).toEqual(["t-1", "t-2"]);
@@ -674,7 +675,7 @@ describe("tick, against real git", () => {
     const after = allowWhereUnfenced(openStore(db));
     try {
       expect(after.handle.prepare("SELECT subject FROM notification WHERE kind IN ('auth-expired', 'auth-restored') ORDER BY id").all().map(one => one["subject"]))
-        .toEqual(["Claude needs you to sign in again", "Claude is signed in again, 1 task resumed"]);
+        .toEqual(["Claude needs you to sign in again.", "Claude is signed in again, 1 task resumed"]);
     } finally { after.close(); }
   });
 
@@ -883,11 +884,14 @@ describe("tick, against real git", () => {
     const after = allowWhereUnfenced(openStore(db));
     try {
       const items = workIndexPage(after, T0, { principal: "operator", repos: null, includeUnplaced: true }).items;
-      const words = "Claude needs you to sign in again. Run `claude auth login`, then it starts again by itself.";
+      const words = "Claude needs you to sign in again.";
       const held = items.filter(one => skipped.includes(one.activeTaskId ?? ""));
       // One sign-in holds both: one row asks for it and names every task it holds, the other waits with the same reason.
       expect(held.map(one => one.status.label).sort()).toEqual(["Needs you", "Waiting"]);
-      for (const one of held) expect(one.status.detail).toContain(words);
+      for (const one of held) {
+        expect(one.status.detail).toContain(words);
+        expect(one.status.detail).not.toContain("claude auth login");
+      }
       const asks = held.find(one => one.status.label === "Needs you")!;
       expect(asks.blocker?.count).toBe(2);
       expect([...asks.blocker!.tasks].sort()).toEqual(["t-built", "t-plan"]);

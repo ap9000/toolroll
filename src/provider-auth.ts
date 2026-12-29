@@ -58,6 +58,10 @@ export function signInCommand(pause: Pick<AuthPause, "provider" | "authMode">): 
   return pause.authMode === "api-key" && pause.provider !== "openrouter" ? `toolroll keys set ${pause.provider}` : SIGN_IN[pause.provider];
 }
 
+export function pauseCommand(pause: Pick<AuthPause, "provider" | "authMode">): string {
+  return pause.provider === "claude" && pause.authMode === "subscription" ? "" : signInCommand(pause);
+}
+
 /** The same command for a chat message: the phone scrub hides anything shaped
  * like a path (`/login` included), so a message names Claude's equivalent
  * `claude auth login`. */
@@ -68,6 +72,7 @@ export function messageCommand(pause: Pick<AuthPause, "provider" | "authMode">):
 
 /** One line for status, ready and the console. */
 export function signInWords(pause: AuthPause): string {
+  if (!pauseCommand(pause)) return `${signInReason(pause)}.`;
   return `${signInReason(pause)}. Run \`${signInCommand(pause)}\` on this computer; its tasks start again on their own once it works (or \`toolroll providers resume ${pause.provider}\`).`;
 }
 
@@ -175,8 +180,13 @@ export function pauseForAuth(
     const pause = readPause(db.prepare("SELECT * FROM provider_auth_pause WHERE id = ?").get(Number(inserted.lastInsertRowid))!);
     notifyOperators(store, `auth-expired:${pause.provider}:${pause.ordinal}`, {
       kind: "auth-expired",
-      subject: signInReason(pause),
-      body: `Run \`${messageCommand(pause)}\` on this computer. Its tasks wait in the queue; one is tried every 10 minutes and the rest start again on their own once ${providerName(pause.provider)} works (or run \`toolroll providers resume ${pause.provider}\`).`,
+      ...(!pauseCommand(pause) ? {
+        subject: `${signInReason(pause)}.`,
+        body: "Tasks resume automatically when Claude responds.",
+      } : {
+        subject: signInReason(pause),
+        body: `Run \`${messageCommand(pause)}\` on this computer. Its tasks wait in the queue; one is tried every 10 minutes and the rest start again on their own once ${providerName(pause.provider)} works (or run \`toolroll providers resume ${pause.provider}\`).`,
+      }),
     }, args.now);
     return { opened: true, pause };
   });
@@ -371,8 +381,8 @@ export function startSignInProbes(
 export function signInNotices(store: Store): { provider: string; title: string; command: string; detail: string; resumeLabel: string; resumeHref: string }[] {
   return openAuthPauses(store).map(pause => ({
     provider: pause.provider,
-    title: signInReason(pause),
-    command: signInCommand(pause),
+    title: pauseCommand(pause) ? signInReason(pause) : signInWords(pause),
+    command: pauseCommand(pause),
     detail: "",
     resumeLabel: `Resume ${providerName(pause.provider)}`,
     resumeHref: `/providers/${pause.provider}/resume`,

@@ -36,7 +36,8 @@ import { captureProviderFailure } from "./provider-capture.js";
 import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallback.js";
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { providerAnswered } from "./provider-auth.js";
-import { BACKGROUND_STATUS_TIMEOUT_MS, statusInputs, statusProbe } from "./status-probe.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { CLAUDE_RENEWAL_MS, renewClaudeLogin } from "./status-probe.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
 import { resolveChildEnv, STREAM_OVERFLOW_CODE, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
 import { spawn as spawnChild, spawnSync } from "node:child_process";
@@ -183,7 +184,7 @@ export type InvokeResult =
   | { kind: "ran"; outcome: AgentOutcome }
   | {
       kind: "refused";
-      reason: "provider-unattested" | "provider-protocol" | "tool-denied" | "runner-custody" | "auth-mode" | "route-authority" | "stopped" | "containment" | "protected-storage";
+      reason: "provider-unattested" | "provider-init" | "provider-protocol" | "tool-denied" | "runner-custody" | "auth-mode" | "route-authority" | "stopped" | "containment" | "protected-storage";
       providerVersion: string | null;
       diagnostic: string | null;
       /** Bounded agent reply when a spawned turn later failed a protocol
@@ -1250,21 +1251,24 @@ export async function invokeAgent(
     if (spec.provider === "claude" && authMode === "subscription" && (runner === undefined || claudeSignIn)
         && (claudeSignIn?.platform ?? process.platform) === "darwin"
         && (grants.guard ? !grants.guard.keychain : readOnlyWorkspace)) {
-      if ((store.handle as { isTransaction?: boolean }).isTransaction) throw new Error("Claude sign-in requires a separate read.");
+      const stop = new AbortController();
+      const signal = runOptions.signal ? AbortSignal.any([stop.signal, runOptions.signal]) : stop.signal;
       let expired = false;
-      const token = await claudeAccessToken(clock(), {
-        ...claudeSignIn, clock, ...(runOptions.signal ? { signal: runOptions.signal } : {}),
-        renew: async signal => {
-          expired = true;
-          if (claudeSignIn) await claudeSignIn.renew?.(signal);
-          else await renewClaudeLogin(signal, store);
-        },
-      });
+      const token = await underStopWatch(store, runId, () => claudeAccessToken(clock(), {
+        ...claudeSignIn, store, clock, signal, onExpired: () => { expired = true; },
+      }), { onStop: () => stop.abort(), ...(launchShouldStop ? { shouldStop: launchShouldStop } : {}) });
+      if (signal.aborted || stopRequestedFor(store, runId, launchShouldStop)) {
+        return { kind: "refused", reason: "stopped", providerVersion: attested?.version ?? null,
+          diagnostic: stopWords(store, runId, run.worktree, "Toolroll stopped the agent.") };
+      }
+      if (!token && expired) {
+        store.stampTerminalClass(runId, authMode, "auth-expired");
+        return { kind: "refused", reason: "provider-init", providerVersion: attested?.version ?? null,
+          diagnostic: "Claude needs you to sign in again." };
+      }
       if (!token || childOmitEnv.includes("CLAUDE_CODE_OAUTH_TOKEN")) {
         return { kind: "refused", reason: "auth-mode", providerVersion: attested?.version ?? null,
-          diagnostic: expired
-            ? "Claude couldn’t renew the sign-in saved in Keychain. Run `claude auth login` on this Mac, then try again."
-            : "Toolroll couldn’t read your Claude sign-in from Keychain. Run `claude auth login` on this Mac, then try again." };
+          diagnostic: "Toolroll couldn’t read your Claude sign-in from Keychain." };
       }
       childOmitEnv.push("CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
         "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY");
@@ -2642,10 +2646,12 @@ export async function claudeAccessToken(
   now: Date,
   options: ClaudeTokenOptions = {},
 ): Promise<string | null> {
-  const deadline = AbortSignal.timeout(Math.min(10_000, Math.max(1, options.timeoutMs ?? 10_000)));
+  const { store } = options;
+  if ((store?.handle as { isTransaction?: boolean } | undefined)?.isTransaction) throw new Error("Claude sign-in requires a separate read.");
+  const deadline = AbortSignal.timeout(Math.min(CLAUDE_RENEWAL_MS, Math.max(1, options.timeoutMs ?? CLAUDE_RENEWAL_MS)));
   const signal = options.signal ? AbortSignal.any([deadline, options.signal]) : deadline;
-  const renew = !options.read && !options.binary ? { renew: renewClaudeLogin } : {};
-  return readClaudeToken(now, { ...renew, ...options, signal });
+  const generation = (options.platform ?? process.platform) === "darwin" ? store?.serviceCursor(RENEWAL_KEY) ?? 0 : 0;
+  return readClaudeToken(now, { ...options, signal }, generation);
 }
 
 type ClaudeTokenOptions = {
@@ -2654,20 +2660,65 @@ type ClaudeTokenOptions = {
   timeoutMs?: number;
   signal?: AbortSignal;
   binary?: string;
+  store?: Store;
   clock?: () => Date;
-  renew?: (signal: AbortSignal) => Promise<void>;
+  onExpired?: () => void;
+  renew?: (signal: AbortSignal, args: readonly string[]) => Promise<void>;
   read?: (service: string, readOpts?: { timeoutMs?: number; signal?: AbortSignal }) => string | null | Promise<string | null>;
 };
 
-async function renewClaudeLogin(signal: AbortSignal, store?: Store): Promise<void> {
-  // Use only the trusted CLI outside project folders. Its exit code never proves the token changed.
-  const env = statusInputs(process.env);
-  delete env["CLAUDE_CONFIG_DIR"];
-  const probe = statusProbe({ env, signal, timeoutMs: BACKGROUND_STATUS_TIMEOUT_MS, ...(store ? { store } : {}) });
-  await probe("claude", ["auth", "status", "--json"], { timeoutMs: BACKGROUND_STATUS_TIMEOUT_MS });
+const RENEWAL_KEY = "renew:claude:subscription";
+type TokenRead = ClaudeTokenOptions & { signal: AbortSignal };
+
+// The worker and web search may be in different processes. Odd generations reserve the request, even ones
+// tell a reader that started earlier to re-read Keychain. A crashed owner cannot strand the next morning's plans.
+async function requestRenewal(options: TokenRead, generation: number, clock: () => Date): Promise<void> {
+  const { store, signal, renew } = options;
+  if (!store) return renewClaudeLogin(signal, store, renew);
+  const claim = store.transact(() => {
+    const current = store.serviceCursor(RENEWAL_KEY);
+    if (current !== generation) return null;
+    const now = clock();
+    if (current % 2) {
+      const row = store.handle.prepare("SELECT updated_at FROM service_cursor WHERE key = ?").get(RENEWAL_KEY);
+      if (now.getTime() - Date.parse(String(row?.["updated_at"])) <= CLAUDE_RENEWAL_MS) return null;
+    }
+    const next = current + (current % 2 ? 2 : 1);
+    store.setServiceCursor(RENEWAL_KEY, next, now);
+    return next;
+  });
+  if (claim === null) {
+    while (store.serviceCursor(RENEWAL_KEY) % 2) await delay(100, undefined, { signal });
+    return;
+  }
+  try {
+    await renewClaudeLogin(signal, store, renew);
+  } finally {
+    store.handle.prepare("UPDATE service_cursor SET value = value + 1, updated_at = ? WHERE key = ? AND value = ?")
+      .run(clock().toISOString(), RENEWAL_KEY, claim);
+  }
 }
 
-async function readClaudeToken(now: Date, options: ClaudeTokenOptions & { signal: AbortSignal }): Promise<string | null> {
+// The Mac keychain entry is shared. Each caller keeps its own Stop and deadline, including a shorter web search.
+let renewing: { done: Promise<void>; controller: AbortController; waiting: number } | undefined;
+async function waitForRenewal(options: TokenRead, generation: number, now: Date): Promise<void> {
+  if (!renewing) {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(CLAUDE_RENEWAL_MS)]);
+    const done = requestRenewal({ ...options, signal }, generation, options.clock ?? (() => now))
+      .catch(() => undefined).finally(() => { renewing = undefined; });
+    renewing = { done, controller, waiting: 0 };
+  }
+  const pending = renewing;
+  pending.waiting++;
+  try {
+    await settleSecretRead(async () => { await pending.done; return null; }, options);
+  } finally {
+    if (--pending.waiting === 0) pending.controller.abort();
+  }
+}
+
+async function readClaudeToken(now: Date, options: TokenRead, generation?: number): Promise<string | null> {
   if (options.signal?.aborted === true) return null;
   if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
   const keychain = (options.platform ?? process.platform) === "darwin";
@@ -2694,12 +2745,14 @@ async function readClaudeToken(now: Date, options: ClaudeTokenOptions & { signal
     if (secret === null) return null;
     const expires = (JSON.parse(secret) as { claudeAiOauth?: { expiresAt?: unknown } }).claudeAiOauth?.expiresAt;
     if (expires !== undefined && (typeof expires !== "number" || !Number.isFinite(expires))) return null;
+    if (generation === undefined && expires === undefined) return null;
     if (typeof expires === "number" && expires <= (options.clock?.() ?? now).getTime() + 90_000) {
-      const { renew, ...once } = options;
-      if (!keychain || !renew || options.signal.aborted) return null;
-      const renewed = await settleSecretRead(async () => { await renew(options.signal); return "done"; }, readOpts);
-      if (!renewed || options.signal.aborted) return null;
-      return readClaudeToken(now, once);
+      if (!keychain || generation === undefined || options.signal.aborted) return null;
+      options.onExpired?.();
+      if ((options.read || options.binary) && !options.renew) return null;
+      await waitForRenewal(options, generation, now);
+      if (options.signal.aborted) return null;
+      return readClaudeToken(now, options);
     }
   } catch { return null; }
   const token = entry.token(secret);

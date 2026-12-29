@@ -193,30 +193,95 @@ describe("sign-in pauses", () => {
     expect(JSON.stringify([seen, result])).not.toContain(token);
   });
 
-  test.each([true, false])("a near-expiry login is renewed once before launch, renewed=%s", async renewed => {
-    const { runId } = attempt("sequoia");
-    let renewals = 0;
-    let started = false;
-    const result = await invokeAgent(store, runId, { provider: "claude", model: null }, { ...ASK, phase: "plan" }, {
-      clock: () => T0, claudeSignIn: {
-        platform: "darwin",
-        read: () => JSON.stringify({ claudeAiOauth: {
-          accessToken: renewals ? "fresh-access" : "stale-access", expiresAt: at(renewed && renewals ? 600_000 : 10_000).getTime(),
-        } }),
-        renew: async () => { expect((store.handle as { isTransaction?: boolean }).isTransaction).toBe(false); renewals++; },
-      },
-      runner: async (_file, _args, options) => {
-        started = true;
-        expect(resolveChildEnv(options!)?.["CLAUDE_CODE_OAUTH_TOKEN"] === "fresh-access").toBe(true);
-        return OK;
-      },
+  const savedLogin = (expires: number) => JSON.stringify({ claudeAiOauth: {
+    accessToken: expires > 90_000 ? "fresh-access" : "stale-access", expiresAt: at(expires).getTime(),
+  } });
+
+  test.each([[-1, true], [-1, false], [10_000, true], [10_000, false]] as const)(
+    "Claude plans only if the saved sign-in is fresh after one request (expires in %i ms, renewed=%s)", async (expires, renewed) => {
+      const { runId, lease, ref } = attempt("sequoia", "claude", "planner");
+      let renewals = 0;
+      let started = false;
+      const result = await invokeAgent(store, runId, { provider: "claude", model: null }, { ...ASK, phase: "plan" }, {
+        clock: () => T0, claudeSignIn: {
+          platform: "darwin",
+          read: () => savedLogin(renewed && renewals ? 600_000 : expires),
+          renew: async (_signal, args) => {
+            expect((store.handle as { isTransaction?: boolean }).isTransaction).toBe(false);
+            const value = (flag: string) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
+            expect(value("-p") === "OK" && value("--model") === "haiku" && value("--max-turns") === "1").toBe(true);
+            expect(value("--tools") === "" && value("--mcp-config") === '{"mcpServers":{}}').toBe(true);
+            expect(["--restricted", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"].every(flag => args.includes(flag))).toBe(true);
+            renewals++;
+          },
+        },
+        runner: async (_file, _args, options) => {
+          started = true;
+          expect(resolveChildEnv(options!)?.["CLAUDE_CODE_OAUTH_TOKEN"] === "fresh-access").toBe(true);
+          return OK;
+        },
+      });
+      expect(renewals).toBe(1);
+      expect(started).toBe(renewed);
+      if (!renewed) {
+        const message = "Claude needs you to sign in again.";
+        expect(result).toMatchObject({ kind: "refused", reason: "provider-init", diagnostic: message });
+        expect(store.getRun(runId)).toMatchObject({ providerStartedAt: null, terminalClass: "auth-expired" });
+        expect(finalize(store, lease, { kind: "plan-failure", runId, taskId: "sequoia", failure: "failure", message, now: at(5_000) }))
+          .toMatchObject({ ok: true, disposition: "auth-expired" });
+        expect(store.refForId(ref)?.planStrikes).toBe(0);
+        expect(authNotices()).toMatchObject([{ subject: message, body: "Tasks resume automatically when Claude responds." }]);
+      }
     });
-    expect(renewals).toBe(1);
-    expect(started).toBe(renewed);
-    if (!renewed) {
-      expect(result).toMatchObject({ kind: "refused", reason: "auth-mode", diagnostic: expect.stringContaining("Keychain") });
-      expect(store.getRun(runId)?.providerStartedAt).toBeNull();
-    }
+
+  test("two launches share one renewal and each reads the saved result", async () => {
+    const bothReading = Promise.withResolvers<void>();
+    let reads = 0, requests = 0, started = 0;
+    let fresh = false;
+    const plan = (task: string) => invokeAgent(store, attempt(task, "claude", "planner").runId,
+      { provider: "claude", model: null }, { ...ASK, phase: "plan" }, {
+        clock: () => T0,
+        claudeSignIn: {
+          platform: "darwin",
+          read: () => {
+            if (++reads === 2) bothReading.resolve();
+            return savedLogin(fresh ? 600_000 : -1);
+          },
+          renew: async () => { requests++; await bothReading.promise; fresh = true; },
+        },
+        runner: async (_file, _args, options) => {
+          if (resolveChildEnv(options!)?.["CLAUDE_CODE_OAUTH_TOKEN"] === "fresh-access") started++;
+          return OK;
+        },
+      });
+    await Promise.all([plan("cedar"), plan("birch")]);
+    expect({ requests, reads, started }).toEqual({ requests: 1, reads: 4, started: 2 });
+  });
+
+  test.each(["signal", "task"])("Stop by %s during renewal cancels the request without launching a plan or reporting a refusal", async source => {
+    const { runId, ref } = attempt("linden", "claude", "planner");
+    const stop = new AbortController();
+    const renewing = Promise.withResolvers<AbortSignal>();
+    let started = false;
+    const pending = invokeAgent(store, runId, { provider: "claude", model: null }, { ...ASK, phase: "plan" }, {
+      clock: () => T0, signal: stop.signal,
+      claudeSignIn: {
+        platform: "darwin", read: () => savedLogin(-1),
+        renew: signal => new Promise<void>(resolve => {
+          signal.addEventListener("abort", () => resolve(), { once: true });
+          renewing.resolve(signal);
+        }),
+      },
+      runner: async () => { started = true; return OK; },
+    });
+    const signal = await renewing.promise;
+    if (source === "signal") stop.abort();
+    else expect(store.requestRunStop({ runId, taskRef: ref, by: "alex", via: "web" }, at(10)).ok).toBe(true);
+    expect(await pending).toMatchObject({ kind: "refused", reason: "stopped" });
+    expect(signal.aborted).toBe(true);
+    expect(started).toBe(false);
+    expect(store.getRun(runId)).toMatchObject({ providerStartedAt: null, terminalClass: null });
+    expect(authNotices()).toHaveLength(0);
   });
 
   test("no outbound body carries an attempt's own words: a planner's backoff, stall and malformed plan, and a failed commit", () => {
@@ -285,9 +350,9 @@ describe("sign-in pauses", () => {
     // No scope on these bare fixture tasks: the pause shows through status and the console banner.
     expect(claudeTask?.code).not.toBe("retry-scheduled");
     const status = installationStatus(store, at(2_000));
-    expect(status.signIn).toEqual([{ provider: "claude", reason: "Claude needs you to sign in again", command: "claude /login", since: at(1_000).toISOString() }]);
-    expect(renderInstallationStatus(status)[0]).toBe("Claude needs you to sign in again — run `claude /login`. Its tasks wait until then.");
-    expect(signInNotices(store)).toEqual([{ provider: "claude", title: "Claude needs you to sign in again", command: "claude /login", detail: "", resumeLabel: "Resume Claude", resumeHref: "/providers/claude/resume" }]);
+    expect(status.signIn).toEqual([{ provider: "claude", reason: "Claude needs you to sign in again", command: "", since: at(1_000).toISOString() }]);
+    expect(renderInstallationStatus(status)[0]).toBe("Claude needs you to sign in again.");
+    expect(signInNotices(store)).toEqual([{ provider: "claude", title: "Claude needs you to sign in again.", command: "", detail: "", resumeLabel: "Resume Claude", resumeHref: "/providers/claude/resume" }]);
   });
 
   test("c3: one incident is exactly one outbox notification, however many runs hit it", () => {
@@ -298,8 +363,8 @@ describe("sign-in pauses", () => {
     expect(authNotices()).toEqual([{
       dedupe_key: "signin:auth-expired:claude:1:alex",
       kind: "auth-expired",
-      subject: "Claude needs you to sign in again",
-      body: expect.stringContaining("Run `claude auth login` on this computer."),
+      subject: "Claude needs you to sign in again.",
+      body: "Tasks resume automatically when Claude responds.",
     }]);
     // A later incident is a new ordinal: it notifies once again.
     liftAuthPause(store, "claude", "person", "alex", at(4_000));

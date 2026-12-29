@@ -1283,7 +1283,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
 
       let claudeToken: string | null = null;
       if (provider === "claude") {
-        const tokenReader = deps.claudeToken ?? ((now, opts) => claudeAccessToken(now, opts));
+        const tokenReader = deps.claudeToken ?? ((now, opts) => claudeAccessToken(now, { ...opts, store, clock }));
         const looked = await readClaudeTokenBounded(tokenReader, clock(), beforeTokenMs, input.signal);
         if (deps.stillAllowed?.() === false) {
           return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE, revoked: true };

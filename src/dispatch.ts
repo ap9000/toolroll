@@ -17,7 +17,7 @@ import { effectiveConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency }
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, checksOnlyRelease, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
-import { authPauseOf, authWaitOf, messageCommand, signInReason, type AuthPause } from "./provider-auth.js";
+import { authPauseOf, authWaitOf, messageCommand, pauseCommand, signInReason, type AuthPause } from "./provider-auth.js";
 import { signInCommandFor } from "./first-run.js";
 import { LOGIN_PROBE, PATH_PROBE } from "./phase-routing.js";
 import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
@@ -770,6 +770,7 @@ export function agentlessFirstRun(store: Store, ref: { planProvider: string | nu
 
 /** An expired sign-in's line: what happened, the command, and that the task starts again by itself once it works. */
 export function signInAgainWords(pause: Pick<AuthPause, "provider" | "authMode">): string {
+  if (!pauseCommand(pause)) return `${signInReason(pause)}.`;
   return `${signInReason(pause)}. Run \`${messageCommand(pause)}\`, then it starts again by itself.`;
 }
 

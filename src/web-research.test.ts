@@ -560,6 +560,36 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(await claudeAccessToken(T0, { read: () => "not json" })).toBeNull();
   });
 
+  test("web search can time out while a plan waits for the same Claude renewal", async () => {
+    const waiting = Promise.withResolvers<AbortSignal>();
+    const finish = Promise.withResolvers<void>();
+    let fresh = false, requests = 0, searches = 0;
+    const login = {
+      store, platform: "darwin" as const, clock: () => T0,
+      read: () => JSON.stringify({ claudeAiOauth: { accessToken: "fixture-access", expiresAt: T0.getTime() + (fresh ? 600_000 : -1) } }),
+      renew: async (signal: AbortSignal) => {
+        requests++;
+        waiting.resolve(signal);
+        await finish.promise;
+        fresh = true;
+      },
+    };
+    const plan = claudeAccessToken(T0, login);
+    const request = await waiting.promise;
+    try {
+      const web = await searchWeb(store, { question: "Latest Elm version", approver: "alex", now: T0 }, {
+        timeoutMs: 300, clock: login.clock, locate: name => name === "claude" ? "/fixture/claude" : null,
+        startProxy: async () => ({ url: "http://127.0.0.1:9999", close: async () => {} }),
+        claudeToken: (now, opts) => claudeAccessToken(now, { ...login, ...opts }),
+        runner: async () => { searches++; return okResult(""); },
+      });
+      expect(web).toMatchObject({ ok: false, message: expect.stringContaining("timed out") });
+      expect(request.aborted).toBe(false);
+      expect({ requests, searches }).toEqual({ requests: 1, searches: 0 });
+    } finally { finish.resolve(); }
+    expect(await plan).toBe("fixture-access");
+  });
+
   test("keychain token lookup runs asynchronously under the overall search deadline and Stop signal", async () => {
     // 1. Slow async token lookup keeps the event loop ticking and its elapsed time comes out of runner's timeoutMs.
     let runnerTimeoutMs = -1;
@@ -586,7 +616,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
         },
       },
     );
-    expect(res.ok).toBe(true);
+    expect(res.ok, res.ok ? "" : res.message).toBe(true);
     expect(ticksDuringLookup).toBeGreaterThanOrEqual(2);
     expect(runnerTimeoutMs).toBeGreaterThan(0);
     expect(runnerTimeoutMs).toBeLessThan(1_050);
