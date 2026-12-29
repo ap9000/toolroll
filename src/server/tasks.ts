@@ -1,4 +1,3 @@
-import { familyChangedFiles } from "../result-completion.js";
 import { closeFinding } from "../task-recovery.js";
 import { recordThreadOpening } from "../thread-opening.js";
 import type {
@@ -109,7 +108,7 @@ acceptanceLinesToInput,
 acceptanceToLines,
 approvalOf,
 approve as approveScope,
-freshnessFor, localApprovalEligible, localWorkEligible, spendingOnlyOnSuccess, ssoNowAvailable, withFreshness,
+freshnessFor, localApprovalEligible, spendingOnlyOnSuccess, ssoNowAvailable, withFreshness,
 modeFilingCoverage,PLACEHOLDER_RUBRIC,
 proposeGuarded,
 type UnattendedPermissionMode
@@ -3394,8 +3393,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     // Chat's gate, here too (findings.ts familyInReach): every project in this task's family, not only this page's.
     if (familyInWebReach(store, who, taskId, visible) === null) return refuse(response, who, 403, "That task is outside your access.", "/");
     const local = who.via === "cookie" && who.authority === "local-owner";
-    const signIn = () => refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, taskHref(taskId)).message, taskHref(taskId));
-    if (local && body.get("act") !== "repair" && body.get("act") !== "close") return signIn();
+    if (local && body.get("act") !== "repair") return refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, taskHref(taskId)).message, taskHref(taskId));
     const number = (name: "finding" | "run" | "capture") => Number(body.get(name) ?? "");
     const back = () => redirect(response, `${taskHref(taskId)}#findings`);
     const refused = (message: string) => taskScreen(response, who, taskId, message, 409);
@@ -3427,22 +3425,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           if (!finding || !familyInWebReach(store, who, taskId, visible)) {
             return { ok: false, message: "That finding isn't on this task." };
           }
-          if (local) {
-            if (localActNow(store, "request-revision")?.account !== who.name) return null;
-            const runTask = runId && store.getRun(runId)?.taskRef;
-            const owner = runTask ? store.externalIdFor(runTask) : null;
-            if (owner && familyRootOf(store, owner) !== finding.familyRoot) return null;
-            const changed = owner && runId ? familyChangedFiles(store, owner, runId, evidenceRoot, { missing: "unknown" }) : null;
-            for (const id of new Set([taskId, finding.taskId, finding.familyRoot, owner ?? taskId])) {
-              if (!localWorkEligible(store, who.name, id, { act: "revise", changed }).ok) return null;
-            }
-          }
           return closeFinding(store, {
             id: finding.id, expectedRound, runId, head: headRaw || null, scopeDigest: scopeRaw || null,
             by: who.name, note: body.get("note") ?? "",
           }, now);
         });
-        if (!closed) return signIn();
         return closed.ok ? back() : refused(closed.message);
       }
       case "repair": {

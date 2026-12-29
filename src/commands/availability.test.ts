@@ -1,3 +1,4 @@
+import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -364,6 +365,7 @@ describe("command discovery", () => {
     };
     for (const task of states) await compare(task);
     expect(activatePendingDevice(store, deviceId, new Date())).toBe("activated");
+    await unlockPhone(store, () => new Date(), phone);
     for (const task of states) await compare(task);
     revokePairedDeviceRecord(store.handle, deviceId, new Date());
     for (const task of states) await compare(task);
