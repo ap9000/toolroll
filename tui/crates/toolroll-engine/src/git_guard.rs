@@ -41,6 +41,7 @@ const WORKTREE_STATE: &[&str] = &[
     "MERGE_HEAD",
     "MERGE_MSG",
     "MERGE_MODE",
+    "MERGE_LABELS",
     "MERGE_RR",
     "AUTO_MERGE",
     "FETCH_HEAD",

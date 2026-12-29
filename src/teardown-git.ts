@@ -817,7 +817,7 @@ async function gitViewAsync(checkout: string, kind: "read" | "write", binding: G
 
 /** A worktree's own state files git may write (git's per-worktree names: HEAD and the pseudo-refs and messages of a
  * merge, cherry-pick, revert, rebase or bisect), and its state folders. */
-const WORKTREE_STATE = ["HEAD", "ORIG_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "AUTO_MERGE", "FETCH_HEAD", "COMMIT_EDITMSG",
+const WORKTREE_STATE = ["HEAD", "ORIG_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_LABELS", "MERGE_RR", "AUTO_MERGE", "FETCH_HEAD", "COMMIT_EDITMSG",
   "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "SQUASH_MSG", "TAG_EDITMSG", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_EXPECTED_REV",
   "BISECT_ANCESTORS_OK", "BISECT_NAMES", "BISECT_RUN", "BISECT_HEAD"];
 const WORKTREE_STATE_DIRS = ["sequencer", "rebase-merge", "rebase-apply"];

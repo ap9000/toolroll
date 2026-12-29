@@ -34,6 +34,8 @@ the older format.
 
 ### Fixed
 
+- **Conflicts with newer Git.** A merge or rebase conflict no longer ends with "git left state Toolroll can't keep" on recent
+  versions of Git.
 - **Slow agent starts.** An agent that takes a while to start on a busy computer is no longer stopped as silent.
 - **Sign-in checks on a busy computer.** Checking Claude or Codex starts about six times faster, so a slow moment no
   longer leaves your first task without a model.
