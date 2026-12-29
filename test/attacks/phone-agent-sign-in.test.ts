@@ -204,14 +204,19 @@ test.skipIf(loadPtySpawn() === null)("what a program prints before anyone listen
 });
 
 test.skipIf(loadPtySpawn() === null)("a start stopped at any moment leaves nothing running", async () => {
-  for (const wait of [0, 1, 3, 10, 30]) {
+  // While it is admitted, some turns of the event loop later, and once the program runs.
+  for (const moment of [0, 1, 5, 50, "running"] as const) {
     const stopping = new AbortController();
-    let asked = 0;
-    const { cwd, started } = run("exec /bin/sleep 600", stopping.signal, () => { asked++; setTimeout(() => stopping.abort(), wait); return null; });
-    const ended = await started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
-    expect(["ended", "refused"]).toContain(ended);
-    expect(asked).toBeGreaterThan(0);
-    if (noted(cwd) > 0) await expect.poll(() => alive(noted(cwd))).toBe(false);
+    let admit = () => {};
+    const admitted = new Promise<void>(done => { admit = done; });
+    const { cwd, started } = run("exec /bin/sleep 600", stopping.signal, () => { admit(); if (moment === 0) stopping.abort(); return null; });
+    const ended = started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
+    await admitted;
+    if (moment === "running") await expect.poll(() => noted(cwd), { timeout: 10_000 }).toBeGreaterThan(0);
+    else for (let turn = 0; turn < moment; turn++) await new Promise(setImmediate);
+    stopping.abort();
+    expect(["ended", "refused"]).toContain(await ended);
+    if (noted(cwd) > 0) await expect.poll(() => alive(noted(cwd)), { timeout: 10_000 }).toBe(false);
   }
 });
 
