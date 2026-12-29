@@ -57,6 +57,7 @@ test("every phone method has a policy and unknown routes fail closed", () => {
   for (const act of ["release", "exception", "protected", "policy", "policy.fast", "policy.secret",
     "update.start", "update.cancel", "update.rollback"] as const) expect(PHONE_COVERAGE[act], act).toBe("live");
   expect(new Set(Object.keys(cardActs))).toEqual(new Set([...PHONE_SHARED_ACTIONS, ...PHONE_TASK_ACTIONS]));
+  expect(cardAct("task_action", "stop_waiting")).toBe("policy");
   expect(() => phoneParams("unknown", {})).toThrow();
 });
 

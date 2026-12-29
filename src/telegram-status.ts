@@ -116,7 +116,7 @@ function nextStep(d: DispatchDiagnosis): string {
     case "answer-decision": return "Answer the waiting question using its decision buttons or the console.";
     case "unhold": return "Open this task in the console and release its hold when you want it to continue.";
     case "inspect-hold": return "Open this task in the console to see what must change before it can continue.";
-    case "repair-dependency": return "Open this task in the console. Retry the required task, choose a different task to wait for, or explicitly stop waiting for it.";
+    case "repair-dependency": return "Review the required task to see why it stopped.";
     case "repair-capability": return "Open this task's requirements in the console and fix the named setup issue.";
     case "start-worker": return "Reopen Toolroll on the computer and finish any project-access setup. Approved work can resume when the builder reconnects.";
     case "retry-review": return "Open the saved result in the console. Nothing reruns a review; mark the result complete or request changes.";

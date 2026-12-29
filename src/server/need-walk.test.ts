@@ -22,7 +22,7 @@ const { recordHarnessProblems }: typeof import("../harness-problems.js") = built
 const { addApprover, approve, propose }: typeof import("../scope.js") = built("./scope.js");
 const { openStore }: typeof import("../store.js") = built("./store.js");
 const { createDecisionServer, phoneActionsOf, phoneDirectChatOf, phoneReadsOf }: typeof import("../serve.js") = built("./serve.js");
-const { activatePendingDevice, savePendingDevice }: typeof import("../companion/store.js") = built("./companion/store.js");
+const { activatePendingDevice, getDeviceIdempotency, savePendingDevice }: typeof import("../companion/store.js") = built("./companion/store.js");
 const { derivePasskeyUserHandle }: typeof import("../companion/webauthn.js") = built("./companion/webauthn.js");
 const { phoneParams }: typeof import("../companion/phone-policy.js") = built("./companion/phone-policy.js");
 const { createCompanionWork }: typeof import("../companion/work.js") = built("./companion/work.js");
@@ -113,7 +113,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     });
     const headers = { ...(terminal ? { "x-toolroll-key": mutation, "x-toolroll-client": "terminal" } : {}), host, origin: "http://" + host, cookie: SESSION_COOKIE + "=" + id };
     const get = async (path: string) => {
-      const res = await serverRequest(server, path, headers);
+      const res = await serverRequest(server, path, path.endsWith("/steps") ? { ...headers, "x-toolroll-features": "task.recovery.v1" } : headers);
       expect(res.status, path + res.headers.get("location") + res.body.slice(0, 120)).toBe(200);
       return res.body;
     };
@@ -286,11 +286,25 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       expect(demo.row?.href, label).toBe(path);
       if (task === "agent-question") expect(row?.need?.action?.href, label).toMatch(/^\/agents\?run=\d+$/);
       else expect(row?.need?.action?.label, label).toBe(NEEDS[["rebuild", "replan", "other"].includes(task) ? "review-result" : task as NeedKey].action.label);
-      const readSteps = async () => (client === "phone" ? await reads.taskSteps(phone, { task: rootId }) : JSON.parse(await get(path + "/steps"))) as StepCards;
+      const readSteps = async () => (client === "phone" ? await reads.taskSteps(phone, { task: rootId }, true) : JSON.parse(await get(path + "/steps"))) as StepCards;
       let steps = await readSteps();
+      if (client !== "web" && ["choose-agent", "fix-dependency", "vanished", "finding", "launch", "rebuild", "other"].includes(task)) {
+        const legacy = client === "phone" ? await reads.taskSteps(phone, { task: rootId })
+          : JSON.parse((await serverRequest(server, path + "/steps", headers)).body);
+        for (const key of ["recovery", "taskReplies", "agentQuestion", "releasable"]) expect.soft(legacy, label).not.toHaveProperty(key);
+        if (task === "vanished") expect.soft(legacy.liveRun).toBe(steps.latestRun);
+        if (task === "rebuild") expect.soft(legacy.retry).toBeNull();
+        if (task === "other") expect.soft(legacy.held).toBeNull();
+      }
       if (client !== "web" && task === "choose-agent") {
         expect(steps.recovery, label).toMatchObject({ kind: "route", choices: [] });
-        for (const phase of ["build", "plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", name, now);
+        store.setPhaseConfig("installation", "build", "claude", "sonnet", name, now);
+        expect.soft((await readSteps()).recovery?.choices).toEqual([]);
+        for (const phase of ["plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", name, now);
+        const ref = store.lookupRef(task)!.id;
+        store.setPlanPins(ref, "claude", null, now);
+        expect.soft((await readSteps()).recovery?.choices).toEqual([]);
+        store.setPlanPins(ref, "claude", "sonnet", now);
         steps = await readSteps();
       }
       type PhoneSteps = StepCards & {
@@ -407,15 +421,30 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
             if (kind === "place" || kind === "route") {
               await expect(work.call(phone, method, await signAct({ ...fields, target: "other" }))).rejects.toMatchObject({ code: "stale_task" });
             }
+            if (kind === "route") {
+              const ref = store.lookupRef(task)!.id;
+              store.setPlanPins(ref, "claude", null, now);
+              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ code: "stale_task" });
+              expect(store.lookupRef(task)?.routeOverrides ?? []).toEqual([]);
+              store.setPlanPins(ref, "claude", "sonnet", now);
+            }
             if (kind === "retry") {
               store.reserveRunProcess(recovery!.run!, now);
               await expect(work.call(phone, method, fields)).rejects.toMatchObject({ code: "stale_task" });
               expect(store.getRun(recovery!.run!)?.outcome).toBeNull();
               store.handle.prepare("DELETE FROM run_process WHERE run=?").run(recovery!.run!);
             }
-            if (kind === "recheck") rmSync(join(root, task, MARKER), { recursive: true });
+            if (kind === "recheck") {
+              const recoveries = () => store.actionLedger({ repos: null, limit: 100 }).filter(one => one.taskId === task && one.action === "task recovery");
+              expect(recoveries()).toEqual([]);
+              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ code: "refused" });
+              expect.soft(getDeviceIdempotency(store.handle, phone.deviceId, fields.idempotencyKey)).toBeNull();
+              expect.soft(recoveries()).toEqual([]);
+              rmSync(join(root, task, MARKER), { recursive: true });
+            }
             const request = await signAct(fields);
             status = await work.call(phone, method, request);
+            if (kind === "recheck") expect.soft(status).toMatchObject({ replayed: false });
             expect(await work.call(phone, method, request)).toMatchObject({ replayed: true });
             break;
           }
@@ -451,7 +480,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
         if (how === "approve") Object.assign(fields, { digest: card?.digest ?? param("digest"), nonce: card?.nonce ?? param("nonce"), token },
           !terminal && task === "replan" ? { rebuild: param("rebuild") } : {});
         if (how === "complete") Object.assign(fields, { run: String(steps.review!.run), receipt: steps.review!.receipt });
-        if (terminal && kind && kind !== "route" && kind !== "initial" && kind !== "recheck") fields.shown = recovery!.digest!;
+        if (terminal && kind && kind !== "initial" && kind !== "recheck") fields.shown = recovery!.digest!;
         if (how === "route") Object.assign(fields, { sawDigest: recovery!.source, phase: "build", agent: recovery!.choices![0]!.id });
         if (how === "place") fields.project = recovery!.choices![0]!.id;
         if (how === "unhold" && terminal) fields.hold = recovery?.target ?? String(steps.held!.id);
@@ -494,7 +523,14 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: "Sign in with your password to do this." });
           store.setApprovalRules(repo, { notRequester: false, protectProject: false, protectedPaths: [] }, name, now);
         }
-        if (terminal && how === "route") expect(await post(target, { ...fields, sawDigest: "old" })).toBe(409);
+        if (terminal && how === "route") {
+          expect(await post(target, { ...fields, sawDigest: "old" })).toBe(409);
+          const ref = store.lookupRef(task)!.id;
+          store.setPlanPins(ref, "claude", null, now);
+          expect(await post(target, fields)).toBe(409);
+          expect(store.lookupRef(task)?.routeOverrides ?? []).toEqual([]);
+          store.setPlanPins(ref, "claude", "sonnet", now);
+        }
         if (fields.shown) {
           expect(await post(target, { ...fields, shown: "old" }), label).toBe(409);
         }
@@ -517,12 +553,12 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
         else expect(await work.call(phone, "task.plan", { task, digest: initial.digest, idempotencyKey: randomUUID() })).toMatchObject({ planned: true });
       }
       if (task === "replan" && client !== "web") {
-        const again = (terminal ? JSON.parse(await get(path + "/steps")) : await reads.taskSteps(phone, { task })) as StepCards;
+        const again = (terminal ? JSON.parse(await get(path + "/steps")) : await reads.taskSteps(phone, { task }, true)) as StepCards;
         expect(again.retry, label).toBeTruthy();
         if (terminal) expect(await post(path + "/requeue", { run: String(again.retry!.run), digest: again.retry!.digest })).toBe(303);
         else expect(await work.call(phone, "task.requeue", { task, ...again.retry, idempotencyKey: randomUUID() })).toMatchObject({ requeued: true });
       }
-      const next = await reads.taskSteps(phone, { task: rootId }) as PhoneSteps;
+      const next = await reads.taskSteps(phone, { task: rootId }, true) as PhoneSteps;
       const remaining = ["stop-unproven", "other"].includes(task);
       if (task === "earlier-version") expect(store.lookupRef(rootId)?.plan).toBe("requested");
       if (task === "fix-request") expect(store.getScope(task)?.touches).toEqual(["src/"]);
@@ -567,7 +603,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       expect(page.alertBadge).toBe(waiting.alertBadge! + 1);
     }
     store.setTaskState("prior", "done", now);
-    for (const view of [JSON.parse(await get("/t/prior/steps")), await reads.taskSteps(phone, { task: "prior" })] as StepCards[]) {
+    for (const view of [JSON.parse(await get("/t/prior/steps")), await reads.taskSteps(phone, { task: "prior" }, true)] as StepCards[]) {
       expect(view.recovery).toBeUndefined();
       expect(view.review?.run).toBe(store.lastBuilderRun(store.lookupRef("earlier-version")!.id)?.id);
     }
@@ -648,7 +684,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     const alerts = kinds.map(kind => insert(kind, "/t/" + task, true));
     for (const alert of alerts) expect(alertLineOf(alert, null).url, alert.kind).toBe("/n/" + taskRef);
     if (client === "phone") {
-      const { opening } = await reads.taskSteps(phone, { task }) as StepCards;
+      const { opening } = await reads.taskSteps(phone, { task }, true) as StepCards;
       expect(await reads.threadOpened!(phone, { opening })).toMatchObject({ ok: true });
     } else {
       const { opening } = JSON.parse(await get("/t/" + task + "/steps"));
@@ -668,6 +704,19 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
         expect(destination, kind).toBe(notice.delivered);
         expect(destination !== notice.link, kind).toBe("gap" in notice);
       }
+    }
+    if (client !== "phone") {
+      const path = "/t/" + task, limited = "e".repeat(64);
+      expect(store.addEdge(task, "rates").ok).toBe(true);
+      expect(JSON.parse(await get(path + "/steps")).recovery).toMatchObject({ kind: "unlink" });
+      expect(store.setAccountProjects("bea", [repo], name, now).ok).toBe(true);
+      store.saveWebSession({ ...store.webSession(PersistentSessions.hash(id))!, account: "bea",
+        generation: store.approverGeneration("bea")!, idHash: PersistentSessions.hash(limited) });
+      headers.cookie = SESSION_COOKIE + "=" + limited;
+      expect(JSON.parse(await get(path + "/steps"))).not.toHaveProperty("recovery");
+      if (!terminal) expect(await get(path)).not.toContain('action="' + path + '/repair-dependency"');
+      expect(await post(path + "/repair-dependency", { blocker: "rates", operation: "unlink" })).toBe(403);
+      expect(store.blockers(task)).toEqual(["rates"]);
     }
     if (client !== "web") writeFileSync(join(out, client + ".json"), JSON.stringify(demos));
   } finally {

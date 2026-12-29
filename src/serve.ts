@@ -1,3 +1,4 @@
+import { visibleProposal } from "./chat-task-actions.js";
 import { projectReplyPages } from "./lead-pages.js";
 import { CHAT_PAGE_MESSAGES, replyTaskStatus, replyTurns, taskHeadlines } from "./lead-reply-status.js";
 import { secretFolder } from "./tool-secret-store.js";
@@ -1889,7 +1890,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // A visit never starts or replaces a conversation.
     const found = store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject));
     const thread = found !== null && principal.acceptsHistory(found.ceilingDigest) ? found : null;
-    const proposals = thread === null ? [] : store.listLeadProposals(thread.id);
+    const proposals = thread === null ? [] : store.listLeadProposals(thread.id).filter(p => visibleProposal(store, who.name, p));
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
     const live = store.liveLeadTurnFor(who.name);

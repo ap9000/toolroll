@@ -56,7 +56,7 @@ const routes = {
 } as const satisfies Record<string, Act>;
 
 export const cardActs = {
-  stop: "stop", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "none",
+  stop: "stop", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "policy",
   run_checks: "none", run_full_checks: "none", add_tests: "none",
   finding_send: "none", finding_resend: "none", memory_decide: "control", lead_about_you: "control",
   lead_identity: "control", task_archive: "restore", task_restore: "restore", suggestion_not_now: "none",

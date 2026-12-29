@@ -46,7 +46,7 @@ import { requirementsFromEditor } from "../task-projection.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { plannerSourceProblemOf } from "../planner-source.js";
 import { familyInWebReach, familyRootOf, getFinding } from "../findings.js";
-import { applyRecovery, changedRequest, placeUnassigned } from "../native-recovery.js";
+import { applyRecovery, changedRequest, placeUnassigned, recoveryOffer } from "../native-recovery.js";
 import { proveRunStopped } from "../stop-proof.js";
 import { closeFinding } from "../task-recovery.js";
 import { levelOfProfile } from "../policy.js";
@@ -506,8 +506,15 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
    * order); then the device, the approver, no demo, the task in view; the receipt; the write limits; then, in one
    * transaction with the receipt, the same approver and the task in view again, and the act.
    */
+  type TaskAct = (done: { who: VerifiedApprover; task: string; ref: TaskRef & { repo: string }; now: Date; key: string; defer: (signal: () => void) => void }) => Record<string, unknown>;
+
   function taskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
-    parse: () => Record<string, unknown>, act: (done: { who: VerifiedApprover; task: string; ref: TaskRef & { repo: string }; now: Date; key: string; defer: (signal: () => void) => void }) => Record<string, unknown>): Record<string, unknown> {
+    parse: () => Record<string, unknown>, act: TaskAct): Record<string, unknown> {
+    return prepareTaskControl(principal, params, method, keys, parse).commit(act);
+  }
+
+  function prepareTaskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
+    parse: () => Record<string, unknown>) {
     onlyKeys(params, ["task", ...keys, "idempotencyKey", ...(isTaskChange(method) ? ["challenge", "assertion", "useFreshSession"] : [])]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
@@ -520,12 +527,11 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const ref = store.lookupRef(task);
       return ref === null || ref.repo === null || !canSee(principal, ref.repo) ? refuse("not_found", NO_TASK) : ref as TaskRef & { repo: string };
     };
-    inView();
+    const ref = inView();
     const hash = sha256(JSON.stringify({ v: 1, method, task, ...fields }));
     const replay = receiptOf(principal, key, method, hash);
-    if (replay !== null) return replay;
-    take(method === "task.archive" || method === "task.delete" ? filingLimits : writeLimits, principal);
-    return claimAndFile(principal, key, method, hash, defer => {
+    if (replay === null) take(method === "task.archive" || method === "task.delete" ? filingLimits : writeLimits, principal);
+    const commit = (act: TaskAct) => replay ?? claimAndFile(principal, key, method, hash, defer => {
       sameApprover(principal, who);
       const ref = inView();
       // Family changes authorize once the archive guard has the full set of affected projects.
@@ -533,6 +539,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         authorize(principal, method, params, ref.repo, task, defer);
       return act({ who, task, ref, now: runtime.clock(), key, defer });
     });
+    return { task, ref, who, replay, commit };
   }
 
   function changeFamily(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: "task.archive" | "task.delete" | "task.restore") {
@@ -855,21 +862,26 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         });
       }
       if (!["retry", "unlink", "resume", "recheck", "route"].includes(action)) refuse("invalid_params", changedRequest);
-      const receipt = taskControl(principal, params, "task.recover", ["action", "digest", "target"],
-        () => ({ action, digest, target }), ({ who, task, now }) => {
-          const offer = applyRecovery(store, task, who.name, now, action, digest, repo => canSee(principal, repo), target);
-          if (!offer) return refuse("stale_task", changedRequest);
-          return { ok: !offer.problem, run: offer.run, problem: offer.problem };
-        });
-      if (typeof receipt["problem"] === "string") refuse("refused", receipt["problem"]);
-      if (action === "recheck") {
-        const run = Number(receipt["run"]);
-        if (!receipt["replayed"]) await proveRunStopped(store, run, runtime.clock);
+      const control = prepareTaskControl(principal, params, "task.recover", ["action", "digest", "target"],
+        () => ({ action, digest, target }));
+      if (action === "recheck" && !control.replay) {
+        const { task, ref, who } = control;
+        const now = runtime.clock();
+        authorizePhoneChange(store, principal, "task.recover", params, ref.repo, now, taskNeedsLive(store, task, ref.repo), undefined, true);
+        const offer = recoveryOffer(store, task, who.name, now, action, repo => canSee(principal, repo));
+        if (!offer?.run || offer.digest !== digest || target !== undefined) return refuse("stale_task", changedRequest);
+        const row = store.getRun(offer.run);
+        if (!row || !asAccount(principal, () => runtime.runVisible(row))) return refuse("not_found", NO_TASK);
+        await proveRunStopped(store, offer.run, runtime.clock);
         admit(principal);
-        const row = store.getRun(run);
-        if (!row || !asAccount(principal, () => runtime.runVisible(row))) refuse("not_found", NO_TASK);
-        if (store.stopQuiescenceFact(run)) refuse("refused", "The build may still be running. Close anything using its folder and check again.");
+        if (store.stopQuiescenceFact(offer.run)) refuse("refused", "The build may still be running. Close anything using its folder and check again.");
       }
+      const receipt = control.commit(({ who, task, now }) => {
+        const offer = applyRecovery(store, task, who.name, now, action, digest, repo => canSee(principal, repo), target);
+        if (!offer) return refuse("stale_task", changedRequest);
+        return { ok: !offer.problem, run: offer.run, problem: offer.problem };
+      });
+      if (typeof receipt["problem"] === "string") refuse("refused", receipt["problem"]);
       return receipt;
     },
     "list.preferences": (principal, params) => {

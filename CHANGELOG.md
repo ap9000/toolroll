@@ -23,6 +23,9 @@ the older format.
 
 ### Fixed
 
+- **Task recovery.** Older apps keep their usual controls. Only instance operators can remove a dependency.
+  Builder choices now check the whole plan, and you can retry a failed stop check.
+- **Sign-in alerts.** When an agent signs back in, the alert clears for everyone who received it.
 - **Unblock a task.** On iPhone and Mac, choose a project or builder, remove a failed dependency, check that a build stopped or resume tasks after signing in.
   On Mac, reply to a running agent and retry after a launch or storage issue.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.

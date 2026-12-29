@@ -46,7 +46,7 @@ import { isTaskSize, PHASES, specWords } from "./phase-routing.js";
 import { isProviderId } from "./provider.js";
 import type { Phase, ProviderId } from "./provider.js";
 import { applyChatReview, type ReviewRequest } from "./chat-review.js";
-import { applyChatTaskAction } from "./chat-task-actions.js";
+import { applyChatTaskAction, mayChangeDependency, operatorRequired } from "./chat-task-actions.js";
 import { currentLocalOwner, localOwnerRefusal, proposalLocalAct, withLocalAct, type Authority } from "./local-owner.js";
 import { chatStartPreview, consumeChatStartPreview } from "./fast-start.js";
 import { soloChatSeatRefusal } from "./install-mode.js";
@@ -560,13 +560,15 @@ function executeRepair({ store, actor, kind, payload, now, taskId, admitted, ref
   const blocker = payloadString(payload, "blocker"), operation = payloadString(payload, "operation"), sawBlockerState = payloadString(payload, "sawBlockerState");
   const taskName = payloadString(payload, "taskTitle") ?? taskId, blockerName = payloadString(payload, "blockerTitle") ?? blocker ?? "that task";
   if (blocker === null || !store.blockers(taskId).includes(blocker)) return refuse("stale", "this task no longer waits for that work — look again");
+  if (!mayChangeDependency(store, actor.name, operation)) return refuse("refused", operatorRequired);
+  const blockerRef = store.lookupRef(blocker);
+  if (!blockerRef || !admitted(blockerRef.repo)) return refuse("refused", "That dependency is outside this conversation’s projects.");
   const blockerTask = store.getTask(blocker);
   if (blockerTask === null || blockerTask.state !== sawBlockerState || (blockerTask.state !== "failed" && blockerTask.state !== "cancelled")) {
     return refuse("stale", "the task it was waiting for changed since this was proposed — look again");
   }
   if (operation === "retry") {
-    const blockerRef = store.lookupRef(blocker);
-    if (blockerTask.state !== "failed" || blockerRef === null || !admitted(blockerRef.repo)) return refuse("stale", "that failed task cannot be tried again from this conversation");
+    if (blockerTask.state !== "failed") return refuse("stale", "that failed task cannot be tried again from this conversation");
     const retried = store.requeueTask(blocker, actor.name, now);
     return retried.ok ? { ok: true, kind, said: `${blockerName} was queued again; ${taskName} will follow when it finishes`, taskId } : refuseFromReason(kind, retried.reason);
   }
@@ -902,6 +904,7 @@ const PHONE_STEER_MODES: ReadonlySet<string> = new Set(["pause", "pause-and-stee
 /** Cards a phone confirms only while its approvals are unlocked (owner decision, 2026-11-29): a steer Resume lets a
  * paused build go on. Read with the phone's own setting and re-proved standing; null when it may go on. */
 function phoneUnlockRefusal(store: Store, kind: ProposalKind, payload: Record<string, unknown>, who: { name: string }, deviceId: string | undefined, repo: string | null, now: Date): string | null {
+  if (kind === "task_action" && payload["operation"] === "stop_waiting") return "Confirm this change with your passkey.";
   if (!(kind === "steer" && payload["mode"] === "resume")) return null;
   if (deviceId === undefined) return PHONE_UNLOCK_WORDS;
   const leased = verifyPasskeyLease(store, { verb: "lead", accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });

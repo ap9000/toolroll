@@ -240,7 +240,15 @@ export function liftAuthPause(
     store.handle.prepare("UPDATE provider_auth_pause SET lifted_at = ?, lifted_by = ?, lifted_how = ?, resumed = ? WHERE id = ? AND lifted_at IS NULL")
       .run(now.toISOString(), by.slice(0, 120), how, resumed, pause.id);
     const name = providerName(provider);
-    if (how === "person") store.resolveEpisode(`${SIGN_IN_KEY_PREFIX}auth-expired:${pause.provider}:${pause.ordinal}:${by}`, now);
+    const prefix = `${SIGN_IN_KEY_PREFIX}auth-expired:${pause.provider}:${pause.ordinal}:`;
+    // The recipients at the time of the outage may no longer be operators.
+    const pending = store.handle.prepare(`SELECT dedupe_key FROM notification WHERE dedupe_key >= ? AND dedupe_key < ?
+      AND resolved_at IS NULL AND kind = 'auth-expired' AND dedupe_key = ? || recipient ORDER BY dedupe_key LIMIT 100`);
+    for (;;) {
+      const rows = pending.all(prefix, prefix + "\uffff", prefix);
+      for (const row of rows) store.resolveEpisode(String(row["dedupe_key"]), now);
+      if (rows.length < 100) break;
+    }
     notifyOperators(store, `auth-restored:${pause.provider}:${pause.ordinal}`, {
       kind: "auth-restored",
       subject: `${name} is signed in again, ${resumed} ${resumed === 1 ? "task" : "tasks"} resumed`,

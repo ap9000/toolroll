@@ -1,3 +1,4 @@
+import { visibleProposal } from "../chat-task-actions.js";
 import { authorizePhoneCard, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
 /**
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): read a thread, send a message, watch a reply being written.
@@ -585,7 +586,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const messages = earlier ? rows.slice(1) : rows;
     const repos = who.repos.filter(repo => gate.canSee(principal, repo));
     projectReplyPages(store, who.name, repos, messages, pending?.id);
-    const proposals = store.listLeadProposals(thread.id);
+    const proposals = store.listLeadProposals(thread.id).filter(p => visibleProposal(store, who.name, p));
     const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
     // The console's own projection (engine-chat.ts): the same shaped replies and the same cards as /chat.
     const projected = leadChatOf({ room, repos, session: null, leadName: leadNameOf(store, who.name), canSend: false, problem: null, project: null,

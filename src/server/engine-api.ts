@@ -481,11 +481,14 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const keys = [...url.searchParams.keys()];
     const withChoices = url.searchParams.get("choices") === "1";
     if (keys.some(key => key !== "choices") || keys.length > 1 || (keys.length === 1 && !withChoices)) return refusal(response, 400, "request");
+    const taskRecovery = ctx.request.headers["x-toolroll-features"]?.toString().split(",").some(value => value.trim() === "task.recovery.v1") === true;
     const family = familyAt(url, "steps");
-    if (family === null) return refusal(response, 404, "task");
+    if (family === null || (!taskRecovery && family.problem !== null)) return refusal(response, 404, "task");
+    const canRecover = taskRecovery && who.via === "cookie" && who.role === "approver";
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices,
-      canRecover: who.via === "cookie" && who.role === "approver" });
-    if (!family.problem && who.via === "cookie" && who.role === "approver" && !payload.movedToRoadmap && family.current.state !== "cancelled") {
+      taskRecovery, canRecover });
+    if (canRecover && !family.problem && !payload.movedToRoadmap && family.current.state !== "cancelled") {
+      if (who.authority === "local-owner" && payload.recovery?.kind === "unlink") delete payload.recovery;
       const { refId, repo, id: task } = family.current;
       if (repo === null) {
         const placement = placementOffer(store, task, who.name, ctx.now, runtime);

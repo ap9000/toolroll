@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentChoicesFor } from "./agentconfig.js";
+import { agentChoicesFor, builderResolvesTask } from "./agentconfig.js";
 import { projectName } from "./project.js";
 import { checkoutReservationPath } from "./checkout-resources.js";
 import type { StepCards } from "./contracts/engine-api.js";
 import { scopeApprovedForDispatch, taskReadinessBlocker } from "./dispatch.js";
+import { EngineError } from "./engine-error.js";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { isEngineOwnedHost } from "./host-custody.js";
 import { planSourceOf } from "./local-owner-acts.js";
@@ -66,7 +67,7 @@ export function recoveryOffer(store: Store, task: string, by: string, now: Date,
   }
   if (current.state !== "queued") return;
   const wait = taskReadinessBlocker(store, ref.id, now);
-  if (kind === "unlink" && wait?.code === "dependency" && ["failed", "cancelled"].includes(wait.blockerState)) {
+  if (kind === "unlink" && store.isInstanceOperator(by) && wait?.code === "dependency" && ["failed", "cancelled"].includes(wait.blockerState)) {
     const other = store.lookupRef(wait.blockerId);
     if (!other?.repo || !canSee(other.repo) || approverStandsNow(store, by, other.repo)) return;
     const blocker = store.getTask(wait.blockerId);
@@ -76,11 +77,11 @@ export function recoveryOffer(store: Store, task: string, by: string, now: Date,
   }
   if (wait) return;
   if (kind === "route" && scope?.profileState === "unresolved" && !approvalOf(scope).approved) {
-    const choices = agentChoicesFor(store, ref.repo, null).build.filter(one => one.selectable)
+    const choices = agentChoicesFor(store, ref.repo, null).build.filter(one => one.selectable && builderResolvesTask(store, ref, scope, one, by, now))
       .map(one => ({ id: one.provider + "|" + one.model, label: providerName(one.provider) + " · " + one.model }));
     return bind({ kind, task, source: scope.digest, choices, summary: choices.length
       ? "Choose a builder for this task. You’ll review the plan before it starts."
-      : "Set up a builder in Agents, then return to choose it for this task." });
+      : "Check the planner, builder and reviewer in Agents, then choose a builder." });
   }
   if (kind === "initial" && !run && !scope && ref.plan === null && !store.coordinatorProvenanceOf(task)) {
     const source = planSourceOf(store, task);
@@ -105,7 +106,7 @@ export function applyRecovery(store: Store, task: string, by: string, now: Date,
       case "retry": {
         store.finishRun(offer.run!, { outcome: "failed", reason: "interrupted", now });
         const result = settleVanished(store, store.lookupRef(task)!.id, now);
-        if (result === "none") throw Error(changedRequest);
+        if (result === "none") throw new EngineError("stale_task", changedRequest);
         if (result === "waiting") problem = "Toolroll will retry once it confirms the build stopped.";
         if (result === "stopped") problem = "The retry limit was reached. Review the task before trying again.";
         store.bumpWake();
@@ -128,7 +129,7 @@ export function applyRecovery(store: Store, task: string, by: string, now: Date,
           authenticate: () => approverStandsNow(store, by, ref.repo) ? { ok: false, reason: changedRequest } : { ok: true },
         }, now);
         if (!edited.ok) return null;
-        if (!edited.scope || edited.scope.profileState === "unresolved") throw Error(changedRequest);
+        if (!edited.scope || edited.scope.profileState === "unresolved") throw new EngineError("stale_task", changedRequest);
         store.recordScopeAuthor(task, edited.scope.digest, by, now);
         break;
       }

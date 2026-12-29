@@ -597,7 +597,9 @@ public actor ToolrollClient {
 
     public func fetchSteps(taskId: String, withChoices: Bool = false) async throws -> StepCardsResponse {
         let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
-        return try await send(try makeRequest(path: "/t/\(enc)/steps\(withChoices ? "?choices=1" : "")"), as: StepCardsResponse.self)
+        var request = try makeRequest(path: "/t/\(enc)/steps\(withChoices ? "?choices=1" : "")")
+        request.setValue("task.recovery.v1", forHTTPHeaderField: "x-toolroll-features")
+        return try await send(request, as: StepCardsResponse.self)
     }
 
     public func fetchApprovalCard(taskId: String) async throws -> ApprovalCard {
@@ -2282,7 +2284,7 @@ public actor ToolrollClient {
                 }
             case "route":
                 if let agent = edit.selection, let source = request.source {
-                    return try await sendFormAct(path: "/t/\(enc)/route", fields: [("phase", "build"), ("agent", agent), ("sawDigest", source)], defaultDone: request.confirmation)
+                    return try await sendFormAct(path: "/t/\(enc)/route", fields: fields + [("phase", "build"), ("agent", agent), ("sawDigest", source)], defaultDone: request.confirmation)
                 }
             case "retry":
                 return try await sendFormAct(path: "/t/\(enc)/requeue", fields: fields, defaultDone: request.confirmation)

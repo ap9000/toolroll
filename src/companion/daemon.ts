@@ -204,6 +204,7 @@ const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 ]);
 
 /** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
+const TASK_RECOVERY_FEATURE = "task.recovery.v1";
 const CHAT_FEATURE = "chat.v1";
 /** Leads on this server, listed and added from the phone (team.leads.v1, team.lead.create.v1). */
 const TEAM_LEADS_FEATURE = "team.leads.v1";
@@ -333,7 +334,7 @@ export interface CompanionReadHandlers {
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
   decideDeck?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
-  taskSteps: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  taskSteps: (principal: PairedDevicePrincipal, params: Record<string, unknown>, taskRecovery?: boolean) => Promise<unknown> | unknown;
   taskDiff: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** Pure read helper (`mintNonce: false`) — NEVER calls GET /t/<task>/approval. */
   taskApprovalRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -499,6 +500,7 @@ interface ActivePeerConn {
   unaryPacers: Map<number, UnaryResponsePacer>;
   watchStreams: Map<number, WatchEntry>;
   terminals?: TerminalConnection;
+  taskRecovery?: boolean;
   secretCards?: boolean;
   phoneActs?: boolean;
   terminalId?: number;
@@ -1541,6 +1543,7 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      peer.taskRecovery = Array.isArray(params.features) && params.features.includes(TASK_RECOVERY_FEATURE);
       peer.phoneActs = Array.isArray(params.features) && params.features.includes("passkey.act.v1");
       peer.secretCards = this.directChat !== null && Array.isArray(params.features) && params.features.includes(SECRET_FEATURE);
       // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
@@ -1716,7 +1719,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal, peer.secretCards, peer.terminals) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal, peer.secretCards, peer.terminals, peer.taskRecovery) }
             : hello;
           break;
         }
@@ -1729,7 +1732,7 @@ export class CompanionDaemonEngine {
             "work.rows": () => r.workRows(p, params),
             ...(r.whatsNew && { "whats-new": () => r.whatsNew!(p, params) }),
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
-            "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
+            "task.steps": () => r.taskSteps(p, params, peer.taskRecovery), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
             "release.card": () => r.releaseCard !== undefined ? r.releaseCard(p, params) : Promise.reject(Object.assign(new Error("Update Toolroll on your Mac to approve releases here."), { code: "unsupported" })),
             "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
@@ -1814,9 +1817,10 @@ export class CompanionDaemonEngine {
   }
 
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
-  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection): { features: string[] } {
+  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection, taskRecovery = false): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
-    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE && one !== TASK_RECOVERY_FEATURE) : [];
+    if (taskRecovery) features.push(TASK_RECOVERY_FEATURE);
     if (this.actions) features.push("passkey.session.v1", "passkey.act.v1");
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (terminals?.offersSettings()) features.push(TERMINAL_SETTINGS);

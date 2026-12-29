@@ -661,7 +661,6 @@ pub struct RecoveryChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct StepRecovery {
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

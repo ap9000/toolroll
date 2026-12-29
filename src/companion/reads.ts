@@ -507,13 +507,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { ok: true };
     }),
 
-    taskSteps: (principal, params) => asDevice(principal, () => {
-      const family = familyInView(params, true);
+    taskSteps: (principal, params, taskRecovery = false) => asDevice(principal, () => {
+      const family = familyInView(params, taskRecovery);
       const now = runtime.clock();
       const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
-        canRecover: store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
+        taskRecovery, canRecover: taskRecovery && store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
       if (family.problem !== null) return checkEngineResponse("stepCards", cards);
-      if (family.current.repo === null) {
+      if (taskRecovery && family.current.repo === null) {
         const placement = placementOffer(store, family.current.id, principal.accountName, now, runtime);
         if (placement) cards.recovery = placement.offer;
       }
@@ -565,6 +565,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const cap = steerCapabilityOf(store, cards.liveRun, now);
         return cap === null ? { canSteer: true, reason: null } : { canSteer: cap.send !== null, reason: cap.send === null ? cap.words : null };
       })();
+      if (!taskRecovery) {
+        familyInView(params);
+        return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer, ...(messages.length ? { messages } : {}) };
+      }
       const latest = cards.latestRun === null ? null : store.getRun(cards.latestRun);
       const build = cards.review?.run ?? (latest?.role === "reviewer" || latest?.role === "repair" ? latest.parentRun : cards.latestRun);
       const closed = decisions.find(d => d.run === build && d.supersededReason !== null);

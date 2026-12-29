@@ -127,7 +127,8 @@ import { runCostWords } from "../summary.js";
 import { requestTaskStop,resumeTaskStop } from "../task-control.js";
 import { templateByName } from "../templates.js";
 import { TEXT_LIMITS } from "../text-limits.js";
-import { applyRecovery, changedRequest, placeUnassigned } from "../native-recovery.js";
+import { EngineError } from "../engine-error.js";
+import { applyRecovery, changedRequest, placeUnassigned, recoveryOffer } from "../native-recovery.js";
 import { phoneHold, taskQuestion } from "../companion/task-question.js";
 import { AGENT_VIEW_ID,agentQuestion,answerAgentQuestion,holdOwnAgentView,releaseOwnAgentView } from "../agent-board.js";
 import { archiveVersionOf,WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-index.js";
@@ -2027,7 +2028,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       case "unblock": {
         const body = readForm(posted, CONSOLE_FORMS.taskBlock);
         const on = (body.get("on") ?? "").trim();
-        const removed = store.removeEdge(taskId, on);
+        const removed = store.transact(() => store.isInstanceOperator(who.name) && visible(store.lookupRef(on)?.repo ?? null)
+          ? store.removeEdge(taskId, on) : { ok: false, reason: "not allowed" });
         if (!removed.ok) {
           return taskScreen(response, who, taskId, `${taskId} was not waiting on ${on}`, 409);
         }
@@ -2057,7 +2059,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           return redirect(response, taskHref(taskId));
         }
         if (operation === "unlink") {
-          const removed = store.removeEdge(taskId, blocker);
+          const removed = store.transact(() => store.isInstanceOperator(who.name) && visible(store.lookupRef(blocker)?.repo ?? null)
+            ? store.removeEdge(taskId, blocker) : { ok: false, reason: "not allowed" });
           if (!removed.ok) return taskScreen(response, who, taskId, "what this task waits for changed — refresh the page and choose again", 409);
           return redirect(response, taskHref(taskId));
         }
@@ -2073,7 +2076,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           ) {
             return taskScreen(response, who, taskId, "choose another unfinished task from a project you can manage", 409);
           }
-          const replaced = store.replaceEdge(taskId, blocker, replacement);
+          const replaced = store.transact(() => store.isInstanceOperator(who.name) && visible(store.lookupRef(blocker)?.repo ?? null)
+            ? store.replaceEdge(taskId, blocker, replacement) : { ok: false, reason: "not allowed" });
           if (!replaced.ok) return taskScreen(response, who, taskId, `this task could not wait for the selected work — ${replaced.reason}`, 409);
           return redirect(response, taskHref(taskId));
         }
@@ -2158,9 +2162,14 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         if (body.has("shown")) {
           if (who.via === "cookie" && who.authority === "local-owner")
             return taskScreen(response, who, taskId, "Sign in with your password to do this.", 403);
-          const retry = who.via === "cookie" && !store.isDemo()
-            ? applyRecovery(store, taskId, who.name, now, "retry", body.get("shown")!, visible) : null;
-          if (!retry || retry.problem) return taskScreen(response, who, taskId, retry?.problem ?? changedRequest, 409);
+          try {
+            const retry = who.via === "cookie" && !store.isDemo()
+              ? applyRecovery(store, taskId, who.name, now, "retry", body.get("shown")!, visible) : null;
+            if (!retry || retry.problem) return taskScreen(response, who, taskId, retry?.problem ?? changedRequest, 409);
+          } catch (error) {
+            if (error instanceof EngineError && error.code === "stale_task") return taskScreen(response, who, taskId, changedRequest, 409);
+            throw error;
+          }
           return redirect(response, taskHref(taskId));
         }
         // Retry may carry a note for the next attempt: the same steering note, checked before anything changes. What the page
@@ -2411,6 +2420,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       }
       case "route": {
         const body = readForm(posted, CONSOLE_FORMS.taskRoute);
+        if (body.has("shown")) {
+          const failure = saveRecoveryBuilder(store, who, taskId, body, visible, now);
+          if (failure) return taskScreen(response, who, taskId, failure.message, failure.status);
+          return redirect(response, taskHref(taskId));
+        }
         // The Mac app's Change Models for the laptop's local owner (docs/plans/mac-change-models.md): only a planner or
         // builder pick, on its own road; the writer proves everything in one transaction. A password session's edit below
         // is unchanged.
@@ -4916,4 +4930,28 @@ function fileApprovalNote(store: Store, who: Who, taskId: string, note: string, 
 class ApprovalNoteRefused extends Error {
   readonly problem: string;
   constructor(problem: string) { super(problem); this.problem = problem; }
+}
+
+function saveRecoveryBuilder(store: Store, who: HandlerContext["who"], task: string, body: Parameters<typeof localOwnerRoute>[2],
+  visible: (repo: string | null) => boolean, now: Date) {
+  const stale = { message: changedRequest, status: 409 };
+  if (who.via !== "cookie" || store.isDemo() || body.get("phase") !== "build") return stale;
+  try {
+    return store.transact(() => {
+      const digest = body.get("shown")!, target = body.get("agent");
+      if (!target || store.getScope(task)?.digest !== body.get("sawDigest")) return stale;
+      if (who.authority !== "local-owner")
+        return applyRecovery(store, task, who.name, now, "route", digest, visible, target) ? null : stale;
+      const offer = recoveryOffer(store, task, who.name, now, "route", visible);
+      if (offer?.digest !== digest || !offer.choices?.some(one => one.id === target) || body.has("when")) return stale;
+      const changed = localOwnerRoute(store, task, body, now);
+      if (!changed.ok) return changed;
+      const scope = store.getScope(task);
+      if (!scope || scope.profileState === "unresolved") throw new EngineError("stale_task", changedRequest);
+      return null;
+    });
+  } catch (error) {
+    if (error instanceof EngineError && error.code === "stale_task") return stale;
+    throw error;
+  }
 }
