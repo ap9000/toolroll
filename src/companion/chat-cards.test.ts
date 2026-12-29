@@ -359,8 +359,21 @@ describe("chat.proposal.confirm and dismiss", () => {
 
   test("an unchanged card survives a new project, but cannot act after its target leaves", async () => {
     const repos = ["/repo/new", REPO], chat = harness(repos), phone = await unlockedPhone();
-    const archive = action("task_archive", { task: "t-1" });
+    const archive = action("task_archive", { task: "t-1", reason: "Internal totals" });
+    const cancel = action("task_cancel", { task: "t-1" });
+    const receipt = card("unhold", { task: "t-1", holdId: 1 });
+    expect(store.casLeadProposal(receipt, "pending", "confirmed", who.name, { said: "Released internal hold" }, T0)).toBe(true);
+    const workflow = action("flow_create", { repo: REPO, name: "Returns", definition: flowFromSteps([{ kind: "inbox", title: "Check receipt" }]) });
+    const ids = [archive, cancel, receipt, workflow];
+    const selected = () => cardsOf(chat, phone).filter(one => ids.includes(one.id));
+    expect(selected().map(one => one.id)).toEqual(ids);
     repos.pop();
+    const hidden = selected();
+    expect(hidden.map(one => one.id)).toEqual(ids);
+    for (const row of hidden) {
+      expect.soft(row).toEqual({ id: row.id, kind: store.getLeadProposal(row.id)!.kind, state: "expired",
+        label: "Task unavailable", lines: [], task: null, said: null, note: null });
+    }
     expect(codeOf(() => chat.chatCardConfirm(phone, { card: archive, idempotencyKey: KEY(8) }))).toBe("refused");
     expect(store.getLeadProposal(archive)?.state).not.toBe("confirmed");
     repos.push(REPO);

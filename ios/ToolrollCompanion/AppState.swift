@@ -1761,11 +1761,15 @@ final class CompanionAppState {
     func openFlowDecision(flow: Int, card: Int) async -> String? {
         let scope = chatScope
         do {
-            let read = try await fetch { try await $0.flowCard(flow: flow, card: card) }
-            guard scope == chatScope, read.flow.id == flow, read.card.id == card else { return "This workflow card changed. Refresh and try again." }
-            if supportsSkillWorkflows,
-               let session = try await fetch({ try await $0.workflowSkillRead(flow: flow, card: card) }).session {
-                guard scope == chatScope else { return nil }
+            let read = try await chatFetch(scope: scope) { try await $0.flowCard(flow: flow, card: card) }
+            guard read.matches(flow: flow, card: card, scope: scope, currentScope: chatScope) else {
+                return "This workflow card changed. Refresh and try again."
+            }
+            let session = supportsSkillWorkflows
+                ? try await chatFetch(scope: scope) { try await $0.workflowSkillRead(flow: flow, card: card) }.session
+                : nil
+            guard scope == chatScope else { return nil }
+            if let session {
                 activeSkillRun = LiveSkillRun(read: read, session: session, scope: scope)
             } else {
                 flowDecision = read

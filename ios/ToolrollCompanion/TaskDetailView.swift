@@ -7,8 +7,7 @@ struct TaskDetailView: View {
     let appState: CompanionAppState
     let taskId: String
     var linkedRun: Int?
-    @State private var showCurrent = false
-    @State private var checkedRun = false
+    @State private var resultSelection = LinkedResultSelection.loading
     @State private var loadedTask: String?
     private var visibleOpening: String? {
         guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil, finishItem == nil, exceptionTarget == nil,
@@ -142,13 +141,14 @@ struct TaskDetailView: View {
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
-        if linkedRun != nil, !checkedRun {
+        if let run = linkedRun, resultSelection == .loading {
             ProgressView("Loading result…").task {
                 await appState.loadResult(taskId)
-                if !Task.isCancelled { checkedRun = true }
+                guard !Task.isCancelled else { return }
+                let result = appState.result(taskId)
+                resultSelection.resolve(run: run, latest: result.value?.run, failed: result.failure != nil)
             }
-        } else if let run = linkedRun, !showCurrent,
-                  appState.result(taskId).value?.run != run || appState.result(taskId).failure != nil {
+        } else if let run = linkedRun, resultSelection == .historical {
             ScrollView {
                 VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
                     Text("Build #\(run)").font(DesignTokens.typeTitle2)
@@ -157,7 +157,7 @@ struct TaskDetailView: View {
                     } else {
                         Text("This Mac can’t show earlier builds here.")
                     }
-                    Button("Open current task") { showCurrent = true }
+                    Button("Open current task") { resultSelection = .current }
                         .frame(minHeight: DesignTokens.targetTouch)
                 }
                 .padding(DesignTokens.phoneGutter)

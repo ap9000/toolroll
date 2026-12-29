@@ -365,11 +365,21 @@ func framesDontCrossSessions() throws {
 }
 
 @Test("A value addressed to one Mac is refused for another, or when none is on screen")
-func macAddressedRefusesOtherMacs() throws {
+func macAddressedRefusesOtherMacs() async throws {
     let prepared = MacAddressed("challenge-from-A", mac: "aaaa")
     #expect(try prepared.value(for: "aaaa") == "challenge-from-A")
     #expect(throws: CompanionMacRoutingError.notActive) { _ = try prepared.value(for: "bbbb") }
     #expect(throws: CompanionMacRoutingError.notActive) { _ = try prepared.value(for: nil) }
+
+    let source = DemoCompanionSource(latency: .zero)
+    let flow = CompanionDemoFlow.read.flow.id, card = CompanionDemoFlow.read.card.id
+    let read = try await source.flowCard(flow: flow, card: card)
+    let skill = try await source.workflowSkillRead(flow: flow, card: card)
+    #expect(skill.session == nil)
+    #expect(read.matches(flow: flow, card: card, scope: "A", currentScope: "A"))
+    #expect(!read.matches(flow: flow, card: card, scope: "A", currentScope: "B"))
+    #expect(!read.matches(flow: flow, card: card, scope: nil, currentScope: nil))
+    #expect(!read.matches(flow: flow, card: card + 1, scope: "A", currentScope: "A"))
 }
 
 // MARK: - Per-Mac data on disk

@@ -78,6 +78,10 @@ public struct FlowCardRead: Codable, Equatable, Sendable, Identifiable {
         self.ask = ask; self.flow = flow; self.card = card; self.digest = digest; self.said = said
     }
 
+    public func matches(flow: Int, card: Int, scope: String?, currentScope: String?) -> Bool {
+        scope != nil && scope == currentScope && self.flow.id == flow && self.card.id == card
+    }
+
     public var kind: FlowAskKind { FlowAskKind(rawValue: ask) ?? .elsewhere }
 }
 

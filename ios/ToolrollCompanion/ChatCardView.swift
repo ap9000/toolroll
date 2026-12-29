@@ -256,7 +256,7 @@ struct ChatCardView: View {
             Button(destination.title ?? "Open task") { onDestination(destination) }
         } else if let task = card.task {
             Button("Open task") { onOpenTask(task) }.disabled(inFlight)
-        } else if card.kind == "control" {
+        } else if card.kind == "control", card.note == nil {
             Button("Open settings") { onDestination(.screen(name: .settings)) }
         } else if let chatLink {
             Button("Copy chat link") { UIPasteboard.general.url = chatLink }

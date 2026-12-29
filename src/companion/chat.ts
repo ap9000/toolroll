@@ -624,15 +624,16 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           if (card.data) return { id: card.id, kind: card.kind, label: card.label, state: card.state, data: true as const,
             lines: card.lines, task: null, said: null, note: null, ...(card.card ? destinations.information(card.card) : {}) };
           const proposal = proposalById.get(card.id);
-          if (proposal?.kind === "action" && card.state === "pending") {
-            const operation = sharedActionPayload(proposal.payload)?.operation;
-            if (workflowOperation(operation)) return {
-              id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
-              label: operation === "flow_create" ? "Create workflow" : "Start workflow",
-              ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
-            };
-          }
           const change = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+          const named = card.kind === "control" ? null : change?.state["task"] ?? proposal?.payload["task"];
+          const namedRef = destinations.taskRef(named);
+          const unavailable = () => ({ id: card.id, kind: card.kind, state: "expired", label: "Task unavailable", lines: [], task: null, said: null, note: null });
+          if ((change?.repo && !repos.includes(change.repo)) || (named && !namedRef)) return unavailable();
+          if (card.state === "pending" && workflowOperation(change?.operation)) return {
+            id: card.id, kind: card.kind, state: card.state, lines: [], task: null, said: null,
+            label: change.operation === "flow_create" ? "Create workflow" : "Start workflow",
+            ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
+          };
           if (change?.operation === "flow_edit" && !changeReadableOnPhone(store, who, change, card.lines)) return {
             id: card.id, kind: card.kind, label: card.label, state: card.state, lines: [], task: null, said: null,
             ...(card.state === "pending" ? { note: "Review this on your Mac.", destination: { screen: { name: "workflows" as const } } } : { note: null }) };
@@ -645,13 +646,11 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const link = card.primary?.kind === "link" ? card.primary : card.links[0];
           const destination = link && destinations.resolve(link.href);
           const linked = destination && ("task" in destination ? destination.task.id : "result" in destination ? destination.result.task : undefined);
-          const named = change?.state["task"] ?? proposal?.payload["task"];
           const actionTask = act && "task" in act ? act.task : undefined;
-          const visible = destinations.taskRef(actionTask ?? linked ?? (card.kind === "control" ? null : named));
+          const target = actionTask ?? linked ?? named;
+          const visible = target === named ? namedRef : destinations.taskRef(target);
           const task = visible?.externalId ?? null;
-          if ((link?.task && !linked) || (actionTask && actionTask !== task) || (card.kind === "task_action" && named && !visible)) {
-            return { id: card.id, kind: card.kind, state: "expired", label: "Task unavailable", lines: [], task: null, said: null, note: null };
-          }
+          if ((link?.task && !linked) || (actionTask && actionTask !== task)) return unavailable();
           const title = visible ? store.getTask(visible.externalId)?.title : undefined;
           const scope = act?.kind === "approve" && visible?.externalId === act.task ? store.getScope(act.task) : null;
           const exact = act?.kind === "approve" && scope?.digest === act.digest ? scope : undefined;

@@ -162,7 +162,13 @@ public enum PhoneChatDestination: Codable, Equatable, Sendable {
         default:
             if let id = CompanionTaskId.fromHref(path) {
                 let task = "/t/\(id)"
-                if [task, task + "?decide=1", task + "#findings"].contains(path) { return .task(id: id) }
+                if [task, task + "?decide=1", task + "#findings", task + "?tab=result&section=checks#result-decision"].contains(path) {
+                    return .task(id: id)
+                }
+                let version = task + "?version="
+                if let revision = taskID(in: path, after: version, allowing: "#approve") {
+                    return .task(id: revision)
+                }
                 let prefix = task + "?tab=result&run="
                 if path.hasPrefix(prefix), let run = Int(path.dropFirst(prefix.count).prefix(while: \.isNumber)), run > 0,
                    ["", "&section=changes", "&section=checks", "&section=checks#result-decision"].contains(where: { path == prefix + String(run) + $0 }) {
@@ -172,11 +178,15 @@ public enum PhoneChatDestination: Codable, Equatable, Sendable {
             if let ref = flowCardRef(path), ref.flow > 0, ref.card > 0, path == "/flows/\(ref.flow)?card=\(ref.card)" {
                 return .flowCard(flow: ref.flow, card: ref.card)
             }
-            if path.hasPrefix("/chat?task="), let id = CompanionTaskId.valid(String(path.dropFirst("/chat?task=".count))) {
-                return .task(id: id)
-            }
+            if let id = taskID(in: path, after: "/chat?task=", allowing: "#task-chat-action") { return .task(id: id) }
             return nil
         }
+    }
+
+    private static func taskID(in path: String, after prefix: String, allowing anchor: String) -> String? {
+        guard path.hasPrefix(prefix) else { return nil }
+        let value = path.dropFirst(prefix.count)
+        return CompanionTaskId.valid(String(value.hasSuffix(anchor) ? value.dropLast(anchor.count) : value))
     }
 }
 
@@ -189,12 +199,12 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         public let stop: Bool?
     }
     public let destination: PhoneChatDestination?
-    private let targets: [PhoneChatDestination]?
+    private let targets: [PhoneChatDestination?]?
 
     public func target(for button: ChatCardButton) -> PhoneChatDestination? {
         guard let card else { return nil }
         guard let targets else { return .legacy(button.path) }
-        if let unblock = card.activity?.unblock, unblock.path == button.path { return targets.first }
+        if let unblock = card.activity?.unblock, unblock.path == button.path { return targets.first ?? nil }
         guard let index = card.buttons.firstIndex(of: button), targets.indices.contains(index) else { return nil }
         return targets[index]
     }
@@ -263,7 +273,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         destination = try? c.decodeIfPresent(PhoneChatDestination.self, forKey: .destination)
-        targets = try? c.decodeIfPresent([PhoneChatDestination].self, forKey: .targets)
+        targets = try? c.decode([Lenient<PhoneChatDestination>].self, forKey: .targets).map(\.value)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "action"
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? "Proposal"

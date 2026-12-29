@@ -58,6 +58,14 @@ func helloWithoutFeatures() throws {
     let fresh = try JSONDecoder().decode(PhoneChatCard.self, from: Data(updated.utf8))
     #expect(fresh.target(for: button) == .result(task: "a", run: 31))
 
+    let mixed = #"{"id":5,"kind":"control","card":{"version":1,"title":"Workflows","asOf":"2026-01-01T00:00:00Z","repos":[],"blocks":[],"buttons":[{"label":"Other","path":"/projects"},{"label":"Review","path":"/flows/7"}],"actions":[]},"targets":[{"future":{}},{"workflow":{"project":"shop","id":7}}]}"#
+    let decoded = try JSONDecoder().decode(PhoneChatCard.self, from: Data(mixed.utf8))
+    for value in [decoded, try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(decoded))] {
+        let buttons = try #require(value.card?.buttons)
+        #expect(value.target(for: buttons[0]) == nil)
+        #expect(value.target(for: buttons[1]) == .workflow(project: "shop", id: 7))
+    }
+
     let data = Data(#"{"id":2,"kind":"control","destination":{"screen":{"name":"projects"}}}"#.utf8)
     let link = try JSONDecoder().decode(PhoneChatCard.self, from: data)
     #expect(link.destination == .screen(name: .projects))
@@ -66,7 +74,14 @@ func helloWithoutFeatures() throws {
     #expect(try JSONDecoder().decode(PhoneChatCard.self, from: future).destination == nil)
     #expect(PhoneChatDestination.legacy("https://example.org/chat?task=a") == nil)
     #expect(PhoneChatDestination.legacy("/t/a/../b") == nil)
-    #expect(PhoneChatDestination.legacy("/t/a") == .task(id: "a"))
+    for path in ["/t/a", "/t/root?version=a", "/t/root?version=a#approve",
+                 "/chat?task=a#task-chat-action", "/t/a?tab=result&section=checks#result-decision"] {
+        #expect(PhoneChatDestination.legacy(path) == .task(id: "a"))
+    }
+    for path in ["/t/root?version=../a", "/t/root?version=a&version=b", "/t/root?version=%61",
+                 "/t/root?version=a#other", "/chat?task=a#task-chat-action#more", "/t/a?tab=result&section=checks#other"] {
+        #expect(PhoneChatDestination.legacy(path) == nil)
+    }
     #expect(PhoneChatDestination.legacy("/t/a?tab=result&run=2&section=checks") == .result(task: "a", run: 2))
     #expect(PhoneChatDestination.legacy("/t/a?tab=result&run=2&run=1") == nil)
     #expect(PhoneChatDestination.legacy("/flows/3?card=4") == .flowCard(flow: 3, card: 4))

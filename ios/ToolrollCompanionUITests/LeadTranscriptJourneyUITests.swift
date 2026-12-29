@@ -18,6 +18,9 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         let card = app.buttons["chat.destination.155"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 10))
         XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+        waitFor("Manage Slack")
+        XCTAssertFalse(app.buttons["Open settings"].exists)
+        if !card.isHittable { app.swipeDown() }
         card.tap()
         let project = app.buttons["api-gateway"].firstMatch
         XCTAssertTrue(project.waitForExistence(timeout: 10))
@@ -25,6 +28,14 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         shot("lead-projects-demo")
         app.buttons["settings.close"].tap()
         XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let result = app.buttons["chat.destination.157"].firstMatch
+        if !result.isHittable { result.scrollIntoViewIfNeeded(in: app) }
+        result.tap()
+        tap("Ask Lead")
+        waitGone("Ask Lead")
+        waitFor("Cap message size and pace large replies")
+        XCTAssertTrue(messageField().waitForExistence(timeout: 10))
+        XCTAssertTrue(messageField().isHittable)
     }
 
     func testBuildersAndProjects() {

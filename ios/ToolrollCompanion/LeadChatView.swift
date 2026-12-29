@@ -722,6 +722,7 @@ struct LeadChatView: View {
             chat.direct.openLead()
         }
         .onChange(of: chat.thread) { _, _ in
+            linkedResult = nil
             if !path.isEmpty { path = [] }
             editingQueue = false
             showingFiles = false

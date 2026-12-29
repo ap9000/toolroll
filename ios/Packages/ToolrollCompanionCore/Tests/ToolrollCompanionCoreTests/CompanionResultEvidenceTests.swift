@@ -94,6 +94,17 @@ func resultEvidenceLoadKeyFollowsLatestRun() {
     #expect(key(run: nil, latest: 41) != key(run: nil, latest: 42))
     #expect(key(run: nil, latest: 41) == key(run: nil, latest: 41))
     #expect(key(run: 41, latest: 41) != key(run: 42, latest: 42))
+    var selection = LinkedResultSelection.loading
+    selection.resolve(run: 41, latest: 41, failed: false)
+    selection.resolve(run: 41, latest: 41, failed: true)
+    #expect(selection == .current)
+    selection.resolve(run: 41, latest: 42, failed: false)
+    #expect(selection == .current)
+    for (latest, failed) in [(41, true), (42, false)] {
+        var opening = LinkedResultSelection.loading
+        opening.resolve(run: 41, latest: latest, failed: failed)
+        #expect(opening == .historical)
+    }
     // Run 0 and no run are different reads.
     #expect(key(run: 0, latest: 41) != key(run: nil, latest: 41))
     #expect(key(run: nil, latest: 41) != key(run: nil, latest: 41, supported: false))

@@ -9,6 +9,16 @@ public enum ResultEvidenceFeature {
     public static let flag = "work.result.v1"
 }
 
+// Refreshes must not tear down an open task and its draft when the latest build changes.
+public enum LinkedResultSelection: Equatable, Sendable {
+    case loading, current, historical
+
+    public mutating func resolve(run: Int, latest: Int?, failed: Bool) {
+        guard self == .loading else { return }
+        self = !failed && latest == run ? .current : .historical
+    }
+}
+
 /// `task.result`: one result run's screenshots and its check.
 public struct TaskResultEvidence: Codable, Equatable, Sendable {
     public let version: Int
