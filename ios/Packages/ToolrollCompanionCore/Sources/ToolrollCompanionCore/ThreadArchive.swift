@@ -114,6 +114,8 @@ public struct ArchiveBatch: Sendable {
         var result = ArchiveBatch(items: items)
         var unlocked = false
         var unlocking = false
+        // An unlock without an answer may still have opened the window.
+        var asked = false
         @MainActor func check() throws {
             guard owns(), available() else { throw ApprovalLocalRefusal("Your Mac is no longer connected.") }
             try Task.checkCancellation()
@@ -122,13 +124,14 @@ public struct ArchiveBatch: Sendable {
             try check()
             guard !unlocked else { throw ApprovalLocalRefusal("Approvals locked again. Try again.") }
             unlocking = true
+            asked = true
             try await unlock()
             unlocking = false
             unlocked = true
         }
         for original in items {
-            let alreadyUnlocked = unlocked
-            defer { if alwaysAsk && !alreadyUnlocked && unlocked { relock() } }
+            let askedBefore = asked
+            defer { if alwaysAsk && !askedBefore && asked { relock() } }
             do {
                 try check()
                 guard let item = latest(original), item.id == original.id else {

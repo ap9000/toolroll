@@ -207,3 +207,13 @@ func archiveRequestIdentity() {
     #expect(entry.id != request.listKey)
     #expect(entry.filingKey == ArchiveItem.list(request.listKey).id)
 }
+
+@MainActor
+@Test("With Always ask, an unlock whose answer was lost is locked again")
+func lostUnlockRelocks() async {
+    var relocks = 0, sent = 0
+    let result = await ArchiveBatch.run(batch, keys: .init(), owns: { true }, available: { true }, alwaysAsk: true,
+        unlock: { throw CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: "Your Mac didn't answer.") },
+        relock: { relocks += 1 }, send: { _, _ in sent += 1 }, reload: { _ in })
+    #expect(relocks == 1 && sent == 0 && result.archived.isEmpty)
+}
