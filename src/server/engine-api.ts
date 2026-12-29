@@ -57,6 +57,7 @@ import { readChildWindow, type ChildWindow } from "../live-children-read.js";
 import { readMainWindow, type MainWindow } from "../live-main-read.js";
 import { runLiveCommands, typedNotesFor, type Run } from "../store.js";
 import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf, threadDiffFileOf, threadDiffOf, type ThreadChanges } from "../engine-reads.js";
+import { runSessionInfo } from "./session-info.js";
 import { liveWindowOf, resultRunOf } from "../engine-service.js";
 import { leadChatOf } from "../engine-chat.js";
 import { remoteAllows } from "../operate-remote.js";
@@ -185,14 +186,42 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     }
   }
 
+  function visibleRun({ who, request }: HandlerContext, runId: number): { run: Run; repo: string } | null {
+    if (who.via === "cookie") {
+      if (rereadBrowser(runtime, request, who) === null) return null;
+      const run = store.getRun(runId);
+      const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
+      return run !== null && repo !== null && runtime.runVisible(run) && store.accountCanAccess(who.name, repo) ? { run, repo } : null;
+    }
+    if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
+      if (!admitRemoteTerminalRequest(request, store, who.principal, clock).ok) return null;
+      const run = store.getRun(runId);
+      const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
+      return run !== null && repo !== null && runtime.runVisible(run) && remoteAllows(store, who.principal, repo) ? { run, repo } : null;
+    }
+    return null;
+  }
+
   /** GET /agents/live/run/<id>: a run's LiveSession window (browser sessions or admitted terminal-remote API tokens). */
   async function liveRun(ctx: HandlerContext): Promise<void> {
     const { url, who, request, response } = ctx;
     const remote = who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request);
     if (who.via !== "cookie" && !remote) return refusal(response, 403, "session");
+    const runId = Number(url.pathname.slice("/agents/live/run/".length));
+    if (url.searchParams.has("session")) {
+      if (url.searchParams.size !== 1 || url.searchParams.get("session") !== "1") return refusal(response, 400, "request");
+      const admitted = visibleRun(ctx, runId);
+      if (!admitted) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+      const canSeeHost = (run: Run) => who.via === "cookie" && runtime.options.localRunner !== undefined
+        && run.runner === runtime.options.localRunner && !store.isDemo() && store.isInstanceOperator(who.name) && runtime.fromThisComputer(request);
+      const showHost = canSeeHost(admitted.run);
+      const info = runSessionInfo(store, admitted.run, admitted.repo, clock(), showHost);
+      const current = visibleRun(ctx, runId);
+      if (current?.repo !== admitted.repo || (showHost && !canSeeHost(current.run))) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+      return sendChecked(response, 200, "sessionInfo", info);
+    }
     const query = liveQueryOf(url);
     if (query === null) return refusal(response, 400, "request");
-    const runId = Number(url.pathname.slice("/agents/live/run/".length));
     const read = readRunLive(runtime, request, who, runId, query.file, query.cursor, cursorKey);
     if (!read.ok) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
     const ref = store.refForId(read.run.taskRef);
@@ -224,21 +253,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       return refusal(response, 400, "request");
     }
     const runId = Number(url.pathname.slice("/agents/live/run/".length, -"/diff".length));
-    const allowed = (): { run: Run; repo: string } | null => {
-      if (who.via === "cookie") {
-        if (rereadBrowser(runtime, request, who) === null) return null;
-        const run = store.getRun(runId);
-        const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
-        return run !== null && repo !== null && runtime.runVisible(run) && store.accountCanAccess(who.name, repo) ? { run, repo } : null;
-      }
-      if (who.via === "bearer" && who.principal !== undefined && isRemoteTerminalRequest(request)) {
-        if (!admitRemoteTerminalRequest(request, store, who.principal, clock).ok) return null;
-        const run = store.getRun(runId);
-        const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
-        return run !== null && repo !== null && runtime.runVisible(run) && remoteAllows(store, who.principal, repo) ? { run, repo } : null;
-      }
-      return null;
-    };
+    const allowed = () => visibleRun(ctx, runId);
     const admitted = allowed();
     if (admitted === null) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
     const local = runtime.options.localRunner !== undefined && admitted.run.runner === runtime.options.localRunner;

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "run": 42,
+  "live": true,
+  "provider": "claude",
+  "model": "claude-sonnet-5-6",
+  "effort": "high",
+  "startedAt": "2026-12-01T12:00:00.000Z",
+  "elapsedMs": 65000,
+  "tokensIn": 2410,
+  "tokensOut": 180,
+  "costUsd": 0.024,
+  "coveredByPlan": true,
+  "providerSessionId": "e901f861-81af-43ef-9b9e-5b99a914dbdd",
+  "project": "Shop",
+  "folder": "/work/Shop",
+  "branch": "fix-totals",
+  "access": "Toolroll’s data is protected",
+  "network": "open",
+  "processes": [
+    { "pid": 4200001, "group": true, "cpuPercent": 12.5, "rssBytes": 52428800 },
+    { "pid": 4200003, "group": false }
+  ]
+}

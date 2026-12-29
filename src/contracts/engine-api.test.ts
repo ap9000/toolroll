@@ -12,6 +12,7 @@ import { PROVIDER_ID_VALUES } from "./provider.js";
 const DIR = new URL("../../test/fixtures/engine-api/", import.meta.url);
 /** Each fixture file and the response it is. */
 const FIXTURES: Record<string, EngineResponseName> = {
+  "session-info.json": "sessionInfo",
   "live-session-window.json": "liveSessionWindow",
   "live-session-window-sub-missing.json": "liveSessionWindow",
   "live-session-window-thread.json": "liveSessionWindow",

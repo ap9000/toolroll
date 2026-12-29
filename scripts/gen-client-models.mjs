@@ -98,6 +98,9 @@ function normalizeSchemaShape(s) {
 
 // Canonical type name mappings by JSON Schema path (from `engineJsonSchemas()`).
 const PATH_TYPE_NAMES = {
+  "responses.sessionInfo": { rust: "SessionInfo", swift: "SessionInfo" },
+  "responses.sessionInfo.processes[]": { rust: "SessionProcess", swift: "SessionProcess" },
+
   // LiveSession
   "responses.liveSessionWindow": { rust: "LiveSessionWindow", swift: "LiveSessionWindow" },
   "responses.liveSessionWindow.session": { rust: "SessionRef", swift: "LiveSessionRef", kind: "tagged_union", tag: "kind" },
