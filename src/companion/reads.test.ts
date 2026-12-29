@@ -333,7 +333,7 @@ describe("the phone's reads, as its account", () => {
     }
     const params = { task: "t-mine", run: String(visibleRun) };
     const result = async () => (await reads.taskResult!(principal, params) as { evidence: ResultEvidenceSummary }).evidence;
-    const withheld = { files: [], hunks: [], problem: expect.any(String) };
+    const withheld = { files: [], hunks: [], patchTruncated: false, problem: expect.any(String) };
     expect.soft(await result()).toMatchObject(withheld);
     const paths = [...patch.matchAll(/^diff --git a\/(\S+)/gm)].map(match => match[1]);
     const whole = parseNumstat([...paths, "past-the-cap.ts"].map(path => "2\t1\t" + path + "\0").join(""), "b".repeat(40), head);

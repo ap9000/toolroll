@@ -549,7 +549,7 @@ export function resultEvidenceOf(store: Store, root: string, run: Run, assignmen
     checks: previewChecks(receipt.checks, proof ?? [], artifacts),
     omittedScreenshots: shots.length - screenshots.length, unavailableScreens: unavailable,
     ...previewChanges(files, parts, valid?.head === commit ? valid.fileCount : 0),
-    patchTruncated: patch && "text" in patch ? patch.truncated : false, problem,
+    patchTruncated: verified?.truncated ?? false, problem,
   } };
 }
 
