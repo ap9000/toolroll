@@ -39,6 +39,7 @@ import { exportFlow, fetchFlowFile, FLOW_FILE_MAX_BYTES, FlowFileError, importFl
 import { addFlowTriggerTo, checkFlowTriggerNow, pressFlowButton, removeFlowTrigger, removeLinearKey, setFlowTriggerOn, renewFlowHook, saveHooksBase, saveLinearKey, saveSigningSecret, setUpFlowHook, changeFlowHookSender, setFlowHookScope, shareFlowButton, stopSharingFlowButton, rawTakesDeliveries, rawAdmitsAnyone } from "../flow-triggers.js";
 import { listAvailableSkills } from "../builtin-skills.js";
 import { applySkillStepAction, readSkillStepSession, SkillStepError } from "../skill-step-runtime.js";
+import { newTaskWorkflows } from "../new-task-workflows.js";
 import { workflowPresetSummaries } from "../workflow-presets.js";
 import { flowView } from "../flow-view-data.js";
 import { automationFacts, automationsOf, type AutomationGroup } from "../flow-view-data.js";
@@ -229,6 +230,12 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       }
       if (url.pathname === "/engine/workflows/presets") {
         const repo = url.searchParams.get("project") ?? person.repos[0] ?? "";
+        if (url.searchParams.get("newTask") === "1") {
+          if (!person.repos.includes(repo) || !runtime.visible(repo)) return sendJson(response, 404, { said: "Choose an available project." });
+          const before = url.searchParams.get("before");
+          const options = newTaskWorkflows(store, person, repo, before === null ? undefined : Number(before));
+          return sendJson(response, 200, { presets: [], feature: "new-task.v1", newTask: { ...options, canChange: options.canChange && who.authority === "full" } });
+        }
         const skills = repo && person.repos.includes(repo) ? listAvailableSkills(store, repo) : [];
         return sendJson(response, 200, {
           presets: workflowPresetSummaries(repo && person.repos.includes(repo) ? store.listFlows([repo]).filter(one => one.state === "active").map(one => ({ id: one.id, name: one.name, definition: flowDefinitionOf(one) })) : []),

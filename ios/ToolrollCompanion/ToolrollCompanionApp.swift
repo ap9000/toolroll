@@ -318,7 +318,7 @@ private struct DebugWorkflowPreviewHost: View {
         case "workflows:choice": workflows(choice: WorkflowList.example.rows[0])
         case "workflows:editor": workflows(id: "returns")
         case "workflows:started": workflows(result: WorkflowResult(said: "Workflow started (demo).", href: "/flows/12?card=48"))
-        case "skill:new-task": NewTaskView(appState: appState) { _ in }
+        case "skill:new-task", "skill:several", "skill:missing": NewTaskView(appState: appState) { _ in }
         default:
             SkillRunSheet(appState: appState, run: .init(read: CompanionDemoFlow.skill,
                                                          session: screen == "skill:mock-abc" ? .mockABCExample() : .grillMeExample(),

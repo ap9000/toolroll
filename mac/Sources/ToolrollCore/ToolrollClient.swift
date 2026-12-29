@@ -1814,8 +1814,11 @@ public actor ToolrollClient {
         return try await send(makeRequest(path: "/engine/workflows/edit?" + query), as: WorkflowEdit.self, allowRedirects: false)
     }
 
-    public func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
-        let query = project.map { "?" + Self.formEncoded([("project", $0)]) } ?? ""
+    public func workflowPresets(project: String?, before: Int? = nil) async throws -> WorkflowPresetsResponse {
+        var fields = [("newTask", "1")]
+        if let project { fields.append(("project", project)) }
+        if let before { fields.append(("before", String(before))) }
+        let query = "?" + Self.formEncoded(fields)
         return try await send(makeRequest(path: "/engine/workflows/presets" + query), as: WorkflowPresetsResponse.self, allowRedirects: false)
     }
 

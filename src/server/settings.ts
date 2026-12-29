@@ -2,6 +2,8 @@ import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
 import { cardButtonProject } from "../chat-card.js";
 import { leadCatalog, effortProblem } from "../lead-effort.js";
+import { EngineError } from "../engine-error.js";
+import { saveTaskWorkflows } from "../new-task-workflows.js";
 import { leadConfigFor, projectLead, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { projectCanvas } from "./library.js";
@@ -3531,6 +3533,24 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (["scope", "password", "digest", ...ALL_SLOTS.flatMap(slot => [slotKey(slot), `${slotKey(slot)}-effort`])].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
+    if (body.has("new-task")) {
+      if (body.getAll("new-task").length !== 1 || [...body.keys()].some(k => !["csrf", "toolroll-key", "scope", "password", "digest", "new-task"].includes(k)))
+        return back("problem", "Save New task separately.");
+      try {
+        const change = JSON.parse(body.get("new-task")!);
+        if (Object.keys(change).some(k => k !== "all" && k !== "starts")) return back("problem", "Check the workflow selection.");
+        const { all, starts } = change;
+        store.transact(() => {
+          const person = runtime.leadPrincipal(who);
+          if (!person || who.authority !== "full" || !verifyModelAuthority(store, modelsAuthority(who, proved.method), now) || !visible(scope))
+            throw new EngineError("refused", "Sign in as a workspace operator.");
+          saveTaskWorkflows(store, person, scope, all, body.get("digest"), starts, now);
+        });
+        return back("said", "New task saved.");
+      } catch (error) {
+        return back("problem", error instanceof EngineError ? error.message : "Couldn’t save New task. Reload and try again.");
+      }
+    }
     if (body.has("lead") || body.has("lead-effort")) {
       const choice = body.get("lead");
       const level = body.get("lead-effort");

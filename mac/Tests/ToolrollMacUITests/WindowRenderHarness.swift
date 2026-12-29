@@ -154,6 +154,11 @@ func renderWindowsForReview() async throws {
         ("sheet-newtask", CGSize(width: 620, height: 560), { AnyView(NewTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-newtask-preset", CGSize(width: 520, height: 560), { AnyView(NewTaskSheet(store: $0, preset: "new-feature").background(ToolrollPalette.ground)) },
          { $0.selectedProject = $0.allProjects.first }),
+        ("sheet-newtask-several", CGSize(width: 520, height: 560), { AnyView(NewTaskSheet(store: $0)) },
+         { $0.selectedProject = $0.taskSource.projects.dropFirst().first?.id }),
+        ("sheet-newtask-missing", CGSize(width: 520, height: 560), { AnyView(NewTaskSheet(store: $0)) },
+         { $0.selectedProject = $0.taskSource.projects.dropFirst(2).first?.id }),
+        ("settings-newtask", CGSize(width: 480, height: 520), { AnyView(NewTaskSettings(source: $0.taskSource, project: $0.allProjects.first)) }, { _ in }),
         ("sheet-pair", CGSize(width: 560, height: 560), { AnyView(PairWorkspaceSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-fork", CGSize(width: 560, height: 520), { AnyView(ForkTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("flow-decision", CGSize(width: 520, height: 470), { s in

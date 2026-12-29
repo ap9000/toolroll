@@ -120,6 +120,7 @@ struct SettingsView: View {
             SettingsLink(.security, "How it’s secured", "secured", "encryption relay keys noise"),
             SettingsLink(.about, "Version", "version", "build")
         ]
+        if appState.offersTaskWorkflows { links.append(SettingsLink(.general, "New task", "newTask", "workflows")) }
         if updates { links.append(SettingsLink(.general, "Toolroll updates", "updates", "Mac release")) }
         if appState.approvalsUnlockedUntil(now: .now) != nil { links.append(SettingsLink(.approvals, "Lock now", "lock")) }
         if appState.isDemoMode { links.append(SettingsLink(.demo, "Exit demo", "exit", "sample work")) }
@@ -395,6 +396,7 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var general: some View {
+        if appState.offersTaskWorkflows { PhoneTaskSettings(app: appState).id(appState.chatScope).id("newTask") }
         Toggle("Keep images at full resolution", isOn: $fullResolution)
         Section {
             Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)

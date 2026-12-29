@@ -38,8 +38,7 @@ import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } f
 import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
-import { startPresetWorkflow } from "../flow-engine.js";
-import { workflowPresetOf } from "../workflow-presets.js";
+import { newTaskWorkflows, saveTaskWorkflows, startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
 import { createResultRevision } from "../result-actions.js";
 import { planSourceOf } from "../local-owner-acts.js";
 import { requirementsFromEditor } from "../task-projection.js";
@@ -63,7 +62,7 @@ import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { isTaskChange, taskChangeBinding } from "./task-change.js";
-import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive } from "./phone-policy.js";
+import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive, workflowNeedsLive } from "./phone-policy.js";
 import { parseRoadmapPromoteFields } from "./roadmap-promote-input.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
@@ -227,7 +226,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const planFirst = params["planFirst"];
     if (typeof planFirst !== "boolean") refuse("invalid_params", "planFirst must be true or false");
     const presetRaw = stringOf(params, "preset", false);
-    const preset = presetRaw !== null && presetRaw.trim() !== "" ? workflowPresetOf(presetRaw.trim()) : null;
+    const preset = presetRaw !== null && presetRaw.trim() !== "" ? taskPreset(presetRaw.trim()) : null;
     if (presetRaw !== null && presetRaw.trim() !== "" && preset === null) refuse("invalid_params", "Unknown workflow preset.");
     const linkRaw = params["link"];
     let link: { url: string; head: string | null } | null = null;
@@ -260,7 +259,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     admit(principal);
     approverOf(principal);
     const repo = projectNamed(principal, projectId);
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.id ?? null, link }));
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.start ?? null, link }));
     // 3. The receipt: the same key and request is the same task.
     const replay = receiptOf(principal, key, "task.create", hash);
     if (replay !== null) return replay;
@@ -287,13 +286,16 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       });
     }
 
-    return claimAndFile(principal, key, "task.create", hash, () => {
-      approverOf(principal);
+    return claimAndFile(principal, key, "task.create", hash, defer => {
+      const who = approverOf(principal);
       if (!canSee(principal, repo)) refuse("not_found", "No such project.");
       const now = runtime.clock();
       if (preset !== null) {
         // Its own steps file the work, so no task is filed beside it.
-        const started = startPresetWorkflow(store, { repo, preset, title, description: description || null }, actor, now);
+        const started = startTaskWorkflow(store, who, repo, preset, title, description, now, terms => {
+          const use = authorizePhoneChange(store, principal, "task.create", params, repo, now, workflowNeedsLive(store, repo, terms));
+          if (use) defer(() => use.committed(runtime.clock()));
+        });
         if (!started.ok) return refuse("not_filed", started.message);
         store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, action: "workflow started from iPhone", outcome: "started", source: "work",
           detail: `device ${principal.deviceId} · preset ${preset.id} flow #${started.flowId} card #${started.cardId}` });
@@ -839,6 +841,29 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       return claimAndFile(principal, key, "list.set", hash, () => {
         setListPreference(store, principal.accountName, item, state);
         return { ok: true };
+      });
+    },
+    "task.workflows": (p, params) => {
+      onlyKeys(params, ["project", "before"]);
+      admit(p);
+      const repo = projectNamed(p, stringOf(params, "project", true));
+      return newTaskWorkflows(store, approverOf(p), repo, params.before);
+    },
+    "task.workflows.save": (p, params) => {
+      onlyKeys(params, ["project", "all", "digest", "starts", "idempotencyKey"]);
+      admit(p);
+      const key = keyOf(params), method = "task.workflows.save";
+      const hash = sha256(JSON.stringify([method, params.project, params.all, params.digest, params.starts]));
+      const replay = receiptOf(p, key, method, hash);
+      if (replay) return replay;
+      take(filingLimits, p);
+      return claimAndFile(p, key, method, hash, defer => {
+        const repo = projectNamed(p, stringOf(params, "project", true)), now = runtime.clock();
+        const who = approverOf(p);
+        if (!store.isInstanceOperator(who.name)) refuse("not_operator", "Only a workspace operator can change New task.");
+        const use = authorizePhoneChange(store, p, method, params, params.all === true ? null : repo, now);
+        if (use) defer(() => use.committed(runtime.clock()));
+        return saveTaskWorkflows(store, who, repo, params.all, params.digest, params.starts, now);
       });
     },
     "task.projects": projects, "task.link.read": linkRead, "task.create": create, "task.revise": revise, "decision.answer": answerDecision, ...controls,

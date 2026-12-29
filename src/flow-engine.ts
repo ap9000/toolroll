@@ -449,24 +449,26 @@ export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unkno
  */
 export function startPresetWorkflow(
   store: Store,
-  input: { repo: string; preset: WorkflowPreset; title: string; description?: string | null },
+  input: { repo: string; preset: WorkflowPreset | null; exact?: FlowRow | null; title: string; description?: string | null },
   actor: string,
   now: Date,
 ): { ok: true; flowId: number; cardId: number; href: string } | { ok: false; message: string } {
   const title = input.title.replace(/[\r\n\t]+/g, " ").trim(), description = (input.description ?? "").trim();
   if (title.length > TEXT_LIMITS.flowCardTitle) return { ok: false, message: `Keep the title to ${TEXT_LIMITS.flowCardTitle} characters; put the rest in the details.` };
   if (description.length > TEXT_LIMITS.flowCardDescription) return { ok: false, message: `Keep the details to ${TEXT_LIMITS.flowCardDescription.toLocaleString("en-US")} characters to start a workflow.` };
-  const existing = store.listFlows([input.repo]).find(f => f.state === "active" && f.name === input.preset.name);
+  const existing = input.exact === undefined
+    ? store.listFlows([input.repo]).find(f => f.state === "active" && f.name === input.preset?.name) : input.exact;
+  if (!existing && !input.preset) return { ok: false, message: "Choose an available workflow." };
   const flowId = existing?.id ?? store.createFlow({
     repo: input.repo,
-    name: input.preset.name,
-    definitionJson: JSON.stringify(input.preset.definition),
+    name: input.preset!.name,
+    definitionJson: JSON.stringify(input.preset!.definition),
     by: actor,
   }, now);
   const flow = store.getFlow(flowId);
   if (!flow) return { ok: false, message: "That workflow couldn't be opened. Try again." };
   const added = addCardToFlow(store, flow, {
-    title: title || input.preset.name,
+    title: title || flow.name,
     description: description || null,
     stage: null,
   }, actor, now);

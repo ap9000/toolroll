@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+@testable import ToolrollSharedUI
 @testable import ToolrollShared
 
 @Suite("Skill steps and workflow presets")
@@ -59,6 +60,32 @@ struct SkillThreadStepTests {
         #expect(try workflow(#","workflow":"12""#) == "12")
         #expect(try workflow(#","workflow":null"#) == nil)
         #expect(try workflow("") == nil)
+    }
+
+    @MainActor @Test("New task preserves the first choice, blocks missing workflows and falls back only for older servers")
+    func newTaskChoices() async throws {
+        let state = TaskWorkflowSelection()
+        let source = TaskWorkflowSource.demo([("one", "One"), ("several", "Several"), ("missing", "Missing")])
+        await state.load(source, project: "one")
+        #expect(state.preset?.id == "new-feature")
+        #expect(!state.ready("several"))
+        await state.load(source, project: "several")
+        #expect(state.preset?.workflow == "7")
+        #expect(state.options?.offered == ["saved-7", "single", "refactor"])
+        await state.load(source, project: "missing")
+        #expect(!state.ready("missing"))
+        state.selected = "bug-fix"
+        #expect(state.ready("missing"))
+        let delayed = TaskWorkflowSource(projects: [], read: { project, _ in
+            await state.load(source, project: "several")
+            return try await source.read(project, nil)
+        }, save: { _, _ in throw CancellationError() })
+        await state.load(delayed, project: "one")
+        #expect(state.ready("several") && !state.ready("one"))
+        let old = try JSONDecoder().decode(WorkflowPresetsResponse.self, from: Data(#"{"presets":[]}"#.utf8))
+        let legacy = TaskWorkflowSource(projects: [], read: { _, _ in old }, save: { _, _ in throw CancellationError() })
+        await state.load(legacy, project: "older")
+        #expect(state.ready("older") && state.preset == nil)
     }
 
     @Test("The demo opens each preset with its own steps")

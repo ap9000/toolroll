@@ -294,7 +294,7 @@ const PAIRED_DEVICE_BROWSER_ROUTES = new Set<string>([
   "browser.credential.fill",
 ]);
 export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
-  "task.projects",
+  "task.projects", "task.workflows", "task.workflows.save",
   "task.link.read",
   "task.create",
   "task.revise",
@@ -1843,6 +1843,7 @@ export class CompanionDaemonEngine {
     if (this.directChat !== null && !features.includes("threads.live.v1")) features.push("threads.live.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
+    if (this.work !== null && !features.includes("new-task.v1")) features.push("new-task.v1");
     if (this.work !== null && !features.includes("lists.v1")) features.push("lists.v1");
     if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE);
     if ((this.roadmap !== null || this.work !== null) && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
