@@ -336,6 +336,33 @@ test("disconnect during the keychain write removes the grant and revokes both cr
   } finally { release.resolve(); chooseSecretStore(null); }
 });
 
+test("losing access during a new sign-in's save keeps the sign-in that already worked", async () => {
+  const keychain = memoryKeychain();
+  chooseSecretStore(keychain);
+  try {
+    const first = stripe(() => ({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 3600 }));
+    const one = await startConnect({ service: "stripe", repo, by: "alex", origin: "http://127.0.0.1:59481" }, first.fetcher, T0.getTime());
+    if (!one.ok) throw Error("start");
+    expect((await finishConnect(store, one.visit, "fixture", T0, { home: dir, fetcher: first.fetcher, test: false })).ok).toBe(true);
+    const before = readToolSecrets(repo, "stripe", dir);
+    let standing = true;
+    const save = keychain.setAsync;
+    keychain.setAsync = async (item, value, options) => {
+      const done = await save(item, value, options);
+      standing = false;
+      return done;
+    };
+    const next = stripe(() => ({ access_token: "access-2", refresh_token: "refresh-2", expires_in: 3600 }));
+    const two = await startConnect({ service: "stripe", repo, by: "alex", origin: "http://127.0.0.1:59481" }, next.fetcher, T0.getTime());
+    if (!two.ok) throw Error("start");
+    const again = await finishConnect(store, two.visit, "fixture", T0, { home: dir, fetcher: next.fetcher, test: false, stillStanding: () => standing });
+    expect(standing).toBe(false);
+    expect(again.ok).toBe(false);
+    expect(readToolSecrets(repo, "stripe", dir)).toEqual(before);
+    expect(before).toMatchObject({ OAUTH_ACCESS_TOKEN: "access-1", OAUTH_REFRESH_TOKEN: "refresh-1" });
+  } finally { chooseSecretStore(null); }
+});
+
 test("the worker renews a sign-in that runs out within ten minutes, and tries a revoked one only every five", async () => {
   const { fetcher } = stripe(() => ({ access_token: "access-1", refresh_token: "refresh-1", expires_in: 300 }));
   const started = await startConnect({ service: "stripe", repo, by: "alex", origin: "http://127.0.0.1:4180" }, fetcher, T0.getTime());

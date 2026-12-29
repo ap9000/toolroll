@@ -395,7 +395,7 @@ export const SECRET_SAVE_MS = 10_000;
  * ("superseded"). Read and write happen under the one lock, so nothing can change it in between.
  */
 export async function setToolSecretsAsync(repo: string, tool: string, values: Record<string, string>, state?: string,
-  options: { expectRefresh?: string; timeoutMs?: number; acceptSave?: () => boolean } = {}): Promise<"saved" | "superseded"> {
+  options: { expectRefresh?: string; timeoutMs?: number; acceptSave?: () => "save" | "restore" | "remove" } = {}): Promise<"saved" | "superseded"> {
   checkedValues(values);
   const folder = secretFolder(state);
   const backend = secretBackend();
@@ -410,22 +410,25 @@ export async function setToolSecretsAsync(repo: string, tool: string, values: Re
     if (store === null) current = readSecretFile(toolFile(folder, repo, tool, ".json")) ?? {};
     else { const text = await readSealedAsync(store, folder, item); current = text === null ? {} : parsedValues(text); }
     if (options.expectRefresh !== undefined && (current[REFRESH] ?? "") !== options.expectRefresh) return "superseded" as const;
-    const next = changedBy(current, values);
-    if (store === null) writeStored(null, folder, repo, tool, next);
-    else if (Object.keys(next).length === 0) await removeValueAsync(store, item);
-    else await writeSealedAsync(store, folder, item, JSON.stringify(next));
+    const next = changedBy({ ...current }, values);
+    const write = async (held: typeof store, kept: Record<string, string>) => {
+      if (held === null) writeStored(null, folder, repo, tool, kept);
+      else if (Object.keys(kept).length === 0) await removeValueAsync(held, item);
+      else await writeSealedAsync(held, folder, item, JSON.stringify(kept));
+    };
+    await write(store, next);
     // A disconnect can win while the keychain writes. Roll back under this same lock,
-    // before another connection can put a replacement in this slot.
-    let accepted = false;
+    // before another connection can put a replacement in this slot. A sign-in that was only given up keeps the one before it.
+    let verdict: "save" | "restore" | "remove" = "remove";
     try {
       writeNames(folder, repo, tool, Object.keys(next));
-      accepted = options.acceptSave?.() ?? true;
-      return accepted ? "saved" as const : "superseded" as const;
+      verdict = options.acceptSave?.() ?? "save";
+      return verdict === "save" ? "saved" as const : "superseded" as const;
     } finally {
-      if (!accepted && options.acceptSave) {
-        if (backend) await removeValueAsync(asyncBackend(backend, AbortSignal.timeout(timeoutMs)), item);
-        else writeStored(null, folder, repo, tool, {});
-        writeNames(folder, repo, tool, []);
+      if (verdict !== "save" && options.acceptSave) {
+        const kept = verdict === "restore" ? current : {};
+        await write(backend && asyncBackend(backend, AbortSignal.timeout(timeoutMs)), kept);
+        writeNames(folder, repo, tool, Object.keys(kept));
       }
     }
   }, { staleMs: 30_000, waitMs: timeoutMs });

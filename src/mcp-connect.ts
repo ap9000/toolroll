@@ -385,11 +385,12 @@ export async function finishConnect(store: Store, visit: ConnectVisit, code: str
       if (!expected || !active(store, expected) || options.stillStanding?.() === false) return false;
       return await setToolSecretsAsync(visit.repo, spec.name, values, home, {
         acceptSave: () => store.transact(() => {
-          if (!turn.wanted() || !active(store, expected) || options.stillStanding?.() === false) return false;
+          if (!active(store, expected)) return "remove";
+          if (!turn.wanted() || options.stillStanding?.() === false) return "restore";
           store.handle.prepare("UPDATE project_tool SET last_test_json = NULL WHERE id = ?").run(expected.id);
           store.handle.prepare("DELETE FROM integration_check WHERE key = ?").run(`mcp:${visit.repo}:${spec.name}`);
           signInNotice(store, expected, false, now);
-          return true;
+          return "save";
         }),
       }) === "saved";
     }, { waitMs: CONNECT_WAIT_MS });
@@ -493,7 +494,7 @@ async function renew(store: Store, tool: ProjectTool, seen: Record<string, strin
             ...(tokens.refresh ? { [REFRESH]: tokens.refresh } : {}),
             ...(body.scopeSaid ? { [GRANTED]: scopeList(body.scope)?.join(" ") ?? "" } : {}) }, home, {
               expectRefresh: latest[REFRESH]!, timeoutMs: budget(options, Math.min(SECRET_SAVE_MS, Math.ceil(waitMs / 2))),
-              acceptSave: () => active(store, tool),
+              acceptSave: () => active(store, tool) ? "save" : "remove",
             });
           if (saved === "superseded") { drop(); return idle; }
         } catch {
