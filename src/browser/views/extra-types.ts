@@ -66,7 +66,7 @@ export type BrowserNewFlowView = {
       promise: string;
       href: string | null;
       steps: { name: string; highlight: boolean }[];
-      tools: { id: string; label: string; state: "connected" | "open" | "taken" | null }[];
+      tools: { id: string; label: string; state: import("../../tool-connection.js").ConnectionState | "open" | "taken" | null }[];
       needsWords: string;
     }[];
   }[];
@@ -103,7 +103,7 @@ export type BrowserGalleryUseView = {
   name: string;
   steps: { name: string; highlight: boolean }[];
   needsWords: string;
-  tools: { id: string; label: string; state: "connected" | "open" | "taken" | null; zones: string[] }[];
+  tools: { id: string; label: string; state: import("../../tool-connection.js").ConnectionState | "open" | "taken" | null; zones: string[] }[];
   sendResult: { show: boolean; key: string; title: string; checked: boolean };
   preview: {
     digest: string;

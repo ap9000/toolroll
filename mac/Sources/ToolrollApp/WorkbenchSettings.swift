@@ -36,6 +36,18 @@ enum SettingsPane: String, CaseIterable {
 }
 
 extension WorkbenchStore {
+    var agentsHelp: String {
+        let key = alternative(.agents)
+        let shortcut = key.isEmpty ? "⌘" + CommandKey.agents.definition.key : "⌃⌘" + key
+        return "Agents (\(shortcut))"
+    }
+
+    func toggleAgents() {
+        ToolrollWindowCoordinator.shared.showMainWindow()
+        isSetupOpen = false
+        if workspaceMode == .fleet { workspaceMode = .workbench } else { openLiveFleet() }
+    }
+
     func showSettings(_ pane: SettingsPane) {
         settingsPane = pane
         ToolrollWindowCoordinator.shared.openSettingsWindow?()
@@ -94,6 +106,7 @@ struct WorkbenchSettings: View {
             AppearanceSettings(store: store)
         case .agents:
             WorkspaceForm {
+                ToolDiagnosticsSection(store.agentsRead.toolDiagnostics)
                 SetupRefusal(store: store)
                 SetupSections(store: store)
                     .id(store.client.map(ObjectIdentifier.init))
@@ -181,7 +194,7 @@ struct WorkbenchSettings: View {
             }
             Section {
                 Toggle("Only when something needs me", isOn: $store.onlyWhenNeeded)
-                Button("Pair phone…") { store.isPhonePairSheetOpen = true }
+                Button("Connect a chat app…") { store.isPhonePairSheetOpen = true }
                 Button("Manage permissions…") { PermissionPanel.shared.show(store: store) }
             }
         }
@@ -231,6 +244,9 @@ struct WorkbenchSettings: View {
                     Text("Applies to plans, permissions, and merges.")
                 }
             }
+            if store.canManageBackgroundService {
+                MacServiceSettings(store: store).id(store.accountMark)
+            }
         }
     }
 
@@ -272,6 +288,83 @@ struct WorkbenchSettings: View {
                 Button("Connect to a remote server…") { store.isPairSheetOpen = true }
             }
         }
+    }
+}
+
+private struct MacServiceSettings: View {
+    let store: WorkbenchStore
+    @State private var password = ""
+    @State private var approvalError: String?
+    @State private var verifying = false
+    @State private var serviceError: String?
+
+    var body: some View {
+        if !store.usesSavedLogin || store.hasKeychainPassword != false {
+            let touchID = store.touchIDLabel == "Touch ID"
+            Section(touchID ? "Touch ID approvals" : "Mac password approvals") {
+                if store.hasKeychainPassword == nil {
+                    Text("Couldn’t check Keychain.").foregroundStyle(ToolrollPalette.danger)
+                    Button("Check again") { store.refreshTouchIDState() }
+                } else if store.hasKeychainPassword == true {
+                    if store.usesSavedLogin {
+                        Text("Approvals use your saved login instead of this Keychain password.")
+                    } else if !store.isTouchIDAvailable {
+                        Text("Your password is saved. Local authentication is unavailable.")
+                    }
+                    Button("Remove password from Keychain") { approvalError = store.disableTouchID() }
+                } else if !store.isTouchIDAvailable {
+                    Text("Unavailable on this Mac.").foregroundStyle(.secondary)
+                } else {
+                    Text("Save your Toolroll password in Keychain. Use \(store.touchIDLabel) to confirm approvals that require it.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        SecureField("Toolroll password", text: $password)
+                            .textContentType(.password)
+                            .onSubmit(enableApprovals)
+                        if verifying { ProgressView().controlSize(.small) }
+                        Button(touchID ? "Enable Touch ID" : "Save password", action: enableApprovals)
+                            .disabled(password.isEmpty)
+                    }
+                    .disabled(verifying || store.signInBusy)
+                    ForgotPasswordLink()
+                }
+                if let approvalError { Text(approvalError).foregroundStyle(ToolrollPalette.danger) }
+            }
+        }
+        Section("Background service") {
+            if let status = store.backgroundServiceStatus {
+                Text(status.detail).fixedSize(horizontal: false, vertical: true)
+                Button(status.enabled ? "Remove login item" : "Start at login") {
+                    serviceError = nil
+                    Task {
+                        let result = await store.setBackgroundServiceEnabled(!status.enabled)
+                        if !result.ok { serviceError = result.message }
+                    }
+                }
+                .disabled(store.isUpdatingBackgroundService)
+                if store.isUpdatingBackgroundService { ProgressView().controlSize(.small) }
+                if let serviceError { Text(serviceError).foregroundStyle(ToolrollPalette.danger) }
+            } else {
+                ProgressView("Checking login settings…")
+            }
+        }
+        .task {
+            store.refreshTouchIDState()
+            await store.refreshBackgroundServiceStatus()
+        }
+    }
+
+    private func enableApprovals() {
+        guard !password.isEmpty, !verifying else { return }
+        verifying = true
+        approvalError = nil
+        Task { [typed = password, sender = store.sender] in
+            defer { verifying = false }
+            guard store.still(sender) != nil else { return }
+            let result = await store.enableTouchID(password: typed)
+            approvalError = result.ok ? nil : result.message
+        }
+        password = ""
     }
 }
 

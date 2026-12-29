@@ -11,7 +11,8 @@
  * ever switches model or effort mid-flight.
  */
 import { newestClaudeModel } from "./model-catalog.js";
-import { supportsAnthropicEffort } from "./converse.js";
+import { resolveLeadEffort } from "./lead-effort.js";
+import { supportsAnthropicEffort, type DirectLeadEffort } from "./converse.js";
 import { exactModelId } from "./phase-routing.js";
 import { SONNET } from "./model-choices.js";
 import type { LeadRoute } from "./lead-latency-schema.js";
@@ -118,24 +119,29 @@ export type LeadReplyPlan = {
 
 /**
  * Resolve a reply's route, model, effort and cache-ledger path ONCE before step 1.
- * Every step of the resulting reply uses these exact constants — no mid-reply model or effort switches.
+ * Settings edits take effect with the next reply.
  * When `handoffToMain` is true, this is the new main reply handed off from a finished quick reply.
  */
 export function leadReplyPlan(
   input: QuickRouteInput & {
     direct: boolean;
-    explicitEffort?: SubscriptionLeadEffort;
+    explicitEffort?: DirectLeadEffort;
+    codexHome?: string | undefined;
+    savedEffort?: SubscriptionLeadEffort | null;
     handoffToMain?: boolean;
   },
 ): LeadReplyPlan {
   const directEffort = input.provider === "anthropic-api" && supportsAnthropicEffort("anthropic-api", input.mainModel)
     ? input.explicitEffort ?? "medium"
     : null;
+  const selected = input.explicitEffort === undefined ? resolveLeadEffort(input.provider, input.mainModel, input.savedEffort, input.codexHome).effort : null;
+  const effort = input.direct ? directEffort : input.provider === "codex-subscription" ? selected
+    : input.explicitEffort ?? selected ?? "medium";
   if (input.handoffToMain === true) {
     return {
       route: "escalated",
       model: input.mainModel,
-      effort: input.direct ? directEffort : input.explicitEffort ?? "medium",
+      effort,
       path: input.direct ? "direct" : "subscription",
     };
   }
@@ -144,14 +150,14 @@ export function leadReplyPlan(
     return {
       route: "fast",
       model: decided.model,
-      effort: input.explicitEffort ?? "low",
+      effort: "low",
       path: "quick",
     };
   }
   return {
     route: "default",
     model: input.mainModel,
-    effort: input.direct ? directEffort : input.explicitEffort ?? "medium",
+    effort,
     path: input.direct ? "direct" : "subscription",
   };
 }

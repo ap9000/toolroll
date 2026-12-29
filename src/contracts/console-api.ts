@@ -214,7 +214,7 @@ export const CONSOLE_FORMS = {
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
   // switch; the digest is what the page showed, and the change digest what the preview showed.
-  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "change", "switch", "to", "reroute",
+  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "lead", "lead-effort", "change", "switch", "to", "reroute",
     "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "repair-strong", "review", "review-strong",
     "plan-effort", "plan-strong-effort", "build-light-effort", "build-effort", "build-strong-effort", "repair-effort", "repair-strong-effort", "review-effort", "review-strong-effort"]),
   // Settings → Models → Suggested (results routing): the project, a suggestion's id or a rule's number, and the step-up
@@ -296,7 +296,7 @@ export const CONSOLE_FORMS = {
   leadCheck: formContract("POST /lead/check", ["return"]),
   leadOn: formContract("POST /settings/lead/on", ["agent", "return"]),
   welcomeSample: formContract("POST /welcome/sample", []),
-  chatConfig: formContract("POST /chat/config", ["return", "token", "off", "forget-key", "provider", "model", "weekly-usd", "daily-turns", "key"]),
+  chatConfig: formContract("POST /chat/config", ["return", "token", "off", "forget-key", "provider", "model", "effort", "weekly-usd", "daily-turns", "key"]),
   leadMint: formContract("POST /chat/mate/mint", ["return", "ceiling-usd", "token", "follow"]),
   leadFollow: formContract("POST /chat/mate/follow", ["enabled", "return"]),
   leadEnd: formContract("POST /chat/mate/end", ["return"]),

@@ -43,6 +43,7 @@ struct AgentRequestTermsTests {
         #expect(terms.words == ["Allow api.example.com", "Builds may then reach api.example.com."])
         let snapshot = ToolrollClient.parseProjectSettingsHTML(html, repo: "/work/my-site")
         #expect(snapshot.networkRequests == parsed)
+        #expect(!snapshot.canEditNetwork)
     }
 
     @Test("A block whose attributes disagree with its terms, or carries a malformed digest, is never shown",

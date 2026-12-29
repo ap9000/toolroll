@@ -1,16 +1,18 @@
 import { raceWrite } from "../test/writer-race.js";
+import { assignmentOf } from "./assignment.js";
+import { subscriptionCredentialKey } from "./converse.js";
 import { historyFor } from "./lead.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { openStore, LEAD_FOLLOW_MESSAGE, type ChatConfig, type Store } from "./store.js";
+import { openStore, LEAD_FOLLOW_MESSAGE, UNREAD_LEAD_UPDATE_SQL, type ChatConfig, type Store } from "./store.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { fileTaskProposal } from "./proposal.js";
 import { leadChatOf } from "./engine-chat.js";
-import { PersonalQueue } from "./lead-queue.js";
+import { PersonalQueue, type LeadQueueClaim } from "./lead-queue.js";
 import { register } from "./runner.js";
 import { acquire, finalize } from "./claim.js";
 import { tryStuckWorkAgain } from "./lead-unstick.js";
@@ -21,7 +23,7 @@ import { disposeBuildOutcome } from "./dispose.js";
 import { storeEvidence } from "./evidence.js";
 import { latestWorkerDoneReceiptForRun, parseWorkerDoneReceipt, recordWorkerDoneReceipt, WORKER_DONE_ACTION } from "./worker-receipt.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
-import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
+import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, noteFollowStatus, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
 import { assignmentInbox } from "./assignment-delivery.js";
 import { recordCommitment } from "./lead-commitments.js";
 import type { LeadTurnInput, LeadTurnOutcome } from "./lead.js";
@@ -67,7 +69,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     approve(store, id, "operator", now, store.getScope(id)!.digest, token);
   };
   /** A lead turn the fake model answers at once. */
-  const runTurn = async (input: LeadTurnInput): Promise<LeadTurnOutcome> => {
+  const runTurn = async (input: LeadTurnInput, during?: () => void): Promise<LeadTurnOutcome> => {
     asked.push({ requestId: input.requestId ?? "", context: input.context ?? "", message: input.message, session: input.session.id, thread: input.thread.id, ...(input.effort === undefined ? {} : { effort: input.effort }) });
     if (answer === "throws") throw new Error("the provider broke at /Users/someone/private/path");
     if (answer === "refused") return { ok: false, refused: "provider-unavailable" as never, message: "The lead is offline." };
@@ -77,6 +79,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const started = store.startLeadTurn(opened.id, now);
     if (!started.ok) throw Error("start");
     if (input.requestId) store.replay({ idempotencyKey: `mate-send:${input.session.id}:${input.requestId}`, actor: who.name, at: now }, "mate-send", () => ({ digest: "d".repeat(64), turn: opened.id }));
+    during?.();
     if (answer === "timeout") {
       store.finalizeLeadTurn(opened.id, started.generation, { state: "failed", failureReason: "timeout", settledMicrousd: 0, tokensIn: 0, tokensOut: 0 }, now);
       return { ok: false, turn: opened.id, failed: "timeout", message: "Stopped.", unknownSpend: false };
@@ -92,8 +95,8 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     return { ok: true, turn: opened.id, reply: "Seen.", activity: "", proposals: 0, steps: 1, stoppedAtCap: false, settledMicrousd: 0 };
   };
   // The worker keeps beating while the lead follows (a one-minute liveness window): no update is about it going quiet.
-  const pass = (now: Date) => { store.touchRunner("builder-1", now); return runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
-    provider: () => ({ config: {} as ChatConfig, key: null }), runTurn }); };
+  const pass = (now: Date, run = runTurn) => { store.touchRunner("builder-1", now); return runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+    provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: run }); };
   const followEvents = () => store.handle.prepare("SELECT task_id, json_extract(outcome, '$.assignment.state') AS state FROM action_ledger WHERE action = ? AND actor LIKE 'follow:%' ORDER BY id")
     .all(ASSIGNMENT_STATUS_ACTION).map(row => [row["task_id"], row["state"]]);
   const privateBatches = () => store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action LIKE 'lead batch:%' OR action LIKE 'lead update:%' OR action LIKE 'lead observed:%'").get()!["n"];
@@ -222,6 +225,79 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(sizes.map(one => one.length)).toEqual([40, 5]);
     expect(new Set(sizes.flat().map(one => one.task)).size).toBe(45);
   });
+
+  const crewSession = (onFirst?: (now: Date) => void) => {
+    session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, t0);
+    follow(t0);
+    const prompts: string[] = [];
+    const check = (now: Date) => {
+      store.touchRunner("builder-1", now);
+      return runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+        provider: () => ({ config: { provider: "claude-subscription", model: "opus", dailyTurns: 50, weeklyCeilingMicrousd: 0,
+          priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: t0.toISOString(), updatedBy: "operator" }, key: null }),
+        subscriptionRunner: async request => {
+          prompts.push(request.history.filter(m => m.role === "operator").at(-1)?.text ?? "");
+          if (prompts.length === 1) onFirst?.(now);
+          return { ok: true, answer: { calls: [], text: "Nothing needs you right now.", tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+        },
+      });
+    };
+    return { prompts, check };
+  };
+
+  test("the actual crew turn keeps its task handle, and a title-only change makes no second post or alert", async () => {
+    const id = "build-repo-guard", { prompts, check } = crewSession();
+    file(id, at(1));
+    store.setTaskState(id, "failed", at(1));
+    await check(at(1));
+    await check(at(2));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('"task":"build-repo-guard","active":"build-repo-guard"');
+    expect(prompts[0]).toContain('"title":"Fix build-[path]-guard"');
+    const posted = store.listLeadMessages(thread, 10);
+    expect(posted).toHaveLength(2);
+    expect(notifications()).toHaveLength(1);
+    store.handle.prepare("UPDATE task SET title=?, updated_at=? WHERE id=?").run("A new title", at(3).toISOString(), id);
+    await check(at(3));
+    await check(at(4));
+    expect(prompts).toHaveLength(2);
+    expect(store.listLeadMessages(thread, 10)).toEqual(posted);
+    expect(notifications()).toHaveLength(1);
+  });
+
+  test.each(["before posting", "after posting", "twice in a batch"] as const)(
+    "a second stop %s survives inbox coalescing and posts even when the prior reply was still running", async timing => {
+      const task = "repeated-stop";
+      const { check, prompts } = crewSession(now => {
+        if (timing === "twice in a batch") return;
+        const first = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 1")
+          .get(task, ASSIGNMENT_STATUS_ACTION)!;
+        const prior = parseAssignmentStatusEvent(String(first["outcome"]))!.assignment;
+        const stopped = { ...assignmentOf(store, task, now, { principal: "operator", repos: [repo] })!,
+          state: "stalled" as const, detail: prior.detail };
+        noteFollowStatus(store, grantId(), { ...stopped, state: "working" }, now);
+        if (timing === "before posting") noteFollowStatus(store, grantId(), stopped, now);
+      });
+      file(task, at(1));
+      store.setTaskState(task, "failed", at(1));
+      await check(at(1));
+      await check(at(2));
+      expect(prompts).toHaveLength(1);
+      if (timing === "twice in a batch") {
+        const stopped = assignmentOf(store, task, at(3), { principal: "operator", repos: [repo] })!;
+        noteFollowStatus(store, grantId(), { ...stopped, state: "working" }, at(3));
+        noteFollowStatus(store, grantId(), { ...stopped, state: "stalled", title: "Other title" }, at(3));
+      }
+      await check(at(3));
+      await check(at(4));
+      expect(followEvents().map(row => row[1])).toEqual(timing === "twice in a batch"
+        ? ["stalled", "working", "stalled", "stalled"] : ["stalled", "working", "stalled"]);
+      expect(prompts).toHaveLength(2);
+      expect(store.listLeadMessages(thread, 10).filter(row => row.role === "assistant")).toHaveLength(2);
+      expect(notifications()).toHaveLength(2);
+    },
+  );
 
   test("a stall takes the backlog at twenty seconds, urgent first, with one alert", async () => {
     follow(t0);
@@ -352,6 +428,8 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const seen = add(3);
     store.handle.prepare("INSERT INTO thread_read(thread_key,account,last_read_key,last_read_at,updated_at) VALUES (?,?,?,?,?)")
       .run("lead:" + thread, who.name, "lm:" + seen, at(3).toISOString(), at(3).toISOString());
+    const plan = store.handle.prepare("EXPLAIN QUERY PLAN " + UNREAD_LEAD_UPDATE_SQL).all(thread);
+    expect(plan.map(row => row["detail"])).toContainEqual(expect.stringMatching(/lead_message_thread_created .*created_at>/));
     add(4);
     const result = leadChatOf({ room: "lead", session, leadName: "Lead", canSend: true, problem: null, project: null,
       messages: store.listLeadMessages(thread, 20), proposals: store.listLeadProposals(thread), decisions: new Map(), pending: null, ask: null, asks: new Map() });
@@ -777,6 +855,48 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.appendLeadMessage({ thread, turn: null, role: "assistant", text: "One task was cancelled." }, at(8));
     expect(JSON.stringify(historyFor(store, thread))).not.toContain("couldn’t summarize");
     expect(JSON.stringify(historyFor(store, thread))).toContain("One task was cancelled.");
+  });
+
+  test.each(["waiting", "claimed", "answering"] as const)("a stopped retry cannot split a question and its answer (%s)", async stage => {
+    follow(t0);
+    cancel("retry", at(1));
+    answer = "failed";
+    await pass(at(1));
+    await pass(at(3));
+    expect(asked).toHaveLength(1);
+    const queue = new PersonalQueue(store);
+    let claimed: LeadQueueClaim | null = null;
+    const begin = (claim: LeadQueueClaim) => {
+      const opened = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "fixture", queueClaim: claim,
+        reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at(4));
+      if (!opened.ok) throw Error(opened.reason);
+      const started = store.startLeadTurn(opened.id, at(4));
+      if (!started.ok || !queue.bindTurn(claim, opened.id)) throw Error("bind");
+      store.handle.prepare("UPDATE lead_message SET turn=?,pending=0 WHERE id=?").run(opened.id, claim.message);
+      return () => {
+        store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", tokensIn: 1, tokensOut: 1,
+          settledMicrousd: 0, message: { text: "Your answer", activity: "" } }, at(4.5));
+        expect(queue.finish(claim, { status: "answered", turnId: opened.id }, at(4.5))).toBe(true);
+      };
+    };
+    let finish: (() => void) | undefined;
+    answer = stage === "waiting" ? "timeout" : "failed";
+    await pass(at(4), async input => {
+      const result = await runTurn(input, () => {
+        const sent = queue.sendOrQueue({ approver: who.name, approverGeneration: who.generation, session, thread,
+          ceilingDigest: who.ceilingDigest, text: "My question", context: null, requestId: "b".repeat(32) }, at(4));
+        if (sent.kind !== "queued") throw Error("queue");
+      });
+      if (stage !== "waiting") claimed = queue.claimNext("worker", at(4))!;
+      if (stage === "answering") finish = begin(claimed!);
+      return result;
+    });
+    const shown = () => store.listVisibleLeadMessages(thread, 10).map(m => m.activity?.startsWith("Automatic update") ? "Update" : m.text);
+    expect(shown()).toEqual(stage === "answering" ? ["My question"] : ["Update", "My question"]);
+    (finish ?? begin(claimed ?? queue.claimNext("worker", at(4))!))();
+    await pass(at(5));
+    expect(shown()).toEqual(stage === "answering" ? ["My question", "Your answer", "Update"] : ["Update", "My question", "Your answer"]);
+    expect(asked).toHaveLength(2);
   });
 
   test("a failed wake turn is retried once with a new requestId, then acknowledged", async () => {

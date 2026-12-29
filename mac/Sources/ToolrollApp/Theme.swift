@@ -62,51 +62,19 @@ public final class WorkspaceThemeEngine {
         }
     }
 
-    public func apply(
-        theme: String? = nil,
-        accent: String? = nil,
-        density: String? = nil,
-        listSide: String? = nil,
-        showCosts: Bool? = nil,
-        glassChrome: Bool? = nil,
-        sidebarVibrancy: Bool? = nil,
-        notifyAsks: Bool? = nil,
-        notifyFinished: Bool? = nil
-    ) {
+    public func apply(theme: String? = nil, listSide: String? = nil) {
         if preview {
             if let theme { config.activeTheme = theme }
-            if let accent { config.accent = accent }
-            if let density { config.density = density }
             if let listSide { config.listSide = listSide }
-            if let showCosts { config.showCosts = showCosts }
-            if let glassChrome { config.glassChrome = glassChrome }
-            if let sidebarVibrancy { config.sidebarVibrancy = sidebarVibrancy }
-            if let notifyAsks { config.notifyAsks = notifyAsks }
-            if let notifyFinished { config.notifyFinished = notifyFinished }
             return
         }
-        WorkspaceThemeStore.savePreferences(
-            theme: theme,
-            accent: accent,
-            density: density,
-            listSide: listSide,
-            showCosts: showCosts,
-            glassChrome: glassChrome,
-            sidebarVibrancy: sidebarVibrancy,
-            notifyAsks: notifyAsks,
-            notifyFinished: notifyFinished
-        )
+        WorkspaceThemeStore.savePreferences(theme: theme, listSide: listSide)
         reload()
     }
 
-    public func resetToSignal() {
+    public func resetAppearance() {
         appearance.change(AppearancePreference())
-        apply(
-            density: "comfortable",
-            listSide: "left",
-            showCosts: true,
-            sidebarVibrancy: false
-        )
+        apply(listSide: "left")
     }
 
     public var snappyAnimation: Animation? {
@@ -416,32 +384,6 @@ public final class CanvasThumbnailCache {
         let cost = cg.bytesPerRow * cg.height
         cache.setObject(img, forKey: key, cost: cost)
         return img
-    }
-}
-
-public struct SidebarVibrancyBackground: NSViewRepresentable {
-    public let material: NSVisualEffectView.Material
-    public let blendingMode: NSVisualEffectView.BlendingMode
-
-    public init(
-        material: NSVisualEffectView.Material = .sidebar,
-        blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-    ) {
-        self.material = material
-        self.blendingMode = blendingMode
-    }
-
-    public func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = material
-        v.blendingMode = blendingMode
-        v.state = .followsWindowActiveState
-        return v
-    }
-
-    public func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        if nsView.material != material { nsView.material = material }
-        if nsView.blendingMode != blendingMode { nsView.blendingMode = blendingMode }
     }
 }
 

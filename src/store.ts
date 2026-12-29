@@ -1,3 +1,5 @@
+import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
+import { savedLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
@@ -295,6 +297,17 @@ export type LeadAsk = { turn: number; thread: number; question: string; options:
 export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
+// Seek from the owner's read time before scanning the thread for an earlier update.
+export const UNREAD_LEAD_UPDATE_SQL = `SELECT m.id,m.activity,m.turn FROM lead_thread t
+  LEFT JOIN thread_read r ON r.thread_key='lead:'||t.id AND r.account=t.approver
+  CROSS JOIN lead_message m
+  WHERE t.id=? AND m.thread=t.id AND m.created_at>=coalesce(r.last_read_at,'')
+    AND m.role='assistant' AND m.activity LIKE 'Automatic update%'
+    AND r.last_read_key IS NOT ('lm:'||m.id)
+    AND (r.last_read_at IS NULL OR m.created_at>r.last_read_at OR
+      (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
+  ORDER BY m.created_at DESC,m.id DESC LIMIT 1`;
+export const AUTOMATIC_LEAD_WORK = JSON.stringify({ v: 1, ms: 0, parts: [], automatic: true });
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
 export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
 /** Earlier automatic crew-update prompt text, kept so older rows are still excluded as owner answers (leadAskState). */
@@ -542,7 +555,9 @@ export type ChatSnapshot = {
   publicationsSaturated: boolean;
 };
 
+
 export type ChatConfig = {
+  effort?: LeadEffort | null;
   provider: ChatProviderId;
   model: string;
   dailyTurns: number;
@@ -7188,7 +7203,7 @@ export class Store {
 
   /** Group and filter BEFORE the family limit; hydrate only that page's
    * exact versions, never all tasks followed by a JavaScript slice. */
-  taskFamiliesAdmitted(admitted: readonly string[] | null, includeUnplaced: boolean, options: { limit?: number; states?: readonly TaskState[]; order?: "created" | "updated" } = {}): TaskFamily[] {
+  taskFamiliesAdmitted(admitted: readonly string[] | null, includeUnplaced: boolean, options: { limit?: number; offset?: number; states?: readonly TaskState[]; order?: "created" | "updated" } = {}): TaskFamily[] {
     const projection = this.taskFamilyProjection(admitted, includeUnplaced);
     const order = options.order === "updated" ? "updated_at" : "created_at";
     const rows = this.getAll(`${projection.sql}, selected AS MATERIALIZED (
@@ -7196,11 +7211,11 @@ export class Store {
           -- A put-away family (v145) is out of every list, before the page is cut.
           AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ordered.ref_id)
           ${options.states === undefined ? "" : `AND state IN (${options.states.map(() => "?").join(",")})`}
-        ORDER BY ${order} DESC, ref_id DESC LIMIT ?
+        ORDER BY ${order} DESC, ref_id DESC LIMIT ? OFFSET ?
       ) SELECT task.*, members.repo, members.ref_id, members.root_ref, members.broken
       FROM selected JOIN members ON members.root_ref = selected.root_ref
       JOIN task ON task.id = members.id
-      ORDER BY selected.${order} DESC, selected.ref_id DESC, members.ref_id`, ...projection.params, ...(options.states ?? []), Math.max(1, Math.floor(options.limit ?? 201)));
+      ORDER BY selected.${order} DESC, selected.ref_id DESC, members.ref_id`, ...projection.params, ...(options.states ?? []), Math.max(1, Math.floor(options.limit ?? 201)), Math.max(0, Math.floor(options.offset ?? 0)));
     const grouped = new Map<number, Record<string, unknown>[]>();
     for (const row of rows) {
       const root = Number(row["root_ref"]);
@@ -8833,7 +8848,7 @@ export class Store {
   /** Save the lead's chat provider and limits. Every write by this release records
    * `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (INSERT OR IGNORE) so a cap saved by this release counts as a recorded
    * choice and settles the one-time upgrade lift. */
-  setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
+  setChatConfig(config: { effort?: LeadEffort | null; provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
     const direct = config.provider === "anthropic-api" || config.provider === "openrouter-api";
     if (!Number.isInteger(config.dailyTurns) || config.dailyTurns < 0) {
       throw new Error(`chat_config.daily_turns must be a non-negative integer (got ${config.dailyTurns})`);
@@ -8842,6 +8857,11 @@ export class Store {
       throw new Error(`chat_config.daily_turns must be positive for direct API provider ${config.provider}`);
     }
     this.transact(() => {
+      const { provider, model, effort } = config;
+      const previous = effort === undefined ? this.getChatConfig() : null;
+      const same = previous?.provider === provider && previous.model === model;
+      this.runSql("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES ('lead-effort.v1', ?, ?)",
+        JSON.stringify({ provider, model, effort: same ? previous.effort ?? null : effort ?? null }), now.toISOString());
       this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
                   (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
                   excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
@@ -8850,7 +8870,8 @@ export class Store {
   }
 
   getChatConfig(): ChatConfig | null {
-    return this.mapOne("SELECT * FROM chat_config WHERE id = 1", (row) => ({
+    return this.mapOne("SELECT *, (SELECT value FROM installation_fact WHERE key = 'lead-effort.v1') AS choice FROM chat_config WHERE id = 1", (row) => ({
+      ...savedLeadEffort(row["choice"], String(row["provider"]), String(row["model"])),
                                                                              provider: String(row["provider"]) as ChatProviderId, model: String(row["model"]),
                                                                              dailyTurns: Number(row["daily_turns"]),
                                                                              weeklyCeilingMicrousd: Number(row["weekly_ceiling_microusd"]),
@@ -8860,7 +8881,12 @@ export class Store {
                                                                            }));
   }
 
-  clearChatConfig(): void { this.runSql("DELETE FROM chat_config WHERE id = 1"); }
+  clearChatConfig(): void {
+    this.transact(() => {
+      this.runSql("DELETE FROM chat_config WHERE id = 1");
+      this.runSql("DELETE FROM installation_fact WHERE key = 'lead-effort.v1'");
+    });
+  }
 
   /**
    * Admit one turn transactionally. The one-live-turn-per-approver rule, the daily turn cap, and the rolling
@@ -13087,11 +13113,15 @@ export class Store {
   // ---- project tools (v80) -------------------------------------------------
 
   /** The tools a project's builds get now (active only), oldest first. */
-  projectTools(repo: string): { id: number; repo: string; name: string; specJson: string; digest: string; source: string; createdAt: string; createdBy: string; lastTestJson: string | null }[] {
-    return this.mapAll("SELECT * FROM project_tool WHERE repo = ? AND state = 'active' ORDER BY id", row => ({
+  projectTools(repo: string): { id: number; repo: string; name: string; specJson: string; digest: string; source: string; createdAt: string; createdBy: string; lastTestJson: string | null; failure?: { at: string; problem: string } }[] {
+    return this.mapAll(`SELECT t.*, c.checked_at AS failed_at, COALESCE(c.problem,c.error) AS problem
+      FROM project_tool t LEFT JOIN integration_check c ON c.key = 'mcp:' || t.repo || ':' || t.name
+        AND c.outcome = 'failed' AND c.checked_at >= t.created_at
+      WHERE t.repo = ? AND t.state = 'active' ORDER BY t.id`, row => ({
       id: Number(row["id"]), repo: String(row["repo"]), name: String(row["name"]), specJson: String(row["spec_json"]), digest: String(row["digest"]),
       source: String(row["source"]), createdAt: String(row["created_at"]), createdBy: String(row["created_by"]),
       lastTestJson: optStr(row["last_test_json"]),
+      ...(row["failed_at"] ? { failure: { at: String(row["failed_at"]), problem: optStr(row["problem"]) ?? "The check failed." } } : {}),
     }), repo);
   }
 
@@ -13264,13 +13294,8 @@ export class Store {
     // combined update later must not expand all its predecessors again.
     let activity = message.activity;
     if (message.role === "assistant" && activity?.startsWith("Automatic update · ")) {
-      const previous = this.getOne(`SELECT m.id,m.activity,m.turn FROM lead_message m JOIN lead_thread t ON t.id=m.thread
-        LEFT JOIN thread_read r ON r.thread_key='lead:'||m.thread AND r.account=t.approver
-        WHERE m.thread=? AND m.role='assistant' AND m.activity LIKE 'Automatic update%'
-          AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at OR
-            (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
-        ORDER BY m.id DESC LIMIT 1`, message.thread);
-      if (previous) {
+      const previous = this.getOne(UNREAD_LEAD_UPDATE_SQL, message.thread);
+      if (previous && (previous["turn"] === null || this.leadAskOpen(Number(previous["turn"]), now) === null)) {
         // Keep the owning turns of unresolved proposals even when the older
         // message later falls outside a client's bounded history window.
         const carried = /^earlier=\d+,([\d,]+)$/.exec(String(previous["activity"]).split("\n", 2)[1] ?? "");
@@ -13281,8 +13306,22 @@ export class Store {
         activity = activity.replace(/^([^\n]+)/, `$1\nearlier=${link}`);
       }
     }
-    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending, work) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, now.toISOString(), message.pending === true ? 1 : 0, message.work ?? null);
-    this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", now.toISOString(), message.thread);
+    // A queued question keeps its send time in lead_queue. Publish it immediately after the
+    // update it waited for. Its smaller id would put it first in a tie, so use the next tick.
+    const stamp = now.toISOString();
+    const automatic = message.role === "assistant" && activity?.startsWith("Automatic update");
+    const latest = automatic || message.turn !== null || message.pending
+      ? optStr(this.getOne("SELECT last_message_at FROM lead_thread WHERE id=?", message.thread)?.["last_message_at"]) : null;
+    const posted = latest && latest > stamp ? latest : stamp;
+    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending, work) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, posted, message.pending === true ? 1 : 0, message.work ?? null);
+    this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", posted, message.thread);
+    if (automatic) {
+      this.runSql(`UPDATE lead_message SET created_at=? WHERE id IN (
+          SELECT message FROM lead_queue WHERE approver=(SELECT approver FROM lead_thread WHERE id=?)
+            AND thread=? AND status IN ('queued','running') AND turn_id IS NULL
+        ) AND thread=? AND role='operator' AND pending=1`,
+        new Date(Date.parse(posted) + 1).toISOString(), message.thread, message.thread, message.thread);
+    }
     return Number(inserted.lastInsertRowid);
   }
 
@@ -13303,32 +13342,18 @@ export class Store {
   }
 
   /** The last `limit` messages, oldest first. */
-  listLeadMessages(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
+  listLeadMessages(thread: number, limit: number): LeadMessage[] {
+    return this.mapAll("SELECT * FROM lead_message WHERE thread=? ORDER BY created_at DESC, id DESC LIMIT ?",
+      readLeadMessageRow, thread, limit).reverse();
+  }
 
-  /** The last `limit` visible messages ordered like readTimeline (`created_at`, `id`), omitting internal
-   * automatic-update prompts from the page budget while keeping any paired internal prompt whose turn is in the page
-   * so `displayLeadMessages` preserves automatic-update splicing and legacy labeling. */
+  /** Only visible messages spend the page budget. Each automatic reply carries its own label. */
   listVisibleLeadMessages(thread: number, limit: number): LeadMessage[] {
-    // The activity label is a parameter, never literal text: a WITH statement whose text says "update" is counted as a
-    // write (sqlite-telemetry.ts), which would drop every saved page read after it.
-    const automatic = "Automatic update";
-    return this.mapAll(
-      `WITH visible AS (
-        SELECT id, turn, created_at FROM lead_message
-        WHERE thread = ?
-          AND NOT (role = 'operator' AND (coalesce(activity, '') = ?
-            OR (turn IS NOT NULL AND pending = 0 AND activity IS NULL AND text = ?)))
-        ORDER BY created_at DESC, id DESC LIMIT ?
-      )
-      SELECT * FROM lead_message
-      WHERE id IN (SELECT id FROM visible)
-         OR (thread = ? AND role = 'operator' AND turn IS NOT NULL AND pending = 0
-           AND (activity = ? OR (activity IS NULL AND text = ?))
-           AND turn IN (SELECT turn FROM visible WHERE turn IS NOT NULL))
-      ORDER BY created_at ASC, id ASC`,
-      readLeadMessageRow,
-      thread, automatic, LEAD_FOLLOW_MESSAGE, limit, thread, automatic, LEAD_FOLLOW_MESSAGE,
-    );
+    return this.mapAll(`SELECT id, thread, turn, role, text, activity, created_at, pending, work
+      FROM lead_message WHERE thread=?
+        AND NOT (role='operator' AND (coalesce(activity,'')='Automatic update'
+          OR (turn IS NOT NULL AND pending=0 AND activity IS NULL AND text=?)))
+      ORDER BY created_at DESC, id DESC LIMIT ?`, readLeadMessageRow, thread, LEAD_FOLLOW_MESSAGE, limit).reverse();
   }
 
   /** A proposal is inert (`drafting`) until its turn finalizes. */
@@ -13605,6 +13630,7 @@ export class Store {
       failureMessage?: string;
       /** Answered turns: the assistant row, written in the same transaction as the promotion. A timed-out or failed turn's saved notice. */
       message?: { text: string; activity: string; work?: string | null };
+      quietWork?: string;
       /** A timed-out turn keeps what its completed, validated tool calls proposed (its drafts go pending with its notice). */
       keepProposals?: boolean;
       /** Atomic quick-to-main handoff: skip queue settlement because the caller rebinds all rows to main in the same transaction. */
@@ -13614,14 +13640,25 @@ export class Store {
   ): boolean {
     this.spendCache = null; // its spend counts toward the next budget check
     return this.transact(() => {
-      const before = this.getOne("SELECT reserved_microusd AS reserved, session, thread, work FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')", id, generation);
+      const before = this.getOne("SELECT reserved_microusd AS reserved, session, thread, work, approver, created_at FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')", id, generation);
       if (before === undefined) return false;
       const settled = outcome.unknownSpend === true ? Math.max(Number(before["reserved"]), outcome.settledMicrousd) : outcome.settledMicrousd;
-      const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ?, work = NULL WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), id, generation);
+      const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ?, work = ? WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), outcome.quietWork ?? null, id, generation);
       if (Number(changed.changes) !== 1) return false;
       this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", settled, Number(before["session"]));
       if (outcome.state === "answered") {
         this.promoteLeadProposals(id);
+        // A completed turn proves its owner even on transports without an ambient actor.
+        if (!outcome.handoff) {
+          const scope = this.getLeadThread(Number(before["thread"]))?.scope;
+          const project = scope?.kind === "project" ? scope.key : scope?.kind === "task" ? this.lookupRef(scope.key)?.repo : null;
+          if (scope && project !== undefined) {
+            try {
+              autoResolveHarnessProblemsOnSuccess(this, { project, agentRole: "lead", actor: String(before["approver"]),
+                currentStartedAt: new Date(String(before["created_at"])), now });
+            } catch { /* Advisory cleanup cannot take away an answered turn. */ }
+          }
+        }
         if (outcome.message !== undefined) {
           this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity, work: outcome.message.work ?? null }, now);
         }
@@ -13779,7 +13816,7 @@ export class Store {
         this.settleLeadQueueForTurn(id, "failed", "crashed", null, now, optStr(row["work"]), null);
         const open = this.exists("SELECT 1 AS hit FROM lead_thread WHERE id = ? AND closed_at IS NULL", Number(row["thread"]));
         if (open) {
-          const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
+          const automatic = row["work"] === AUTOMATIC_LEAD_WORK || this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
           if (!automatic || kept) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
             text: leadTimeoutNotice(kept > 0), activity: automatic ? "Automatic update" : null, work: automatic ? null : optStr(row["work"]) }, now);
         }
@@ -15420,6 +15457,9 @@ export class Store {
   pingAllowed(row: Pick<Notification, "id" | "kind" | "recipient" | "project" | "taskRef">, account: string): boolean {
     // A security alert always pings, ahead of every rule below: own acts, settled, replaced or release-check tasks.
     if (SECURITY_KINDS.has(row.kind) || row.kind === "evening-digest") return true;
+    if (row.kind === "harness-problem" && !this.exists(
+      "SELECT 1 FROM notification WHERE id = ? AND push_class IS NOT NULL AND resolved_at IS NULL AND (recipient IS NULL OR recipient = ?)", row.id, account,
+    )) return false;
     if (row.recipient !== null && row.kind === "task-ask") return true;
     // The lead's own words reach the person it speaks for, and its claim repaints only that person's card (lead-voice.ts).
     if (row.kind === "lead-say") return row.recipient === account;

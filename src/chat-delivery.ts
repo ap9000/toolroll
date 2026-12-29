@@ -69,7 +69,7 @@ import { telegramProgressCard } from "./telegram-progress.js";
 import { enqueueEveningDigests, finishedView, isTaskFact, joinsBatch, needsPerson, quietCardView, wantedBeforePairing } from "./chat-quiet.js";
 import { BATCH_MS, chatText, chatTitle } from "./chat-voice.js";
 import { LEAD_SAY_KIND, enqueueLeadLapses, leadSayEarlier, leadSayText, leadSubjectOf } from "./lead-voice.js";
-import { leadChannelOf } from "./lead-context.js";
+import { leadChannelOf, type ContextView } from "./lead-context.js";
 import { promiseChannelOf } from "./lead-commitments.js";
 import { chatOutcome, isAdmittedWait, isLeadWait, type ChatDoneOutcome, type ChatWaitOutcome } from "./chat-message-states.js";
 import { phoneText, PHONE_HELP, phoneCommand, phoneStatus, phoneTaskView, phoneTaskChoices, phoneTaskListText, resolvePhoneTask, phoneFocusText, PHONE_NO_MATCH, PHONE_BACK_TO_LEAD } from "./telegram-status.js";
@@ -688,7 +688,7 @@ export async function processChatEvent(
         message: text,
         requestId: request,
         ...(context?.task
-          ? { context: focusTask !== null && targets.length === 0 ? focusContextFor(context.task) : replyContextFor(context.task, context.run ?? null) }
+          ? taskChatContext(context.task, focusTask !== null && targets.length === 0 ? focusContextFor : id => replyContextFor(id, context.run ?? null))
           : {}),
         ...(options.subscriptionRunner
           ? { subscriptionRunner: options.subscriptionRunner }
@@ -992,7 +992,9 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
   try {
     outcome = await runLeadTurn({
       store, who, session, thread, config, key: null, message: row.text, requestId: row.request,
-      ...(row.context === null ? {} : { context: row.context }),
+      ...(row.context === null ? {} : row.taskId === null ? { context: row.context }
+        : taskChatContext(row.taskId, row.context === focusContextFor(row.taskId) ? focusContextFor
+          : id => replyContextFor(id, row.sourceRun, replyImage), row.context)),
       ...(replyImage === undefined ? {} : { replyImage }),
       ...(options.subscriptionRunner === undefined ? {} : { subscriptionRunner: options.subscriptionRunner }),
       clock: now, evidenceRoot: options.evidenceRoot, revalidate, mediaDelivery: "documents", channel: "telegram", onProgress: live.push,
@@ -1903,4 +1905,12 @@ function offerNotice(options: ChatDeliveryOptions, notification: Notification, b
         }
       }
     });
+}
+
+
+// A saved message from an older composer may have different words. Only restore handles
+// when the complete server-authored template agrees with the saved reply target.
+function taskChatContext(id: string, render: (id: string) => string, context = render(id)) {
+  const contextView: ContextView = (redact, task) => context === render(id) ? render(task(id)) : redact(context);
+  return { context, contextView };
 }

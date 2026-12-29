@@ -75,7 +75,8 @@ test.each(["background", "disconnected"] as const)("ending a %s phone session on
   const store = openStore(":memory:"), dir = mkdtempSync(join(tmpdir(), "phone-lock-"));
   const now = new Date("2026-12-28T12:00:00Z"), host = "127.0.0.1:49321";
   const operator = addApprover(store, "operator", now);
-  if (!operator.ok || !addApprover(store, "alex", now, { name: "operator", token: operator.token }).ok) throw Error("approvers");
+  if (!operator.ok || !["alex", "kim"].every(name => addApprover(store, name, now, { name: "operator", token: operator.token }).ok)) throw Error("approvers");
+  if (!store.setAccountProjects("kim", [dir], "operator", now).ok) throw Error("limited");
   vi.useFakeTimers({ toFake: ["Date"], now });
   const server = createDecisionServer({ store, clock: () => now, allowedHosts: [host], repos: [dir], evidenceRoot: dir, configDir: dir });
   try {
@@ -89,7 +90,7 @@ test.each(["background", "disconnected"] as const)("ending a %s phone session on
     const actions = phoneActionsOf(server)!, key = simulatedPasskey(), handle = derivePasskeyUserHandle(workspaceId, "alex");
     await enrollAndUnlock(actions, phone, key, handle, { coverage: 1 });
     const mac = (account: string) => {
-      const id = (account === "alex" ? "a" : "b").repeat(64), csrf = "c".repeat(64);
+      const id = account.charCodeAt(0).toString(16).repeat(32), csrf = "c".repeat(64);
       store.saveWebSession({ idHash: PersistentSessions.hash(id), account, csrf, role: "approver",
         generation: store.approverGeneration(account)!, createdAt: now.getTime(), lastSeen: now.getTime(), project: null, projectRevision: 0,
         ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
@@ -105,7 +106,7 @@ test.each(["background", "disconnected"] as const)("ending a %s phone session on
           { method: "POST", body: new URLSearchParams({ csrf, device: phone.deviceId, session }).toString() })).status,
       };
     };
-    const mine = mac("alex"), other = mac("operator");
+    const mine = mac("alex"), other = mac("kim"), owner = mac("operator");
     const [open] = await mine.list();
     expect(open?.device).toBe(phone.deviceId);
     phoneActivity(store, phone, now, event);
@@ -114,6 +115,7 @@ test.each(["background", "disconnected"] as const)("ending a %s phone session on
     expect.soft(await mine.list()).toMatchObject([{ session: open!.session }]);
     expect.soft(await other.list()).toEqual([]);
     expect.soft(await other.end(open!.session)).toBe(409);
+    expect.soft(await owner.list()).toMatchObject([{ session: open!.session }]);
     expect.soft(await mine.end(open!.session)).toBe(200);
     phoneActivity(store, phone, now, event === "background" ? "foreground" : "connected");
     expect(active()).toBeNull();
@@ -122,6 +124,10 @@ test.each(["background", "disconnected"] as const)("ending a %s phone session on
     await actions.passkeyUnlock(phone, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle) });
     expect(await mine.end(open!.session)).toBe(409);
     expect(active()?.id).toBe(challenge);
+    expect(await owner.end(challenge)).toBe(200);
+    expect(active()).toBeNull();
+    const again = await actions.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await actions.passkeyUnlock(phone, { coverage: 1, challenge: again.challenge, assertion: assertionPayload(key, again.challenge, handle) });
     phoneActivity(store, phone, now, event);
     now.setTime(now.getTime() + 120_000);
     expect(await mine.list()).toEqual([]);

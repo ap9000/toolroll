@@ -521,10 +521,10 @@ export function resolveRouteCandidates(
   return { ok: true, candidates: out as RouteCandidates };
 }
 
-/** Parse `<provider>:<model>` on the first colon (preserving `:free` suffixes on OpenRouter models). */
+/** A model itself can include slashes and a :free suffix. */
 function parseTaskAgentSpec(raw: string, flag: "--builder" | "--reviewer"): { ok: true; spec: ExactSpec } | { ok: false; problem: string } {
   const trimmed = raw.trim();
-  const sep = trimmed.indexOf(":");
+  const sep = trimmed.search(/[:/]/);
   const provider = sep > 0 ? trimmed.slice(0, sep).trim() : "";
   const model = sep > 0 ? trimmed.slice(sep + 1).trim() : "";
   if (provider === "" || model === "") {

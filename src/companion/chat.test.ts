@@ -4,6 +4,10 @@
  */
 import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { astra, leadModels } from "../../test/lead-effort.js";
+import { leadCatalog } from "../lead-effort.js";
 import { addApprover, approve, machineActing } from "../scope.js";
 import { openStore, type ChatConfig, type Store } from "../store.js";
 import { fileTaskProposal } from "../proposal.js";
@@ -30,7 +34,7 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 
 const T0 = new Date("2026-11-28T12:00:00.000Z");
 const REPO = "/repo/chat";
-const CONFIG: ChatConfig = { provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
+const CONFIG: ChatConfig = { effort: null, provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
 const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const LEAD = { kind: "lead" } as const;
 
@@ -750,6 +754,45 @@ describe("the queued phone turn (F2, F3)", () => {
     expect(machineActing()).toBe(false);
     expect(store.listNotifications("all")).toContainEqual(expect.objectContaining({ kind: "turn-finished", recipient: "alex", pushClass: null }));
     await runtime.close();
+  });
+
+  test("a phone watch tick and queue claim never read the model list", async () => {
+    leadModels();
+    const config = { ...CONFIG, priceInMicrousd: 0, priceOutMicrousd: 0, provider: "codex-subscription" as const, model: astra, effort: "persistent" as const };
+    store.setChatConfig(config, "alex", T0);
+    const { chat } = harness({ enabled: () => ({ ok: true, billing: "subscription", config, key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey(config.provider) }) });
+    const phone = pairPhone("watch");
+    const ticks: unknown[] = [];
+    const watch = chat.chatWatchSubscribe(phone, { thread: LEAD }, data => ticks.push(JSON.parse(data.toString())));
+    const read = vi.spyOn(fs, "readFileSync");
+    const stat = vi.spyOn(fs, "lstatSync");
+    syncBuiltinESMExports();
+    let claimed = false;
+    const queue = runtimeWith(async () => answer("unused"), {
+      provider: repo => ({ config: leadConfigFor(store, repo)!, key: null }),
+      runTurn: async input => { claimed = input.config.effort === "persistent"; return { ok: false, refused: "standing", message: "stop" }; },
+    });
+    const catalog = ([path]: readonly unknown[]) => String(path).endsWith("models_cache.json");
+    try {
+      await Promise.resolve();
+      ticks.length = 0;
+      send(chat, phone, "hello", KEY(1));
+      chat.turnStarted(0);
+      await queue.drain();
+      expect(claimed).toBe(true);
+      expect(ticks.length).toBeGreaterThan(0);
+      expect(stat.mock.calls.filter(catalog)).toHaveLength(0);
+      expect(read.mock.calls.filter(catalog)).toHaveLength(0);
+      for (let i = 0; i < 2; i++) expect(leadCatalog().effortsFor(config.provider, astra)).toContain("persistent");
+      expect(stat.mock.calls.filter(catalog)).toHaveLength(2);
+      expect(read.mock.calls.filter(catalog)).toHaveLength(1);
+    } finally {
+      read.mockRestore();
+      stat.mockRestore();
+      syncBuiltinESMExports();
+      if (watch.ok) watch.unsubscribe();
+      await queue.close();
+    }
   });
 
   test("it gets no workbench look and no instant actions", async () => {

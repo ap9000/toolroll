@@ -86,10 +86,10 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
   function sendGalleryUse(response: ServerResponse, who: Who, template: NonNullable<ReturnType<typeof galleryTemplateOf>>, projects: readonly string[], repo: string, given: GalleryAnswers | null, name: string, notice: string | null, said: string | null = null): void {
     const answers = given ?? galleryDefaults(store, template, repo);
     let preview: GalleryPreview | null = null, problem = notice;
-    try { preview = previewGallery(store, template, repo, answers, who.name); }
+    try { preview = previewGallery(store, template, repo, answers, who.name, toolHome); }
     catch (error) { problem = error instanceof Error ? error.message : "That can't be made here."; }
     const diagram = preview?.built.definition ?? galleryDiagram(template);
-    const tools = preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo));
+    const tools = preview?.tools ?? galleryToolsOf(template, diagram, connectionsOf(store, repo, toolHome));
     const canAct = who.via === "cookie";
     const sensitive = (preview !== null && galleryAdmitsAnyone(template)) || (canAct && tools.some(t => t.state !== "connected" && t.state !== "taken"));
     return sendScreen(response, problem !== null && preview === null && notice !== null ? 400 : 200, {
@@ -166,7 +166,7 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
       projects: projects.map(path => ({ path, name: projectName(path) })),
       canUse,
       group: url.searchParams.get("group") ?? "all",
-      connections: repo === null ? null : connectionsOf(store, repo),
+      connections: repo === null ? null : connectionsOf(store, repo, toolHome),
       ask: { value: described ?? "", error: askError },
       recipes,
       starters: repo === null ? null : (() => {
@@ -1258,7 +1258,7 @@ export function newFlowViewData(input: {
   projects: { path: string; name: string }[];
   canUse: boolean;
   group: string;
-  connections: readonly { id: string; state: "connected" | "open" | "taken" }[] | null;
+  connections: readonly { id: string; state: import("../tool-connection.js").ConnectionState | "open" | "taken" }[] | null;
   ask: { value: string; error: string | null };
   recipes: BrowserNewFlowView["recipes"];
   starters: BrowserNewFlowView["starters"];

@@ -1,3 +1,4 @@
+import ToolrollShared
 import ToolrollSharedUI
 import SwiftUI
 import ToolrollCompanionCore
@@ -11,6 +12,7 @@ struct AgentsModelsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var project: String
     @State private var settings: AgentSettings?
+    @State private var loadedPairing: String?
     @State private var editing: AgentSettings.Choice?
     @State private var problem: String?
     @State private var checking = false
@@ -37,7 +39,7 @@ struct AgentsModelsView: View {
                 .onChange(of: settings?.project) { _, _ in
                     guard !didJump, let focus, let settings else { return }
                     didJump = true
-                    if settings.canChange, let role = settings.roles.first(where: { $0.role == focus }) {
+                    if settings.canChange || (appState.isDemoMode && focus == "lead"), let role = settings.roles.first(where: { $0.role == focus }) {
                         editing = role
                     } else if settings.canChange && (focus == "add" || focus.hasPrefix("install-")) {
                         showSetup = true
@@ -48,16 +50,25 @@ struct AgentsModelsView: View {
         }
         .phoneTitle(leadOnly ? "Lead" : "Agents & Models")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: project) { await load() }
+        .task(id: [appState.chatScope, project]) {
+            if loadedPairing != appState.chatScope, settings != nil {
+                editing = nil
+                settings = nil
+                showSetup = false
+                if project != "all" { project = "all"; return }
+            }
+            await load()
+        }
         .navigationDestination(isPresented: $showSetup) {
             if let settings { setup(settings) }
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
         .sheet(item: $editing) { choice in
-            if let settings {
-                ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
+            if let settings, loadedPairing == appState.chatScope {
+                ModelList(appState: appState, settings: settings, choice: choice, pairing: loadedPairing, saved: { [loadedPairing] updated in
+                    guard loadedPairing == appState.chatScope, updated.project == project else { return }
                     self.settings = updated
-                }, addProvider: { editing = nil; showSetup = true }, search: modelQuery)
+                }, addProvider: { editing = nil; showSetup = true }, search: modelQuery, selection: choice.selection)
             }
         }
     }
@@ -83,13 +94,14 @@ struct AgentsModelsView: View {
                             Button("All projects") { project = "all" }
                         }
                     }
-                } else if let settings, settings.project == project {
+                } else if let settings, loadedPairing == appState.chatScope, settings.project == project {
                     scopePicker(settings).id("scope")
+                    if chat == nil { ToolDiagnosticsSection(settings.toolDiagnostics) }
                     if chat?.thread.taskId == nil { roleRows(settings) }
                     if leadOnly {
                         Section {
                             NavigationLink("Agents & Models…") {
-                                AgentsModelsView(appState: appState, project: project)
+                                AgentsModelsView(appState: appState, project: project).id(appState.chatScope)
                             }
                         }
                     } else if settings.canChange {
@@ -156,6 +168,7 @@ struct AgentsModelsView: View {
     private func roleRows(_ data: AgentSettings) -> some View {
         Section {
             ForEach(data.roles.filter { !leadOnly || $0.role == "lead" }) { choice in
+                let editable = data.canChange || (appState.isDemoMode && choice.role == "lead")
                 Button { editing = choice } label: {
                     HStack(spacing: 12) {
                         let group = data.catalog.first { $0.provider == choice.provider }
@@ -163,18 +176,19 @@ struct AgentsModelsView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(choice.title)
                             Text(choice.summary(group)).foregroundStyle(.secondary)
+                            if choice.effortUnavailable == true { Text(LeadModel.unavailable).font(.footnote) }
                             if project != "all" && !choice.overridden {
                                 Text("Using defaults").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                         Spacer(minLength: 0)
-                        if data.canChange { Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary) }
+                        if editable { Image(systemName: Vocabulary.Symbols.next).font(.footnote).foregroundStyle(.secondary) }
                     }
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(!data.canChange || checking)
+                .disabled(!editable || checking)
                 .accessibilityIdentifier("models.role.\(choice.role)")
                 .id(choice.role)
             }
@@ -250,6 +264,7 @@ struct AgentsModelsView: View {
         do {
             let read = try await appState.agentSettings(project: requested, check: check)
             guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
+            loadedPairing = pairing
             settings = read
         } catch {
             guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
@@ -296,7 +311,7 @@ private extension AgentSettings.Choice {
         if provider.hasSuffix("-api") { return "\(name) · \(model ?? "Default") · Mac only" }
         guard let model, model != "default" else { return name }
         let label = group?.options.first { $0.value == model }?.label.components(separatedBy: " · ").first
-        return "\(name) · \(label ?? model)"
+        return [name, label ?? model, effort.map(LeadModel.label(for:))].compactMap { $0 }.joined(separator: " · ")
     }
 }
 
@@ -321,10 +336,13 @@ private struct ModelList: View {
     let appState: CompanionAppState
     let settings: AgentSettings
     let choice: AgentSettings.Choice
+    let pairing: String?
     let saved: (AgentSettings) -> Void
     let addProvider: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State var search = ""
+    @State var selection: LeadSelection
+    private var editingLead: Bool { choice.role == "lead" && settings.offersLeadEffort }
     private struct Review {
         let choice: ModelChange
         let challenge: ApprovalChallengeResponse
@@ -335,6 +353,10 @@ private struct ModelList: View {
     @State private var problem: String?
 
     var body: some View {
+        ScrollViewReader { proxy in models(proxy) }
+    }
+
+    private func models(_ proxy: ScrollViewProxy) -> some View {
         NavigationStack {
             let groups = settings.groups(for: choice.role, search: search)
             List {
@@ -342,11 +364,20 @@ private struct ModelList: View {
                     Section {
                         if appState.hasSeveralMacs { LabeledContent("Mac", value: appState.workspaceLabel) }
                         LabeledContent("Project", value: settings.scopeLabel ?? "Unavailable")
+                        if editingLead {
+                            let model = settings.leadModel(selection)
+                            let agent = settings.catalog.first { $0.provider == selection.provider }?.label
+                            let label = model?.label ?? (selection.model.isEmpty ? "Choose below" : selection.model)
+                            LabeledContent("Model", value: [agent, label].compactMap { $0 }.joined(separator: " · "))
+                                .id("lead.selection")
+                            LeadEffortPicker(model: model, effort: $selection.effort,
+                                             unavailable: choice.effortUnavailable == true && selection == choice.selection)
+                        }
                         if choice.overridden && search.isEmpty {
                             Button("Reset to defaults") { save(provider: nil, model: nil) }
                         }
                     }
-                    Button("Add a provider…", action: addProvider).disabled(saving)
+                    if !appState.isDemoMode { Button("Add a provider…", action: addProvider).disabled(saving) }
                     if choice.role == "review", search.isEmpty, settings.canChange, let offer = settings.reviewSuggestion,
                        !appState.lists["review-default"].hidden {
                         VStack(alignment: .leading, spacing: 4) {
@@ -374,8 +405,13 @@ private struct ModelList: View {
                     ForEach(groups) { group in
                         Section {
                             ForEach(group.options) { option in
-                                let selected = group.provider == choice.provider && option.value == choice.model
-                                Button { save(provider: group.provider, model: option.value) } label: {
+                                let selected = group.provider == selection.provider && option.value == selection.model
+                                Button {
+                                    if editingLead {
+                                        selection.select(group.provider, option)
+                                        proxy.scrollTo("lead.selection", anchor: .top)
+                                    } else { save(provider: group.provider, model: option.value) }
+                                } label: {
                                     HStack {
                                         Text(option.label).multilineTextAlignment(.leading)
                                         Spacer()
@@ -414,6 +450,15 @@ private struct ModelList: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }
                 ToolbarItem(placement: .confirmationAction) {
                     if saving { ProgressView("Saving…") }
+                    else if editingLead {
+                        Button("Save") {
+                            let clear = choice.effort != nil || choice.effortUnavailable == true
+                            let effort = selection.effort == "auto" && !clear ? nil : selection.effort
+                            submit(ModelChange(settings: settings, role: "lead", provider: selection.provider,
+                                               model: selection.model, effort: effort), pairing: pairing)
+                        }
+                        .disabled(settings.leadModel(selection) == nil)
+                    }
                 }
             }
             .alert("Change these models?", isPresented: Binding(get: { review != nil }, set: { if !$0 { review = nil } }), presenting: review) { pending in
@@ -429,21 +474,26 @@ private struct ModelList: View {
             } message: { Text(problem ?? "") }
         }
         .themedSheetBackground()
-        .presentationDetents([.medium, .large])
+        .presentationDetents(editingLead ? [.large] : [.medium, .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(saving)
     }
 
     private func save(provider: String?, model: String?) {
-        submit(ModelChange(settings: settings, role: choice.role, provider: provider, model: model), pairing: appState.chatScope)
+        submit(ModelChange(settings: settings, role: choice.role, provider: provider, model: model), pairing: pairing)
     }
 
     private func submit(_ change: ModelChange, pairing: String?, confirmed: ApprovalChallengeResponse? = nil) {
-        guard !saving else { return }
+        guard !saving, pairing == appState.chatScope else { return }
         saving = true
         Task {
             defer { saving = false }
             do {
+                if appState.isDemoMode && settings.digest == "demo" {
+                    saved(try await appState.saveSampleLead(change))
+                    dismiss()
+                    return
+                }
                 let challenge: ApprovalChallengeResponse
                 if let confirmed {
                     challenge = confirmed

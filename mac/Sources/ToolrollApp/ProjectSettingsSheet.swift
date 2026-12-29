@@ -22,7 +22,6 @@ public struct ProjectSettingsSheet: View {
 
     @State private var concurrency: Int = 1
 
-    @State private var touchIDPasswordDraft: String = ""
     @State private var newDirectionScope: String = "global"
     @State private var newDirectionText: String = ""
     @State private var isSavingDirection: Bool = false
@@ -60,7 +59,8 @@ public struct ProjectSettingsSheet: View {
                     } label: {
                         HStack(spacing: 4) {
                             Text(selectedProjectName.isEmpty ? "Select project" : selectedProjectName)
-                                .font(.system(size: 11.5, weight: .medium))
+                                .font(.callout.weight(.medium))
+                                .lineLimit(1).truncationMode(.middle).help(selectedProjectName)
                             Image(systemName: "chevron.up.chevron.down")
                                 .font(.system(size: 8.5, weight: .semibold))
                         }
@@ -68,7 +68,7 @@ public struct ProjectSettingsSheet: View {
                     }
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)
-                    .fixedSize()
+                    .frame(maxWidth: 360, alignment: .leading)
                 }
 
                 Spacer()
@@ -117,7 +117,6 @@ public struct ProjectSettingsSheet: View {
             }
 
             WorkspaceForm {
-                AgentsSection(store: store)
                 if store.activeProfile.isDemo {
                     Text("Connect a workspace to change project settings.").foregroundStyle(.secondary)
                 } else {
@@ -136,7 +135,7 @@ public struct ProjectSettingsSheet: View {
                             .buttonStyle(.link)
                         }
                         liveViewSection(snap)
-                        networkSection(snap)
+                        if snap.canEditNetwork { networkSection(snap) }
                         worktreeSetupSection(snap)
                         concurrencySection(snap)
                     } else if isLoading {
@@ -145,8 +144,6 @@ public struct ProjectSettingsSheet: View {
                         Text("Select a connected project to manage its settings.").foregroundStyle(.secondary)
                     }
                     standingDirectionsSection
-                    if !store.usesSavedLogin { touchIDSection }
-                    backgroundServiceSection
                 }
             }
         }
@@ -164,7 +161,6 @@ public struct ProjectSettingsSheet: View {
             Task {
                 await loadSettings()
                 await store.loadStandingDirections()
-                await store.refreshBackgroundServiceStatus()
             }
         }
     }
@@ -175,7 +171,7 @@ public struct ProjectSettingsSheet: View {
             badge: snap.liveCommandsShown ? "Commands shown" : "Commands hidden",
             subtitle: snap.liveCommandsShown
                 ? "Shell commands and stdout appear in Agent Activity from the next run."
-                : "Shell commands are hidden by default so secrets aren't logged. Turn this on to see exact commands and output on future runs."
+                : "Showing commands and output on future runs can expose secrets in logs."
         ) {
             if snap.liveCommandsShown {
                 HStack {
@@ -187,7 +183,7 @@ public struct ProjectSettingsSheet: View {
                 }
             } else {
                 HStack(spacing: 8) {
-                    SecureField("Toolroll password to enable…", text: $liveViewPassword)
+                    SecureField("Toolroll password", text: $liveViewPassword)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
@@ -225,15 +221,15 @@ public struct ProjectSettingsSheet: View {
         settingsSection(
             title: "Network & Local Services",
             badge: snap.networkLocalAny ? "Localhost allowed" : "Localhost blocked",
-            subtitle: "Allowing local services lets Vite/Nitro prerendering and local test servers bind localhost ports on Mac. Applies to newly scoped tasks."
+            subtitle: "Idle tasks need fresh approval. Running tasks keep their current network access."
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 Toggle(isOn: $networkLocalAny) {
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("Allow this Mac's local services (localhost / ::1)")
+                        Text("Allow access to local services")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(ToolrollPalette.ink)
-                        Text("Required for prerender servers (`vite build`) and local test servers.")
+                        Text("Includes test servers and other programs listening on the build computer.")
                             .font(.system(size: 11))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
@@ -246,7 +242,7 @@ public struct ProjectSettingsSheet: View {
                         Text("Open outbound network")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(ToolrollPalette.ink)
-                        Text("Off = agent provider + package registries + extra hosts below.")
+                        Text("When on, builds can reach any host.")
                             .font(.system(size: 11))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
@@ -255,7 +251,7 @@ public struct ProjectSettingsSheet: View {
                 .controlSize(.small)
 
                 if !networkOpen {
-                    TextField("Extra allowed hosts (comma or space separated, e.g. api.stripe.com)", text: $networkHosts)
+                    TextField("Extra hosts, separated by commas or spaces", text: $networkHosts)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11.5))
                         .padding(.horizontal, 9)
@@ -264,7 +260,7 @@ public struct ProjectSettingsSheet: View {
                 }
 
                 HStack(spacing: 8) {
-                    SecureField("Toolroll password to save network…", text: $networkPassword)
+                    SecureField("Toolroll password", text: $networkPassword)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
@@ -302,7 +298,7 @@ public struct ProjectSettingsSheet: View {
         settingsSection(
             title: "Worktree Setup",
             badge: nil,
-            subtitle: "Runs once in each new worktree before offline agents start."
+            subtitle: "Runs once in each new worktree before the agent starts."
         ) {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("e.g. pnpm install --frozen-lockfile", text: $setupCommand)
@@ -313,7 +309,7 @@ public struct ProjectSettingsSheet: View {
                     .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
 
                 HStack(spacing: 8) {
-                    SecureField("Toolroll password to approve setup…", text: $setupPassword)
+                    SecureField("Toolroll password", text: $setupPassword)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
@@ -349,94 +345,19 @@ public struct ProjectSettingsSheet: View {
     }
 
     private func concurrencySection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        settingsSection(
-            title: "Parallel Builds",
-            badge: "Up to \(concurrency)",
-            subtitle: "How many agent builds can run simultaneously in this project."
-        ) {
-            HStack(spacing: 10) {
-                Stepper(value: $concurrency, in: 1...8) {
-                    Text("\(concurrency) \(concurrency == 1 ? "build" : "builds") at once")
-                        .font(.system(size: 12))
-                        .foregroundStyle(ToolrollPalette.ink)
-                }
-                Spacer()
-                Button("Save") {
-                    Task { [sender = store.sender] in await saveConcurrency(snap: snap, from: sender) }
-                }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            }
-        }
-    }
-
-    private var touchIDSection: some View {
-        settingsSection(
-            title: "\(store.touchIDLabel) Approvals",
-            badge: store.isTouchIDEnabled ? "Enabled" : "Off",
-            subtitle: "Store your Toolroll password in macOS Keychain behind \(store.touchIDLabel) so approving plans, settings, and agent requests takes one tap. Never bypasses server authentication."
-        ) {
-            if !store.isTouchIDAvailable {
-                Text("Touch ID or Mac device-owner authentication is unavailable on this Mac.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(ToolrollPalette.muted)
-            } else if store.isTouchIDEnabled {
-                HStack(spacing: 8) {
-                    Image(systemName: store.touchIDSystemImage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(ToolrollPalette.success)
-                    Text("Ready for 1-tap \(store.touchIDLabel) approvals across tasks, settings, and agent requests.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Spacer()
-                    Button("Disable") {
-                        store.disableTouchID()
-                        feedback = (false, "\(store.touchIDLabel) disabled and removed from Keychain.")
+        Section("Parallel Builds") {
+            if snap.concurrency != nil {
+                HStack {
+                    Stepper(value: $concurrency, in: 1...8) {
+                        Text("\(concurrency) \(concurrency == 1 ? "build" : "builds") at once")
+                    }
+                    Button("Save") {
+                        Task { [sender = store.sender] in await saveConcurrency(snap: snap, from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
             } else {
-                HStack(spacing: 8) {
-                    SecureField("Enter Toolroll password once to enable \(store.touchIDLabel)…", text: $touchIDPasswordDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
-                        .onSubmit {
-                            enableTouchIDFromDraft()
-                        }
-                    ForgotPasswordLink()
-                    Button("Enable \(store.touchIDLabel)") {
-                        enableTouchIDFromDraft()
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    .disabled(touchIDPasswordDraft.isEmpty)
-                }
-            }
-        }
-    }
-
-    private var backgroundServiceSection: some View {
-        let status = store.backgroundServiceStatus
-        let isOn = status?.enabled ?? false
-        return settingsSection(
-            title: "Background Service (Start at Login)",
-            badge: isOn ? "Starts at login" : "Manual",
-            subtitle: status?.detail ?? "Keep Toolroll running quietly in the background (`toolroll background on`) so Claude Code, Codex, and Toolroll.app can always reach it without running `toolroll up` manually."
-        ) {
-            HStack(spacing: 10) {
-                if store.isUpdatingBackgroundService {
-                    ProgressView().controlSize(.small)
-                }
-                Spacer()
-                Button(isOn ? "Turn Off Login Item" : "Enable Background Service") {
-                    Task {
-                        let res = await store.setBackgroundServiceEnabled(!isOn)
-                        feedback = (!res.ok, res.message)
-                    }
-                }
-                .buttonStyle(KitButtonStyle(isOn ? .ghost : .primary, compact: true))
-                .disabled(store.isUpdatingBackgroundService)
+                Text("Unavailable").foregroundStyle(.secondary)
             }
         }
     }
@@ -617,19 +538,11 @@ public struct ProjectSettingsSheet: View {
             networkLocalAny = snap.networkLocalAny
             networkOpen = snap.networkOpen
             networkHosts = snap.networkHosts
-            concurrency = snap.concurrency
+            if let limit = snap.concurrency { concurrency = limit }
             if setupCommand.isEmpty {
                 setupCommand = snap.suggestedSetupCommand
             }
         }
-    }
-
-    private func enableTouchIDFromDraft() {
-        let pw = touchIDPasswordDraft
-        touchIDPasswordDraft = ""
-        guard !pw.isEmpty else { return }
-        let res = store.enableTouchID(password: pw)
-        feedback = (!res.ok, res.message)
     }
 
     private func toggleLiveCommands(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool, from sender: Sender, passwordOverride: String? = nil) async {

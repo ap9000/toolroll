@@ -17,12 +17,20 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolve, sep } from "node:path";
+import type { ProjectIdentities } from "./project-identity.js";
 
 /** One console's answer for a resolved path. `pointer`: the path came from a file a build can write (a checkout's
  * `.git` or `commondir`), so the console's own folders (build checkouts among them) don't vouch for it by spelling. */
-export type FolderGate = (path: string, pointer: boolean) => boolean;
+export type FolderGate = ((path: string, pointer: boolean) => boolean) & {
+  identities?: ProjectIdentities;
+};
 
 const scope = new AsyncLocalStorage<FolderGate>();
+
+// A second look must update the very cache that held the read back, including in a queued turn.
+export function scopedFolderIdentities(): ProjectIdentities | undefined {
+  return scope.getStore()?.identities;
+}
 
 /** What a caller says, and throws, when the gate holds a read back. */
 export const FOLDER_DIDNT_ANSWER = "the folder didn't answer";

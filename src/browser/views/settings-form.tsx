@@ -10,6 +10,7 @@ import {
   KFacts,
   KFormRow,
   KIcon,
+  RowStatusGlyph,
   KInfoLine,
   KInput,
   KLinkButton,
@@ -377,7 +378,7 @@ function problemFromHtml(page: string): string | null {
   }
 }
 
-export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec; children?: React.ReactNode }): React.ReactElement {
+export function SettingsSectionForm({ form, leadingFields, children }: { form: SettingsFormSpec; leadingFields?: React.ReactNode; children?: React.ReactNode }): React.ReactElement {
   const pagePath = usePagePath();
   const [stepUpValue, setStepUpValue] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -444,6 +445,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
   if (!form.proof || !proofRow) {
     return (
       <HiddenPostForm action={form.action} id={formId} hiddenFields={form.hidden}>
+        {leadingFields}
         {form.fields.map((field, idx) => (
           <SettingsFieldView key={idx} field={field} />
         ))}
@@ -661,6 +663,7 @@ export function SettingsSectionForm({ form, children }: { form: SettingsFormSpec
         }}
         onSubmit={handleSubmit}
       >
+        {leadingFields}
         {form.fields.map((field, idx) => (
           <SettingsFieldView key={idx} field={field} />
         ))}
@@ -825,6 +828,7 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
                   {...(rec.backupState ? { "data-backup-state": rec.backupState } : {})}
                   title={
                     <>
+                      {rec.badgeTone === "needs" ? <RowStatusGlyph tone="needs" /> : null}
                       {rec.mono ? <span className="k-mono">{rec.title}</span> : rec.title}{" "}
                       {rec.badge ? <KChip word={rec.badge} tone={rec.badgeTone === "ok" ? "done" : rec.badgeTone === "bad" ? "failed" : ""} /> : null}
                     </>

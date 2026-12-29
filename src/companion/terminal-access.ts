@@ -138,9 +138,9 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
         }
         requireTerminal(!choices.size);
       } else requireTerminal(edit.exceptions === undefined);
-      requireTerminal(changes.length);
+      // Saving the choices already in force succeeds: nothing to write, but a missing project's route is still cleared below.
       // The first exception must not turn an untouched phone into a legacy exceptions-only phone.
-      if (defaults.revision === 0 && defaults.before === "watch" && !changes.some(change => change.row === defaults)) {
+      if (changes.length && defaults.revision === 0 && defaults.before === "watch" && !changes.some(change => change.row === defaults)) {
         changes.push({ row: defaults, next: { level: defaults.before, relay: defaults.previousRelay }, inherit: false });
       }
       // A failed password attempt must commit its lockout accounting.

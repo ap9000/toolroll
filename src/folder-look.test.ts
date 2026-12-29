@@ -3,7 +3,9 @@
  * deadline, identical looks share one child and every look holds a slot until its process is gone, files are read
  * bounded, and a look stays out of other drives and ~/Library except inside the very root the person chose there.
  */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { MessageChannel } from "node:worker_threads";
+import { setImmediate as nextCheck } from "node:timers/promises";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,6 +28,27 @@ function stuckRunner(): { runner: FolderLookRunner; started: () => number; end: 
 }
 
 describe("a folder that doesn't answer", () => {
+  test("a reply already in the pipe when the deadline runs still counts", async () => {
+    const { port1, port2 } = new MessageChannel();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const runner: FolderLookRunner = () => {
+        const answer = new Promise<unknown>(accept => port1.once("message", accept));
+        port2.postMessage({ ok: true, value: "waiting" });
+        return { answer, ended: Promise.resolve() };
+      };
+      // Run the timer before the next poll, as when the console was busy past the deadline.
+      await nextCheck();
+      const result = lookFolders({ op: "identities", paths: [base] }, { runner, deadlineMs: 40 });
+      vi.advanceTimersByTime(40);
+      expect(await result).toMatchObject({ ok: true, value: "waiting" });
+    } finally {
+      vi.useRealTimers();
+      port1.close();
+      port2.close();
+    }
+  });
+
   test("is cut off at the deadline; eight callers at once, however they spell it, share one child until it ends", async () => {
     const stuck = stuckRunner();
     const at = Date.now();

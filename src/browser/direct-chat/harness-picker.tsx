@@ -1,7 +1,7 @@
 /** Quiet inline Agent · Model · Effort picker for the Direct Chat composer bar, plus its unready-agent fix note. */
 import { ProviderMark } from "../components/provider-mark.js";
 import type { BrowserDirectChatAgent, BrowserDirectChatModelItem } from "../views/extra-types.js";
-import { effortWords } from "./helpers.js";
+import { effortWords } from "../../claude-efforts.js";
 
 /** An agent's fix on a line of its own: the command to run, and any words after it outside the code. */
 function FixCommand({ fix }: { fix: string }) {

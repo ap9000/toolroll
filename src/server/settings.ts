@@ -1,7 +1,8 @@
 import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
 import { cardButtonProject } from "../chat-card.js";
-import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
+import { leadCatalog, effortProblem } from "../lead-effort.js";
+import { leadConfigFor, projectLead, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { projectCanvas } from "./library.js";
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
@@ -153,7 +154,7 @@ import { starterOf,switchOnStarter } from "../flow-starters.js";
 import { disconnectGoogle,googleConnected,googleConsent,readGoogleMail,saveGoogleClient } from "../google-mail.js";
 import { onePasswordItems, onePasswordTool } from "../agent-thread/onepassword.js";
 import { DestinationIssue, forgetServiceAccountToken, hasServiceAccount, saveServiceAccountToken } from "../agent-thread/secret-destinations.js";
-import { STATE_WORDS, secretsNote, type Integration, type IntegrationGroup, type SecretsKept } from "../integrations.js";
+import { STATE_WORDS, integrationSummary, secretsNote, type Integration, type IntegrationGroup, type SecretsKept } from "../integrations.js";
 import { setYouiyouxIntake } from "../youiyoux-intake.js";
 import { clearProviderKey, keyStatus, plausibleKey, PROVIDER_KEY_ENV, readAuthMode, readProviderKey, saveProviderKey, setAuthMode, SUBSCRIPTION_CAPABLE, verdictWords, verifyProviderKey } from "../keys.js";
 import { NOTE_SURFACE } from "../lesson-notes.js";
@@ -164,7 +165,7 @@ import { aboutYouOf } from '../lead-about.js';
 import { modelName as leadModelName, quickLeadModel } from '../lead-route.js';
 import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
-import { startConnect } from "../mcp-connect.js";
+import { grantOf, readOnlyGrant, startConnect } from "../mcp-connect.js";
 import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
 import { checkModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
@@ -496,7 +497,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const view = chosen
       ? toolsViewOf(chosen, approver ? lastChecks.known<unknown[] | null>(`codex-tools:${chosen}`)?.value ?? null : null, kit, wanted)
       : { repo: "", project: "No project", connections: [], kit, wanted, tools: [], catalog: [], found: [] };
-    if (chosen && approver) view.others = projects.filter(one => one !== chosen).map(one => ({ repo: one, project: projectName(one), open: connectionsOf(store, one).filter(c => c.state === "open").map(c => c.id) }));
+    if (chosen && approver) view.others = projects.filter(one => one !== chosen).map(one => ({ repo: one, project: projectName(one), open: connectionsOf(store, one, toolHome).filter(c => c.state === "open").map(c => c.id) }));
     return sendScreen(response, 200, settingsViewScreen("Tools", {
       kind: "settings-tools",
       view,
@@ -668,7 +669,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { response } = ctx;
     const who = browserCaller(ctx.who);
     if (!options.configDir) return refuse(response, who, 403, "An installation approver sees integrations.", "/settings");
-    const list = integrations.list();
+    const list = integrations.list().filter(one => mayCheckIntegration(who.name, one.key));
     const sections = buildIntegrationsSections(list, integrations.checking, toolSecretStorage());
     const here = onePasswordTool() !== null, account = await hasServiceAccount(options.configDir).catch(() => false);
     if (here || account) sections.push(onePasswordSection(here, account));
@@ -1020,13 +1021,18 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { url, response, now, project } = ctx;
     const who = browserCaller(ctx.who);
     const config = store.getChatConfig();
+    const { effortsFor, models, display } = leadCatalog(providerHome);
+    const shown = display(config);
+    const codexModels = modelOptions(store, "codex", now, providerHome, models);
     const facts: LeadFormFacts = {
       keyFacts: (["anthropic-api", "openrouter-api"] as const).map(one => {
         const found = chatKeyFor(one);
         return { provider: one, state: found === null ? "none" : found.source, tail: found === null || found.source === "environment" ? null : redactToken(found.key) };
       }),
       openrouterModels: chatCatalogKnown()?.map(one => one.id) ?? null,
-      liveModels: [...modelOptions(store, "claude", now, providerHome), ...modelOptions(store, "codex", now, providerHome)],
+      liveModels: [...modelOptions(store, "claude", now, providerHome), ...codexModels],
+      claudeEfforts: effortsFor("claude-subscription", "opus"),
+      codexEfforts: Object.fromEntries(codexModels.map(({ value }) => [value, effortsFor("codex-subscription", value)])),
       csrf: who.session.csrf,
       returnTo: "/settings/lead",
     };
@@ -1044,7 +1050,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       kind: "settings-lead",
       data: {
         facts,
-        current: config === null ? null : { provider: config.provider, model: config.model, weeklyCeilingMicrousd: config.weeklyCeilingMicrousd, dailyTurns: config.dailyTurns },
+        current: config === null ? null : { provider: config.provider, model: config.model, effort: shown?.effort ?? null, effortUnavailable: shown?.effortUnavailable === true, weeklyCeilingMicrousd: config.weeklyCeilingMicrousd, dailyTurns: config.dailyTurns },
         signedIn,
         command: agentSignInCommand(),
         words: leadWords(),
@@ -1804,16 +1810,22 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return problem === null ? back("said", "Service account saved. 1Password answered.") : back("problem", `Service account saved, but it doesn’t work yet. ${problem}`);
   }
   // Settings → Integrations → Check connection: one harmless read-only check of one integration, now.
+  function mayCheckIntegration(account: string, key: string): boolean {
+    if (!key.startsWith("mcp:")) return true;
+    const project = key.slice(4, key.lastIndexOf(":"));
+    return visible(project) && store.accountCanAccess(account, project);
+  }
   async function integrationsTest(ctx: HandlerContext): Promise<void> {
     const { who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.integrationsTest);
     if (!options.configDir) return refuse(response, who, 403, "An installation approver tests integrations.", "/settings");
     const key = body.get("key") ?? "";
     const back = sayTo(response, "/settings/integrations");
+    if (!mayCheckIntegration(who.name, key)) return back("problem", "That integration isn’t available.");
     const checked = (await integrations.check([key])).find(one => one.key === key);
     if (checked === undefined) return back("problem", "That integration isn't here any more.");
     return checked.state === "connected" ? back("said", `${checked.name} works${checked.account === null ? "" : ` (${checked.account})`}.`)
-      : back("problem", `${checked.name}: ${checked.action.kind === "fix" ? checked.action.words : "not set up."}`);
+      : back("problem", `${checked.name}: ${checked.action.kind === "fix" ? checked.action.words : checked.state === "unreachable" ? STATE_WORDS.unreachable : "not set up."}`);
   }
   // v104: change where monitoring goes. A step-up; the ledger keeps before → after (addresses, never secrets).
   async function monitoringSave(ctx: HandlerContext): Promise<void> {
@@ -1848,7 +1860,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { who, request, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.toolsConnect);
     const repo = body.get("repo") ?? "";
-    const reachable = (one: string) => visible(one) && consoleProjects().includes(one);
+    const reachable = (one: string) => visible(one) && store.accountCanAccess(who.name, one) && consoleProjects().includes(one);
     if (!reachable(repo)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
     // "Also connect to …": a service connected on the shown project, signed in again for another project.
     const also = body.get("also");
@@ -1872,8 +1884,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (chosen === null) return back("Choose a service to connect.");
     if (also !== null && service !== null) {
       if (!reachable(target)) return refuse(response, who, 403, "That project is outside your access.", "/projects");
-      if (connectionsOf(store, repo).find(one => one.id === service.id)?.state !== "connected") return back(`${service.label} isn't connected to ${projectName(repo)}.`);
-      if (connectionsOf(store, target).find(one => one.id === service.id)?.state !== "open") return back(`${projectName(target)} already has ${service.label}.`);
+      if (connectionsOf(store, repo, toolHome).find(one => one.id === service.id)?.state !== "connected") return back(`${service.label} isn't connected to ${projectName(repo)}.`);
+      if (connectionsOf(store, target, toolHome).find(one => one.id === service.id)?.state !== "open") return back(`${projectName(target)} already has ${service.label}.`);
     }
     // Connecting a tool stores a sign-in for it: a credential act (a password typed now, never the session, solo or not).
     // The generation is the one the password was checked against, read before it and before any wait: a rotation in
@@ -1901,13 +1913,14 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const origin = consoleOrigin(request.headers.host);
     if (origin === null) return back("Connect tools from this computer (localhost) or from your https address.");
     // Reconnect read-only (from a connected service's Tools entry): the same sign-in, asking only to read.
-    const readOnly = also === null && body.get("access") === "read";
-    const started = await startConnect({ service: service.id, repo: target, by: who.name, origin, kit: also === null ? kit : null, template, readOnly }, options.connectFetch ?? fetch);
+    const readOnly = also === null && (body.get("access") === "read" ||
+      (service.readActions !== undefined && readOnlyGrant(grantOf(repo, service.id, toolHome))));
+    const started = await startConnect({ service: service.id, repo: target, by: who.name, origin, kit: also === null ? kit : null, template, readOnly }, options.connectFetch ?? fetch, clock().getTime());
     if (!started.ok) return back(started.said);
     // After the wait: the account still stands at the generation the password proved, or nothing is started.
     const standing = store.accountOf(who.name);
     if (standing === null || standing.revokedAt !== null || standing.role !== "approver" || standing.generation !== provedGeneration || !store.accountCanAccess(who.name, target)) return back("Your sign-in changed. Connect again.");
-    for (const [key, visit] of connectVisits) if (visit.expires < Date.now()) connectVisits.delete(key);
+    for (const [key, visit] of connectVisits) if (visit.expires < clock().getTime()) connectVisits.delete(key);
     // The password above proves one thing: this connection, by this account as it is now, and (from a kit whose subagent
     // is set up) letting that subagent use this tool in this project. The callback holds the visit to exactly that.
     const kitSet = kit === null || also !== null ? null : kitOf(kit);
@@ -1989,7 +2002,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         return back("said", `Removed ${name}. No build uses it from now on.`);
       }
       if (action === "test") {
-        const test = await testToolOf(store, repo, name, now, { omitEnv: ALL_CREDENTIAL_ENV, home: toolHome });
+        const test = await testToolOf(store, repo, name, now, { ...(options.connectFetch ? { fetcher: options.connectFetch } : {}), omitEnv: ALL_CREDENTIAL_ENV, home: toolHome });
         return test === null || !test.ok ? back("problem", `${name}: ${test?.problem ?? "the test did not run."}`, `#tool-${name}`) : back("said", `${name} works: ${test.tools.length} tool${test.tools.length === 1 ? "" : "s"}.`, `#tool-${name}`);
       }
       if (action === "secret") {
@@ -2915,7 +2928,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   }
 
   /** Legacy role menus for the engine and paired phones. */
-  function roleMenus(now: Date, query: URLSearchParams) {
+  function roleMenus(now: Date, query: URLSearchParams, catalog = leadCatalog(providerHome)) {
     const runtimes = runtimeStates(store);
     const installed = new Set(runtimes.map(one => one.tool));
     const openrouter = (readProviderKey("openrouter", providerHome) ?? process.env["OPENROUTER_API_KEY"] ?? "") !== "";
@@ -2942,7 +2955,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const optionsOf = (provider: ProviderId) => {
       const known = optionsRead.get(provider);
       if (known !== undefined) return known;
-      const read = modelOptions(store, provider, now, providerHome);
+      const read = modelOptions(store, provider, now, providerHome, catalog.models);
       optionsRead.set(provider, read);
       return read;
     };
@@ -2962,7 +2975,15 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       const current = own === null ? "" : `${own.provider}|${own.model ?? ""}`;
       return { key: slotKey(slot), label: slotWords(slot), current, words, unset, groups, tier: slot.tier !== "routine" };
     });
-    return { roles, scope };
+    const { effortsFor } = catalog;
+    const leadGroups = availableLeadProviders().flatMap(({ provider, agent, label }) => {
+      if (!isSubscriptionChatProvider(provider)) return [];
+      const options = optionsOf(agent as ProviderId).filter(one => one.value !== "default");
+      return [{ provider, logo: agent, label, roles: ["lead"],
+        options: [{ value: "default", label: "Default" }, ...options].map(({ value, label }) =>
+          ({ value, label, efforts: effortsFor(provider, value) })) }];
+    });
+    return { roles, scope, leadGroups };
   }
 
   /** Settings → Models, read from the saved catalog and the role rows at the scope being edited (the installation,
@@ -3116,7 +3137,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       return visit !== undefined && account !== null && account.role === "approver" && account.revokedAt === null && visit.generation !== undefined
         && account.generation === visit.generation && store.accountCanAccess(visit.by, visit.repo);
     };
-    if (visit === undefined || visit.expires < Date.now() || !standing()) return done("/settings/tools", "problem", "That sign-in expired. Connect again.");
+    if (visit === undefined || visit.expires < clock().getTime() || !standing()) return done("/settings/tools", "problem", "That sign-in expired. Connect again.");
     const service = oneClickOf(visit.service)!;
     const kit = visit.kit === null ? null : kitOf(visit.kit);
     // Started from a gallery template's page: back to it, for the same project.
@@ -3454,13 +3475,26 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const done = count === 0 ? "Nothing changed." : `${what}: ${count} change${count === 1 ? "" : "s"} saved for tasks filed from now on.`;
     return { key: "said", words: result.unresolved === null ? done : `${done} Some roles have no model yet, so new tasks can't be filed here.` };
   }
+  function leadSettings(scope: string, catalog?: ReturnType<typeof leadCatalog>) {
+    const repo = scope === INSTALLATION_SCOPE ? null : scope;
+    const current = leadConfigFor(store, repo);
+    const override = projectLead(store, repo);
+    const digest = createHash("sha256").update(JSON.stringify([scope, current, override])).digest("hex");
+    return { scope, digest, provider: current?.provider, model: current?.model, ...catalog?.display(current), overridden: override !== null };
+  }
   /** Keep the native /engine/models wire format. Native clients post starter routes to the same guarded save. */
   async function modelsRead(ctx: HandlerContext): Promise<void> {
     const { who, response, now } = ctx;
     if (who.via !== "cookie") return respond(response, 403, "application/json", JSON.stringify({ error: "session" }));
     const operator = store.isInstanceOperator(who.name) && !store.isDemo();
     const canChange = operator && (who.authority === "full" || ownerMode(store, now) === "fast");
-    const view = roleMenus(now, new URLSearchParams());
+    const wantsLead = canChange && ctx.url.searchParams.get("lead") === "1";
+    const scope = ctx.url.searchParams.get("scope") ?? INSTALLATION_SCOPE;
+    if (wantsLead && scope !== INSTALLATION_SCOPE && (!consoleProjects().includes(scope) || !store.accountCanAccess(who.name, scope))) {
+      return respond(response, 404, "application/json", JSON.stringify({ error: "Project unavailable." }));
+    }
+    const catalog = leadCatalog(providerHome);
+    const view = roleMenus(now, new URLSearchParams(), catalog);
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
     const roles = keys.map(key => {
@@ -3478,6 +3512,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     return respond(response, 200, "application/json", JSON.stringify(checkEngineResponse("models", {
       version: ENGINE_API_VERSION, canChange, digest: stateDigest(store, INSTALLATION_SCOPE), problem: checked.kind === "ok" ? null : browserWords(checked.problem),
       roles, defaultAgent: build?.provider ?? null, presets,
+      ...(wantsLead ? { lead: {
+        ...leadSettings(scope, catalog), catalog: view.leadGroups,
+        projects: consoleProjects().filter(repo => store.accountCanAccess(who.name, repo)).map(repo => ({ id: repo, name: projectName(repo) })),
+      } } : {}),
       // Older terminal clients reject unknown fields.
       ...(canChange && ctx.url.searchParams.get("reviewSuggestion") === "1"
         ? { reviewSuggestion: reviewSuggestion(runtime, who.name, null, now) } : {}),
@@ -3493,6 +3531,34 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (["scope", "password", "digest", ...ALL_SLOTS.flatMap(slot => [slotKey(slot), `${slotKey(slot)}-effort`])].some(field => body.sent.getAll(field).length > 1)) return back("problem", "That form was sent twice over. Nothing changed.");
     const proved = authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return back("problem", "Enter your Toolroll password to change models.");
+    if (body.has("lead") || body.has("lead-effort")) {
+      const choice = body.get("lead");
+      const level = body.get("lead-effort");
+      if (!choice || body.getAll("lead").length !== 1 || body.getAll("lead-effort").length > 1 ||
+          ALL_SLOTS.some(slot => body.sent.has(slotKey(slot)) || body.sent.has(slotKey(slot) + "-effort"))) {
+        return back("problem", "Save one Lead choice at a time.");
+      }
+      const [raw, model, extra] = choice.split("|");
+      const provider = normalizeLeadProvider(raw);
+      const effort = level === "auto" ? null : leadCatalog(providerHome).effortsFor(provider ?? "", model ?? "").find(one => one === level);
+      const problem = store.transact(() => {
+        if (!verifyModelAuthority(store, modelsAuthority(who, proved.method), now) || store.isDemo()) return "Only a workspace operator can change the Lead.";
+        const repo = scope === INSTALLATION_SCOPE ? null : scope;
+        if (repo !== null && (!consoleProjects().includes(repo) || !store.accountCanAccess(who.name, repo))) return "Project unavailable.";
+        if (leadSettings(scope).digest !== body.get("digest")) return "The Lead changed. Reload and try again.";
+        if (choice === "clear" && repo !== null && level === null) saveSubscriptionLead(store, repo, null, who.name, now);
+        else {
+          if (!provider || raw !== provider || !isSubscriptionChatProvider(provider) || !model || !validModelId(model) || extra !== undefined) return "Choose a subscription and model.";
+          if (repo !== null && !store.getChatConfig()) return "Choose a Lead for All projects first.";
+          if (effort === undefined) return effortProblem;
+          saveSubscriptionLead(store, repo, { provider, model, effort }, who.name, now);
+        }
+        store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, source: "policy",
+          action: "Set Lead model", outcome: "changed", detail: [choice, level].filter(Boolean).join(" · ") });
+        return null;
+      });
+      return problem ? back("problem", problem) : back("said", "Lead saved.");
+    }
     const change: ModelChange[] = [];
     for (const slot of ALL_SLOTS) {
       const value = body.sent.get(slotKey(slot));
@@ -4613,14 +4679,15 @@ export function buildPolicySections(policy: SavedPolicy, history: readonly Ledge
 
 export function buildIntegrationsSections(list: readonly Integration[], checking: boolean, secrets?: SecretsKept): SettingsSectionBlock[] {
   const groups: readonly [IntegrationGroup, string][] = [["chat", "Chat"], ["code", "Code and issues"], ["mail", "Email"], ["tools", "MCP tools"], ["monitoring", "Monitoring"], ["agents", "Agents"]];
-  const broken = list.filter(one => one.state === "broken").length;
+  const broken = list.filter(one => integrationSummary(one.state) === "broken").length;
   const kept = secretsNote(list, secrets);
   const summaryItems: SettingsBlockItem[] = [];
-  if (broken > 0) summaryItems.push({ type: "notice", text: `${broken} need${broken === 1 ? "s" : ""} fixing.` });
-  else if (checking || list.some(one => !one.checked)) summaryItems.push({ type: "info", text: "Checking in the background. Refresh in a few seconds." });
+  if (broken > 0) summaryItems.push({ type: "notice", text: `${broken} need${broken === 1 ? "s" : ""} attention.` });
+  else if (checking) summaryItems.push({ type: "info", text: "Checking in the background. Refresh in a few seconds." });
   if (kept !== null) summaryItems.push({ type: kept.problem ? "notice" : "note", text: kept.words });
   const sections: SettingsSectionBlock[] = summaryItems.length > 0 ? [{ id: "integrations-summary", title: "Status", items: summaryItems }] : [];
-  for (const [group, title] of groups) {
+  const needs = new Set(list.filter(one => one.state === "sign-in").map(one => one.group));
+  for (const [group, title] of [...groups].sort(([a], [b]) => Number(needs.has(b)) - Number(needs.has(a)))) {
     const rows = list.filter(one => one.group === group);
     if (rows.length === 0) continue;
     sections.push({
@@ -4632,9 +4699,17 @@ export function buildIntegrationsSections(list: readonly Integration[], checking
           const facts = [one.account, one.detail, one.credentials].filter(Boolean).join(" · ");
           const seen = [one.lastSuccessAt === null ? null : `Last success ${utcWhen(one.lastSuccessAt)}`, one.usedBy.length === 0 ? null : `Used by ${one.usedBy.join(", ")}`].filter(Boolean).join(" · ");
           const sub = [facts, seen, one.lastError ? `Last error: ${one.lastError}` : null].filter(Boolean).join(" · ");
-          const badge = !one.checked && one.state === "connected" ? "Checking" : STATE_WORDS[one.state];
+          const badge = STATE_WORDS[one.state];
           const badgeTone = one.state === "connected" ? "ok" as const : one.state === "broken" ? "bad" as const : "neutral" as const;
           const a = one.action;
+          if (a.kind === "fix" && a.reconnect) {
+            const { repo, service } = a.reconnect;
+            return { title: one.name, sub: one.account ?? "", badgeTone: "needs" as const,
+              ...(one.state === "not-connected" ? { badge } : {}),
+              form: { id: `renew-${service}-${rows.indexOf(one)}`, proof: "tools-connect", native: true, action: "/settings/tools/connect",
+                hidden: { repo, shown: repo, service }, save: { label: a.label, sm: true },
+                confirm: `Sign in to ${one.name} again for ${one.account}`, fields: [] } };
+          }
           const form = a.kind === "test"
             ? { action: "/settings/integrations/test", hidden: { key: one.key }, save: { label: a.label, sm: true }, fields: [] as SettingsFieldSpec[] }
             : a.kind === "switch"

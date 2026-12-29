@@ -1,3 +1,4 @@
+import { leadCatalog, effortProblem } from "../lead-effort.js";
 import { dispatchDirectCard } from "../direct-chat-card.js";
 import { chatMicrousd } from "../reported-usage.js";
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
@@ -57,7 +58,7 @@ import { builderReadyFor,firstRunBuilderRepo,withDispatchDiagnoses } from "../di
 import { readDisplayArtifact,scanForSecrets } from "../evidence.js";
 import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type FirstTaskSuggestion } from "../first-run.js";
 import { browserFirstRunAgentsFromCache, firstRunAgentDecision } from "../first-run-detect.js";
-import { leadBriefData } from '../lead-context.js';
+import { leadBriefData, taskComposerContext } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
 import { abortRunningLeadTurn, flushRunningTurnWorkForStop } from "../lead-join.js";
@@ -700,6 +701,9 @@ export function createChatHandlers(
     if (!validModelId(model)) {
       return redirect(response, chatRefusal(back, "the model id must be 1–128 letters, digits, dots, slashes, colons, underscores, or dashes"));
     }
+    const level = body.get("effort");
+    const effort = level === "auto" ? null : leadCatalog(runtime.providerHome).effortsFor(provider, model).find(one => one === level);
+    if (body.getAll("effort").length > 1 || (level !== null && effort === undefined)) return redirect(response, chatRefusal(back, effortProblem));
     // The key, when pasted, is stored FIRST (0600 file, Telegram-token
     // precedent) so the catalog fetch below can already use it. It never
     // touches the database and is never echoed back.
@@ -735,6 +739,7 @@ export function createChatHandlers(
       {
         provider,
         model,
+        ...(effort === undefined ? {} : { effort }),
         dailyTurns: daily,
         weeklyCeilingMicrousd: subscription ? 0 : Math.round(weekly * 1_000_000),
         priceInMicrousd: pin!.inMicrousd,
@@ -1157,7 +1162,6 @@ export function createChatHandlers(
     if (resultValue !== null && (body.getAll("result").length !== 1 || viewedRun === null || focusTask === null || !runVisible(viewedRun) || !focusTask.family.versions.some(one => one.refId === viewedRun.taskRef))) {
       return said(409, "That result is no longer available for this task. Review the task before sending.");
     }
-    const resultContext = viewedRun === null ? "" : ` The operator is viewing result #${viewedRun.id} from execution ${store.externalIdFor(viewedRun.taskRef)}. Use get_result for that exact execution and run when responding to feedback; do not substitute another result.`;
     // The task composer's mode (console v2): fixed words for this turn only.
     // It steers what the lead proposes and grants nothing: every action
     // still arrives as a card the person confirms under its own rules.
@@ -1272,7 +1276,7 @@ export function createChatHandlers(
       const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
       const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage, queueContext,
+      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, codexHome: join(runtime.providerHome, ".codex"), message: effectiveMessage, queueContext,
         revalidate: async () => leadPrincipal(who)?.ceilingDigest === principal.ceilingDigest
           ? { ok: true } : { ok: false, reason: "projects-changed" },
         ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
@@ -1296,7 +1300,7 @@ export function createChatHandlers(
           ...(extras?.directChatDiff === undefined ? {} : { directChatDiff: extras.directChatDiff }),
           ...(extras?.publishDirectChat === undefined ? {} : { publishDirectChat: extras.publishDirectChat }),
           ...(extras?.sharedBrowser === undefined ? {} : { sharedBrowser: extras.sharedBrowser }),
-        } : {}), ...(focusTask === null && chatProject !== null ? { context: `Current project: ${projectName(chatProject)} (${chatProject}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` } : {}), ...(focusTask === null ? {} : { context: `Current task: ${focusTask.id}. Read it with get_task before answering or proposing changes. Read its currentExecution next and bind new actions to that exact execution. Never replace the target of a prior proposal with a newer revision. Keep this turn about that task unless the operator explicitly asks to broaden it.${resultContext}${modeContext}` }), fetcher: chatFetcher, ...(options.subscriptionChatRunner === undefined ? {} : { subscriptionRunner: options.subscriptionChatRunner }), clock, evidenceRoot }))
+        } : {}), ...(focusTask === null && chatProject !== null ? { context: `Current project: ${projectName(chatProject)} (${chatProject}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` } : {}), ...(focusTask === null ? {} : taskComposerContext(focusTask.id, modeContext, viewedRun === null ? null : { run: viewedRun.id, execution: store.externalIdFor(viewedRun.taskRef) })), fetcher: chatFetcher, ...(options.subscriptionChatRunner === undefined ? {} : { subscriptionRunner: options.subscriptionChatRunner }), clock, evidenceRoot }))
         .then(outcome => {
           // Lost a race to another turn of this person's between deciding and admission: it waits instead of being refused.
           if (!outcome.ok && "refused" in outcome && (outcome.refused === "concurrent" || outcome.refused === "backlog")) {

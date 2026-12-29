@@ -24,7 +24,7 @@ import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } f
 import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
 import { keyed } from "./mutation-key.js";
 import { ReplyPages, ReplyPageBatch } from "./reply-pages.js";
-import { advanceHistory, finishHistory, type ThreadHistory, MessageRow, mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
+import { advanceHistory, atReadMark, finishHistory, type ThreadHistory, MessageRow, mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -604,7 +604,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   // The newest item this person has seen: marked once it has been on screen a moment, never while the tab is hidden.
   const newest = history?.detached ? undefined : threadItems.at(-1);
   useEffect(() => {
-    if (threadKey === null || threadPath === null || dock || newest === undefined || currentReadMark?.key === newest.key || document.visibilityState !== "visible") return;
+    if (threadKey === null || threadPath === null || dock || newest === undefined || atReadMark(newest, currentReadMark) || document.visibilityState !== "visible") return;
     const targetKey = threadKey, mark = { key: newest.key, at: newest.at };
     const timer = window.setTimeout(() => {
       void fetch(`${threadPath}/read`, { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json", "x-csrf-token": workspace.csrf, accept: "application/json" }), body: JSON.stringify(mark) })
@@ -614,7 +614,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         }).catch(() => undefined);
     }, 1_500);
     return () => window.clearTimeout(timer);
-  }, [threadKey, threadPath, dock, newest?.key, newest?.at, currentReadMark?.key, workspace.csrf]);
+  }, [threadKey, threadPath, dock, newest?.key, newest?.at, currentReadMark?.key, currentReadMark?.at, workspace.csrf]);
   const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));

@@ -10,7 +10,7 @@ export const PIPES_HELD_NOTE = "Toolroll closed this command's output 10 s after
  * they are destroyed so "close" (and whatever waits on it) can happen. `onForced` runs only when pipes were closed this
  * way. A child that never exits isn't this function's business (its caller's timeout and kill are).
  */
-export function drainPipesAfterExit(child: { once(event: "exit" | "close", listener: () => void): unknown; stdout?: { destroy(): unknown } | null; stderr?: { destroy(): unknown } | null; stdin?: { destroy(): unknown } | null }, onForced: () => void = () => {}, ms = PIPES_AFTER_EXIT_MS): void {
+export function drainPipesAfterExit(child: { once(event: "exit" | "close", listener: () => void): unknown; stdio?: readonly ({ destroy(): unknown } | null | undefined)[]; stdout?: { destroy(): unknown } | null; stderr?: { destroy(): unknown } | null; stdin?: { destroy(): unknown } | null }, onForced: () => void = () => {}, ms = PIPES_AFTER_EXIT_MS): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
   child.once("close", () => { closed = true; if (timer !== undefined) clearTimeout(timer); });
@@ -19,7 +19,7 @@ export function drainPipesAfterExit(child: { once(event: "exit" | "close", liste
     timer = setTimeout(() => {
       if (closed) return;
       try { onForced(); } catch { /* a listener never blocks the close */ }
-      for (const pipe of [child.stdout, child.stderr, child.stdin]) { try { pipe?.destroy(); } catch { /* gone */ } }
+      for (const pipe of child.stdio ?? [child.stdout, child.stderr, child.stdin]) { try { pipe?.destroy(); } catch { /* gone */ } }
     }, ms);
     timer.unref?.();
   });

@@ -337,7 +337,7 @@ export function defaultAnalyzer(store: Store, options: { configDir?: string; hom
       return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
     }
     // The verdict's own schema is the harness's structured output, so the answer is the verdict itself.
-    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system, dataDocument, history, tools: [], outputSchema: MEMORY_VERDICT_MODEL_SCHEMA, effort: 'low', cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
+    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system, dataDocument, history, tools: [], outputSchema: MEMORY_VERDICT_MODEL_SCHEMA, ...(config.provider === 'codex-subscription' ? {} : { effort: 'low' }), cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
     return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
   };
 }
@@ -358,7 +358,7 @@ export function defaultTidyAnalyzer(store: Store, options: { env?: NodeJS.Proces
       const answer = await performLeadRequest(request, config.provider as DirectChatProviderId, AbortSignal.timeout(options.timeoutMs ?? 120_000), options.fetcher);
       return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
     }
-    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system: input.system, dataDocument: input.data, history, tools: [], outputSchema: CONTRADICTION_SCHEMA, effort: 'low', cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
+    const answer = await performSubscriptionLeadRequest({ provider: config.provider as SubscriptionChatProviderId, model, system: input.system, dataDocument: input.data, history, tools: [], outputSchema: CONTRADICTION_SCHEMA, ...(config.provider === 'codex-subscription' ? {} : { effort: 'low' }), cacheTtl: '5m', timeoutMs: options.timeoutMs ?? 180_000 }, options.runner);
     return answer.ok ? { ok: true, text: answer.answer.text } : { ok: false, problem: answer.problem };
   };
 }

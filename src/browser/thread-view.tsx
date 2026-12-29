@@ -92,12 +92,19 @@ export function threadItemsOf(messages: readonly BrowserMessage[], viewer: strin
   }));
 }
 
+export function atReadMark(item: ThreadItem, mark: ReadMark): boolean {
+  return mark !== null && item.key === mark.key && item.at <= mark.at;
+}
+
 /** The index of the first item after where this person has read to, or -1 when nothing is new (or nothing was marked). */
 export function unreadStartsAt(items: readonly ThreadItem[], mark: ReadMark): number {
   if (mark === null || items.length === 0) return -1;
   const at = items.findIndex(one => one.key === mark.key);
-  const first = at >= 0 ? at + 1 : items.findIndex(one => one.at > mark.at);
-  return first < 0 || first >= items.length ? -1 : first;
+  const item = items[at];
+  if (item && atReadMark(item, mark)) return at + 1 < items.length ? at + 1 : -1;
+  // A queued question can move past an update posted in the same millisecond as its old position.
+  const prior = item && { ...item, at: mark.at };
+  return items.findIndex(one => prior ? compare(one, prior) > 0 : one.at > mark.at);
 }
 
 function When({ at }: { at: string }) {

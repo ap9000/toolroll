@@ -205,7 +205,7 @@ public struct AgentChatView: View {
                 HairlineDivider()
             }
 
-            if store.showBackgroundServiceBanner && !store.directChatBackgroundOn && !store.activeProfile.isDemo {
+            if store.showBackgroundServiceBanner && !store.directChatBackgroundOn && store.canManageBackgroundService {
                 backgroundServiceBanner
                 HairlineDivider()
             }

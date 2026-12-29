@@ -2002,6 +2002,7 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
     public let agents: [AgentRow]
     public let firstTask: FirstTaskAgent?
     public let lines: [String]
+    public let toolDiagnostics: [ToolDiagnostic]?
 
     public init(version: Int = 1, checkedAt: String? = nil, agents: [AgentRow] = [], firstTask: FirstTaskAgent? = nil, lines: [String] = []) {
         self.version = version
@@ -2009,6 +2010,7 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
         self.agents = agents
         self.firstTask = firstTask
         self.lines = lines
+        toolDiagnostics = nil
     }
 
     public init(from decoder: Decoder) throws {
@@ -2018,6 +2020,7 @@ public struct AgentsReadResponse: Codable, Sendable, Equatable {
         agents = try c.decodeIfPresent([AgentRow].self, forKey: .agents) ?? []
         firstTask = try c.decodeIfPresent(FirstTaskAgent.self, forKey: .firstTask)
         lines = try c.decodeIfPresent([String].self, forKey: .lines) ?? []
+        toolDiagnostics = try c.decodeIfPresent([ToolDiagnostic].self, forKey: .toolDiagnostics)
     }
 }
 
@@ -2052,6 +2055,30 @@ public struct ModelRoleSummary: Codable, Sendable, Equatable, Identifiable {
         current = try c.decodeIfPresent(String.self, forKey: .current) ?? ""
         words = try c.decodeIfPresent(String.self, forKey: .words) ?? ""
         choices = try c.decodeIfPresent([ModelChoice].self, forKey: .choices) ?? []
+    }
+}
+
+public struct LeadSettings: Decodable, Sendable {
+    public struct Project: Decodable, Identifiable, Sendable {
+        public let id, name: String
+    }
+    public struct Agent: Decodable, Identifiable, Sendable {
+        public var id: String { provider }
+        public let provider, label: String
+        public let options: [ToolrollShared.LeadModel]
+    }
+    public let scope, digest: String
+    public let provider, model, effort: String?
+    public let effortUnavailable: Bool?
+    public let overridden: Bool
+    public let projects: [Project]
+    public let catalog: [Agent]
+    public var selection: ToolrollShared.LeadSelection { .init(provider: provider, model: model, effort: effort) }
+
+    public static func sample(_ effort: String?) -> Self {
+        .init(scope: "installation", digest: "demo", provider: "codex-subscription",
+              model: ToolrollShared.LeadModel.sample.value, effort: effort, effortUnavailable: false,
+              overridden: false, projects: [], catalog: [.init(provider: "codex-subscription", label: "Codex", options: [.sample])])
     }
 }
 

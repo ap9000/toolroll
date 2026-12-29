@@ -1,3 +1,4 @@
+import { CLAUDE_EFFORTS } from "../claude-efforts.js";
 import { COMPUTER_ACCESS } from "../launch-access.js";
 import { personEnv } from "../program-folders.js";
 /**
@@ -188,7 +189,7 @@ export async function recoverFlexibleLaunchesOf(store: Store, input: { holder: s
 // ---------------------------------------------------------------------------
 const DIRECT_CHAT_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max", "ultra"] as const);
 export type DirectChatEffort = (typeof DIRECT_CHAT_EFFORTS)[number];
-export const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export { CLAUDE_EFFORTS };
 const CODEX_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const, GEMINI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export const PI_DEFAULT_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
 export type DirectChatModelOption = { provider: DirectChatProvider; id: string; label: string; efforts: string[]; defaultEffort: string | null; contextWindow: number | null };

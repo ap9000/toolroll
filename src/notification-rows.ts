@@ -129,6 +129,7 @@ const NEEDED_KINDS = new Set([
 ]);
 
 export function needsPerson(row: Pick<Notification, "dedupeKey" | "kind" | "pushClass" | "recipient">): boolean {
+  if (row.kind === "harness-problem" && row.pushClass === null) return false;
   if (row.recipient !== null) return true;
   if (/^decision:\d+$/.test(row.dedupeKey)) return true;
   if (row.pushClass !== null && row.pushClass !== "progress") return true;
