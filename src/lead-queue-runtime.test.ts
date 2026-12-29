@@ -102,20 +102,26 @@ test("an update pausing admission makes a waiting message wait (words kept), and
   } finally { await runtime.close(); }
 });
 
-test("a queued attempt refused because another turn of the person's still runs never starts (or blanks) the live display", async () => {
-  const { queue, message } = waitingMessage(true);
+test("a waiting message is left alone while a turn of the person's still runs: it can be moved, removed and joined at any moment, and the live display goes on", async () => {
+  const { queue, message, turn } = waitingMessage(true);
   const begun: number[] = [];
+  let now = T0;
   const runtime = createPersonalQueueRuntime({
-    store, evidenceRoot: "/nowhere", clock: () => T0, everyMs: 60_000, admittedReposFor: () => ["/repo"], contextStands: () => true,
-    provider: () => ({ config: CONFIG, key: KEY }), names: { project: path => path, modes: {} },
+    store, evidenceRoot: "/nowhere", clock: () => now, everyMs: 60_000, admittedReposFor: () => ["/repo"], contextStands: () => true,
+    provider: () => null, names: { project: path => path, modes: {} },
     live: { begin: thread => { begun.push(thread); return () => undefined; }, end: () => undefined },
   });
-  runtime.start();
+  const before = queue.get(message);
+  expect(before).toMatchObject({ status: "queued", error: expect.stringMatching(/^Waiting: /) });
   try {
-    runtime.kick();
-    await settle(() => queue.get(message)?.error?.startsWith("Waiting: ") === true);
-    expect(queue.get(message)).toMatchObject({ status: "queued", text: "waiting" });
+    // A pass that claimed it, even for a moment, would have moved its generation on.
+    await runtime.drain();
+    expect(queue.get(message)).toEqual(before);
     expect(begun).toEqual([]);
+    // A turn past its deadline (its process is gone) holds nothing back.
+    now = new Date(Date.parse(store.getLeadTurn(turn)!.deadlineAt) + 1);
+    await runtime.drain();
+    expect(queue.get(message)).toMatchObject({ status: "queued", error: expect.stringContaining("chat is off") });
   } finally { await runtime.close(); }
 });
 

@@ -162,14 +162,19 @@ export class PersonalQueue {
   /**
    * The next message to run: per person, only the oldest of their backlog, only while none of theirs runs, and only when
    * `eligible` agrees (the runtime's admission stamp). Claiming keeps it in the backlog until its turn binds it.
+   * A message sent straight away has a turn and no row here, so the turn itself counts: a claim it would refuse makes the
+   * waiting message unmovable, unremovable and missed by the answer it could join. A turn past its deadline holds nothing
+   * back: the next admission sweeps it.
    */
   claimNext(runner: string, now: Date, eligible: (row: LeadQueueRow) => boolean = () => true): LeadQueueClaim | null {
     if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status = 'queued' LIMIT 1").get() === undefined) return null;
     return this.store.transact(() => {
       const heads = this.db.prepare(`${SELECT} WHERE q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM lead_queue r WHERE r.approver = q.approver AND r.status = 'running')
+        AND NOT EXISTS (SELECT 1 FROM mate_turn t WHERE t.approver = q.approver AND t.state IN ('queued','running') AND t.deadline_at >= ?
+          AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.thread))
         AND NOT EXISTS (SELECT 1 FROM lead_queue e WHERE e.approver = q.approver AND e.status = 'queued' AND ${queueSlot("e")} < ${queueSlot("q")})
-        ORDER BY ${queueSlot("q")} LIMIT 50`).all().map(readRow);
+        ORDER BY ${queueSlot("q")} LIMIT 50`).all(now.toISOString()).map(readRow);
       for (const row of heads) {
         if (!eligible(row)) continue;
         const changed = this.db.prepare("UPDATE lead_queue SET status = 'running', generation = generation + 1, runner = ?, claimed_at = ? WHERE message = ? AND status = 'queued'")
