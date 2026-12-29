@@ -178,7 +178,7 @@ struct IPadRootView: View {
         .onChange(of: commands.generation) { _, _ in router.cancelAlert(); handle(commands.last) }
         .onChange(of: path) { router.cancelAlert() }
         .onChange(of: filter) { router.cancelAlert() }
-        .cancelAlertOnPresentation(showSettings || showNewTask || showCanvas || showBrowser || showJump || showScanner)
+        .cancelAlertOnPresentation(showSettings || showNewTask || showCanvas || showBrowser || showJump || showScanner || watchTarget != nil)
         .onChange(of: router.generation) { _, _ in takeRoutes() }
         .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: true))
         .onChange(of: chat.tab, initial: true) { _, tab in
@@ -256,13 +256,13 @@ struct IPadRootView: View {
         case .roadmap:
             IPadRoadmapView(
                 appState: appState,
-                onOpenTask: { taskId in select(.task(taskId)) }
+                onOpenTask: { taskId in router.cancelAlert(); select(.task(taskId)) }
             )
         case .deck:
             NavigationStack {
                 DecideDeckView(
                     appState: appState,
-                    onOpenTask: { taskId in select(.task(taskId)) },
+                    onOpenTask: { taskId in router.cancelAlert(); select(.task(taskId)) },
                     onOpenFlow: { href in Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } } }
                 )
             }

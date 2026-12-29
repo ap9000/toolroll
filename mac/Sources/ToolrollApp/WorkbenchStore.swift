@@ -290,9 +290,9 @@ public final class WorkbenchStore {
             }
         }
     }
-    public var isCommandPaletteOpen: Bool = false
+    public var isCommandPaletteOpen: Bool = false { didSet { if isCommandPaletteOpen { notifier.discardTap() } } }
     public var isNotificationBellOpen: Bool = false { didSet { if isNotificationBellOpen { notifier.discardTap() } } }
-    var isActivityOpen = false
+    var isActivityOpen = false { didSet { if isActivityOpen { notifier.discardTap() } } }
 
     var activityRows: [WorkActivity] {
         workRowsResponse.rows.compactMap { row in
@@ -300,7 +300,7 @@ public final class WorkbenchStore {
                          waiting: row.rank == 0 || row.need != nil)
         }
     }
-    public var isPairSheetOpen: Bool = false
+    public var isPairSheetOpen: Bool = false { didSet { if isPairSheetOpen { notifier.discardTap() } } }
     public var isNewTaskSheetOpen: Bool = false { didSet { if isNewTaskSheetOpen { notifier.discardTap() } } }
     var isWorkflowListOpen = false { didSet { if isWorkflowListOpen { notifier.discardTap() } } }
     public var isAddProjectSheetOpen: Bool = false { didSet { if isAddProjectSheetOpen { notifier.discardTap() } } }
@@ -310,7 +310,7 @@ public final class WorkbenchStore {
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
     public var flowDecision: FlowDecisionSession?
-    public var isPhonePairSheetOpen: Bool = false
+    public var isPhonePairSheetOpen: Bool = false { didSet { if isPhonePairSheetOpen { notifier.discardTap() } } }
     var shortcutRevision = 0
     var settingsPane: SettingsPane = .general {
         didSet {
@@ -325,7 +325,12 @@ public final class WorkbenchStore {
     public var projectSettingsTargetName: String? = nil
     public private(set) var projectSettingsSnapshot: ToolrollClient.ProjectSettingsSnapshot? = nil
     public private(set) var standingDirections: [ToolrollClient.StandingDirectionDTO] = []
-    public var isSharedBrowserSheetOpen: Bool = false { didSet { sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil } }
+    public var isSharedBrowserSheetOpen: Bool = false {
+        didSet {
+            sharedBrowserSender = isSharedBrowserSheetOpen ? sender : nil
+            if isSharedBrowserSheetOpen { notifier.discardTap() }
+        }
+    }
     @ObservationIgnored private var sharedBrowserSender: Sender?
     public internal(set) var sharedBrowserState: ToolrollClient.SharedBrowserStateDTO? = nil
     public private(set) var sharedBrowserFrameData: Data? = nil
