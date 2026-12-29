@@ -27,7 +27,7 @@ jobs:
         run: |
           bad=0
           for i in 1 2 3 4 5; do
-            if npx vitest run src/exec.test.ts src/acp-gateway.slow.test.ts src/agent-thread/acp-turn.slow.test.ts src/agent-thread/chat-turn.slow.test.ts \&\& npx vitest run --config test/attacks/vitest.config.ts test/attacks/flexible-thread-custody.slow.test.ts test/attacks/local-owner-ship-road.slow.test.ts; then echo "PROOF run $i passed"; else echo "PROOF run $i FAILED"; bad=$((bad+1)); fi
+            if npx vitest run src/exec.test.ts src/acp-gateway.slow.test.ts src/agent-thread/acp-turn.slow.test.ts src/agent-thread/chat-turn.slow.test.ts && npx vitest run --config test/attacks/vitest.config.ts test/attacks/flexible-thread-custody.slow.test.ts test/attacks/local-owner-ship-road.slow.test.ts; then echo "PROOF run $i passed"; else echo "PROOF run $i FAILED"; bad=$((bad+1)); fi
           done
           echo "PROOF $((5-bad)) of 5 passed" | tee -a "$GITHUB_STEP_SUMMARY"
           test "$bad" = 0
