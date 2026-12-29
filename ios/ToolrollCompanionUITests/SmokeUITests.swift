@@ -21,6 +21,12 @@ final class SmokeUITests: XCTestCase {
             let lead = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lead'")).allElementsBoundByIndex.first { $0.isHittable }
             XCTAssertNotNil(lead)
             lead?.tap()
+            let failed = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'read_project_file'")).firstMatch
+            XCTAssertTrue(failed.waitForExistence(timeout: 5))
+            failed.tap()
+            XCTAssertTrue(app.staticTexts["The project folder was busy. Try again in a moment."].waitForExistence(timeout: 5))
+            keep(app, "demo-tool-diagnostics-" + name)
+            failed.tap()
             let role = app.buttons["models.role.lead"].firstMatch
             XCTAssertTrue(role.waitForExistence(timeout: 5))
             role.tap()

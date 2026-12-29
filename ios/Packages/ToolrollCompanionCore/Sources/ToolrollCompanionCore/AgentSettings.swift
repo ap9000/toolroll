@@ -191,7 +191,7 @@ extension DemoCompanionSource {
     public func agentSettings(project: String, check: Bool) async throws -> AgentSettings {
         guard !check else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Checks need a paired Mac.") }
         let projects = try await workProjects().projects.map { AgentSettings.Project(id: $0.id, name: $0.name) }
-        let settings = AgentSettings(version: 1, project: project, digest: "demo", projects: projects, agents: [], canChange: false, reviewSuggestion: nil,
+        var settings = AgentSettings(version: 1, project: project, digest: "demo", projects: projects, agents: [], canChange: false, reviewSuggestion: nil,
             roles: [
                 .init(role: "plan", provider: "claude", model: "Opus", overridden: false),
                 .init(role: "build", provider: "codex", model: nil, overridden: false),
@@ -200,6 +200,7 @@ extension DemoCompanionSource {
             ], catalog: [.init(provider: "codex-subscription", label: "Codex", logo: "codex", roles: ["lead"],
                               options: [.sample, .init(label: "Default", value: "default", efforts: [])])],
             notice: "Sample Lead changes stay in this demo.", checkedAt: nil)
+        settings.toolDiagnostics = [ToolDiagnostic(id: 1, tool: "read_project_file", source: "Lead chat", error: "The project folder was busy. Try again in a moment.", count: 3)]
         try settings.validate(project: project)
         return settings
     }
