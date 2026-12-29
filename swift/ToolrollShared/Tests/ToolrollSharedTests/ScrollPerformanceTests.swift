@@ -168,6 +168,16 @@ final class ScrollPerformanceTests: XCTestCase {
         XCTAssertTrue(flushed)
     }
 
+    func testFailedReadNeverRetiresAnotherReadsAnswer() {
+        let gate = ScrollPauseGate(scope: "mac-a")
+        var applied: [String] = []
+        gate.applyFailure(key: "steps:t-1", version: 2) { applied.append("read-2 failed") }
+        gate.applyImmediately(clearingKey: "steps:t-1", version: 1) { applied.append("read-1") }
+        gate.applyImmediately(clearingKey: "steps:t-1", version: 4) { applied.append("read-4") }
+        gate.applyFailure(key: "steps:t-1", version: 3) { applied.append("read-3 failed") }
+        XCTAssertEqual(applied, ["read-2 failed", "read-1", "read-4"])
+    }
+
     func testScrollPauseGateRejectsOlderOutOfOrderReadsWhileScrollingAndIdle() {
         let gate = ScrollPauseGate(scope: "mac-a")
         var applied: [String] = []

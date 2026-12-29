@@ -2051,7 +2051,7 @@ final class CompanionAppState {
         } catch {
             guard asked == inboxTicket(view) else { return }
             let box = store.inboxBox(view)
-            scrollGate.applyImmediately(clearingKey: "inbox:\(view.rawValue)", version: seq) {
+            scrollGate.applyFailure(key: "inbox:\(view.rawValue)", version: seq) {
                 box.setPhase(failurePhase(error, keeping: box.latestLoadable))
             }
         }
@@ -2138,7 +2138,7 @@ final class CompanionAppState {
             }
         } catch {
             guard started == epoch, demo == isDemoMode else { return }
-            scrollGate.applyImmediately(clearingKey: "result:\(task)", version: seq) {
+            scrollGate.applyFailure(key: "result:\(task)", version: seq) {
                 let box = store.taskBox(task)
                 box.setResult(Loadable(value: box.result.value, phase: failurePhase(error, keeping: box.result)))
             }
@@ -2173,7 +2173,7 @@ final class CompanionAppState {
             // A quiet refresh that fails also marks what is on screen as old, so the dock offers Try again over it.
             guard started == epoch, demo == isDemoMode else { return }
             let box = store.taskBox(task)
-            scrollGate.applyImmediately(clearingKey: "steps:\(task)", version: seq) {
+            scrollGate.applyFailure(key: "steps:\(task)", version: seq) {
                 box.setStepsPhase(failurePhase(error, keeping: box.steps))
             }
         }
@@ -2191,7 +2191,7 @@ final class CompanionAppState {
             }
         } catch {
             guard started == epoch, demo == isDemoMode else { return }
-            scrollGate.applyImmediately(clearingKey: "diff:\(task)", version: seq) {
+            scrollGate.applyFailure(key: "diff:\(task)", version: seq) {
                 let box = store.taskBox(task)
                 box.setDiffPhase(failurePhase(error, keeping: box.diff))
             }
@@ -2719,7 +2719,8 @@ final class CompanionAppState {
             }
         } catch {
             guard started == epoch, demo == isDemoMode else { return }
-            scrollGate.applyImmediately(clearingKey: "runDiff:\(runId)", version: seq) {
+            scrollGate.applyFailure(key: "runDiff:\(runId)", version: seq) {
+                let box = store.runBox(runId)
                 box.setDiffPhase(failurePhase(error, keeping: box.diff))
             }
         }

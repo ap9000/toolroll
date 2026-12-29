@@ -140,6 +140,12 @@ public final class ScrollPauseGate {
         work()
     }
 
+    /// Shows a failed read unless a newer one already answered. It never retires an older read that can still succeed.
+    public func applyFailure(key: String, version: UInt64, _ work: @MainActor () -> Void) {
+        guard version > (acceptedVersions[key] ?? retiredVersion) else { return }
+        work()
+    }
+
     /// Drops any deferred update for `key` (for example, when an authoritative mutation supersedes it).
     public func dropDeferred(key: String) {
         deferred.removeValue(forKey: key)

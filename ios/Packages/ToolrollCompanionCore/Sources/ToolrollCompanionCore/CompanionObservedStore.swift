@@ -648,16 +648,22 @@ private struct BoxCache<Key: Hashable, Box: AnyObject> {
 
     mutating func pin(_ keys: Set<Key>) {
         guard keys != pinned else { return }
-        for key in pinned.subtracting(keys) { boxes[key] = nil }
+        // A run that just ended may still be on screen.
+        recent.append(contentsOf: pinned.subtracting(keys).filter { boxes[$0] != nil })
         pinned = keys
         recent.removeAll { keys.contains($0) }
+        trim()
+    }
+
+    private mutating func trim() {
+        while recent.count > CompanionSnapshot.maxTasks { boxes[recent.removeFirst()] = nil }
     }
 
     mutating func get(_ key: Key, make: () -> Box) -> Box {
         if !pinned.contains(key) {
             recent.removeAll { $0 == key }
             recent.append(key)
-            if recent.count > CompanionSnapshot.maxTasks { boxes[recent.removeFirst()] = nil }
+            trim()
         }
         if let box = boxes[key] { return box }
         let box = make()

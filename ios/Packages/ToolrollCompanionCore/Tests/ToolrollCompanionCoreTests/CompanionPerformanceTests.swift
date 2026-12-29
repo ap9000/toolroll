@@ -820,6 +820,16 @@ struct CompanionOrderingAndSafetyTests {
         #expect(LiveWatchFeedBuilder.recordRequiresImmediateFlush(LiveRecord(kind: .cut, dropped: 5)))
     }
 
+    @Test("A run that ends keeps the page watching it")
+    @MainActor
+    func endedRunKeepsItsBox() {
+        let store = CompanionObservedStore()
+        store.applyLiveFleet([Self.makeFleetTile(runId: 41, taskId: "t-1", state: "working", now: "Editing")])
+        let watched = store.runBox(41)
+        store.applyLiveFleet([])
+        #expect(store.runBox(41) === watched)
+    }
+
     @Test("CompanionObservedStore binds live tiles strictly to threadRun when set and never falls back to another run")
     @MainActor
     func exactRunBindingNeverTargetsWrongRun() {
