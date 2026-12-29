@@ -5,7 +5,9 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.263 — 2026-12-28
+
+Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead that recovers from tool errors.
 
 ### New
 
