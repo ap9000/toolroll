@@ -1382,22 +1382,27 @@ export async function invokeAgent(
     }
     // THE CHAIN'S LAST LOOK (fallback.ts): the walk's place, the approval, and for a paid entry the live grant, read in
     // the one transaction that stamps the spend, after every await.
-    const chainRefusal = store.transact(() => {
-      const custody = invocation.phase === "review" ? null : chainCustodyProblem(store, runId);
-      if (custody !== null) return custody;
+    // A host's launch stamps it with its reservation (launchWitnessedRunHost), so it looks here first and again there.
+    const chainProblem = () => invocation.phase === "review" ? null : chainCustodyProblem(store, runId);
+    const lapsed = (problem: string) => ({ kind: "refused" as const, reason: "route-authority" as const, providerVersion: attested === null ? null : attested.version,
+      diagnostic: `the fallback chain's authority lapsed before spawn — ${problem}` });
+    const stampStart = () => {
       if (attested !== null) store.stampProviderStart(runId, clock(), attested.version);
       else if (acpAttestation !== null) store.stampProviderStart(runId, clock(), acpAttestation.agent.version);
       else store.stampProviderStart(runId, clock());
-      return null;
-    });
-    if (chainRefusal !== null) {
-      return { kind: "refused", reason: "route-authority", providerVersion: attested === null ? null : attested.version, diagnostic: `the fallback chain's authority lapsed before spawn — ${chainRefusal}` };
-    }
-    spawnedAt = clock().getTime();
+    };
     // After an in-place rollback the older host cannot read the pipe. Keep custody and the same fence in this worker.
     const canHost = !launchOptions.env?.["CLAUDE_CODE_OAUTH_TOKEN"] || process.platform !== "darwin"
       || import.meta.url.endsWith(".ts") || distSupportsClaudePipe(currentRuntimeDist());
-    if (useRunHost && canHost && databaseFileForHost !== null) {
+    const hosted = useRunHost && canHost && databaseFileForHost !== null;
+    const chainRefusal = store.transact(() => {
+      const problem = chainProblem();
+      if (problem === null && !hosted) stampStart();
+      return problem;
+    });
+    if (chainRefusal !== null) return lapsed(chainRefusal);
+    spawnedAt = clock().getTime();
+    if (hosted) {
       const stateDir = dirname(databaseFileForHost);
       const hostDir = createRunHostDir(stateDir, runId);
       // Only names enter the sealed spec. The host receives Claude's token on a separate pipe.
@@ -1506,6 +1511,7 @@ export async function invokeAgent(
         runEngine = ownedEngine;
       }
       let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
+      let lapsedAtLaunch: string | null = null;
       try {
         await launchWitnessedRunHost(
           store,
@@ -1559,7 +1565,13 @@ export async function invokeAgent(
             runOptions.onSpawn?.(spawned.pid);
           },
           () => { if (hostRecord) discardAbortedHostPointer(stateDir, store, hostRecord); },
-        );
+          () => {
+            lapsedAtLaunch = chainProblem();
+            if (lapsedAtLaunch !== null) throw Error(lapsedAtLaunch);
+            stampStart();
+          },
+        ).catch((error: unknown) => { if (lapsedAtLaunch === null) throw error; });
+        if (lapsedAtLaunch !== null) return lapsed(lapsedAtLaunch);
         // Gate is now open: the detached host owns its private launch resources until proven exited or crashed.
         hostMayRun = true;
         tailed = await superviseRunHost(stateDir, hostRecord, {

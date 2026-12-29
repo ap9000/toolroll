@@ -481,6 +481,10 @@ export function cgroup2Container(capability: ContainmentCapability, label: strin
   };
 }
 
+/** The whole time the Job Object helper has to start the program, and the steps it goes through. */
+const HELPER_START_MS = 15_000;
+const HELPER_STEPS = ["starting PowerShell", "preparing the job", "starting the program"] as const;
+
 /**
  * A Windows Job Object owned by a PowerShell helper outside the job. The
  * helper connects to a named pipe this process listens on and reports
@@ -490,10 +494,15 @@ export function cgroup2Container(capability: ContainmentCapability, label: strin
  * for the helper's `empty` reply. Physical Windows is where this runs;
  * the CI windows job exercises it.
  */
-export function jobObjectContainer(capability: ContainmentCapability, label: string): Container {
+export function jobObjectContainer(
+  capability: ContainmentCapability, label: string,
+  clock: { now: () => number; sleep: (ms: number) => Promise<void> } = { now: () => performance.now(), sleep },
+  /** Tests off Windows: the folder that holds the pipe, a socket there. Its random name is always made here. */
+  socketDirForTests?: string,
+): Container {
   if (capability.helper === undefined || capability.powershell === undefined) throw new Error("the Job Object capability names no helper");
   const name = `so-${safeContainerLabel(label)}-${randomBytes(32).toString("hex")}`;
-  const pipe = `\\\\.\\pipe\\${name}`;
+  const pipe = socketDirForTests === undefined || process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(socketDirForTests, name.slice(-16));
   const id = `Global\\${name}`;
   const identity = "job-object-v1";
   let connection: import("node:net").Socket | null = null;
@@ -503,6 +512,9 @@ export function jobObjectContainer(capability: ContainmentCapability, label: str
   let cancelled = false;
   let helperChild: ChildProcess | null = null;
   let memoryLimit = 0;
+  /** When each of HELPER_STEPS began: the launch, the pipe opening, the helper's `ready`. */
+  const stepsAt: number[] = [];
+  const stepTimes = (): string => stepsAt.map((at, i) => `${HELPER_STEPS[i]} ${(((stepsAt[i + 1] ?? clock.now()) - at) / 1000).toFixed(1)} s`).join(", ");
   const fail = (detail: string): void => { failure ??= detail; if (state !== "empty") state = "lost"; connection?.destroy(); };
   const authorize = (): void => {
     if (authorized && state === "ready") connection?.write(cancelled ? "kill\n" : "go\n");
@@ -510,6 +522,7 @@ export function jobObjectContainer(capability: ContainmentCapability, label: str
   const server: Server = createServer(socket => {
     if (connection !== null || failure !== null) { socket.destroy(); return; }
     connection = socket;
+    stepsAt[1] = clock.now();
     socket.setEncoding("utf8");
     let buffered = "";
     socket.on("data", chunk => {
@@ -518,7 +531,7 @@ export function jobObjectContainer(capability: ContainmentCapability, label: str
       let cut: number;
       while ((cut = buffered.indexOf("\n")) !== -1) {
         const line = buffered.slice(0, cut); buffered = buffered.slice(cut + 1);
-        if (line === "ready" && state === "pending") { state = "ready"; authorize(); }
+        if (line === "ready" && state === "pending") { state = "ready"; stepsAt[2] = clock.now(); authorize(); }
         else if (line === "attached" && state === "ready" && authorized) state = "attached";
         else if (line === "empty") {
           state = "empty";
@@ -527,12 +540,12 @@ export function jobObjectContainer(capability: ContainmentCapability, label: str
           // transport `close` would otherwise delay until after helper exit.
           socket.destroy();
         }
-        else if (line.startsWith("failed ")) fail(line.slice(7));
+        else if (line.startsWith("failed ")) fail(`${line.slice(7)} (${stepTimes()})`);
         else { fail("invalid containment control sequence"); return; }
       }
     });
     socket.on("error", error => fail(String(error)));
-    socket.on("close", () => { if (state !== "empty") fail("containment helper lost its control channel"); });
+    socket.on("close", () => { if (state !== "empty") fail(`containment helper lost its control channel${state === "attached" ? "" : `: ${stepTimes()}`}`); });
   });
   server.on("error", error => fail(String(error)));
   server.listen(pipe);
@@ -552,19 +565,24 @@ export function jobObjectContainer(capability: ContainmentCapability, label: str
     backend: "job-object", id, identity,
     limit({ memoryBytes }) { memoryLimit = memoryBytes; return true; },
     launch(file, args) {
+      // The helper splits its argv at NUL, which no Windows argument can hold.
+      if ([file, ...args].some(arg => arg.includes("\0"))) throw new Error("a program argument contains a NUL character");
+      stepsAt[0] = clock.now();
       return {
         file: capability.powershell!,
-        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", capability.helper!, "-Pipe", pipe, "-Encoded", Buffer.from(JSON.stringify([file, ...args]), "utf8").toString("base64"), "-JobName", id, ...(memoryLimit > 0 ? ["-MemoryLimit", String(memoryLimit)] : [])],
+        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", capability.helper!, "-Pipe", pipe, "-Encoded", Buffer.from([file, ...args].join("\0"), "utf8").toString("base64"), "-JobName", id, ...(memoryLimit > 0 ? ["-MemoryLimit", String(memoryLimit)] : [])],
         extraStdio: [],
         async attach(child) {
           // Called only after the durable onSpawn callback succeeded.
           helperChild = child;
           authorized = true; authorize();
           child.once("error", error => fail(String(error)));
-          const deadline = performance.now() + 15_000;
-          while (state !== "attached" && state !== "empty" && failure === null && child.exitCode === null && child.signalCode === null && performance.now() < deadline) await sleep(20);
+          const exited = (): boolean => child.exitCode !== null || child.signalCode !== null;
+          const deadline = clock.now() + HELPER_START_MS;
+          // Once the pipe is open its last word or its close says why the helper went, so an exit alone doesn't end this.
+          while (state !== "attached" && state !== "empty" && failure === null && !(exited() && connection === null) && clock.now() < deadline) await clock.sleep(20);
           if ((state === "attached" || state === "empty") && failure === null) return { ok: true };
-          fail(failure ?? "containment helper admission timed out or exited");
+          fail(`containment helper ${exited() ? `exited (${child.signalCode ?? child.exitCode})` : `didn't finish within ${HELPER_START_MS / 1000} s`}: ${stepTimes()}`);
           return { ok: false, detail: failure! };
         },
       };

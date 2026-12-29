@@ -1,8 +1,9 @@
 name: Windows containment repeat
 
-# The Windows Job Object exact-run stop test (c2), run back to back on one
+# The Windows Job Object tests (c2: natural exit and exact-run stop), run back to back on one
 # runner until it fails or passes every time. Runs on pull requests that touch
 # Windows containment, and on demand (Actions → Run workflow) with a count.
+# Only the first run is a cold start; windows-cold-start.yml proves those.
 
 on:
   pull_request:
@@ -10,6 +11,7 @@ on:
       - src/containment-windows.test.ts
       - src/containment.ts
       - src/exec.ts
+      - src/job-object-helper.ps1
       - .github/workflows/windows-containment-repeat.yml
   workflow_dispatch:
     inputs:
@@ -17,12 +19,21 @@ on:
         description: Consecutive runs
         default: "20"
 
+permissions:
+  contents: read
+
+# As native-lanes.yml: a newer push cancels a pull request's older run, never a dispatched one.
+concurrency:
+  group: windows-repeat-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   repeat:
     # One name for every run, whatever the count (the count is in the log): a job whose name changes between runs on a
     # commit reads as a different job (eval-harness review 1, finding 1).
     name: Windows Job Object containment · c2 repeat
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -40,7 +51,7 @@ jobs:
           $runs = [int]$env:RUNS
           for ($i = 1; $i -le $runs; $i++) {
             Write-Host "::group::run $i of $runs"
-            npx vitest run src/containment-windows.test.ts -t "reported truthfully|exact-run stop terminates the whole job"
+            npx vitest run src/containment-windows.test.ts -t "reported truthfully|natural exit|program that crashes|exact-run stop terminates the whole job"
             $code = $LASTEXITCODE
             Write-Host "::endgroup::"
             if ($code -ne 0) { Write-Host "::error::c2 failed on run $i of $runs"; exit 1 }

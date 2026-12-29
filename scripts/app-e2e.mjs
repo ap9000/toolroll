@@ -1115,7 +1115,7 @@ async function reviewFromHome(id) {
 }
 async function openPlan(id) {
   await watchHydration(page);
-  await page.goto(`${base}/t/${id}`);
+  await gotoSettled(page, `${base}/t/${id}`);
   await untilHydrated(page);
 }
 async function approveOnPage(id, effort = null) {
@@ -1389,7 +1389,7 @@ await journey("task", SCRIPTED, "Send it back asking for more than the plan allo
   const scope = rows(`SELECT goal, acceptance_json FROM task_scope WHERE task_id = '${child}'`)[0];
   if (!/multiply/i.test(`${scope.goal}\n${scope.acceptance_json}`)) throw new Error(`the updated plan leaves multiply out: ${scope.goal.slice(0, 300)}`);
   // What a person reviews: the change to the plan and why, on desktop and on a phone.
-  await page.goto(`${base}/t/${child}`);
+  await gotoSettled(page, `${base}/t/${child}`);
   const review = page.locator("summary", { hasText: /Approve plan|Review plan|Updated approval terms/ }).first();
   if (await review.count() > 0) await review.click();
   const amended = page.locator("#contract-amendment");
@@ -2032,7 +2032,10 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       await page.goBack();
       await until("Back restores the same card, scroll and focus", async () => !await pane.count() &&
         await card.evaluate((el, before) => el === document.activeElement &&
-          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top));
+          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top), {
+        seen: () => page.evaluate(before => { const box = document.querySelector(".lc-scroll-body"), on = document.activeElement;
+          return `scroll ${box?.scrollTop} of ${box && box.scrollHeight - box.clientHeight} (was ${before}); focus on ${on?.tagName} ${on?.getAttribute("data-page-ref") ?? on?.id ?? ""}; cards ${
+            [...document.querySelectorAll(".lc-page")].map(one => one.dataset.pageRef).join(", ")}`; }, top) });
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     const second = page.locator('.lc-page[data-canvas-card="refund-checks"]');

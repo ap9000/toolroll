@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { inject, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, inject, test, vi } from "vitest";
 
 declare module "vitest" { interface ProvidedContext { custodySeed: string } }
-import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch } from "./store.js";
+import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch, isDatabaseBusy, shortWriterWait, type Store } from "./store.js";
 import { endedLaunches, hostedLeaseHeld, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
-import { legacyRunHostCustodyCallbacks, launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
+import { AbortedHostLaunch, legacyRunHostCustodyCallbacks, launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
 import { register } from "./runner.js";
 import { acquire, reap, release } from "./claim.js";
 import * as checkouts from "./worktree.js";
@@ -116,6 +116,99 @@ test("expired hosted claims and ordered receipts survive interleaved recovery wr
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Another process holds the database for a moment, at each write of a launch. A launch that got nowhere used to leave its
+// run stamped as started ("the agent ran, but its work couldn't be saved"), and a child whose pid couldn't be recorded
+// left a witness nothing could settle, so its task kept its claim for good.
+describe("a launch that meets a busy database", () => {
+  const now = new Date("2026-12-01T00:00:00.000Z"), at = now.toISOString();
+  let dir: string, store: Store, other: Store, freeing: NodeJS.Immediate | undefined, runId: number, spawned: number, opened: number, witnessesAtAbort: unknown;
+  /** The lock, let go on the event loop's next turn: only code that waits off the event loop sees it freed. */
+  const hold = (free = true) => {
+    other.raw().exec("BEGIN IMMEDIATE");
+    if (free) freeing = setImmediate(() => other.raw().exec("ROLLBACK"));
+  };
+  const open = () => store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE exited_at IS NULL").get()?.["n"];
+  const reserved = () => store.serviceCursor(`host-reserved:${runId}`);
+  const stamp = () => store.stampProviderStart(runId, now);
+  const child = (gone: () => boolean = () => true) => ({
+    pid: fakePid(9), started: "proc:00000000-0000-0000-0000-000000000000:13",
+    releaseGate: () => { opened++; }, abortGate: async () => { witnessesAtAbort = open(); return gone(); },
+  });
+  const launch = (spawn: () => ReturnType<typeof child>, beforeRelease = () => {}, afterExit = () => {}) =>
+    launchWitnessedRunHost(store, runId, () => now, () => { spawned++; return spawn(); }, beforeRelease, afterExit, stamp).then(() => null, (error: unknown) => error as Error);
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "custody-busy-"));
+    store = openStore(join(dir, "orders.db")); other = openStore(join(dir, "orders.db"));
+    shortWriterWait(store, 1);
+    spawned = opened = 0; witnessesAtAbort = -1;
+    const task = store.refFor("built-in", "custody-busy").id;
+    store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('l-busy',?,1,'w',?,?,?)").run(task, at, at, new Date(now.getTime() + 60_000).toISOString());
+    runId = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,branch,worktree,started_at) VALUES(?,'builder','l-busy','w','claude','task/busy','/busy',?)").run(task, at).lastInsertRowid);
+  });
+  afterEach(() => { clearImmediate(freeing); other.close(); store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+  test("at the reservation: nothing is spawned, reserved or stamped as started", async () => {
+    hold();
+    assert.equal(isDatabaseBusy(await launch(child)), true);
+    assert.deepEqual([spawned, reserved(), open(), store.getRun(runId)?.providerStartedAt], [0, 0, 0, null]);
+  });
+
+  test("a reservation that's refused takes the start it stamped back with it", async () => {
+    store.handle.prepare("UPDATE claim SET released_at = ?").run(at);
+    assert.match(String(await launch(child)), /no longer owns this claim/);
+    assert.deepEqual([spawned, store.getRun(runId)?.providerStartedAt], [0, null]);
+  });
+
+  test("as the child's pid is recorded: its witness is settled, once the child is gone", async () => {
+    const error = await launch(() => { hold(); return child(); });
+    assert.ok(error instanceof AbortedHostLaunch);
+    assert.match(error.message, /locked/);
+    assert.deepEqual([opened, witnessesAtAbort, open(), reserved()], [0, 1, 0, 0]);
+  });
+
+  test("a pid that can't be recorded for any other reason settles the same way", async () => {
+    const record = store.recordRunProcess.bind(store);
+    store.recordRunProcess = () => { store.recordRunProcess = record; throw Error("spawn witness custody changed"); };
+    const error = await launch(child);
+    assert.ok(error instanceof AbortedHostLaunch);
+    assert.deepEqual([opened, witnessesAtAbort, open(), reserved()], [0, 1, 0, 0]);
+  });
+
+  test("a child that may still be alive keeps its witness and its reservation", async () => {
+    const error = await launch(() => { hold(); return child(() => false); });
+    assert.ok(!(error instanceof AbortedHostLaunch));
+    assert.match(String(error), /locked/);
+    assert.deepEqual([opened, open(), reserved()], [0, 1, 1]);
+  });
+
+  test("at the clean-up: it waits, and the launch's own error is the one that's told", async () => {
+    const error = await launch(() => child(() => { hold(); return true; }), () => { throw Error("refused"); });
+    assert.ok(error instanceof AbortedHostLaunch);
+    assert.equal(error.message, "refused");
+    assert.deepEqual([opened, open(), reserved()], [0, 0, 0]);
+  });
+
+  test.each(["Toolroll is stopping", "it fails"])("a clean-up that can't be saved (%s) keeps the reservation for recovery and the first error", async why => {
+    const stopping = why === "Toolroll is stopping";
+    const error = await launch(() => child(() => { if (stopping) { store.workerShutdown = { handoff: false }; hold(false); } return true; }),
+      () => { throw Error("refused"); }, () => { if (!stopping) throw Error("Aborted launch identity changed"); });
+    if (stopping) other.raw().exec("ROLLBACK");
+    assert.ok(!(error instanceof AbortedHostLaunch));
+    assert.equal(error?.message, "refused");
+    assert.deepEqual([opened, open(), reserved()], [0, 1, 1]);
+  });
+
+  test("a host that can't be spawned takes its own start back, never an earlier turn's", async () => {
+    const broken = () => { throw Error("Could not start run host"); };
+    assert.match(String(await launch(broken)), /Could not start/);
+    assert.deepEqual([open(), reserved(), store.getRun(runId)?.providerStartedAt], [0, 0, null]);
+    stamp();
+    assert.match(String(await launch(broken)), /Could not start/);
+    assert.equal(store.getRun(runId)?.providerStartedAt, at);
+  });
 });
 
 test("pre-spawn failure clears host-reserved while post-spawn failure preserves it, and sealed launches allow sequential re-reservation", async () => {

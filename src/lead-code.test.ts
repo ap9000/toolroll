@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { performance as nodePerformance } from "node:perf_hooks";
+import { MessageChannel, Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { until } from "../test/flexible-thread-world.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, subscriptionCredentialKey } from "./converse.js";
@@ -134,7 +134,7 @@ function ctx(principal: VerifiedApprover = who): LeadToolContext {
 
 function makeDispatcher(
   principal: VerifiedApprover = who,
-  opts?: { turn?: number; signal?: AbortSignal; codeReadOptions?: { timeoutMs?: number; regexTimeoutMs?: number }; recheck?: () => Promise<string | null> },
+  opts?: { turn?: number; signal?: AbortSignal; codeReadOptions?: { timeoutMs?: number; regexTimeoutMs?: number; cancelGraceMs?: number }; recheck?: () => Promise<string | null> },
 ) {
   return createLeadDispatcher<string>({
     turn: opts?.turn ?? 0,
@@ -679,20 +679,26 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  test("keeps the main event loop responsive while a slow search sleeps 1.5s (at work for at most 100ms of it)", async () => {
-    const fakeBin = join(root, "slow-bin");
+  test("a search leaves the main event loop alone: the loop turns while git is held, and git goes on while the loop is held", async () => {
+    const fakeBin = join(root, "held-bin");
+    const grepAsked = join(root, "grep.asked");
+    const grepMayGo = join(root, "grep.may-go");
+    const nextAsked = join(root, "ls-tree.asked");
     const realGit = realGitPath();
     mkdirSync(fakeBin, { recursive: true });
     const fakeGit = join(fakeBin, "git");
+    // grep can't end before this test lets it; ls-tree is the search's next step after grep.
     writeFileSync(
       fakeGit,
       [
         "#!/bin/sh",
         'for a in "$@"; do',
         '  if [ "$a" = "grep" ]; then',
-        "    sleep 1.5",
+        `    echo asked >> "${grepAsked}"`,
+        `    while [ -d "${root}" ] && [ ! -e "${grepMayGo}" ]; do sleep 0.02; done`,
         "    break",
         "  fi",
+        `  if [ "$a" = "ls-tree" ]; then : > "${nextAsked}"; break; fi`,
         "done",
         `exec "${realGit}" "$@"`,
         "",
@@ -701,32 +707,32 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     chmodSync(fakeGit, 0o755);
     vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
 
-    // Warm one worker first so we measure the 1.5s search itself, not tsx bootstrap.
-    const warm = await callCode("list_files", { repo: "r1" });
-    expect(warm.ok).toBe(true);
+    let ended = false;
+    const search = makeDispatcher(who, { codeReadOptions: { timeoutMs: 10_000 } })
+      .call({ name: "search_code", args: { repo: "r1", text: "VERSION" } }, { step: 1, index: 0, advertised: ADVERTISED_CODE })
+      .finally(() => { ended = true; });
+    await until(() => ended || existsSync(grepAsked), "the search to reach git grep", 10_000);
 
-    // How long this loop was at work, not how late a timer came: the whole computer can pause for longer than that. A
-    // computer that takes the processor away only ever adds to it, and a search that blocks the loop does so every time:
-    // the least of three searches is the loop's own work.
-    let least = Infinity;
-    for (let search = 0; search < 3 && least > 100; search++) {
-      let ticks = 0;
-      const interval = setInterval(() => { ticks++; }, 10);
-      const started = performance.now(), before = nodePerformance.eventLoopUtilization();
-      let res: LeadToolResult;
-      try {
-        res = await callCode("search_code", { repo: "r1", text: "VERSION" });
-      } finally {
-        clearInterval(interval);
-      }
-      const elapsed = performance.now() - started;
-      least = Math.min(least, nodePerformance.eventLoopUtilization(before).active);
-
-      expect(res.ok).toBe(true);
-      expect(elapsed).toBeGreaterThanOrEqual(1_400);
-      expect(ticks).toBeGreaterThanOrEqual(40);
+    // The search is running and can't end: the loop still turns and answers messages.
+    const { port1, port2 } = new MessageChannel();
+    port2.on("message", (n: number) => port2.postMessage(n + 1));
+    let answered = 0;
+    while (answered < 50) {
+      answered = await new Promise<number>(done => { port1.once("message", done); port1.postMessage(answered); });
     }
-    expect(least).toBeLessThanOrEqual(100);
+    port1.close();
+    expect(ended).toBe(false);
+    expect(existsSync(nextAsked)).toBe(false);
+
+    // The loop is held from here on: only a search on a thread of its own can reach its next step.
+    writeFileSync(grepMayGo, "");
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    for (let waited = 0; waited < 10_000 && !existsSync(nextAsked); waited += 10) Atomics.wait(pause, 0, 0, 10);
+    expect(existsSync(nextAsked), "the search went on while the main loop was held").toBe(true);
+
+    const res = parseDispatchResult(await search);
+    expect(readFileSync(grepAsked, "utf8")).toBe("asked\n");
+    expect(res.ok && (res.body as { matches: { path: string }[] }).matches.map(one => one.path)).toEqual(["src/lead.ts"]);
   }, 15_000);
 
   test("caps concurrent worker threads at 2, serves extras in FIFO order, and counts timeouts from when each read starts", async () => {
@@ -803,7 +809,43 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     expect(order.indexOf("SLOW_THREE")).toBeLessThan(order.indexOf("FAST_FOUR"));
   }, 20_000);
 
-  test("stopping a running turn immediately kills the git child and ends the worker thread", async () => {
+  test.each([
+    ["finishes", undefined],
+    ["fails", "exit 128"],
+  ])("a read that %s just as Stop arrives ends at once and frees its slot", async (_how, instead) => {
+    await closeIdleLeadCodeWorkersForTest();
+    if (instead !== undefined) {
+      const fakeBin = join(root, "failing-bin");
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, "git"), `#!/bin/sh\n${instead}\n`);
+      chmodSync(join(fakeBin, "git"), 0o755);
+      vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
+    }
+    const stop = new AbortController();
+    // Stop lands when the worker's answer has arrived and the console hasn't read it yet.
+    const emit = Reflect.get(Worker.prototype, "emit") as (event: string | symbol, ...args: unknown[]) => boolean;
+    const arriving = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      if (event === "message" && (args[0] as { type?: unknown }).type === "result") stop.abort();
+      return Reflect.apply(emit, this, [event, ...args]);
+    });
+    try {
+      let ended: LeadToolResult | null = null;
+      // The grace outlasts this test, so only the worker's answer can end the read.
+      void runLeadCodeOffLoop(
+        { store, who, repo, call: { tool: "search_code", args: { repo: "r1", text: "VERSION" } } },
+        { signal: stop.signal, cancelGraceMs: 600_000 },
+      ).then(result => { ended = result; });
+      await until(() => ended !== null, "the stopped read to end", 10_000);
+      expect(stop.signal.aborted).toBe(true);
+      expect(ended).toEqual({ ok: false, message: "That read was cancelled." });
+      expect(leadCodePoolStatsForTest()).toEqual({ active: 0, queued: 0, workers: 0 });
+    } finally { arriving.mockRestore(); }
+  }, 15_000);
+
+  test.each([
+    ["in time", {}],
+    ["too late, as on a busy computer", { cancelGraceMs: 0 }],
+  ])("stopping a running turn leaves no git child, not even a dead one, and ends the worker thread, which answers %s", async (_when, grace) => {
     await closeIdleLeadCodeWorkersForTest();
     const fakeBin = join(root, "stop-bin");
     const pidFile = join(root, "git.pid");
@@ -859,14 +901,13 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
 
     const dispatcher = makeDispatcher(who, {
       turn: opened.id,
-      codeReadOptions: { timeoutMs: 30_000 },
+      codeReadOptions: { timeoutMs: 30_000, ...grace },
       recheck: async () => {
         const row = store.getLeadTurn(opened.id);
         return row !== null && row.state === "running" && row.generation === started.generation ? null : "superseded";
       },
     });
 
-    const startedAt = Date.now();
     const pending = dispatcher.call({ name: "search_code", args: { repo: "r1", text: "VERSION" } }, { step: 1, index: 0, advertised: ADVERTISED_CODE });
 
     await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "fake git pid file", 10_000);
@@ -877,16 +918,14 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     // Stop the turn the exact way server/chat.ts stops a Lead turn.
     expect(store.failLiveLeadTurnsFor(who.name, "stopped", NOW, true, opened.id)).toBe(1);
 
-    const outcome = await pending;
-    const elapsed = Date.now() - startedAt;
-    expect(outcome).toEqual({ ended: "superseded" });
-    expect(elapsed).toBeLessThan(8_000);
+    // git itself takes 30 s, longer than this test may: only the stop can end the read.
+    expect(await pending).toEqual({ ended: "superseded" });
 
-    // Both the git child AND the worker thread must be dead.
+    // Both the git child AND the worker thread must be gone. A killed git nobody collected still answers here, and
+    // would for as long as the console runs.
     const alive = (pid: number): boolean => {
       try { process.kill(pid, 0); return true; } catch { return false; }
     };
-    await until(() => !alive(gitPid), "git child exit after turn stop", 2_000);
     expect(alive(gitPid)).toBe(false);
     expect(leadCodePoolStatsForTest()).toEqual({ active: 0, queued: 0, workers: 0 });
   }, 15_000);

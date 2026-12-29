@@ -449,6 +449,21 @@ describe("what git writes in the plane's GIT_DIR persists (Codex review of a0fa1
     expect(refusal(range), range.stderr).toContain("can't keep");
   });
 
+  test("a conflict's labels, which newer versions of git write beside its message, are kept too", async () => {
+    writeFileSync(join(a, "a.txt"), "main's\n"); git(a, "commit", "-qam", "main a");
+    writeFileSync(join(aLinked, "a.txt"), "task's\n"); git(aLinked, "commit", "-qam", "task a");
+    // Written by hand where git would, so this holds on every version of git.
+    const labels: Runner = async (file, args, options) => {
+      const result = await run(file, args, options);
+      if (args.includes("cherry-pick")) writeFileSync(join(String(options?.env?.["GIT_DIR"]), "MERGE_LABELS"), "base\nHEAD\nmain a\n");
+      return result;
+    };
+    const stopped = await checkoutGit(labels, "build", { repo: a })("git", ["-c", "user.name=t", "-c", "user.email=t@t", "cherry-pick", "main"], { cwd: aLinked, timeoutMs: 60_000 });
+    expect(stopped.code).not.toBe(0);
+    expect(refusal(stopped)).toBeNull();
+    expect(readFileSync(join(admin(), "MERGE_LABELS"), "utf8")).toBe("base\nHEAD\nmain a\n");
+  });
+
 });
 
 describe("one plane git command at a time on a checkout (Codex review of a0fa135d)", () => {

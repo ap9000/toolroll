@@ -208,9 +208,8 @@ describe.skipIf(!FENCED)("an ACP agent through the gateway, inside the fence", (
 
   test("an agent that goes silent is stopped by its idle clock", async () => {
     check();
-    const started = Date.now();
-    const result = await run("stall", { idleTimeoutMs: 1_500 });
-    expect(Date.now() - started).toBeLessThan(20_000);
+    // Its hard clock is out of this test's reach, so only the idle clock can end the run: one it misses never returns.
+    const result = await run("stall", { idleTimeoutMs: 1_500, timeoutMs: 600_000 });
     expect(result.kind === "ran" ? result.outcome.timedOut : true).toBe(true);
   });
 

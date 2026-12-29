@@ -77,7 +77,7 @@ import {
 } from "./runner-process.js";
 import { register } from "./runner.js";
 import { adoptStartupRunsForRepo, recoverFailedTurn } from "./operate.js";
-import { adoptableRunsOfRunner, openStore, rebindAdoptedRunClaim, retireCrashedRunHost } from "./store.js";
+import { adoptableRunsOfRunner, isDatabaseBusy, openStore, rebindAdoptedRunClaim, retireCrashedRunHost, shortWriterWait } from "./store.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { requestTaskStop } from "./task-control.js";
 import { pruneRuntimes, resumeRuntimeUpdate, startRuntimeUpdate, workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
@@ -926,13 +926,36 @@ describe("Slice 2 engine supervision, liveness, and role isolation", () => {
         onEvent() { return () => {}; },
       };
       setActiveEngineClient(failReconcileEngine);
+      const launchA = reviewLaunch(repoDir, join(stateDir, "review-worktrees", String(runA)));
+      // Another process holds the database just before the host is reserved: no host, no agent, and no start on record.
+      const other = openStore(dbPath), refById = store.refById.bind(store);
+      shortWriterWait(store, 1);
+      store.refById = id => { store.refById = refById; other.raw().exec("BEGIN IMMEDIATE"); return refById(id); };
+      const busy = await invokeAgent(
+        store,
+        runA,
+        { provider: "claude", model: "claude-sonnet-4-6" },
+        { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
+        {
+          reviewLaunch: launchA,
+          keyHome: home,
+          clock: () => now,
+          hostProbe: probe,
+          versionProbe: async () => ({ code: 0, stdout: "0.57.0\n" }),
+        },
+      ).catch((error: unknown) => error);
+      other.raw().exec("ROLLBACK");
+      other.close();
+      expect(isDatabaseBusy(busy)).toBe(true);
+      expect(store.getRun(runA)?.providerStartedAt).toBeNull();
+      expect(store.openRunProcessCount(runA, now)).toBe(0);
       await expect(invokeAgent(
         store,
         runA,
         { provider: "claude", model: "claude-sonnet-4-6" },
         { phase: "review", brief: "do it", maxTurns: 2, permissionMode: "auto", skipPermissions: false, resumeSession: null },
         {
-          reviewLaunch: reviewLaunch(repoDir, join(stateDir, "review-worktrees", String(runA))),
+          reviewLaunch: launchA,
           keyHome: home,
           clock: () => new Date(now.getTime() + waited),
           hostProbe: probe,

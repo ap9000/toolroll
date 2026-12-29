@@ -20,19 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-
-/** page.goto, tolerating the page's own live update navigating it at the same moment: the interrupted visit is made once
- * more, so a journey checks the page rather than a race between two navigations. */
-async function gotoSettled(target, url, options) {
-  try {
-    return await target.goto(url, options);
-  } catch (error) {
-    if (!String(error?.message ?? error).includes("interrupted by another navigation")) throw error;
-    await target.waitForLoadState("domcontentloaded").catch(() => {});
-    return await target.goto(url, options);
-  }
-}
-import { assertNoHorizontalOverflow, flag, groupList, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
+import { assertNoHorizontalOverflow, flag, gotoSettled, groupList, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
 
 const GROUPS = {
   board: {

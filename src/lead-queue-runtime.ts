@@ -162,7 +162,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       if (holding()) { if (queue.defer(claim, UPDATE_WAIT)) waiting.set(claim.message, stamp(claim)); return; }
       // Another personal turn of this person is already running: defer synchronously (no await) so the running turn
       // can join this message cleanly at its next step boundary and the live display is never touched.
-      const liveTurn = livePersonalTurnFor(store, claim.approver);
+      const liveTurn = livePersonalTurnFor(store, claim.approver, clock());
       if (liveTurn !== null) {
         const threadRows = queue.forThread(claim.thread).filter(one => one.status === "queued" || one.message === claim.message);
         const detail = waitingDetailForRow(store, claim, liveTurn, threadRows, provider.config) ?? WILL_BE_READ_NEXT;

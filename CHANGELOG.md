@@ -34,6 +34,9 @@ the older format.
 
 ### Fixed
 
+- **Conflicts with newer Git.** A merge or rebase conflict no longer ends with "git left state Toolroll can't keep" on recent
+  versions of Git.
+- **Slow agent starts.** An agent that takes a while to start on a busy computer is no longer stopped as silent.
 - **Sign-in checks on a busy computer.** Checking Claude or Codex starts about six times faster, so a slow moment no
   longer leaves your first task without a model.
 - **Live work on task pages.** On iPhone, the panel starts closed when a task needs you, so it no longer covers the page.
@@ -61,6 +64,10 @@ the older format.
 - **Clearer results on iPhone.** Compare both sides of a finding and retry a blocked review after choosing a second model.
 - **Faster screenshot previews.** Results load two pictures at a time and resume interrupted transfers.
   Open the full screenshot even when the preview fails.
+- **Move or remove a waiting message at any moment.** While the Lead answered, a message you had queued was briefly taken,
+  so Earlier or Remove could fail, or the reply could miss it.
+- **A busy moment no longer sets a task back.** A start that met a busy database said its agent ran and lost its work,
+  then waited to try again. When no agent ran, it now starts over at once.
 
 ## 0.9.263 — 2026-12-28
 
