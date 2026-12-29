@@ -48,7 +48,7 @@ import { liveInstallOwner, ownerMode, ownerModeSetting } from "./owner-mode.js";
 import { run as execRun } from "./exec.js";
 import { hardenedGit } from "./teardown-git.js";
 import type { Store } from "./store.js";
-import { assignmentOf } from "./assignment.js";
+import { assignmentOf, resultSessionAllowed } from "./assignment.js";
 import { projectCheckSet, quickVerifyKey } from "./check-levels.js";
 import { recordActionWhole } from "./action-ledger.js";
 import { reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
@@ -56,7 +56,7 @@ import { asLocalOwner, localActNow, localBindingStands, localModeOn, LOCAL_OWNER
 import { publishingOf } from "./pull-request-flow.js";
 import { readGit, wholeChangeBaseOf } from "./task-base.js";
 import { catchUpConflictOf } from "./revision-catch-up.js";
-import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import { usesPasskeyLease, verifyBoundPhoneAction, verifyPasskeyLease, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { passkeyProofDetail } from "./companion/webauthn.js";
 import { deviceAccountStands, getPairedDevice } from "./companion/store.js";
 
@@ -75,7 +75,7 @@ const LAND_WHEN_CLEAN_CANCELLED = "land when clean cancelled";
  * (ADR 0005), or this computer's local owner acting as exactly `land-task` (the same authority as Accept on a solo install). */
 export type LandAuthority =
   | { kind: "person"; who: VerifiedApprover }
-  | { kind: "passkey"; who: VerifiedApprover; proof: PasskeyAssertionProof; /** Read right before the challenge is consumed (after the lock and the git work). */ clock: () => Date }
+  | { kind: "passkey"; who: VerifiedApprover; proof: PasskeyActionProof; /** Read right before the challenge is consumed (after the lock and the git work). */ clock: () => Date }
   | { kind: "local" };
 
 export type LandingPlan = {
@@ -1057,6 +1057,10 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     const stillStands = (): { ok: true; actor: string } | { ok: false; reason: LandRefusal; message: string } => {
       const who = standing(store, authority, plan.repo);
       if (!who.ok) return who;
+      if (authority.kind === "passkey" && usesPasskeyLease(authority.proof) &&
+          (!resultSessionAllowed(store, plan.taskId, plan.runId, options.root) ||
+            !verifyPasskeyLease(store, { verb: "land", proof: authority.proof, accountName: authority.who.name, repo: plan.repo, now: authority.clock() }).ok))
+        return refuse("authority", "Confirm this landing with your passkey.");
       if (publishesThroughPullRequests(store, plan.repo)) return refuse("pull-requests", PULL_REQUESTS_INSTEAD);
       if (plan.kind === "land") {
         const again = assignmentOf(store, taskId, now, { principal: "operator", repos: access.repos }, options.root);
@@ -1077,14 +1081,19 @@ export async function land(store: Store, taskId: string, input: { key: string; i
     const landBinding = { verb: "land" as const, taskId, planKey: plan.key, into: input.into ?? null, undo: input.undo === true };
     // A phone's passkey: verified now, before the commit is made, and consumed with the intent below (a replay of a
     // landing or handoff above writes nothing, consumes nothing and grants nothing).
-    const passkeyChecked = authority.kind !== "passkey" ? null
-      : checkPasskeyAction(store, { accountName: authority.who.name, repo: plan.repo, verb: "land", expectedBinding: landBinding, proof: authority.proof, now });
-    if (passkeyChecked !== null && !passkeyChecked.ok) return refuse("authority", passkeyChecked.message);
+    if (authority.kind === "passkey") {
+      const checked = verifyBoundPhoneAction(store, { accountName: authority.who.name, repo: plan.repo, verb: "land",
+        expectedBinding: landBinding, proof: authority.proof, now: authority.clock(), preview: true });
+      if (!checked.ok) return refuse("authority", checked.message);
+      if (usesPasskeyLease(authority.proof) && !resultSessionAllowed(store, plan.taskId, plan.runId, options.root))
+        return refuse("authority", "Confirm this landing with your passkey.");
+    }
     const consumeLandPasskey = (): void => {
-      if (authority.kind !== "passkey" || passkeyChecked === null || !passkeyChecked.ok) return;
+      if (authority.kind !== "passkey") return;
       // The clock read now, after the project lock and the git work: a challenge that expired meanwhile is refused.
       const at = authority.clock();
-      const consumed = consumePasskeyAction(store, passkeyChecked, { repo: plan.repo, now: at });
+      const consumed = verifyBoundPhoneAction(store, { accountName: authority.who.name, repo: plan.repo, verb: "land",
+        expectedBinding: landBinding, proof: authority.proof, now: at });
       if (!consumed.ok) throw new Refused(refuse("authority", consumed.message));
       store.recordAction({
         at: at.toISOString(),
@@ -1093,11 +1102,11 @@ export async function land(store: Store, taskId: string, input: { key: string; i
         taskId: plan.rootId,
         runId: plan.runId,
         action: LAND_PROVED_ACTION,
-        outcome: "passkey",
+        outcome: usesPasskeyLease(authority.proof) ? "passkey-fresh" : "passkey",
         source: "request",
         detail: passkeyProofDetail({
           at,
-          generation: consumed.accountGeneration,
+          provedAtMs: consumed.provedAtMs, generation: consumed.accountGeneration,
           digest: plan.key,
           verb: "land",
           credentialId: consumed.credentialId,

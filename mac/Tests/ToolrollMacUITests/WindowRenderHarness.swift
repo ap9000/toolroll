@@ -226,6 +226,13 @@ func renderWindowsForReview() async throws {
             }.padding(20).background(ToolrollPalette.ground))
         }, { _ in }),
         ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
+        ("settings-phone", CGSize(width: 620, height: 240), { _ in
+            let now = Date.now.timeIntervalSince1970 * 1000
+            return AnyView(Form {
+                PhoneSessionRow(phone: .init(device: "demo", name: "Studio iPhone", account: "Alex", session: "demo",
+                                             unlocked: now - 180_000, end: now + 720_000)) {}
+            }.formStyle(.grouped))
+        }, { _ in }),
         ("settings-general", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .general }),
         ("settings-agents", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .agents }),
         ("settings-notifications", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .notifications }),

@@ -250,7 +250,7 @@ struct RoadmapDetailView: View {
                 .composerDock()
             }
         }
-        .navigationTitle("Item")
+        .phoneTitle("Item")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
@@ -1117,7 +1117,7 @@ struct RoadmapShortcutsSheet: View {
                 .themedRowSurface()
             }
             .themedGroupedSurface()
-            .navigationTitle("Roadmap shortcuts")
+            .phoneTitle("Roadmap shortcuts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

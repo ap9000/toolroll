@@ -26,7 +26,7 @@ import { TerminalRefusal } from "./terminal-access.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { recordPhoneConnection } from "../mac-permission-status.js";
 import type { Store } from "../store.js";
-import { clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { phoneActivity, clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
@@ -158,7 +158,7 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
 /** Explicit static Gate 2 Passkey Approval RPC allowlist (ADR 0005). */
 const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "passkey.status",
-  "passkey.lock",
+  "passkey.lock", "passkey.activity",
   "passkey.unlock",
   "passkey.register.begin",
   "passkey.register.finish",
@@ -507,7 +507,7 @@ interface ActivePeerConn {
 
 type StandingCode = "device_revoked" | "account_revoked";
 
-interface WatchEntry { buffer: LiveWatchBuffer; unsubscribe: () => void; seq: number; ending: boolean; lastCreditAtMs: number }
+interface WatchEntry { workspace?: boolean; buffer: LiveWatchBuffer; unsubscribe: () => void; seq: number; ending: boolean; lastCreditAtMs: number }
 
 /** A PING's payload is echoed back: anything bigger than a keepalive's token is refused. */
 const MAX_PING_PAYLOAD_BYTES = 64;
@@ -947,6 +947,7 @@ export class CompanionDaemonEngine {
     }
     for (const cancel of this.leaveLocks.values()) cancel();
     this.leaveLocks.clear();
+    clearPasskeyLeases(this.store);
     if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
   }
@@ -1527,6 +1528,7 @@ export class CompanionDaemonEngine {
             !this.needsRekey(peer.session) && this.standingOf(peer, true) === null);
       }
       // Back within the grace: its approvals window stands (a network blip, the app switching paths).
+      phoneActivity(this.store, principal, new Date(this.nowMs()), "connected");
       this.leaveLocks.get(principal.deviceId)?.();
       this.leaveLocks.delete(principal.deviceId);
       // One live session per phone: an older one (another path, a socket the phone gave up on) is closed.
@@ -1659,7 +1661,7 @@ export class CompanionDaemonEngine {
         }
         // Charged to this phone's budget (and the daemon's) while held: a record the budget can't take becomes a cut.
         const buffer = new LiveWatchBuffer({ reserve: bytes => peer.streamGuard.reserveWatch(bytes), release: bytes => peer.streamGuard.releaseWatch(bytes) });
-        const watchEntry: WatchEntry = { buffer, unsubscribe: () => {}, seq: 0, ending: false, lastCreditAtMs: this.nowMs() };
+        const watchEntry: WatchEntry = { workspace: method === "workspace.events", buffer, unsubscribe: () => {}, seq: 0, ending: false, lastCreditAtMs: this.nowMs() };
         // Admitted before the handler runs, so records it emits (or an end) inside the call are delivered (L6).
         peer.watchStreams.set(streamId, watchEntry);
         let unsubscribed = false;
@@ -1712,6 +1714,12 @@ export class CompanionDaemonEngine {
             "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
             "task.result": () => r.taskResult !== undefined ? r.taskResult(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
             "task.result.image": () => r.taskResultImage !== undefined ? r.taskResultImage(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
+            "passkey.activity": () => {
+              const event = params.event;
+              if (event === "background" || event === "foreground" || event === "touch")
+                phoneActivity(this.store, p, new Date(this.nowMs()), event);
+              return a.passkeyStatus(p);
+            },
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
             "workflow.list": () => a.workflowList(p, params), "workflow.open": () => a.workflowOpen(p, params), "workflow.preview": () => a.workflowPreview(p, params), "workflow.confirm": () => a.workflowConfirm(p, params), "workflow.change": () => a.workflowChange(p, params), "workflow.say": () => a.workflowSay(p, params), "workflow.adjust": () => a.workflowAdjust(p, params),
@@ -1776,6 +1784,7 @@ export class CompanionDaemonEngine {
   private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
+    if (this.actions) features.push("passkey.session.v1");
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (terminals?.offersSettings()) features.push(TERMINAL_SETTINGS);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
@@ -2047,6 +2056,18 @@ export class CompanionDaemonEngine {
     }
   }
 
+  phoneLocked(deviceId: string): void {
+    this.directChat?.lock?.(deviceId);
+    for (const peer of this.peers.values()) {
+      if (peer.state !== "authenticated" || peer.principal?.deviceId !== deviceId) continue;
+      peer.terminals?.lock();
+      for (const [id, watch] of peer.watchStreams) if (watch.workspace) {
+        watch.buffer.push(Buffer.from('{"k":"change","room":"passkey"}'));
+        this.pumpWatchStream(peer, id, watch);
+      }
+    }
+  }
+
   private dropPeer(peer: ActivePeerConn, reason: string, code?: number): void {
     if (this.peers.get(peer.key) !== peer) return; // already gone (a late callback for a replaced peer)
     this.cleanupPeerLocal(peer);
@@ -2058,9 +2079,11 @@ export class CompanionDaemonEngine {
    * or crashed never sends that lock: if the phone isn't back (authenticated again) within the grace, its approvals
    * window on this Mac ends (ADR 0005). A reconnect within the grace keeps it.
    */
-  private armLeaveLock(deviceId: string): void {
+  private armLeaveLock(principal: PairedDevicePrincipal): void {
+    const { deviceId } = principal;
     const stillHere = [...this.peers.values()].some(other => other.state === "authenticated" && other.principal?.deviceId === deviceId);
     if (stillHere) return;
+    phoneActivity(this.store, principal, new Date(this.nowMs()), "disconnected", this.leaveLockGraceMs);
     this.leaveLocks.get(deviceId)?.();
     const cancel = this.schedule(() => {
       if (this.leaveLocks.get(deviceId) !== cancel) return;
@@ -2088,7 +2111,7 @@ export class CompanionDaemonEngine {
     peer.session = null;
     peer.pairProof = null;
     this.peers.delete(peer.key);
-    if (leaving !== null) this.armLeaveLock(leaving);
+    if (leaving !== null && peer.principal) this.armLeaveLock(peer.principal);
     // The attached phone left before it was given its keys: the pairing can't be confirmed any more.
     for (const p of this.pairings.values()) {
       if (p.attachedKey !== peer.key) continue;

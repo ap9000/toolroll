@@ -443,7 +443,7 @@ struct WorkInboxView: View {
                 }
             }
             .runningUsage(appState, visible: showActivity)
-            .navigationTitle("Activity")
+            .phoneTitle("Activity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -2298,8 +2298,6 @@ private struct InboxActions: View {
                               usual: terms.usual.map { .init(label: $0.label, words: $0.words) })
                 if let reason = steps.approveAlwaysAsks {
                     Text(reason.caption).font(.footnote)
-                } else if let until = appState.approvalsUnlockedUntil(now: Date()) {
-                    UnlockedLine(until: until, appState: appState)
                 }
                 Button("Approve and build") {
                     submit(version: "Version \(terms.key.prefix(12))") {

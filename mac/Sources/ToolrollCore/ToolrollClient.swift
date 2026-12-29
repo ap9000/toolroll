@@ -3321,6 +3321,19 @@ public enum SSEParser {
 }
 
 public struct PhoneTerminalAccess: Decodable, Sendable {
+    public struct Unlocked: Decodable, Sendable {
+        public let device, name, account, session: String
+        public let unlocked, end: Double
+        public init(device: String, name: String, account: String, session: String, unlocked: Double, end: Double) {
+            self.device = device
+            self.name = name
+            self.account = account
+            self.session = session
+            self.unlocked = unlocked
+            self.end = end
+        }
+    }
+    public let unlocked: [Unlocked]?
     public enum Level: String, CaseIterable, Decodable, Sendable {
         case off, watch, control
         public var label: String {
@@ -3350,6 +3363,17 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
 }
 
 extension ToolrollClient {
+    public func endPhoneSession(_ phone: PhoneTerminalAccess.Unlocked) async throws {
+        guard case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
+        let fields = [("csrf", local.csrf), ("device", phone.device), ("session", phone.session)]
+        let request = try makeRequest(path: "/settings/phone/lock", method: "POST",
+            body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        struct Result: Decodable { let saved: Bool }
+        guard try await send(request, as: Result.self, allowRedirects: false, fields: fields).saved else {
+            throw ToolrollClientError.refused("Check the session again.")
+        }
+    }
+
     public func phoneTerminalAccess() async throws -> PhoneTerminalAccess {
         guard transport.isLocalSession else { throw ToolrollClientError.fullSignInNeeded("Open Settings on your Mac.") }
         return try await send(makeRequest(path: "/settings/phone?terminals=1"), as: PhoneTerminalAccess.self, allowRedirects: false)

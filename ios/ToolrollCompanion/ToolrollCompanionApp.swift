@@ -16,6 +16,12 @@ struct ToolrollCompanionApp: App {
             RootView(appState: appState)
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .liveShelfBounds()
+                .environment(appState)
+                .simultaneousGesture(SpatialTapGesture().onEnded { _ in appState.touched() })
+                .simultaneousGesture(DragGesture().onEnded { _ in appState.touched() })
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                    appState.phoneLocked()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
                     guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
                           let screen = (note.object as? UIScreen) ?? UIApplication.shared.connectedScenes
@@ -328,3 +334,70 @@ private struct DebugWorkflowPreviewHost: View {
     }
 }
 #endif
+
+extension View {
+    func phoneTitle(_ title: String) -> some View {
+        navigationTitle(title).toolbar {
+            ToolbarItem(placement: .principal) {
+                SessionTitle { _ in Text(title).font(.headline).lineLimit(1) }
+            }
+        }
+    }
+}
+
+struct SessionTitle<Title: View>: View {
+    @Environment(CompanionAppState.self) private var app
+    @ViewBuilder let title: (Bool) -> Title
+    var body: some View {
+        if let until = app.approvalsUnlockedUntil(now: .now) {
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                if tick.date < until {
+                    VStack(spacing: 0) {
+                        title(true)
+                        SessionMenu(until: until, now: tick.date)
+                    }
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                } else { title(false) }
+            }
+        } else { title(false) }
+    }
+}
+
+struct SessionIndicator: View {
+    @Environment(CompanionAppState.self) private var app
+
+    var body: some View {
+        if let until = app.approvalsUnlockedUntil(now: .now) {
+            TimelineView(.periodic(from: .now, by: 60)) { tick in
+                SessionMenu(until: until, now: tick.date)
+            }
+        }
+    }
+}
+
+private struct SessionMenu: View {
+    @Environment(CompanionAppState.self) private var app
+    let until: Date
+    let now: Date
+
+    var body: some View {
+        let minutes = Int(ceil(until.timeIntervalSince(now) / 60))
+        if minutes > 0 {
+            Menu {
+                Button("Lock now", systemImage: "lock") {
+                    if app.isDemoMode || !app.actionInFlight { Task { await app.lockPasskeyApprovals() } }
+                    else { app.phoneLocked() }
+                }
+            } label: {
+                Label("Unlocked · \(minutes) min", systemImage: "lock.open")
+                    .labelStyle(.titleAndIcon)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("session.indicator")
+        }
+    }
+}

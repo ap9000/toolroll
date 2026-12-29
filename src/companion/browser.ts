@@ -12,6 +12,7 @@
  *  - browser.credential.fill {session, itemId, field} host-side 1Password injection via CDP (zero secret bytes over wire)
  */
 
+import { provePhoneSecret } from "./passkey-gate.js";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { BrowserControlManager, type BrowserControlDeps, type BrowserHumanInput } from "../browser-control.js";
 import { CredentialBroker, type CredentialBrokerDeps, type CredentialField } from "../credential-broker.js";
@@ -108,6 +109,11 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
 
   async function dispatch(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>): Promise<unknown> {
     requireApprover(principal);
+    const secret = () => {
+      const stands = provePhoneSecret(store, principal, null, method, params, runtime.clock());
+      if (!stands) refuse("passkey_step_up_required", "Confirm with your passkey.");
+      return () => { requireApprover(principal); if (!stands()) refuse("standing_revoked", "Access changed."); };
+    };
     switch (method) {
       case "browser.profiles":
         return { profiles: manager.listProfiles("human"), onePasswordAvailable: broker.isAvailable() };
@@ -127,6 +133,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
         if (!sessionId) throw err("invalid_params", "session is required");
         const input = parseHumanInput(params);
+        if (input.kind === "text" && input.secure) secret();
         const session = await manager.humanInput(sessionId, input);
         return { session };
       }
@@ -145,8 +152,10 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
       case "browser.credentials": {
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
         if (!sessionId) throw err("invalid_params", "session is required");
+        const check = secret();
         const origin = await manager.verifiedOrigin(sessionId, "human");
         const items = origin ? await broker.listMatching(origin) : [];
+        check();
         return { origin, available: broker.isAvailable(), items };
       }
       case "browser.credential.fill": {
@@ -155,7 +164,7 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         const fieldRaw = params["field"];
         const field: CredentialField | null = fieldRaw === "username" || fieldRaw === "password" || fieldRaw === "otp" ? fieldRaw : null;
         if (!sessionId || !itemId || field === null) throw err("invalid_params", "session, itemId, and field (username|password|otp) are required");
-        const res = await manager.fillCredential(sessionId, itemId, field, broker, "human", () => requireApprover(principal));
+        const res = await manager.fillCredential(sessionId, itemId, field, broker, "human", secret());
         store.recordAction({
           at: runtime.clock().toISOString(), actor: principal.accountName, repo: null, taskId: null, runId: null,
           action: "1Password credential filled in remote browser", outcome: "filled", source: "work",

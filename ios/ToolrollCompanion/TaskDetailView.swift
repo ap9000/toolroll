@@ -131,7 +131,7 @@ struct TaskDetailView: View {
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? {
         guard steps.value?.movedToRoadmap == nil && row?.movedToRoadmap == nil else { return nil }
-        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain)
+        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain, phoneMerge: appState.supportsChangeSessions)
     }
     private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
@@ -222,12 +222,14 @@ struct TaskDetailView: View {
         .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                ThreadBreadcrumbView(
-                    project: headerProject,
-                    title: title,
-                    subtitle: steps.value?.latestRun.map { "#\($0)" },
-                    compact: true
-                )
+                SessionTitle { unlocked in
+                    if unlocked {
+                        Text(title).font(.headline).lineLimit(1)
+                    } else {
+                        ThreadBreadcrumbView(project: headerProject, title: title,
+                                             subtitle: steps.value?.latestRun.map { "#\($0)" }, compact: true)
+                    }
+                }
             }
             if handoffURL != nil {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -825,10 +827,6 @@ struct TaskDetailView: View {
             } else if needsPasskeySetup {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
-                if let until {
-                    UnlockedLine(until: until, appState: appState)
-                }
-
                 let approve = Button {
                     let note = decisionNote
                     Task {
@@ -1990,7 +1988,6 @@ struct TaskDetailView: View {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
                 let until = unlockedUntil(alwaysAsks: nil)
-                if let until { UnlockedLine(until: until, appState: appState) }
                 Button {
                     Task {
                         if await appState.perform(.resume(task: taskId, runId: stopped.run)) { actionSuccessCount += 1 }
@@ -2182,7 +2179,6 @@ struct TaskDetailView: View {
             } else if needsPasskeySetup {
                 ApprovalsNeedPasskeyCard(appState: appState)
             } else {
-                if let until { UnlockedLine(until: until, appState: appState) }
                 Button {
                     Task {
                         if await appState.perform(.approve(task: taskId, digest: terms.key), shownTerms: terms) {
@@ -2222,9 +2218,6 @@ struct TaskDetailView: View {
         let alwaysAsks = steps.value?.acceptAlwaysAsks
         let until = unlockedUntil(alwaysAsks: alwaysAsks)
         let cannotAccept = steps.value?.review?.cannotAccept == true
-        if !isDemoDone, steps.value?.review != nil, !cannotAccept, !appState.isOffline, !needsPasskeySetup, let until {
-            UnlockedLine(until: until, appState: appState)
-        }
         // No passkey yet: say how to finish instead of an Accept that would fail.
         let setupFirst = !isDemoDone && steps.value?.review != nil && !cannotAccept && !appState.isOffline && needsPasskeySetup
         if setupFirst { ApprovalsNeedPasskeyCard(appState: appState) }
@@ -2387,7 +2380,7 @@ struct TaskDetailView: View {
         if result.task != taskId { replaceTaskRoute(result.task) }
     }
 
-    /// The finishing step: its act opens the confirmation sheet (always a live passkey); offline it pauses.
+    /// Finishing requires a review of the current terms from the Mac.
     @ViewBuilder
     private func finishDock(_ offer: FinishOffer) -> some View {
         if offer.isAct, appState.isOffline {
@@ -2508,103 +2501,6 @@ struct TaskDetailView: View {
 
     private func projectName(_ path: String) -> String {
         (path as NSString).lastPathComponent
-    }
-}
-
-/// "Approvals unlocked until 10:58 · Lock now", right where the tap happens.
-private struct TaskStages: View {
-    let chain: [StepCard]
-    let check: WorkCheck?
-    let paused: Bool
-    let offline: Bool
-    @State private var expanded = false
-    @Environment(\.dynamicTypeSize) private var type
-
-    var body: some View {
-        Button { expanded.toggle() } label: {
-            ViewThatFits(in: .horizontal) {
-                if !type.isAccessibilitySize {
-                    HStack(spacing: 6) {
-                        ForEach(Array(chain.enumerated()), id: \.offset) { index, card in
-                            if index > 0 {
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                                    .accessibilityHidden(true)
-                            }
-                            stageLabel(card)
-                        }
-                    }
-                    .fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(chain) { stageLabel($0) }
-                }
-            }
-            .font(.footnote)
-            .frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .multilineTextAlignment(.leading)
-        .accessibilityHint(expanded ? "Hides stage notes" : "Shows stage notes")
-        .accessibilityIdentifier("task.stages")
-
-        if expanded {
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(chain) { card in
-                    VStack(alignment: .leading, spacing: 4) {
-                        stageLabel(card)
-                        let superseded = card.key == .checks && check != nil
-                        if !superseded && !card.sentence.isEmpty && card.sentence != card.label {
-                            Text(verbatim: card.sentence).foregroundStyle(Color.primary.opacity(0.74))
-                        }
-                    }
-                }
-            }
-            .font(.subheadline).fixedSize(horizontal: false, vertical: true)
-            .padding(16).frame(maxWidth: .infinity, alignment: .leading).card()
-        }
-    }
-
-    private func stageLabel(_ card: StepCard) -> some View {
-        let state = card.stage(check: check, paused: paused, offline: offline)
-        let name = card.key == .ready && card.label == "Ready" && !chain.contains(where: { $0.key == .review })
-            ? "Review" : card.label
-        let text = switch state {
-        case .failed: "\(name) failed"
-        case .unavailable: check == .stale ? "\(name) out of date" : check == .unreadable ? "\(name) unreadable" : "\(name) unavailable"
-        case .skipped: "\(name) skipped"
-        case .paused: "\(name) paused"
-        case .offline: "\(name) offline"
-        case .waiting: "\(name) waiting"
-        default: name
-        }
-        return HStack(spacing: 3) {
-            if state == .finished { Image(systemName: "checkmark").font(.caption2).accessibilityHidden(true) }
-            Text(verbatim: text)
-        }
-        .fontWeight(state == .current || state == .failed || card.state == .current ? .bold : .regular)
-        .foregroundStyle(state == .finished || state == .pending ? Color.primary.opacity(0.74) : Color.primary)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(state == .finished ? "\(name) finished" : text)
-    }
-}
-
-struct UnlockedLine: View {
-    let until: Date
-    let appState: CompanionAppState
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "lock.open").font(.footnote).accessibilityHidden(true)
-            (Text("Approvals unlocked until ") + Text(until.formatted(date: .omitted, time: .shortened)).font(.footnote))
-                .font(.footnote)
-            Spacer(minLength: 8)
-            Button("Lock now") { Task { await appState.lockPasskeyApprovals() } }
-                .buttonStyle(PillButtonStyle())
-                .disabled(appState.actionInFlight)
-        }
-        .foregroundStyle(ToolrollTheme.body)
-        .padding(.horizontal, 2)
     }
 }
 

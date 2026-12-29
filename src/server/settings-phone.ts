@@ -23,10 +23,10 @@ import { isLevel } from "../terminal-grants.js";
 import { requireTerminal, TerminalRefusal, type GrantChange, type TerminalAccess } from "../companion/terminal-access.js";
 
 import type { PhoneAccess } from "../companion/access.js";
-import { loosens, phoneApprovalPolicyOf, phoneApprovalWords, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
+import { activePasskeyLease, clearPasskeyLeases, loosens, phoneApprovalPolicyOf, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
 import { getPairedDevice } from "../companion/store.js";
 import { CONSOLE_FORMS, checkResponse, readForm } from "../contracts/console-api.js";
-import { isPhoneApprovalWindow, PHONE_APPROVAL_WINDOWS } from "../phone-approvals-schema.js";
+import { isPhoneApprovalWindow } from "../phone-approvals-schema.js";
 import { encodeQr } from "../qr.js";
 import { authenticateAccount } from "../scope.js";
 import { relativeAge } from "./chrome-helpers.js";
@@ -52,7 +52,7 @@ const DEFAULT_RELAY_HOST = "relay.toolroll.dev";
 const PHONE_NAME_MAX = 48;
 /** The passkey prompt's three choices (ADR 0005), in the page's words. */
 const PASSKEY_PROMPTS: readonly PasskeyWindowMinutes[] = [0, 15, 60];
-const windowChoice = (minutes: number): string => minutes === 60 ? "Ask once, then 1 hour (Recommended)" : phoneApprovalWords(minutes);
+const windowChoice = (minutes: number): string => minutes === 0 ? "Ask every time" : "Once per session";
 const promptLabel = (minutes: PasskeyWindowMinutes): string => minutes === 0 ? "Every approval" : minutes === 15 ? "Once per 15 minutes" : "Once per hour";
 
 /** The session a pairing belongs to: the person, their account generation, and a hash of this session's form token
@@ -167,6 +167,37 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       default: return null;
     }
   };
+
+  function unlockedPhones(who: CookieWho, now: Date) {
+    const all = who.authority === "full" && store.isInstanceOperator(who.name);
+    return listPhones(store, all ? {} : { accountName: who.name }, now).flatMap(phone => {
+      const { deviceId, accountName, name } = phone;
+      const open = activePasskeyLease(store, deviceId, accountName, now);
+      if (!open) return [];
+      return [{ name, device: deviceId, account: accountName, session: open.id, unlocked: open.provedAtMs, end: open.expiresAtMs,
+        minutes: Math.ceil((open.expiresAtMs - now.getTime()) / 60_000) }];
+    });
+  }
+
+  async function lockPhone(ctx: HandlerContext) {
+    const who = browserCaller(ctx.who);
+    const form = readForm(ctx.posted, CONSOLE_FORMS.phoneLock);
+    const device = form.get("device"), session = form.get("session");
+    const saved = store.transact(() => {
+      const account = store.accountOf(who.name);
+      if (!account || account.revokedAt !== null || account.generation !== who.session.generation || account.role !== "approver" ||
+          !device || !session || form.getAll("device").length !== 1 || form.getAll("session").length !== 1) return false;
+      const phone = getPairedDevice(store.handle, device);
+      if (!phone || (phone.accountName !== who.name && !(who.authority === "full" && store.isInstanceOperator(who.name)))) return false;
+      if (activePasskeyLease(store, device, phone.accountName, runtime.clock())?.id !== session) return false;
+      clearPasskeyLeases(store, phone.accountName, device);
+      return true;
+    });
+    if (saved && device) deps.access.service()?.engine.phoneLocked(device);
+    if (ctx.request.headers.accept === "application/json") return respond(ctx.response, saved ? 200 : 409, "application/json", JSON.stringify({ saved }));
+    if (!saved) return render(ctx.response, 409, who, { problem: "That session changed. Check the list again." });
+    return redirect(ctx.response, "/settings/phone#phone-devices");
+  }
 
   function buildPhoneView(who: CookieWho, options: PageOptions = {}): PhoneViewData {
     const access = deps.access, on = access.enabled(), service = access.service(), now = runtime.clock();
@@ -313,6 +344,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       hostedEnabled: access.hostedEnabled(),
       pair,
       devices: {
+        unlocked: unlockedPhones(who, now),
         showSection: phones.length > 0 || passworded,
         current: currentPhones.map(phone => {
           const seen = phone.lastSeenAt === null ? "never connected" : `last connected ${relativeAge(phone.lastSeenAt, now)}`;
@@ -322,11 +354,11 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
             name: phone.name,
             sub: phone.state === "finishing"
               ? `Finishing on the iPhone… · paired ${pairedOn(phone.pairedAt)}`
-              : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${phoneApprovalWords(policy.minutes).toLowerCase()}`,
+              : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${windowChoice(policy.minutes).toLowerCase()}`,
             state: phone.state,
-            minutes: policy.minutes,
+            minutes: Math.min(policy.minutes, 60),
             ...(options.local ? { terminalGrants: terminalRows(who, phone.deviceId, phone.name) } : {}),
-            minuteChoices: PHONE_APPROVAL_WINDOWS.map(m => [String(m), windowChoice(m)] as const),
+            minuteChoices: [0, policy.minutes === 15 ? 15 : 60].map(m => [String(m), windowChoice(m)] as const),
           };
         }),
         retired: retiredPhones.map(phone => ({
@@ -351,7 +383,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         })),
         promptText: promptLabel(windowMins),
         windowMinutes: windowMins,
-        windowChoices: PASSKEY_PROMPTS.map(m => [String(m), windowChoice(m)] as const),
+        windowChoices: PASSKEY_PROMPTS.map(m => [String(m), promptLabel(m)] as const),
       },
     };
   }
@@ -386,7 +418,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
           ...row, connection: phone.lastSeenAt === null ? "Never connected" : `Last connected ${relativeAge(phone.lastSeenAt, now)}`,
         }))) : [];
       ctx.response.setHeader("Cache-Control", "no-store");
-      return respond(ctx.response, 200, "application/json", JSON.stringify({ enabled: local && who.authority === "full" && store.isInstanceOperator(who.name), rows }));
+      return respond(ctx.response, 200, "application/json", JSON.stringify({ unlocked: unlockedPhones(who, now), enabled: local && who.authority === "full" && store.isInstanceOperator(who.name), rows }));
     }
     return render(ctx.response, 200, who, { local });
   }
@@ -512,7 +544,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     });
     if (saved === "missing") return render(ctx.response, 404, who, { problem: "That phone isn't paired." });
     if (saved === "password") return render(ctx.response, 403, who, { problem: passwordProblem(who) });
-    if (saved === "changed") endPasskeyWindows(deps.access.service());
+    if (saved === "changed") deps.access.service()?.engine.phoneLocked(deviceId);
     return redirect(ctx.response, "/settings/phone#phone-devices");
   }
 
@@ -644,6 +676,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       "settings.phone-confirm": pairingAct("confirm"),
       "settings.phone-cancel": pairingAct("cancel"),
       "settings.phone-rename": renameAct,
+      "settings.phone-lock": lockPhone,
       "settings.phone-approvals": approvalsAct,
       "settings.phone-remove": removeAct,
       "settings.phone-passkey-enable": passkeyEnableAct,

@@ -16,6 +16,9 @@ the older format.
 
 ### Changed
 
+- **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases and secrets still ask.
+  End a session in Settings → Phone on your Mac.
+
 - **Terminals on iPhone.** Watch is on by default for paired operator phones with no saved terminal choices.
   In Settings → Terminals, turn access off or use a passkey to allow typing.
 

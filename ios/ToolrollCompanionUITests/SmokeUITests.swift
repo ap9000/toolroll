@@ -19,6 +19,30 @@ final class SmokeUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneForYou(app) }
     }
 
+    func testPhoneSessionIndicator() {
+        continueAfterFailure = false
+        for mode in ["light", "dark"] {
+            for large in [false, true] {
+                let name = mode + (large ? "-largest" : "")
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--screen", "unlocked", "--scheme", mode]
+                if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+                app.launch()
+                let button = app.buttons["session.indicator"].firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: 10))
+                keep(app, "session-" + name)
+                button.tap()
+                let lock = app.buttons["Lock now"].firstMatch
+                XCTAssertTrue(lock.waitForExistence(timeout: 5))
+                keep(app, "session-menu-" + name)
+                lock.tap()
+                XCTAssertTrue(button.waitForNonExistence(timeout: 5))
+                keep(app, "session-locked-" + name)
+                app.terminate()
+            }
+        }
+    }
+
     func testPhoneTerminalAccessAndEmptyStates() {
         guard UIDevice.current.userInterfaceIdiom == .phone else { return }
         continueAfterFailure = false

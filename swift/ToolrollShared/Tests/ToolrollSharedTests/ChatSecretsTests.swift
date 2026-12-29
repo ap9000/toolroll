@@ -133,6 +133,18 @@ func secretCardIsNamedFirst() async throws {
     #expect(card.choices == [.naming] && card.choice(nil) == .naming)
     let entry = DirectSecretEntry()
     await entry.submit(.naming, card: card, turn: "t") { _ in Issue.record("Sent without a name") }
+    entry.name = "PAYMENTS_KEY"
+    await entry.submit(.naming, card: card, turn: "t") { take in
+        _ = try take()
+        throw DirectSecretFailure.unlock
+    }
+    #expect(entry.name == "PAYMENTS_KEY")
+    await entry.submit(.naming, card: card, turn: "t") { take in
+        _ = try take()
+        entry.leave()
+        throw DirectSecretFailure.unlock
+    }
+    #expect(entry.name.isEmpty)
     entry.name = " PAYMENTS_KEY "
     await entry.submit(.naming, card: card, turn: "t") { take in
         #expect(try take() == ["turn": "t", "secretCard": card.id, "secretName": "PAYMENTS_KEY"])

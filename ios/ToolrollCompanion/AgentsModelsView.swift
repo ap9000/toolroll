@@ -46,7 +46,7 @@ struct AgentsModelsView: View {
                     }
                 }
         }
-        .navigationTitle(leadOnly ? "Lead" : "Agents & Models")
+        .phoneTitle(leadOnly ? "Lead" : "Agents & Models")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: project) { await load() }
         .navigationDestination(isPresented: $showSetup) {
@@ -238,7 +238,7 @@ struct AgentsModelsView: View {
             .themedGroupedSurface()
             .onAppear { if let focus { scroll.scrollTo(focus, anchor: .center) } }
         }
-        .navigationTitle("Set up on your Mac")
+        .phoneTitle("Set up on your Mac")
     }
 
     private func load(check: Bool = false) async {
@@ -408,7 +408,7 @@ private struct ModelList: View {
             .themedGroupedSurface()
             .disabled(saving)
             .searchable(text: $search, prompt: "Agent or model")
-            .navigationTitle(choice.title)
+            .phoneTitle(choice.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() }.disabled(saving) }

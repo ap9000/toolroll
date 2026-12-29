@@ -54,7 +54,7 @@ public struct PreparedFinish: Equatable, Sendable {
     public static func make(_ request: FinishRequest, challenge: ApprovalChallengeResponse) throws -> PreparedFinish {
         let unreadable = ApprovalLocalRefusal("Your Mac sent something this \(CompanionDeviceName.current) can't read. Update Toolroll on both, or finish on your Mac.")
         guard !challenge.challenge.isEmpty, challenge.freshApproved != true else {
-            throw ApprovalLocalRefusal("This always asks for your passkey, and your Mac didn't ask. Finish it on your Mac.")
+            throw ApprovalLocalRefusal("The review details are missing. Finish this on your Mac.")
         }
         guard let binding = challenge.binding, let terms = challenge.terms, binding.verb == challenge.verb else { throw unreadable }
         let intent: ApprovalIntent
@@ -71,11 +71,11 @@ public struct PreparedFinish: Equatable, Sendable {
             intent = .land(task: task, key: key, into: binding.into, undo: undo)
         case .ship(let task, let runId, let anyway):
             // The pull request, head, method, repository and base the sheet shows are the ones the passkey signs.
-            guard binding.verb == "ship", binding.runId == runId, let pr = binding.prNumber, let head = binding.headSha, let method = binding.method,
+            guard binding.verb == "ship", binding.taskId == task, binding.runId == runId, let pr = binding.prNumber, let head = binding.headSha, let method = binding.method,
                   let base = binding.base, let repo = binding.githubRepo, (binding.anyway ?? false) == anyway, terms.kind == "merge",
                   terms.pr == pr, terms.head == head, terms.method == method, terms.base == base, terms.githubRepo == nil || terms.githubRepo == repo
             else { throw unreadable }
-            intent = .ship(task: binding.taskId ?? task, runId: runId, prNumber: pr, headSha: head, method: method, base: base, anyway: anyway)
+            intent = .ship(task: task, runId: runId, prNumber: pr, headSha: head, method: method, base: base, anyway: anyway)
         }
         return PreparedFinish(request: request, challenge: challenge, terms: terms, intent: intent)
     }
@@ -94,25 +94,23 @@ public struct PreparedFinish: Equatable, Sendable {
 }
 
 public extension ApprovalRunner {
-    /// Confirms one prepared finishing act: a live passkey over exactly its challenge, then its binding sent. A retry of an
-    /// unconfirmed attempt re-sends that attempt's submission under its key (the Mac replays what happened). Never a new
-    /// challenge: a refusal comes back to the person as is.
+    /// An uncertain retry keeps the original challenge and key so the Mac can replay the outcome.
     @MainActor
     static func runPrepared(
         _ prepared: PreparedFinish,
         source: any CompanionDataSource,
         keys: ApprovalKeyLedger,
+        alwaysAsk: Bool = false,
         confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion
     ) async throws -> ApprovalResult {
         let intent = prepared.intent
-        if let kept = keys.pendingSubmission(for: intent), kept.assertion != nil {
+        if let kept = keys.pendingSubmission(for: intent), kept.assertion != nil, !(alwaysAsk && kept.assertion == .session) {
             return try await submit(intent, source: source, key: kept.key, challenge: kept.challenge, assertion: kept.assertion)
         }
         guard !prepared.challenge.challenge.isEmpty, prepared.challenge.freshApproved != true else {
-            throw ApprovalLocalRefusal("This always asks for your passkey. Review it again.")
+            throw ApprovalLocalRefusal("Review this change again.")
         }
-        let assertion = try await confirm(prepared.challenge)
-        return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: prepared.challenge.challenge, assertion: assertion)
+        return try await confirmAndSend(intent, challenge: prepared.challenge, source: source, keys: keys, confirm: confirm)
     }
 }
 
@@ -132,7 +130,7 @@ public enum FinishOffer: Equatable, Sendable {
     /// The offer for a task's `finish`, or nil when the page has nothing to add. `review`: the result waiting on review,
     /// when there is one (Accept and open pull request is offered beside Accept only when no reason is owed, as the
     /// console's Accept form asks for one first).
-    public static func from(_ finish: StepFinish?, task: String, review: StepReview?, behind: BehindMain? = nil) -> FinishOffer? {
+    public static func from(_ finish: StepFinish?, task: String, review: StepReview?, behind: BehindMain? = nil, phoneMerge: Bool = false) -> FinishOffer? {
         guard let finish else { return nil }
         switch finish.step {
         case "open-pr":
@@ -145,9 +143,10 @@ public enum FinishOffer: Equatable, Sendable {
                         title: accepted ? "No pull request yet" : "Ready for a pull request", detail: finish.target.map { "Opens on \($0)." })
         case "merge":
             let title = finish.pr.map { "PR #\($0) · \(finish.label ?? "Pull request")" } ?? (finish.label ?? "Pull request")
-            // Merging from the phone is off for now (owner decision, 2026-11-29: GitHub can't condition a merge on its base,
-            // so the base the passkey signs can't be guaranteed). The merge step points to the Mac; the passkey path
-            // (FinishRequest.ship, PreparedFinish, runPrepared) stays for later and the Mac refuses it.
+            if phoneMerge, finish.canMerge == true, let run = finish.run {
+                return .act(label: finish.anyway == nil ? "Merge" : "Merge anyway",
+                            request: .ship(task: task, runId: run, anyway: finish.anyway != nil), title: title, detail: finish.anyway ?? finish.detail)
+            }
             if finish.canMerge == true {
                 let why = finish.anyway ?? finish.detail
                 return .handoff(title: title, detail: [why, "Merge it on your Mac."].compactMap { $0 }.joined(separator: " "), command: nil)

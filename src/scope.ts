@@ -1625,7 +1625,7 @@ export function approve(
     if (passkey !== undefined) {
       // A live assertion is checked here and consumed with the seal below; an approvals window is looked up by the gate.
       const checked = usesPasskeyLease(passkey)
-        ? verifyPasskeyLease(store, { accountName: by, repo: repoNow, proof: passkey, now })
+        ? verifyPasskeyLease(store, { verb: "approve", accountName: by, repo: repoNow, proof: passkey, now })
         : checkPasskeyAction(store, { accountName: by, repo: repoNow, verb: "approve", expectedBinding: { verb: "approve", taskId, sawDigest }, proof: passkey, now });
       if (!checked.ok) {
         if (checked.code === "step_up_required") return { ok: false as const, reason: "password-now" as const };

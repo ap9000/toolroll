@@ -139,7 +139,7 @@ struct InteractiveTerminalScreen: View {
                 .background(ToolrollTheme.paper.ignoresSafeArea())
             }
         }
-        .navigationTitle(isActiveInContainer ? navTitleText : "")
+        .phoneTitle(isActiveInContainer ? navTitleText : "")
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(isActiveInContainer && onReturnToChat != nil)
         .modifier(TerminalNavSubtitle(text: isActiveInContainer ? navSubtitleText : nil))
@@ -300,7 +300,7 @@ struct InteractiveTerminalScreen: View {
                         .padding(20)
                     }
                     .background(ToolrollTheme.paper.ignoresSafeArea())
-                    .navigationTitle("Open link in browser?")
+                    .phoneTitle("Open link in browser?")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { surfaceController.link = nil } }
@@ -977,7 +977,7 @@ struct NewShellSheet: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .background(ToolrollTheme.paper.ignoresSafeArea())
-                .navigationTitle("New shell")
+                .phoneTitle("New shell")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
@@ -1219,7 +1219,7 @@ private struct NewShellReviewView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .background(ToolrollTheme.paper.ignoresSafeArea())
-        .navigationTitle("New shell")
+        .phoneTitle("New shell")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if showsCancelInBar {
@@ -1306,7 +1306,7 @@ struct TerminalDetailsSheet: View {
             }
             .scrollBounceBehavior(.basedOnSize)
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle("Details")
+            .phoneTitle("Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1443,7 +1443,7 @@ struct TerminalTextSizeSheet: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle("Text size")
+            .phoneTitle("Text size")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

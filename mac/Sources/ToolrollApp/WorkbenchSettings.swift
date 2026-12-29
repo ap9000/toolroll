@@ -344,6 +344,12 @@ private struct PhoneAccessSettings: View {
                 Text("Couldn’t load phone settings.")
                 Button("Retry") { refresh = UUID() }
             } else if let access {
+                ForEach(access.unlocked ?? [], id: \.session) { phone in
+                    PhoneSessionRow(phone: phone) {
+                        do { try await client.endPhoneSession(phone); refresh = UUID() }
+                        catch { failed = true }
+                    }
+                }
                 if !access.enabled {
                     Text("Terminal access is unavailable on this Mac.")
                 } else if access.rows.isEmpty {
@@ -365,6 +371,33 @@ private struct PhoneAccessSettings: View {
             failed = false
             do { access = try await client.phoneTerminalAccess() }
             catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+struct PhoneSessionRow: View {
+    let phone: PhoneTerminalAccess.Unlocked
+    let end: () async -> Void
+    @State private var saving = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            let minutes = Int(ceil((phone.end / 1000 - tick.date.timeIntervalSince1970) / 60))
+            if minutes > 0 {
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(phone.name)
+                        let start = Date(timeIntervalSince1970: phone.unlocked / 1000)
+                        Text("\(phone.account) · Unlocked at \(start.formatted(date: .omitted, time: .shortened)) · \(minutes) min left")
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("End session") {
+                        saving = true
+                        Task { await end(); saving = false }
+                    }.fixedSize().disabled(saving)
+                }
+            }
         }
     }
 }

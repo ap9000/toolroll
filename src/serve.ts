@@ -3051,7 +3051,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const engineHandlers = createEngineHandlers(handlerRuntime);
   const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const phoneChanged = () => liveBus.publish({ revision: `phone:${Date.now()}` });
-  const companionActions = createCompanionActions({ runtime: handlerRuntime, workspaceLabel: workspaceLabelOf,
+  const companionActions = createCompanionActions({ runtime: handlerRuntime, phoneMerge: true, workspaceLabel: workspaceLabelOf,
     agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged),
     onMutated: phoneChanged });
   phoneReadsByServer.set(server, companionReads);

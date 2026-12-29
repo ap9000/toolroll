@@ -13,7 +13,7 @@ import { openStore, type Store } from "../store.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { phoneActivity, activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, consumePasskeyChallenge, getPasskeyChallenge, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -87,6 +87,54 @@ beforeEach(() => {
   loadOrCreateCompanionHostKeys(store.handle, T0);
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+
+test("session idle, absence, dropped link, explicit lock and hard deadlines never depend on polling", async () => {
+  const phone = pairPhone("sessions"), handlers = actions(), key = simulatedPasskey();
+  await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+  const open = async () => {
+    const ch = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    expect(ch).toMatchObject({ binding: { coverage: 1, hardMinutes: 60, idleMinutes: 15 } });
+    await handlers.passkeyUnlock(phone, { coverage: 1, challenge: ch.challenge, assertion: assertionPayload(key, ch.challenge, handle()) });
+  };
+  const active = () => activePasskeyLease(store, phone.deviceId, phone.accountName, clock());
+  await open();
+  clockAt += 899_999;
+  expect(await handlers.passkeyStatus(phone)).toMatchObject({ freshUntil: clockPlus(1) });
+  function clockPlus(ms: number) { return new Date(clockAt + ms).toISOString(); }
+  clockAt++;
+  expect(active()).toBeNull();
+  for (const [left, back] of [["background", "foreground"], ["disconnected", "connected"]] as const) {
+    await open();
+    phoneActivity(store, phone, clock(), left);
+    clockAt += 119_999;
+    phoneActivity(store, phone, clock(), back);
+    expect(active()?.session).toBe(true);
+    phoneActivity(store, phone, clock(), left);
+    clockAt += 120_000;
+    phoneActivity(store, phone, clock(), back);
+    expect(active()).toBeNull();
+  }
+  await open();
+  for (let minute = 1; minute <= 60; minute++) {
+    clockAt += 60_000;
+    if (minute % 2) phoneActivity(store, phone, clock(), "touch");
+    else renewPasskeyLease(store, { ...phone, now: clock() });
+    expect(!!active()).toBe(minute < 60);
+  }
+  await open();
+  await handlers.passkeyLock(phone);
+  expect(active()).toBeNull();
+  for (const minutes of [15, 480] as const) {
+    store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes, by: "alex", via: "mac", now: clock() }));
+    const ch = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    expect(ch).toMatchObject({ binding: { hardMinutes: Math.min(minutes, 60) } });
+    await handlers.passkeyUnlock(phone, { coverage: 1, challenge: ch.challenge, assertion: assertionPayload(key, ch.challenge, handle()) });
+    clockAt += 14 * 60_000;
+    phoneActivity(store, phone, clock(), "touch");
+    clockAt += 60_000;
+    expect(active() !== null).toBe(minutes === 480);
+  }
+});
 
 describe("each phone's approvals setting, kept on the Mac", () => {
   test("a pairing from before v193 keeps the workspace's window (never loosened by the upgrade); a set one is the phone's own", () => {
@@ -667,6 +715,32 @@ describe("one terminal approval per writer", () => {
       expect(f.host.viewerCount(id)).toBe(0);
       expect(f.errors).toEqual(["not_found"]);
       expect(access.read(f.p, null, f.project()).level).toBe("watch");
+    } finally { await f.stop(); }
+  });
+
+  test("ending a session stops the next batch of terminal input", async () => {
+    const f = await fixture(), handlers = actions();
+    try {
+      const ch = await handlers.approvalChallenge(f.p, { verb: "unlock", coverage: 1 }) as { challenge: string };
+      await handlers.passkeyUnlock(f.p, { coverage: 1, challenge: ch.challenge, assertion: assertionPayload(f.key, ch.challenge, handle()) });
+      f.change(f.p, "control");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      const stream = f.attach(id);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      const signed = await f.sign({ action: "control", terminal: id, attachment: stream.attachment, epoch: 1 });
+      expect(await f.call("commit", { ...signed, assertion: { useFreshSession: true } })).toMatchObject({ outcome: "controlled" });
+      const send = (seq: number, kind: number, bytes: Buffer) => {
+        const header = Buffer.alloc(25);
+        header[0] = kind;
+        Buffer.from(stream.attachment, "hex").copy(header, 1);
+        header.writeBigUInt64BE(2n, 17);
+        stream.input({ type: FrameType.TERM_IN, streamId: 3, seq, payload: Buffer.concat([header, bytes]) });
+      };
+      send(1, 2, Buffer.from([0, 92, 0, 24]));
+      send(2, 1, Buffer.from("a"));
+      await handlers.passkeyLock(f.p);
+      send(3, 1, Buffer.from("b"));
+      expect(f.input).toEqual(["a"]);
     } finally { await f.stop(); }
   });
 

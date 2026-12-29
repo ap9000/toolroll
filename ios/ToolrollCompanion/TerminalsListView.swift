@@ -105,7 +105,7 @@ struct TerminalsListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
-        .navigationTitle("Terminals")
+        .phoneTitle("Terminals")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: store.showsMacSubtitle ? store.macName : nil))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
@@ -353,7 +353,7 @@ struct TaskTerminalsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .task(id: store.app?.refreshTick) { await store.refresh(); await store.observeList() }
-        .navigationTitle("Terminal")
+        .phoneTitle("Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: "Run \(runNumber)"))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
@@ -526,7 +526,7 @@ struct TerminalAccessView: View {
                 ProgressView("Loading access…")
             }
         }
-        .navigationTitle("Terminals")
+        .phoneTitle("Terminals")
         .task(id: reload) {
             loadFailed = false
             do {

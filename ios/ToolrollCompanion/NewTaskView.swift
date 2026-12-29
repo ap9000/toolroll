@@ -175,7 +175,7 @@ struct NewTaskView: View {
                 }
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle("New task")
+            .phoneTitle("New task")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

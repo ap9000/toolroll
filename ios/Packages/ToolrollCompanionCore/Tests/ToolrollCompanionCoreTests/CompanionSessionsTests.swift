@@ -483,3 +483,81 @@ func macSwitchDuringPromotionRejectsPreviousSession() async throws {
         currentConnectEpoch: 1
     ))
 }
+
+@Test("Ten phone changes share one prompt, a release needs its own, and Always ask relocks")
+@MainActor
+func phoneSessionJourney() async throws {
+    var gate = PhoneWriteGate(), open = false, prompts = 0
+    let signature = WebAuthnAssertion(credentialId: "test", clientDataJSON: "test", authenticatorData: "test", signature: "test", userHandle: "test")
+    func change(_ verb: String, ask: Bool = false) async throws -> WebAuthnAssertion {
+        try #require(gate.begin() == true)
+        defer { if gate.finish(asked: ask, alwaysAsk: ask, cancelled: false) { open = false } }
+        return try await PhoneWriteGate.proof(eligible: verb != "release", alwaysAsk: ask, minutes: 60, unlocked: open,
+            unlock: {
+                try await ApprovalsUnlockFlow.run(stillOwns: { true }, notOwned: CancellationError(),
+                    challenge: { "unlock" }, assert: { _ in prompts += 1; return signature },
+                    unlock: { _, _ in open = true }, relock: { open = false })
+            }, live: { prompts += 1; return signature })
+    }
+    for verb in ["policy.models", "flow.choose", "lead", "unhold", "terminal.access", "terminal.control"] {
+        let proof = try await change(verb)
+        #expect(proof == .session)
+        #expect(try JSONDecoder().decode([String: Bool].self, from: JSONEncoder().encode(proof)) == ["useFreshSession": true])
+    }
+    let source = DemoCompanionSource(latency: .zero), keys = ApprovalKeyLedger()
+    for intent in [ApprovalIntent.approve(task: "api", digest: "scope"),
+                   .accept(task: "api", runId: 3, receiptDigest: "result", note: nil, publish: false)] {
+        let result = try await ApprovalRunner.run(intent, source: source, keys: keys, alwaysAsk: false) { challenge in
+            try await change(challenge.verb)
+        }
+        #expect(!result.usedPasskey)
+    }
+    for request in [FinishRequest.openPullRequest(task: "api", runId: 4, receiptDigest: "revision"),
+                    .ship(task: "api", runId: 4, anyway: false)] {
+        let challenge = try await source.finishChallenge(request)
+        let review = try PreparedFinish.make(request, challenge: challenge)
+        let result = try await ApprovalRunner.runPrepared(review, source: source, keys: keys) { confirmed in
+            #expect(confirmed == challenge)
+            return try await change(confirmed.verb)
+        }
+        switch result {
+        case .accepted(let response, let used): #expect(response.published == true && !used)
+        case .shipped(let response, let number): #expect(response.shipped && number == 42)
+        default: Issue.record("Unexpected finish")
+        }
+    }
+    #expect(prompts == 1)
+    #expect(try await change("release") == signature)
+    #expect(prompts == 2)
+    #expect(try await change("lead", ask: true) == signature)
+    #expect(!open && prompts == 3)
+}
+
+@Test("A second prompt or write cannot replace the first")
+func phoneSessionConcurrentWrite() {
+    var gate = PhoneWriteGate()
+    #expect(gate.begin() == true)
+    #expect(gate.begin() == false)
+    #expect(gate.busy)
+    #expect(gate.finish(asked: false, alwaysAsk: true, cancelled: false) == true)
+    #expect(gate.begin() == true)
+    #expect(gate.finish(asked: true, alwaysAsk: false, cancelled: false) == true)
+}
+
+@Test("Cancelling or switching on Always ask during unlock locks the same Mac")
+@MainActor
+func phoneSessionCancelledUnlock() async {
+    for cancel in [true, false] {
+        let task = Task { @MainActor in
+            var owns = true, locked = false
+            do {
+                try await ApprovalsUnlockFlow.run(stillOwns: { owns }, notOwned: CancellationError(),
+                    challenge: { "unlock" }, assert: { _ in "signed" }, unlock: { _, _ in
+                        if cancel { withUnsafeCurrentTask { $0?.cancel() } } else { owns = false }
+                    }, relock: { locked = true })
+                Issue.record("Accepted a cancelled unlock")
+            } catch { #expect(locked) }
+        }
+        await task.value
+    }
+}
