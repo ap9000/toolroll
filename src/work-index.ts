@@ -415,8 +415,8 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN earlier_active>0 AND state='done' THEN 'earlier-active'
     WHEN stop_run IS NOT NULL THEN CASE WHEN stop_settled IS NULL THEN 'stopping' ELSE 'stopped' END
     WHEN reviewing THEN 'reviewing'
-    -- A build at work is Running: a finding held for a person asks again once it ends.
-    WHEN held_findings>0 AND state<>'failed' AND (live_lease IS NULL OR state='done') THEN 'finding-held'
+    -- A build at work is Running: a finding held for a person asks again once it ends. One only taken isn't at work yet.
+    WHEN held_findings>0 AND state<>'failed' AND (live_lease IS NULL OR state='done' OR (live_run IS NULL AND state='queued')) THEN 'finding-held'
     WHEN ready THEN CASE WHEN checked_id IS NULL THEN 'ready-to-check' ELSE 'complete' END
     WHEN state='done' AND question_id IS NOT NULL AND hold_id IS NULL THEN 'waiting-decision'
     WHEN state='done' THEN 'result-needs-attention'

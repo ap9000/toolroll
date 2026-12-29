@@ -65,6 +65,17 @@ describe("a finding held for a person", () => {
     store.handle.prepare("UPDATE run SET outcome = 'built', finished_at = ? WHERE lease_id = 'lease-1'").run(at);
     store.handle.prepare("UPDATE task SET state = 'queued' WHERE id = 't-1'").run();
     expect(listed()?.primaryAction).toMatchObject({ code: "inspect-findings", label: "Open finding" });
+    store.handle.prepare("UPDATE task SET state = 'done' WHERE id = 't-1'").run();
+    expect(listed()?.primaryAction).toMatchObject({ code: "inspect-findings", label: "Open finding" });
+  });
+
+  test("a queued task that a builder has only taken still asks, in the list and in its own status", () => {
+    hold();
+    const ref = Number(store.handle.prepare("SELECT id FROM task_ref WHERE external_id = 't-1'").get()!["id"]), at = now.toISOString();
+    store.handle.prepare("INSERT INTO claim (task_ref, runner, lease_id, lease_generation, acquired_at, heartbeat_at, expires_at) VALUES (?, 'mac', 'lease-1', 1, ?, ?, ?)")
+      .run(ref, at, at, new Date(now.getTime() + 60_000).toISOString());
+    expect(listed()?.primaryAction).toMatchObject({ code: "inspect-findings", label: "Open finding" });
+    expect(taskWorkSummaryOf(store, "t-1", now, { principal: "operator", repos: [REPO] })!.status.views).toContain("needs-you");
   });
 
   test("an open finding asks nothing of a person", () => {
