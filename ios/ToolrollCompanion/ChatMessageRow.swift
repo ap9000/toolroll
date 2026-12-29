@@ -14,8 +14,8 @@ struct ChatMessageRow: View {
     let item: ChatTimelineItem
     let leadName: String
     let onOpenTask: (String) -> Void
-    let onOpenOnMac: (String?) -> Void
-    var onOpenCardPath: (String) -> Void = { _ in }
+    var onDestination: (PhoneChatDestination?) -> Void = { _ in }
+    var chatLink: URL?
     var taskLink: (String) -> URL? = { _ in nil }
     let onRetry: (String) -> Void
     var canRetry = false
@@ -245,7 +245,7 @@ struct ChatMessageRow: View {
         } else {
             ChatCardView(card: card, canAct: canActOnCards, inFlight: actingCards.contains(card.id),
                          outcome: cardOutcomes[card.id], approvalAsksPasskey: approvalAsksPasskey,
-                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, onOpenCardPath: onOpenCardPath, taskLink: taskLink, onDirect: onDirect,
+                         onOpenTask: onOpenTask, onDestination: onDestination, chatLink: chatLink, taskLink: taskLink, onDirect: onDirect,
                          onConfirm: { onConfirmCard(card.id) }, onDismiss: { onDismissCard(card.id) },
                          onApprove: { onApproveCard(card) })
         }

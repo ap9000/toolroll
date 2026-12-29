@@ -875,6 +875,7 @@ struct WorkInboxView: View {
         return NeedOnlyRow(
             need: need,
             pinned: !archived && appState.lists[need.listKey] == .pinned,
+            onOpenTask: { if !selection.active { openTask($0) } },
             onDismiss: { id in
                 guard !selection.active else { return (false, "") }
                 return await appState.dismissHarnessProblem(needId: id)
@@ -1167,8 +1168,12 @@ struct WorkInboxView: View {
                 switch entry {
                 case .task(let row): decisionLink(row, visible: current?.id == entry.id)
                 case .ask(let need):
-                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
-                        .card()
+                    if let id = need.turboThread {
+                        turboLink(need, id: id).card()
+                    } else {
+                        NeedOnlyRow(need: need, onOpenTask: { openTask($0) }, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
+                            .card()
+                    }
                 }
             }
             .task(id: deckKey(entries)) {
@@ -1946,6 +1951,7 @@ struct WorkProjectMenu: View {
 struct NeedOnlyRow: View {
     let need: NeedRow
     var pinned = false
+    var onOpenTask: ((String) -> Void)?
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
     /// Opens a workflow card's decision; a refusal comes back as words.
     var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
@@ -2054,15 +2060,18 @@ struct NeedOnlyRow: View {
                         .foregroundStyle(ToolrollTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            } else if let onOpenTask, case .task(let task) = PhoneChatDestination.legacy(need.action?.href ?? need.href) {
+                Button("Open task") { onOpenTask(task) }
+                    .frame(minHeight: DesignTokens.targetTouch)
             } else {
-                Label("Open Toolroll on your Mac to answer", systemImage: "lock")
+                Label("Answer this request in Toolroll on your Mac", systemImage: "lock")
                     .font(.caption)
                     .foregroundStyle(ToolrollTheme.muted)
             }
         }
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: need.id.hasPrefix("harness-problem:") ? .contain : .combine)
+        .accessibilityElement(children: .contain)
     }
 
 }

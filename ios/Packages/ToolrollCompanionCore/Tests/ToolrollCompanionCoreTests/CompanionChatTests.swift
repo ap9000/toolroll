@@ -49,6 +49,28 @@ func helloWithoutFeatures() throws {
     let legacy = try JSONDecoder().decode(PhoneChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
     #expect(legacy.label == "Builders")
     #expect(legacy.card == nil)
+    #expect(legacy.destination == nil)
+    let info = #"{"id":4,"kind":"control","card":{"version":1,"title":"Review","asOf":"2026-01-01T00:00:00Z","repos":[],"blocks":[],"buttons":[{"label":"Open","path":"/t/a"}],"actions":[]}}"#
+    let old = try JSONDecoder().decode(PhoneChatCard.self, from: Data(info.utf8))
+    let button = try #require(old.card?.buttons.first)
+    #expect(old.target(for: button) == .task(id: "a"))
+    let updated = info.dropLast() + #","targets":[{"result":{"task":"a","run":31}}]}"#
+    let fresh = try JSONDecoder().decode(PhoneChatCard.self, from: Data(updated.utf8))
+    #expect(fresh.target(for: button) == .result(task: "a", run: 31))
+
+    let data = Data(#"{"id":2,"kind":"control","destination":{"screen":{"name":"projects"}}}"#.utf8)
+    let link = try JSONDecoder().decode(PhoneChatCard.self, from: data)
+    #expect(link.destination == .screen(name: .projects))
+    #expect(try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(link)) == link)
+    let future = Data(#"{"id":3,"kind":"control","destination":{"screen":{"name":"other"}}}"#.utf8)
+    #expect(try JSONDecoder().decode(PhoneChatCard.self, from: future).destination == nil)
+    #expect(PhoneChatDestination.legacy("https://example.org/chat?task=a") == nil)
+    #expect(PhoneChatDestination.legacy("/t/a/../b") == nil)
+    #expect(PhoneChatDestination.legacy("/t/a") == .task(id: "a"))
+    #expect(PhoneChatDestination.legacy("/t/a?tab=result&run=2&section=checks") == .result(task: "a", run: 2))
+    #expect(PhoneChatDestination.legacy("/t/a?tab=result&run=2&run=1") == nil)
+    #expect(PhoneChatDestination.legacy("/flows/3?card=4") == .flowCard(flow: 3, card: 4))
+    #expect(PhoneChatDestination.legacy("//example.org/flows/3?card=4") == nil)
 }
 
 @Test func receiptTaskStatusRequiresConfirmationAndAHeadline() throws {
@@ -737,6 +759,15 @@ func taskNavigationCard() throws {
     #expect(message.automatic == true && message.details == ["Read"])
     #expect(message.visibleCards.map(\.id) == [2, 3, 4])
     #expect(message.cards.count == 4)
+
+    let result = Data(#"{"id":5,"kind":"control","task":"a","destination":{"result":{"task":"a","run":31}}}"#.utf8)
+    let card = try JSONDecoder().decode(PhoneChatCard.self, from: result)
+    #expect(!card.opensTask)
+    #expect(card.destination == .result(task: "a", run: 31))
+    let cut = Data(#"{"id":6,"kind":"action","truncated":true,"canConfirm":true,"destination":{"flowCard":{"flow":3,"card":9}}}"#.utf8)
+    let receipt = try JSONDecoder().decode(PhoneChatCard.self, from: cut)
+    #expect(!receipt.canConfirm && receipt.approval == nil)
+    #expect(receipt.destination == .flowCard(flow: 3, card: 9))
 }
 
 @Test("Older chat data decodes without offering a cost review")

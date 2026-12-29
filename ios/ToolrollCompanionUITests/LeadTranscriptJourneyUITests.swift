@@ -13,6 +13,20 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         return app.descendants(matching: .any)["Message"].firstMatch
     }
 
+    func testLeadCardOpensProjects() {
+        launch(["--demo", "--lead-tab", "--sample-project-card"])
+        let card = app.buttons["chat.destination.155"].firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+        XCTAssertGreaterThanOrEqual(card.frame.height, 44)
+        card.tap()
+        let project = app.buttons["api-gateway"].firstMatch
+        XCTAssertTrue(project.waitForExistence(timeout: 10))
+        XCTAssertTrue(project.isHittable)
+        shot("lead-projects-demo")
+        app.buttons["settings.close"].tap()
+        XCTAssertTrue(card.waitForExistence(timeout: 10))
+    }
+
     func testBuildersAndProjects() {
         for mode in ["light", "dark"] {
             launch(["--demo", "--lead-tab", "--sample-builders", "--scheme", mode, "--lead-scroll-message", "56"])

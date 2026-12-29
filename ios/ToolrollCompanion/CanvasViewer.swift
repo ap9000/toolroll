@@ -265,7 +265,7 @@ struct CanvasScreenViewer: View {
     private var bottomBar: some View {
         VStack(spacing: 8) {
             if store.appState.canWriteCanvas && !store.appState.canDropCanvasPin {
-                Text("Update Toolroll on your Mac to add pins.").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                PhoneUpdateLink(appState: store.appState, feature: "Adding pins")
             }
             if let failure {
                 HStack(spacing: 8) {
@@ -520,9 +520,7 @@ struct CanvasPinView: View {
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                     } else if !store.appState.canWriteCanvas {
-                        Text("Update Toolroll on your Mac to create tasks from Canvas pins here.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
+                        PhoneUpdateLink(appState: store.appState, feature: "Creating tasks from pins")
                     } else {
                         Text("Connect to your Mac to create a task from this pin.")
                             .font(.footnote)

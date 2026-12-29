@@ -12,7 +12,8 @@ final class NewTaskModel {
     enum Phase: Equatable {
         case loading
         case ready
-        /// The Mac said why this account can't (a viewer, no projects), or the Mac is older than work.v1.
+        case updateRequired
+        /// The Mac said why this account can't (a viewer, no projects), or read access failed.
         case unavailable(String)
     }
 
@@ -54,7 +55,7 @@ final class NewTaskModel {
         if scope == nil { scope = app.chatScope }
         let scope = scope
         if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
-            phase = .unavailable("Update Toolroll on your Mac to start tasks from your \(CompanionDeviceName.current).")
+            phase = .updateRequired
             return
         }
         do {
@@ -168,6 +169,8 @@ struct NewTaskView: View {
                 switch model.phase {
                 case .loading:
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .updateRequired:
+                    PhoneUpdateLink(appState: appState, feature: "Starting tasks")
                 case .unavailable(let why):
                     unavailable(why)
                 case .ready:

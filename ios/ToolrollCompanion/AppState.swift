@@ -1754,12 +1754,19 @@ final class CompanionAppState {
 
     /// The same, from a deck card's link or a started workflow's "Open run" card.
     func openFlowDecision(href: String) async -> String? {
-        guard let ref = flowCardRef(href) else { return nil }
+        guard let ref = flowCardRef(href) else { return "This workflow card is unavailable." }
+        return await openFlowDecision(flow: ref.flow, card: ref.card)
+    }
+
+    func openFlowDecision(flow: Int, card: Int) async -> String? {
+        let scope = chatScope
         do {
-            let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
+            let read = try await fetch { try await $0.flowCard(flow: flow, card: card) }
+            guard scope == chatScope, read.flow.id == flow, read.card.id == card else { return "This workflow card changed. Refresh and try again." }
             if supportsSkillWorkflows,
-               let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
-                activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
+               let session = try await fetch({ try await $0.workflowSkillRead(flow: flow, card: card) }).session {
+                guard scope == chatScope else { return nil }
+                activeSkillRun = LiveSkillRun(read: read, session: session, scope: scope)
             } else {
                 flowDecision = read
             }
@@ -3102,7 +3109,7 @@ final class CompanionAppState {
             do {
                 let preview = try await owner.source.roadmapPromotePreview(itemId: itemId, repo: choice.digest ?? card.repo)
                 guard let repo = preview.repo, !repo.isEmpty else {
-                    return (false, "Choose a project on your Mac before turning this into a task.")
+                    return (false, "Open this item in Roadmap and choose a project under Turn into task.")
                 }
                 if let expectedVersion = choice.roadmapVersion, preview.itemVersion != expectedVersion {
                     await loadDecideDeck(quiet: true)
@@ -5071,7 +5078,7 @@ extension CompanionAppState {
             let result = try await session.source.changeFast(on: on, digest: digest, challenge: challenge.challenge, assertion: assertion)
             guard isCurrent(ticket, session) else { return nil }
             await refreshPasskeyStatus()
-            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check the current Fast setting on your Mac."
+            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check Fast in Settings → Approvals and safety."
         } catch is CancellationError {
             return nil
         } catch {

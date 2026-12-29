@@ -162,6 +162,7 @@ struct SettingsView: View {
             } else { settingsHome }
         }
         .themedSheetBackground()
+        .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
     }
 
@@ -217,7 +218,6 @@ struct SettingsView: View {
             default: alerts = nil
             }
         }
-        .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
     }
 
     private var closeButton: some ToolbarContent {
@@ -274,12 +274,6 @@ struct SettingsView: View {
             destination(link)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { closeButton }
-                .navigationDestination(isPresented: $showScanner) {
-                    PairingScannerSheet(deviceName: $appState.deviceName, embedded: true) { payload in
-                        showScanner = false
-                        appState.startPairing(payload: payload)
-                    }
-                }
         } label: {
             Label {
                 ViewThatFits(in: .horizontal) {
@@ -357,6 +351,12 @@ struct SettingsView: View {
                 }
                 .themedGroupedSurface()
                 .phoneTitle(link.page.rawValue)
+                .navigationDestination(isPresented: $showScanner) {
+                    PairingScannerSheet(deviceName: $appState.deviceName, embedded: true) { payload in
+                        showScanner = false
+                        appState.startPairing(payload: payload)
+                    }
+                }
                 .onAppear { if let anchor = link.anchor { scroll.scrollTo(anchor, anchor: .center) } }
             }
         }

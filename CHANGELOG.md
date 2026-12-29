@@ -26,6 +26,7 @@ the older format.
 
 ### Fixed
 
+- **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
 - **End iPhone sessions.** In Settings → Phone on Mac, you can end a session even while the app is in the background
   or the phone is disconnected.
 - **Confirm iPhone changes.** Protected workflow steps and task revisions require a live passkey. Lead replies

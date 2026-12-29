@@ -3,12 +3,6 @@ import ToolrollCompanionCore
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 
-/// One of the lead's proposals: its terms in full, one primary act and Dismiss (ADR 0006 Slice 3).
-///
-/// The primary act is what the Mac says the card does here: an allowlisted card confirmed as this iPhone's own tap
-/// (a Stop too: its work is kept and it can be resumed); an approval card (approve, accept, resume) opens the Mac's own bound
-/// terms before anything is sent; anything else opens its task here, or is "Open on your Mac" when it has none. A card whose terms didn't fit is
-/// never shown in part next to an action: it says so and offers only "Open on your Mac".
 struct ChatCardView: View {
     let card: PhoneChatCard
     var canAct = false
@@ -18,8 +12,8 @@ struct ChatCardView: View {
     /// Whether an approval here will show the passkey sheet (false while this iPhone's approvals are unlocked).
     var approvalAsksPasskey = true
     let onOpenTask: (String) -> Void
-    let onOpenOnMac: (String?) -> Void
-    var onOpenCardPath: (String) -> Void
+    let onDestination: (PhoneChatDestination?) -> Void
+    let chatLink: URL?
     var taskLink: (String) -> URL? = { _ in nil }
     var onDirect: ((String) -> Void)?
     var onConfirm: (() -> Void)? = nil
@@ -39,7 +33,7 @@ struct ChatCardView: View {
     var body: some View {
         Group {
             if let view = card.card {
-                LeadInformationView(card: view) { onOpenCardPath($0.path) }
+                LeadInformationView(card: view) { onDestination(card.target(for: $0)) }
                     .padding(view.activity == nil ? 14 : 18)
                     .card(radius: 22)
             } else if card.data {
@@ -50,9 +44,35 @@ struct ChatCardView: View {
                 .padding(14)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .card(radius: 22)
+            } else if card.kind == "control", pending, !card.truncated, let destination = card.destination {
+                Button { onDestination(destination) } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+                            Text(verbatim: destination.title ?? title).font(DesignTokens.typeHeadline)
+                            if case .result = destination {
+                                Text(verbatim: title).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                            } else if destination == .screen(name: .lead) {
+                                Text("Change the lead’s name on your Mac.").font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: DesignTokens.spaceSm)
+                        Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, DesignTokens.phoneBlock)
+                    .frame(minHeight: DesignTokens.targetTouch)
+                    .contentShape(Rectangle())
+                    .card()
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("chat.destination.\(card.id)")
             } else if settled {
                 if let id = card.direct?.threadId, let onDirect {
                     Button { onDirect(id) } label: { receipt }.buttonStyle(.plain).accessibilityHint("Open chat")
+                } else if let destination = card.destination {
+                    Button { onDestination(destination) } label: { receipt }
+                        .buttonStyle(.plain).accessibilityHint(destination.title ?? "Open task")
                 } else if let task = card.task {
                     Button { onOpenTask(task) } label: { receipt }.buttonStyle(.plain).accessibilityHint("Open task")
                 } else { receipt }
@@ -74,7 +94,7 @@ struct ChatCardView: View {
                 if card.state == "confirmed", card.direct?.reply == true, let note = card.note { Text(verbatim: note) }
             }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if card.receiptTaskHeadline == nil && (card.task != nil || (card.direct?.threadId != nil && onDirect != nil)) {
+            if card.receiptTaskHeadline == nil && (card.destination != nil || card.task != nil || (card.direct?.threadId != nil && onDirect != nil)) {
                 Image(systemName: "chevron.right").accessibilityHidden(true)
             }
         }
@@ -117,7 +137,9 @@ struct ChatCardView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(stateWord?.tone == .needs ? "chat.card.waiting" : "chat.card.title")
             if card.truncated {
-                Text("This proposal is too long to show here. Review it on your Mac.").font(.footnote)
+                Text(card.task != nil || card.destination != nil
+                     ? "This proposal is too long to show here."
+                     : "Review the full proposal in Lead on your Mac.").font(DesignTokens.typeFootnote)
             } else {
                 if let direct = card.direct {
                     if let prompt = card.lines.first { DirectPrompt(text: prompt) }
@@ -139,6 +161,11 @@ struct ChatCardView: View {
                     if !pending, let word = stateWord {
                         Text(word.text).font(.footnote).accessibilityIdentifier("chat.card.state")
                     }
+                }
+                if pending, card.destination == nil, card.task == nil, card.direct == nil,
+                   !card.canConfirm, card.approval == nil, card.note == nil {
+                    Text(card.kind == "control" ? "This card has no phone link." : "Review this proposal in Lead on your Mac.")
+                        .font(DesignTokens.typeFootnote).foregroundStyle(ToolrollTheme.muted)
                 }
                 if let note = card.note {
                     Text(verbatim: note).font(.footnote).foregroundStyle(ToolrollTheme.muted)
@@ -181,13 +208,13 @@ struct ChatCardView: View {
                 }
             }
         } else if card.truncated {
-            Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
+            navigation
         } else if pending {
             primary
             if let task = card.task, !opensTaskOnly {
                 Button("Open task") { onOpenTask(task) }.buttonStyle(ThemeButtonStyle(.secondary))
             }
-            if let onDismiss {
+            if card.kind != "control", let onDismiss {
                 CardMenu(label: "More: \(card.label)") {
                     if let url = card.task.flatMap(taskLink) { CopyLinkButton(url: url) }
                     Button("Dismiss", systemImage: "xmark", action: onDismiss).disabled(!canAct || inFlight)
@@ -219,12 +246,20 @@ struct ChatCardView: View {
             .disabled(!canAct || inFlight)
             .accessibilityLabel("\(verb): \(title)")
             .accessibilityHint("Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
-        } else if opensTaskOnly, let task = card.task {
-            Button("Open task") { onOpenTask(task) }.disabled(inFlight)
         } else {
-            Button { onOpenOnMac(nil) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
-                .disabled(inFlight)
-                .accessibilityHint("This card can't be confirmed from this \(CompanionDeviceName.current).")
+            navigation
+        }
+    }
+
+    @ViewBuilder private var navigation: some View {
+        if let destination = card.destination {
+            Button(destination.title ?? "Open task") { onDestination(destination) }
+        } else if let task = card.task {
+            Button("Open task") { onOpenTask(task) }.disabled(inFlight)
+        } else if card.kind == "control" {
+            Button("Open settings") { onDestination(.screen(name: .settings)) }
+        } else if let chatLink {
+            Button("Copy chat link") { UIPasteboard.general.url = chatLink }
         }
     }
 
@@ -293,6 +328,28 @@ private struct CopyLinkButton: View {
     let url: URL
     var body: some View {
         Button("Copy link", systemImage: "link") { UIPasteboard.general.url = url }
+    }
+}
+
+private extension PhoneChatDestination {
+    var title: String? {
+        switch self {
+        case .screen(let name):
+            switch name {
+            case .settings: "Open settings"
+            case .projects: "Open projects"
+            case .appearance: "Open appearance"
+            case .lead: "Lead settings"
+            case .agents: "Agents and models"
+            case .approvals: "Approvals and safety"
+            case .workflows: "Open workflows"
+            case .terminals: "Terminal access"
+            }
+        case .workflow: "Open workflow"
+        case .flowCard: "Open run"
+        case .result(_, let run): "Open result #\(run)"
+        case .task: nil
+        }
     }
 }
 

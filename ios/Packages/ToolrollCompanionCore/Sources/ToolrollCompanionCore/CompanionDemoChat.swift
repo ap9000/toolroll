@@ -319,6 +319,13 @@ actor DemoChatBook {
 
     private static func leadSeed() -> [PhoneChatMessage] {
         #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--sample-project-card") {
+            let projects = PhoneChatCard(id: 155, kind: "control", label: "Manage projects", state: "pending",
+                                         destination: .screen(name: .projects))
+            return [PhoneChatMessage(id: 55, role: .operatorRole, text: "Where can I change the model for the API project?",
+                                     createdAt: now(), delivery: ChatDelivery(state: .answered)),
+                    PhoneChatMessage(id: 56, role: .assistant, text: "Choose api-gateway in Projects.", createdAt: now(), cards: [projects])]
+        }
         let quiet = ProcessInfo.processInfo.arguments.contains("--sample-quiet")
         if quiet || ProcessInfo.processInfo.arguments.contains("--sample-builders"),
            let card = try? SharedDemoFixtures.decode(quiet ? "lead-quiet" : "lead-builders", as: PhoneChatCard.self) {

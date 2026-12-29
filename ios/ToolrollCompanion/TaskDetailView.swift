@@ -6,6 +6,9 @@ import ToolrollSharedUI
 struct TaskDetailView: View {
     let appState: CompanionAppState
     let taskId: String
+    var linkedRun: Int?
+    @State private var showCurrent = false
+    @State private var checkedRun = false
     @State private var loadedTask: String?
     private var visibleOpening: String? {
         guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil, finishItem == nil, exceptionTarget == nil,
@@ -139,6 +142,33 @@ struct TaskDetailView: View {
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
+        if linkedRun != nil, !checkedRun {
+            ProgressView("Loading result…").task {
+                await appState.loadResult(taskId)
+                if !Task.isCancelled { checkedRun = true }
+            }
+        } else if let run = linkedRun, !showCurrent,
+                  appState.result(taskId).value?.run != run || appState.result(taskId).failure != nil {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
+                    Text("Build #\(run)").font(DesignTokens.typeTitle2)
+                    if appState.supportsResultEvidence {
+                        ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: nil, onDemand: true)
+                    } else {
+                        Text("This Mac can’t show earlier builds here.")
+                    }
+                    Button("Open current task") { showCurrent = true }
+                        .frame(minHeight: DesignTokens.targetTouch)
+                }
+                .padding(DesignTokens.phoneGutter)
+            }
+            .phoneTitle("Result")
+        } else {
+            currentTask
+        }
+    }
+
+    private var currentTask: some View {
         ScrollViewReader { proxy in
             ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -234,7 +264,7 @@ struct TaskDetailView: View {
             if handoffURL != nil, !waitingForAnswer, next != .unblockTask, closedAsk == nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
-                        .accessibilityLabel("Open on Mac")
+                        .accessibilityLabel("Continue on Mac")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
@@ -1336,7 +1366,7 @@ struct TaskDetailView: View {
                     resultLine("No written summary for this result.")
                 }
                 if appState.supportsResultEvidence ? result.reportShotCount > 0 : result.screenshotCount > 0 {
-                    resultLine("Open on your Mac to see screenshots.")
+                    resultLine("View the full report on your Mac for these screenshots.")
                 }
             }
             .padding(.horizontal, 16)
@@ -3301,7 +3331,7 @@ private struct ResultFailureCard: View {
                 Text(verbatim: reason).font(.subheadline).foregroundStyle(ToolrollTheme.body)
             }
             if failure?.timedOut == true {
-                Text("A busy Mac can cause this, so the work may be fine. You can run the checks again in Toolroll on your Mac.")
+                Text("A busy Mac can cause a timeout. Ask the lead to run the checks again.")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.body)
                     .padding(.top, 2)

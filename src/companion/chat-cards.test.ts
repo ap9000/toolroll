@@ -3,6 +3,8 @@
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { chatDestinations } from "./chat-destinations.js";
+import { workflowProject } from "../workflow-edit.js";
 import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { alertOpened } from "../thread-alerts.js";
 import { recordThreadOpening } from "../thread-opening.js";
@@ -48,7 +50,7 @@ const unlockedPhone = (id = "dev-a") => unlockPhone(store, () => T0, pairPhone(i
 
 function harness(repos = [REPO]) {
   return createCompanionChat({
-    runtime: { store, clock: () => T0, managedRepos: () => repos, visible: repo => repo !== null && repos.includes(repo), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
+    runtime: { store, clock: () => T0, managedRepos: () => repos, runVisible: run => repos.includes(store.refById(run.taskRef)?.repo ?? ""), visible: repo => repo !== null && repos.includes(repo), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
     queue: { queue: new PersonalQueue(store), kick: () => undefined }, liveTurns, nowMs: () => T0.getTime(), watchPollMs: 60_000,
   });
 }
@@ -124,6 +126,7 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect.soft(noteLeadPlanApproved(store, "alex", "t-2", "other", T0)).toBe(false);
     expect(noteLeadPlanApproved(store, "alex", "t-1", "same", T0)).toBe(true);
     if (view === "phone") {
+      card("control", { control: "task", task: "t-2", taskTitle: "Private plan" });
       card("task_action", { task: "t-2", operation: "stop", run: 7 });
       const read = harness().chatRead(pairPhone("limited"), { thread: { kind: "lead" } });
       expect(JSON.stringify(read)).not.toContain("Private plan");
@@ -183,6 +186,68 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(kept.rows.length).toBeLessThan(20);
     expect(kept.rows).toEqual(Array(kept.rows.length).fill(row));
     expect(kept.more).toBe(23 - kept.rows.length);
+  });
+
+  test("only phone destinations in this account’s projects survive chat.read", () => {
+    const chat = harness(), phone = pairPhone("dev-links");
+    const other = "/other";
+    expect(fileTaskProposal(store, { id: "outside", title: "Private", repo: other, filedVia: "cli" }, T0).ok).toBe(true);
+    const run = stopped();
+    const question = store.saveDecision({ run, urgency: "blocking", recap: "Checkout", question: "Keep the footer?",
+      options: [{ id: "keep", label: "Keep", consequence: "No change", reversible: true }], recommendation: "keep" }, T0);
+    const workflow = (repo: string) => {
+      const definition = flowFromSteps([{ kind: "inbox", title: "Check receipt" }]);
+      const flow = store.createFlow({ repo, name: "Returns", by: who.name, definitionJson: JSON.stringify(definition) }, T0);
+      const id = store.addFlowCard({ flow, title: "Refund", description: null, stage: definition.start, by: who.name, byKind: "person" }, T0);
+      return { flow, card: id };
+    };
+    const mine = workflow(REPO), theirs = workflow(other);
+    const restricted = chatDestinations(store, [REPO], () => false);
+    for (const path of [
+      "https://example.org/projects", "//example.org/projects", "/projects?next=/settings", "/t/../projects",
+      "/t/t-1%2F..%2Foutside", "/chat?task=t-1&task=outside", "/t/outside", "/t/t-1?version=outside",
+      "/flows/" + theirs.flow, "/d/" + question, "/t/t-1?tab=result&run=" + run,
+    ]) expect(restricted.resolve(path), path).toBeUndefined();
+    const receipt = (href: string) => {
+      const id = card("action", {});
+      expect(store.casLeadProposal(id, "pending", "confirmed", who.name, { href }, T0)).toBe(true);
+      return id;
+    };
+    const screens = { projects: "projects", flows: "workflows", recipes: "workflows", lead: "lead", settings: "settings",
+      providers: "agents", appearance: "appearance", fastApprovals: "approvals", phoneTerminals: "terminals" };
+    const fixed = Object.entries(screens).map(([control, name]) => [card("control", { control }), name] as const);
+    const result = card("control", { control: "result", task: "t-1", run });
+    const edit = receipt(`/flows/${mine.flow}`);
+    const open = receipt(`/flows/${mine.flow}?card=${mine.card}`);
+    const denied = [
+      card("control", { control: "task", task: "outside" }),
+      card("control", { control: "result", task: "t-1", run: run + 10 }),
+      card("control", { control: "slack" }),
+      receipt(`/flows/${theirs.flow}?card=${theirs.card}`),
+      receipt(`/flows/${mine.flow}?card=${theirs.card}`),
+      receipt("https://example.org/flows/1"),
+    ];
+    const info = (...paths: string[]) => card("control", { control: "card", card: {
+      version: 1, title: "Review", repos: [REPO], asOf: T0.toISOString(), blocks: [{ kind: "text", text: "Review" }],
+      buttons: paths.map(path => ({ label: "Open", path })), actions: [],
+    } });
+    const links = info(`/d/${question}`, "/t/outside", "/chat?task=t-1&task=outside", "/t/t-1/../outside");
+    const tricks = info("/t/%74-1", "/settings#unknown", "/t/t-1?next=https://example.org", "/t/t-1\\outside");
+    const external = info("/projects", "/t/t-1?tab=result&run=" + run, "/settings/../projects", "/projects%3fnext=example.org");
+    const read = cardsOf(chat, phone);
+    const shown = new Map(read.map(one => [one.id, one]));
+    for (const [id, name] of fixed) expect(shown.get(id)).toMatchObject({ destination: { screen: { name } } });
+    expect(shown.get(result)).toMatchObject({ task: "t-1", destination: { result: { task: "t-1", run } } });
+    expect(shown.get(edit)).toMatchObject({ destination: { workflow: { project: workflowProject(REPO), id: mine.flow } } });
+    expect(shown.get(open)).toMatchObject({ destination: { flowCard: mine } });
+    for (const id of denied) {
+      expect(shown.get(id)).toMatchObject({ task: null });
+      expect(shown.get(id)).not.toHaveProperty("destination");
+    }
+    expect(shown.get(links)).toMatchObject({ targets: [{ task: { id: "t-1" } }], card: { buttons: [{ path: "/t/t-1" }] } });
+    expect(shown.get(external)).toMatchObject({ targets: [{ screen: { name: "projects" } }, { result: { task: "t-1", run } }] });
+    expect(shown.get(tricks)).toMatchObject({ card: { buttons: [] } });
+    expect(JSON.stringify(read)).not.toMatch(/"href"|example\.org|\.\.\/|%74|\/repo\/cards/);
   });
 
   test("the Lead's question reaches the phone with its choices, and closes once its owner answers", () => {
