@@ -395,7 +395,7 @@ export const SECRET_SAVE_MS = 10_000;
  * ("superseded"). Read and write happen under the one lock, so nothing can change it in between.
  */
 export async function setToolSecretsAsync(repo: string, tool: string, values: Record<string, string>, state?: string,
-  options: { expectRefresh?: string; timeoutMs?: number; acceptSave?: () => "save" | "restore" | "remove" } = {}): Promise<"saved" | "superseded"> {
+  options: { expectRefresh?: string; timeoutMs?: number; acceptSave?: () => "save" | "restore" | "remove"; connected?: () => boolean } = {}): Promise<"saved" | "superseded"> {
   checkedValues(values);
   const folder = secretFolder(state);
   const backend = secretBackend();
@@ -426,9 +426,13 @@ export async function setToolSecretsAsync(repo: string, tool: string, values: Re
       return verdict === "save" ? "saved" as const : "superseded" as const;
     } finally {
       if (verdict !== "save" && options.acceptSave) {
-        const kept = verdict === "restore" ? current : {};
-        await write(backend && asyncBackend(backend, AbortSignal.timeout(timeoutMs)), kept);
-        writeNames(folder, repo, tool, Object.keys(kept));
+        const undo = async (kept: Record<string, string>) => {
+          await write(backend && asyncBackend(backend, AbortSignal.timeout(timeoutMs)), kept);
+          writeNames(folder, repo, tool, Object.keys(kept));
+        };
+        await undo(verdict === "restore" ? current : {});
+        // The tool may be disconnected while its old sign-in is put back.
+        if (verdict === "restore" && options.connected?.() !== true) await undo({});
       }
     }
   }, { staleMs: 30_000, waitMs: timeoutMs });
@@ -1227,7 +1231,7 @@ async function signInRun(store: ToolRows, launch: ToolLaunch, options: { compute
         // Past its deadline the lock is another turn's: nothing is saved out of turn over a newer sign-in. A save that
         // outlives the deadline is still only made over the refresh token this renewal spent (a reconnection wins).
         if (answer.ok && answer.token.rotated !== null && turn.held()) {
-          const saved = await setToolSecretsAsync(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home, { expectRefresh: values[REFRESH]!, timeoutMs: saveMs, acceptSave: () => activeId() === id }).catch(() => null);
+          const saved = await setToolSecretsAsync(repo, tool.spec.name, { [REFRESH]: answer.token.rotated }, options.home, { expectRefresh: values[REFRESH]!, timeoutMs: saveMs, acceptSave: () => activeId() === id ? "save" : "remove" }).catch(() => null);
           if (saved !== "saved") {
             if (activeId() !== id) void revokeAccessToken(values, answer.token.rotated, { hint: "refresh_token", ...(options.fetcher ? { fetcher: options.fetcher } : {}) });
             // The service has most likely retired the saved refresh token already, so refusing the run would save

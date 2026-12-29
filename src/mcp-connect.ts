@@ -392,6 +392,7 @@ export async function finishConnect(store: Store, visit: ConnectVisit, code: str
           signInNotice(store, expected, false, now);
           return "save";
         }),
+        connected: () => active(store, expected),
       }) === "saved";
     }, { waitMs: CONNECT_WAIT_MS });
     if (!saved) {

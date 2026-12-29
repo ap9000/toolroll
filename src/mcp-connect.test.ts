@@ -336,7 +336,7 @@ test("disconnect during the keychain write removes the grant and revokes both cr
   } finally { release.resolve(); chooseSecretStore(null); }
 });
 
-test("losing access during a new sign-in's save keeps the sign-in that already worked", async () => {
+test.each([false, true])("losing access during a new sign-in's save keeps the sign-in that already worked, unless disconnected too (%s)", async disconnected => {
   const keychain = memoryKeychain();
   chooseSecretStore(keychain);
   try {
@@ -346,9 +346,9 @@ test("losing access during a new sign-in's save keeps the sign-in that already w
     expect((await finishConnect(store, one.visit, "fixture", T0, { home: dir, fetcher: first.fetcher, test: false })).ok).toBe(true);
     const before = readToolSecrets(repo, "stripe", dir);
     let standing = true;
-    const save = keychain.setAsync;
     keychain.setAsync = async (item, value, options) => {
-      const done = await save(item, value, options);
+      const done = keychain.set(item, value, options);
+      if (!standing && disconnected) removeToolFrom(store, repo, "stripe", "alex", T0, dir);
       standing = false;
       return done;
     };
@@ -358,7 +358,7 @@ test("losing access during a new sign-in's save keeps the sign-in that already w
     const again = await finishConnect(store, two.visit, "fixture", T0, { home: dir, fetcher: next.fetcher, test: false, stillStanding: () => standing });
     expect(standing).toBe(false);
     expect(again.ok).toBe(false);
-    expect(readToolSecrets(repo, "stripe", dir)).toEqual(before);
+    expect(readToolSecrets(repo, "stripe", dir)).toEqual(disconnected ? {} : before);
     expect(before).toMatchObject({ OAUTH_ACCESS_TOKEN: "access-1", OAUTH_REFRESH_TOKEN: "refresh-1" });
   } finally { chooseSecretStore(null); }
 });
