@@ -386,6 +386,7 @@ public final class WorkbenchStore {
     public var isSetupOpen: Bool = false
     public var isNeedsExpanded: Bool = ThreadBucket.needsYou.defaultExpanded
     public var isRunningExpanded: Bool = ThreadBucket.running.defaultExpanded
+    public var isWaitingExpanded: Bool = ThreadBucket.waiting.defaultExpanded
     public var isSettledExpanded: Bool = ThreadBucket.settled.defaultExpanded
 
     public var defaultHostName: String {

@@ -57,11 +57,12 @@ struct RepoPillTests {
         #expect(HostBadgePolicy.nonDefaultHost(host: "linux-runner-01.local", defaultHost: "Studio Mac") == "linux-runner-01")
     }
 
-    @Test("ThreadBucket has Needs you, Running, and Settled (no Idle), with Settled collapsed by default")
+    @Test("ThreadBucket has Needs you, Running, Waiting, and Settled (no Idle), with Settled collapsed by default")
     func bucketContract() {
-        #expect(ThreadBucket.allCases.map(\.rawValue) == ["Needs you", "Running", "Settled"])
+        #expect(ThreadBucket.allCases.map(\.rawValue) == ["Needs you", "Running", "Waiting", "Settled"])
         #expect(ThreadBucket.needsYou.defaultExpanded == true)
         #expect(ThreadBucket.running.defaultExpanded == true)
+        #expect(ThreadBucket.waiting.defaultExpanded == true)
         #expect(ThreadBucket.settled.defaultExpanded == false)
     }
 }
