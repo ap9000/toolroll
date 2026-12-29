@@ -338,16 +338,34 @@ private struct PhoneAppearance: ViewModifier {
 private struct DebugWorkflowPreviewHost: View {
     let screen: String
     let appState: CompanionAppState
+    @State private var legacy = TaskWorkflowSelection("new-feature")
+    @State private var openedProjects = false
+
+    private func presets(_ scope: String?) -> TaskWorkflowSource {
+        TaskWorkflowSource(projects: [], read: { project, _ in
+            try await appState.workflowPresets(project: project, scope: scope)
+        }, save: { _, _ in throw CancellationError() })
+    }
 
     var body: some View {
         switch screen {
+        case "skill:reload":
+            VStack {
+                TaskWorkflowField(legacy, project: "shop", source: presets(appState.chatScope), customize: nil)
+                    .task { await legacy.load(presets("previous-pairing"), project: "shop") }
+                PhoneTaskSettings(app: appState) {
+                    if openedProjects { return [] }
+                    openedProjects = true
+                    return [WorkProject(id: "shop", name: "Shop")]
+                }
+            }
         case "workflows:list": workflows()
         case "workflows:choice": workflows(choice: WorkflowList.example.rows[0])
         case "workflows:editor": workflows(id: "returns")
         case "workflows:started": workflows(result: WorkflowResult(said: "Workflow started (demo).", href: "/flows/12?card=48"))
         case "agent-signin": AgentSignInView(appState: appState, provider: "codex", name: "Codex") {}
         case "agent-signin-claude": AgentSignInView(appState: appState, provider: "claude", name: "Claude") {}
-        case "skill:new-task": NewTaskView(appState: appState) { _ in }
+        case "skill:new-task", "skill:several", "skill:missing": NewTaskView(appState: appState) { _ in }
         default:
             SkillRunSheet(appState: appState, run: .init(read: CompanionDemoFlow.skill,
                                                          session: screen == "skill:mock-abc" ? .mockABCExample() : .grillMeExample(),

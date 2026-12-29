@@ -47,6 +47,7 @@ const routes = {
   "roadmap.views": "none", "roadmap.item.create": "none", "roadmap.item.update": "none", "roadmap.move": "none",
   "roadmap.archive": "none", "roadmap.label": "none", "roadmap.dep": "none", "roadmap.comment": "none",
   "roadmap.promote.preview": "none", "roadmap.promote": "none",
+  "task.workflows": "none", "task.workflows.save": "policy.models",
   "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
   "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
   "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry", "task.recover": "policy",
@@ -84,6 +85,7 @@ export function cardAct(kind: string, operation: unknown, question?: unknown): A
 
 export function phoneAct(method: string, params: Params): Act {
   if (!Object.hasOwn(routes, method)) throw Object.assign(Error("Not allowed."), { code: "route_not_allowed" });
+  if (method === "task.create" && typeof params.preset === "string" && params.preset.trim() !== "") return "workflow";
   if (method === "workflow.change") {
     const change = params.change as Params | undefined;
     if (change && (change.act === "option" || change.act === "pause" || change.act === "wait-to-merge")) return "workflow.tap";

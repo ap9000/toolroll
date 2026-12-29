@@ -223,6 +223,7 @@ public final class WorkbenchStore {
         }
     }
     public internal(set) var isLocalSession: Bool = false
+    private(set) var hasFullLocalSession = false
     public private(set) var sseConnected: Bool = false
     public private(set) var isLoading: Bool = false
     public internal(set) var busyLabel: String?
@@ -906,6 +907,7 @@ public final class WorkbenchStore {
             if oldValue !== client {
                 notificationReady = false
                 openedNotification = false
+                hasFullLocalSession = false
                 if changingLead { cancelModelChange() }
                 shelfFeed.reset()
                 directReads.reset()
@@ -4818,6 +4820,7 @@ public final class WorkbenchStore {
     }
 
     func adoptRenewedSession(_ creds: LocalSessionCredentials) {
+        hasFullLocalSession = false
         guard let eq = creds.cookieHeader.firstIndex(of: "="), eq != creds.cookieHeader.startIndex,
               creds.cookieHeader.index(after: eq) != creds.cookieHeader.endIndex,
               !creds.account.isEmpty, !creds.databasePath.isEmpty else {
@@ -4833,6 +4836,7 @@ public final class WorkbenchStore {
             pageDraftIdentity = identity
         }
         localSessionCookie = (name, value, creds.origin)
+        hasFullLocalSession = isLocalSession && client != nil && creds.authMethod != .localOwnerProver
         guard let set = creds.passwordSet, set != passwordSet else { return }
         passwordSet = set
         if approvalCard?.needsPasswordSet == true, let task = selectedTaskId { Task { await reviewSelectedPlan(task: task) } }

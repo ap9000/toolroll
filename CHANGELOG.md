@@ -9,6 +9,7 @@ the older format.
 
 ### New
 
+- **New task workflows.** In Settings → General on iPhone and Mac, choose which workflows to offer and which comes first for all projects or one project.
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
   Current viewers show a plain message without running the app.

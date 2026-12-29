@@ -626,3 +626,32 @@ test("waiting tasks follow model changes: Fast mode auto-reroutes (Settings and 
   expect(fastCli.text).toMatch(/2 waiting tasks moved to Claude .*they need your approval again/);
   expect(legOf(routeFromJson(store.getScope("t-sec-1")!.proposedRouteJson!)!, "build").model).toBe(SONNET);
 });
+
+test("New task uses the project settings proof and starts only the displayed version", async () => {
+  const cookie = await login("alex", password);
+  const { csrf } = await page(cookie);
+  const read = async () => JSON.parse((await serverRequest(server, "/engine/workflows/presets?newTask=1&project=" + encodeURIComponent(repo), { host, cookie })).body).newTask as ReturnType<typeof import("./new-task-workflows.js").newTaskWorkflows>;
+  const initial = await read();
+  const start = initial.choices.find(c => c.id === "bug-fix")!.start!;
+  const change = (proof: string) => post({ cookie }, "/settings/models/agent", new URLSearchParams({
+    csrf, password: proof, scope: repo, digest: initial.digest, "new-task": JSON.stringify({ all: false, starts: [start] }),
+  }));
+  expect((await change("")).location).toContain("problem=");
+  expect((await read()).project).toEqual([]);
+  expect((await change(password)).location).toContain("said=");
+  expect((await change(password)).location).toContain("problem=");
+  expect((await read()).project).toEqual(["bug-fix"]);
+  const run = (preset: string) => post({ cookie }, "/tasks/add", new URLSearchParams({ csrf, title: "Round to cents", repo, plain: "1", preset }));
+  expect((await run(start + "x")).status).toBe(400);
+  expect((await run(start)).location).toMatch(/^\/flows\/\d+\?card=/);
+  const [flow] = store.listFlows([repo]);
+  const again = await read();
+  const copy = again.choices.find(c => c.id === "bug-fix")!;
+  expect(copy.workflow).toBe(String(flow!.id));
+  expect((await run(copy.start!)).location).toContain("/flows/" + flow!.id + "?card=");
+  const pick = again.choices.find(c => c.id === "saved-" + flow!.id)!.start!;
+  store.archiveFlow(flow!.id, "alex", new Date("2026-12-29T00:00:00Z"));
+  expect((await run(pick)).status).toBeGreaterThanOrEqual(400);
+  expect(store.flowCards(flow!.id, false)).toHaveLength(2);
+  expect(store.listTasks()).toEqual([]);
+});

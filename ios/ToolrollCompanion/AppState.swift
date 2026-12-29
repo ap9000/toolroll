@@ -15,6 +15,7 @@ import os
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowPresetsResponse
 import struct ToolrollShared.WorkflowEdit
 import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
@@ -1981,9 +1982,9 @@ final class CompanionAppState {
     }
 
     /// The workflows this Mac offers for a project: none when it's too old to run them, nil when it couldn't say.
-    func workflowPresets(project: String?) async -> [WorkflowPresetSummary]? {
-        guard supportsSkillWorkflows else { return [] }
-        return try? await fetch { try await $0.workflowPresets(project: project) }.presets
+    func workflowPresets(project: String, scope: String?) async throws -> WorkflowPresetsResponse {
+        guard supportsSkillWorkflows else { return WorkflowPresetsResponse(presets: []) }
+        return try await chatFetch(scope: scope) { try await $0.workflowPresets(project: project) }
     }
 
     func workflowSkillRead(_ run: LiveSkillRun) async throws -> SkillStepSession? {

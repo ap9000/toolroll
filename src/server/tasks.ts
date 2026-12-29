@@ -88,8 +88,7 @@ import {
 } from "../project.js";
 import { projectChoices } from "../project-choices.js";
 import { fileTaskProposal } from "../proposal.js";
-import { startPresetWorkflow } from "../flow-engine.js";
-import { workflowPresetOf } from "../workflow-presets.js";
+import { startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
 import { completeAndOpenPullRequest,mergeAsPerson } from '../pull-request-flow.js';
 import { isQualityMode, qualityModeTitle, type QualityMode } from "../quality.js";
@@ -982,8 +981,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       return refuse(response, who, 400, "quality must be Default or Strict / release", "/tasks/new");
     }
     const presetRaw = (body.get("preset") ?? "").trim();
-    const preset = presetRaw === "" ? null : workflowPresetOf(presetRaw);
-    if (presetRaw !== "" && preset === null) {
+    const preset = presetRaw === "" ? null : taskPreset(presetRaw);
+    if (body.getAll("preset").length > 1 || presetRaw !== "" && preset === null) {
       return refuse(response, who, 400, "Unknown workflow preset.", "/tasks/new");
     }
     // A workflow is a person's to start here, as on its own page: never an API token's.
@@ -1026,6 +1025,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const answer = (made: Filing) => {
       if (!made.ok) {
         const status = made.reason === "backlog-full" ? 429 : made.reason === "changed" || made.reason === "head-moved" ? 409 : 400;
+        if (preset && !preset.legacy && request.headers.accept?.includes("application/json"))
+          return answerActInPlace(response, "refused", made.message, status);
         return newTaskScreen(ctx, status, made.message, draft);
       }
       if (made.card !== undefined) return composer ? respond(response, 200, "application/json", JSON.stringify({ outcome: "started", href: made.card })) : redirect(response, made.card);
@@ -1092,7 +1093,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     if (preset !== null) {
       // Its own steps file the work, so no task is filed beside it.
       return answer(fileOnce(() => {
-        const started = startPresetWorkflow(store, { repo, preset, title, description: goal || null }, who.name, now);
+        const person = runtime.leadPrincipal(who);
+        if (!person || !person.repos.includes(repo) || !visible(repo)) return { ok: false, reason: "changed", message: "Choose an available project." };
+        const started = startTaskWorkflow(store, person, repo, preset, title, goal, now);
         if (started.ok && rootMode) store.upsertProject(repo, projectName(repo), now);
         return started.ok ? { ok: true, id: "", problem: null, card: started.href } : { ok: false, reason: "invalid", message: started.message };
       }));

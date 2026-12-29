@@ -428,6 +428,8 @@ public extension CompanionDataSource {
     func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
+    func taskWorkflows(project: String, before: Int?) async throws -> NewTaskOptions { throw CancellationError() }
+    func saveTaskWorkflows(_ change: NewTaskOptions.Change) async throws { throw CancellationError() }
     func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Open this workflow on your Mac.")
     }
@@ -452,6 +454,17 @@ public extension CompanionDataSource {
 }
 
 extension LiveCompanionSource {
+    public func taskWorkflows(project: String, before: Int?) async throws -> NewTaskOptions {
+        struct Query: Encodable { let project: String; let before: Int? }
+        return try await client.call("task.workflows", params: Query(project: project, before: before))
+    }
+
+    public func saveTaskWorkflows(_ change: NewTaskOptions.Change) async throws {
+        struct Reply: Decodable { let ok: Bool }
+        let reply: Reply = try await client.call("task.workflows.save", params: change)
+        guard reply.ok else { throw CompanionRPCError(code: "refused", message: "Reload New task and try again.") }
+    }
+
     public func workflowList(project: String?, offset: Int) async throws -> WorkflowList {
         try await client.call("workflow.list", params: WorkflowQuery(project: project, offset: offset))
     }

@@ -55,6 +55,57 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
+    func testNewTaskWorkflows() {
+        let app = XCUIApplication()
+        for scheme in ["light", "dark"] {
+            for screen in ["new-task", "several", "missing"] {
+                app.launchArguments = ["--demo", "--screen", "skill:" + screen, "--scheme", scheme, "--new-task-draft"]
+                app.launch()
+                let chooser = app.buttons["newTask.workflow"].firstMatch
+                XCTAssertTrue(chooser.waitForExistence(timeout: 10))
+                if !chooser.isHittable { app.swipeUp() }
+                XCTAssertTrue(chooser.isHittable)
+                keep(app, "new-task-" + screen + "-" + scheme)
+                if screen == "missing" {
+                    XCTAssertFalse(app.buttons["File task"].isEnabled)
+                    chooser.tap()
+                    app.buttons["Bug Fix"].tap()
+                    XCTAssertTrue(app.buttons["Start workflow"].isEnabled)
+                } else if screen == "several" {
+                    XCTAssertTrue(chooser.label.contains("No approval step"))
+                } else {
+                    chooser.tap()
+                    app.buttons["Choose what’s offered…"].tap()
+                    XCTAssertTrue(app.buttons["newTask.new-feature"].waitForExistence(timeout: 5))
+                    keep(app, "new-task-settings-" + scheme)
+                    app.buttons["newTask.single"].tap()
+                    app.buttons["Save"].tap()
+                    XCTAssertTrue(chooser.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    XCTAssertTrue(app.staticTexts["Show tax on the checkout total"].exists ||
+                        app.descendants(matching: .any).matching(NSPredicate(format: "value == %@", "Show tax on the checkout total")).firstMatch.exists)
+                }
+                app.terminate()
+            }
+        }
+    }
+
+    func testNewTaskReloads() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--screen", "skill:reload"]
+        app.launch()
+        let retry = app.buttons["Try again"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        retry.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["preset.pipeline.new-feature"].waitForExistence(timeout: 5))
+        let settings = app.buttons["New task"]
+        settings.tap()
+        XCTAssertTrue(app.buttons["newTask.new-feature"].waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(settings.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["Add a project first."].waitForExistence(timeout: 5))
+    }
+
     func testTaskQuestionsAndHold() {
         continueAfterFailure = false
         for scheme in ["light", "dark"] {
