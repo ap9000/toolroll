@@ -1199,6 +1199,19 @@ export function linuxFenceAvailable(platform: NodeJS.Platform = process.platform
   return platform === "linux" && probe();
 }
 
+function denyOnMac(launch: { args: string[] }, rules: string): void {
+  const profile = launch.args.indexOf("/usr/bin/sandbox-exec") + 2;
+  if (profile < 2 || launch.args[profile - 1] !== "-p" || !launch.args[profile]?.startsWith("(version 1)")) throw Error(GUARD_REFUSAL);
+  launch.args[profile] += "\n" + rules;
+}
+
+// Same-sandbox children can otherwise inspect their ancestors. The two numeric sysctls have separate names.
+// Leave signals and wait alone so Claude can still stop and reap tools.
+export function protectClaudeProcesses(launch: { args: string[] }): void {
+  denyOnMac(launch, '(deny process-info-pidinfo (target others))\n' +
+    '(deny sysctl-read (sysctl-name-prefix "kern.procargs") (sysctl-name-prefix "kern.procargs2"))');
+}
+
 /** A launch must name the supervisor's database. Recheck pinned files before passing them to the guard. */
 export function sandboxedSpawn(file: string, args: readonly string[], _fence: readonly string[], grants: FenceGrants = NO_GRANTS) {
   if (promisedLimit({ grants })) throw Error(APPROVE_AGAIN);
@@ -1212,12 +1225,10 @@ export function sandboxedSpawn(file: string, args: readonly string[], _fence: re
   });
   // Hide just the obsolete file. Claude still needs its project transcripts to resume a planning correction.
   if (process.platform === "darwin" && grants.guard.agent === "claude" && !grants.guard.keychain) {
-    const profile = launch.args.indexOf("/usr/bin/sandbox-exec") + 2;
-    if (profile < 2 || launch.args[profile - 1] !== "-p" || !launch.args[profile]?.startsWith("(version 1)")) throw Error(GUARD_REFUSAL);
     const credentials = join(real(join(grants.guard.home ?? homedir(), ".claude")), ".credentials.json");
     const file = lstatSync(credentials, { throwIfNoEntry: false });
     if (file && (!file.isFile() || file.nlink !== 1)) throw Error(GUARD_REFUSAL);
-    launch.args[profile] += "\n(deny file-read* file-write* (literal " + JSON.stringify(credentials) + "))";
+    denyOnMac(launch, "(deny file-read* file-write* (literal " + JSON.stringify(credentials) + "))");
   }
   return launch;
 }

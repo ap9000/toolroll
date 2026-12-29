@@ -32,7 +32,7 @@ import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run, terminateOwnedProcesses } from "./exec.js";
 import { claudeAccessToken } from "./invoke.js";
-import { ALL_CREDENTIAL_ENV } from "./provider.js";
+import { ALL_CREDENTIAL_ENV, claudePluginEnv } from "./provider.js";
 import { authPauseOf } from "./provider-auth.js";
 import { codexCertificates, codexHomeDir, isolatedCodexHome, type CodexHome } from "./provider-home.js";
 import { claudeLimitsOf, noteLimits } from "./provider-limits.js";
@@ -1336,7 +1336,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           ...proxyEnv,
           ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
           ...(codexHome === null ? {} : codexCertificates()),
-          ...(claudeToken === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: claudeToken }),
+          ...(claudeToken === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: claudeToken, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" }),
         };
         const command = binaryPath ?? provider;
         const args = provider === "claude"
@@ -1364,7 +1364,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           ...(input.signal === undefined ? {} : { signal: input.signal }),
           maxBuffer: WEB_SEARCH_MAX_BUFFER_BYTES,
           env,
-          omitEnv: [...ALL_CREDENTIAL_ENV, ...PROXY_BYPASS_ENV, "CLAUDE_CONFIG_DIR"].filter(name => !(name in env)),
+          omitEnv: [...ALL_CREDENTIAL_ENV, ...PROXY_BYPASS_ENV, ...claudePluginEnv(process.env), "CLAUDE_CONFIG_DIR"].filter(name => !(name in env)),
           processGroup: true,
           owner,
           beforeSpawn: () => deps.stillAllowed?.() !== false && input.signal?.aborted !== true,

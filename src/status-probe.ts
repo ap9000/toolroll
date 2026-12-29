@@ -399,11 +399,6 @@ type ProbeOptions = StatusProbeOptions & {
   unchanged?: (before: string[]) => Promise<boolean>;
 };
 
-/** The worker and the in-process checker use the same launch path and refusal codes. */
-export function statusProbe(options: ProbeOptions = {}) {
-  return checkedProbe(options);
-}
-
 export const CLAUDE_RENEWAL_MS = 30_000;
 
 /** Status is local. Only a request makes Claude renew, and only the subsequent keychain read can prove it did. */
@@ -417,11 +412,12 @@ export async function renewClaudeLogin(signal: AbortSignal, store?: Store,
   const env = statusInputs(process.env);
   delete env["CLAUDE_CONFIG_DIR"];
   const timeoutMs = CLAUDE_RENEWAL_MS;
-  const probe = checkedProbe({ env, signal, timeoutMs, ...(store ? { store } : {}) }, true);
+  const probe = statusProbe({ env, signal, timeoutMs, ...(store ? { store } : {}) });
   await probe("claude", args, { timeoutMs });
 }
 
-function checkedProbe(options: ProbeOptions, renewal = false): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
+/** The worker and the in-process checker use the same launch path and refusal codes. */
+export function statusProbe(options: ProbeOptions = {}): (file: string, args: readonly string[], runOptions?: RunOptions) => Promise<ExecResult> {
   return async (file, args, runOptions) => {
     const deadline = options.deadline ?? Date.now() + Math.min(runOptions?.timeoutMs ?? STATUS_TIMEOUT_MS, options.timeoutMs ?? STATUS_TIMEOUT_MS);
     const source = options.env ?? process.env;
@@ -439,8 +435,7 @@ function checkedProbe(options: ProbeOptions, renewal = false): (file: string, ar
     try { cwd = mkdtempSync(join(tmpdir(), "toolroll-status-")); } catch { return REFUSED; }
     try {
       // runBoundedStatus gives it a session of its own, and time to finish when it is stopped.
-      // Only the fixed, tool-free renewal may use the trusted executable directly outside the guard.
-      const start = renewal ? { ...found, args: [...found.args, ...args] } : ownStart(found, args, { cwd, terminal: true });
+      const start = ownStart(found, args, { cwd, terminal: true });
       return await runBoundedStatus(start.file, start.args, { env: start.env, cwd, group: options.group, signal: options.signal, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
     } finally {
       rmSync(cwd, { recursive: true, force: true });

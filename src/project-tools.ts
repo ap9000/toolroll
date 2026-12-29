@@ -671,6 +671,9 @@ export function stdioToolEnv(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...base };
   for (const name of omit) delete env[name];
+  delete env["CLAUDE_CODE_OAUTH_TOKEN"];
+  delete env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"];
+  delete env["CCR_OAUTH_TOKEN_FILE"];
   Object.assign(env, values);
   const filtered = Object.fromEntries(
     Object.entries(env).filter(([name]) => !isLeadTokenEnvName(name) && (!fenced || !isProtectedEnvName(name) || Object.hasOwn(values, name))),

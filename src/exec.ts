@@ -13,7 +13,7 @@ import type { EffortLevel } from "./contracts/provider.js";
 import { APPROVE_AGAIN } from "./launch-access.js";
 import { personEnv } from "./program-folders.js";
 import { guardCommand, GUARD_REFUSAL, NEVER_STARTED_REASON, saysNeverStarted, agentNamed as agentOf, ownCommand, type GuardPaths, type OwnProgram } from "./toolroll-guard.js";
-import { linuxFenceAvailable, macosFenceAvailable, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
+import { linuxFenceAvailable, macosFenceAvailable, protectClaudeProcesses, sandboxedSpawn, type FenceGrants } from "./agent-fence.js";
 import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
@@ -397,6 +397,28 @@ function rejectedChild(error: unknown, child: import("node:child_process").Child
   return error instanceof SpawnCustodyFailure ? error.child : child;
 }
 
+// Removing a variable after exec is too late on macOS. Keep it out of both initial environments,
+// including the detached host's. The access token is consumed once, before any tools start.
+export function takeClaudeToken(env: Record<string, string | undefined>, launch?: { args: string[] }, platform = process.platform): string | undefined {
+  if (platform !== "darwin") return undefined;
+  const token = env["CLAUDE_CODE_OAUTH_TOKEN"];
+  delete env["CLAUDE_CODE_OAUTH_TOKEN"];
+  if (token && launch) {
+    try { protectClaudeProcesses(launch); }
+    catch { throw new ContainmentRefusal(GUARD_REFUSAL); }
+    env["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1";
+    env["CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"] = "3";
+    delete env["CCR_OAUTH_TOKEN_FILE"];
+  }
+  return token || undefined;
+}
+
+export function sendClaudeToken(child: import("node:child_process").ChildProcess, token: string): void {
+  const pipe = child.stdio[3] as Writable;
+  pipe.on("error", () => { /* The reader may already have stopped. */ });
+  pipe.end(token);
+}
+
 type ContainedSpawn = {
   child: import("node:child_process").ChildProcess;
   container: Container | null;
@@ -425,7 +447,9 @@ function spawnContained(
   const held = isHeld(file, bag);
   const sandboxed = confined(file, args, { ...bag, cwd: spawnOptions.cwd, temp: spawnOptions.env?.["TMPDIR"], env: spawnOptions.env, detached: spawnOptions.detached });
   ({ file, args } = sandboxed);
-  spawnOptions = { ...spawnOptions, env: withSandboxEnv(spawnOptions.env, sandboxed.env, held, bag.guard?.ownPrograms) };
+  const env = withSandboxEnv(spawnOptions.env, sandboxed.env, held, bag.guard?.ownPrograms);
+  const token = held ? takeClaudeToken(env, sandboxed) : undefined;
+  spawnOptions = { ...spawnOptions, env };
   // The policy refusal comes first: nothing is reserved, recorded or
   // spawned for a spawn that cannot be contained as required.
   const effective = contain ? currentContainment() : null;
@@ -450,7 +474,7 @@ function spawnContained(
       shell: false,
       windowsHide: true,
       detached: spawnOptions.detached,
-      stdio: [...spawnOptions.stdio, ...(launch === null ? [] : launch.extraStdio)],
+      stdio: [...spawnOptions.stdio, ...(token ? ["pipe" as const] : []), ...(launch === null ? [] : launch.extraStdio)],
       ...(spawnOptions.cwd === undefined ? {} : { cwd: spawnOptions.cwd }),
       env: spawnOptions.env ?? withoutLeadTokenEnv(process.env),
     });
@@ -480,6 +504,7 @@ function spawnContained(
   try {
     if (child.pid !== undefined) {
       bag.onSpawn?.(child.pid);
+      if (token) sendClaudeToken(child, token);
     } else if (container === null) {
       // No pid: the OS refused the spawn (ENOENT, EACCES) and only an
       // 'error' event follows. A contained spawn settles once its object is
@@ -908,9 +933,8 @@ export function run(file: string, args: readonly string[], options: RunOptions =
   const timeoutMs = options.timeoutMs ?? (idleTimeoutMs === undefined ? DEFAULT_TIMEOUT_MS : undefined);
   const childEnv = resolveChildEnv(options);
 
-  // A provider run needs its own process group; execFile cannot give one,
-  // so the buffered path detours through spawn with identical semantics.
-  if (options.processGroup === true) {
+  // execFile cannot give a provider its own process group or a token pipe.
+  if (options.processGroup === true || (process.platform === "darwin" && childEnv?.["CLAUDE_CODE_OAUTH_TOKEN"] && isHeld(file, options))) {
     return retryTransientSpawn(() =>
       runBufferedGroup(file, args, {
         ...(timeoutMs === undefined ? {} : { timeoutMs }),

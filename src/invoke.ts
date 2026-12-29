@@ -1272,7 +1272,7 @@ export async function invokeAgent(
       }
       childOmitEnv.push("CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
         "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY");
-      Object.assign(childEnv, { CLAUDE_CODE_OAUTH_TOKEN: token });
+      Object.assign(childEnv, { CLAUDE_CODE_OAUTH_TOKEN: token, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1" });
     }
     // The stamp precedes the spawn, so a crash between the two leaves a run
     // that claims spend which never happened — the honest direction. A spawn
@@ -1394,13 +1394,13 @@ export async function invokeAgent(
     if (useRunHost && databaseFileForHost !== null) {
       const stateDir = dirname(databaseFileForHost);
       const hostDir = createRunHostDir(stateDir, runId);
-      // Separate secret env vars from the sealed spec on disk: secrets ride only the host's process environment.
+      // Only names enter the sealed spec. The host receives Claude's token on a separate pipe.
       const secretNames = new Set<string>([...(keyEnvName !== null && managedKey !== null ? [keyEnvName] : []), "GH_TOKEN", "GITHUB_TOKEN"]);
       const specEnv: Record<string, string> = {};
       const hostSecrets: Record<string, string> = {};
       const secretEnvList: string[] = [];
       // Exactly the environment this agent would get without a host (the worker's, narrowed as exec resolves it), so the
-      // host needs none of the worker's own: its credentials ride the host's spawn environment, never spec.json.
+      // host needs none of the worker's own environment.
       for (const [k, v] of Object.entries(personEnv(resolveChildEnv(launchOptions) ?? childEnv))) {
         if (v === undefined) continue;
         if (secretNames.has(k) || isCredentialEnvName(k)) {
