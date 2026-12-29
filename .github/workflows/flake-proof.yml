@@ -1,0 +1,33 @@
+name: Flake proof
+on:
+  push:
+    branches: ["flake-proof/**"]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.system }} · part ${{ matrix.part }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        system: ["ubuntu-latest"]
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: "24", check-latest: true, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - name: Five runs in a row, none retried
+        shell: bash
+        run: |
+          bad=0
+          for i in 1 2 3 4 5; do
+            if npx vitest run --bail=0 src/acp-check.slow.test.ts src/acp-gateway.slow.test.ts src/acp-repair-resume.slow.test.ts src/agent-detect.test.ts src/agent-thread/acp-turn.slow.test.ts src/agent-thread/chat-turn.slow.test.ts src/agent-thread/coding-compat.slow.test.ts src/agent-thread/git-workspace.slow.test.ts src/agent-thread/relay-client.slow.test.ts src/agent-thread/session.slow.test.ts src/agent-thread/ship.slow.test.ts src/auth-expired.test.ts src/build-review.test.ts src/ci-candidate.test.ts src/cli-fast.test.ts src/companion/chat-cards.test.ts src/companion/daemon.test.ts src/companion/gate1-security.test.ts src/companion/p3a-rpc-parity.test.ts src/companion/phone-approvals.test.ts src/companion/phone-complete.test.ts src/companion/reads.test.ts src/companion/work.test.ts src/contracts/tools.test.ts src/exclusion-records.test.ts src/final-review-escalation.test.ts src/guard-checks.test.ts src/harness-problems.test.ts src/lead-doors.test.ts src/needs-you.test.ts src/operate.remote.slow.test.ts src/operate.slow.test.ts src/pre-push.slow.test.ts src/pre-push.test.ts src/restart-certification.test.ts src/scope.test.ts src/serve.models.test.ts src/serve.tasks.slow.test.ts src/server/need-walk.test.ts src/server/password-policy.test.ts src/skill-step-runtime.test.ts src/solo-start.test.ts src/status-worker.slow.test.ts src/stop-proof.test.ts src/test-hang-guard.test.ts test/attacks/flexible-claude-startup.slow.test.ts test/attacks/flexible-relay-fence.slow.test.ts test/attacks/flexible-thread-custody.slow.test.ts test/attacks/flexible-thread-fence.slow.test.ts test/attacks/guard-programs.slow.test.ts test/attacks/lead-join-stop.test.ts test/attacks/local-owner-accept.test.ts test/attacks/local-owner-approval.test.ts test/attacks/local-owner-automations.test.ts test/attacks/local-owner-change-agents.test.ts test/attacks/local-owner-cli.test.ts test/attacks/local-owner-completion.test.ts test/attacks/local-owner-key.test.ts test/attacks/local-owner-password-set.test.ts test/attacks/local-owner-plan-again.test.ts test/attacks/local-owner-plan-retry.test.ts test/attacks/local-owner-revise.test.ts test/attacks/local-owner-routes.slow.test.ts test/attacks/local-owner-routes.test.ts test/attacks/local-owner-ship-road.slow.test.ts test/attacks/local-owner-thread-setup.test.ts test/attacks/phone-agent-sign-in.test.ts ; then echo "PROOF run $i passed"; else echo "PROOF run $i FAILED"; bad=$((bad+1)); fi
+          done
+          echo "PROOF $((5-bad)) of 5 passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$bad" = 0
