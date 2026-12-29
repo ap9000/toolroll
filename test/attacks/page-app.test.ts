@@ -177,6 +177,7 @@ test("an app must be one inline document on disk and at publication", () => {
       '<svg><style>body{background:u&#114;l(../private)}</style></svg>',
       '<math><mrow><style>body{background:u&#x72;l(../private)}</style></mrow></math>',
       '<svg><svg></svg><style>p { margin: 0 }</style></svg>',
+      '<div><table><tr><td><svg></div><style>body{background:u&#114;l(../private)}</style></svg></table></div>',
     ].map(document),
   ]) {
     expect(updatePage(repo, slug, { ...edit, body }), body).toMatchObject({ ok: false, error: "bad-app" });

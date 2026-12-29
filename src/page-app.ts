@@ -70,7 +70,8 @@ export function validPageApp(html: string, slashes?: number[]): boolean {
       if (slashes && tag === "script") scriptSlashes(text, parser.startIndex, slashes);
     },
     onclosetag(name, implied) {
-      if (name === "svg" || name === "math") foreignDepth--;
+      // Browsers keep an unclosed svg open where this parser ends it by itself, so only a real end counts.
+      if ((name === "svg" || name === "math") && (!implied || /\/\s*>$/.test(html.slice(parser.startIndex, parser.endIndex + 1)))) foreignDepth--;
       if (name === "style") styleDepth--;
       if (!implied && html.startsWith("</", parser.startIndex) && /^[a-z][a-z0-9-]*$/.test(name)) {
         slashes?.push(parser.startIndex + 1);
