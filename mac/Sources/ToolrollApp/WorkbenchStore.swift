@@ -4289,6 +4289,7 @@ public final class WorkbenchStore {
         guard let client, !activeProfile.isDemo, !isCheckingModelCatalog else { return }
         isCheckingModelCatalog = true
         modelChangeError = nil
+        changingLead = false
         defer { isCheckingModelCatalog = false }
         do {
             _ = try await client.checkModelCatalog()
@@ -4330,6 +4331,7 @@ public final class WorkbenchStore {
         busyLabel = "Dismissing…"
         defer { busyLabel = nil }
         modelChangeError = nil
+        changingLead = false
         do {
             try await client.dismissReviewSuggestion()
             guard still(sender) != nil else { return }

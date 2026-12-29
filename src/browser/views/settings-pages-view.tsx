@@ -2764,7 +2764,9 @@ function LeadModelField({ current, facts }: Pick<LeadViewData, "current" | "fact
         items={["auto", ...levels].map(level => [level, effortWords(level)] as const)} />
     </KFormRow> : null}
     {preserve
-      ? <KNote>The saved effort is unavailable. Using Auto.</KNote> : null}
+      ? <><KNote>The saved effort is unavailable. Using Auto.</KNote>
+        <KActs><KButton label="Keep Auto" onClick={() => { setTouched(true); setEffort("auto"); }} /></KActs></> : null}
+    {touched && !levels.length ? <input type="hidden" name="effort" value="auto" /> : null}
   </>;
 }
 
