@@ -2,8 +2,8 @@ import SwiftUI
 import ToolrollShared
 
 /// Deterministic tinted 2-letter repository pill backed by Apple's system presence palette.
-public struct RepoPillView: View {
-    public enum Size {
+public struct RepoPillView: View, Equatable {
+    public enum Size: Equatable, Sendable {
         case compact
         case header
     }
@@ -12,11 +12,14 @@ public struct RepoPillView: View {
     public let size: Size
 
     @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.self) private var env
 
     public init(project: String?, size: Size = .compact) {
         self.project = project
         self.size = size
+    }
+
+    public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.project == rhs.project && lhs.size == rhs.size
     }
 
     private static let palette: [Color] = [
@@ -30,17 +33,30 @@ public struct RepoPillView: View {
         DesignTokens.presence8,
     ]
 
+    /// Pre-mixed foreground colors per (palette index, ColorScheme) so `RepoPillView` never reads
+    /// `@Environment(\.self)` or resolves dynamic colors on every list row body pass.
+    private static let lightForegrounds: [Color] = {
+        var env = EnvironmentValues()
+        env.colorScheme = .light
+        return palette.map { ToolrollColor.mix($0, DesignTokens.textPrimary, 0.30, in: env) }
+    }()
+
+    private static let darkForegrounds: [Color] = {
+        var env = EnvironmentValues()
+        env.colorScheme = .dark
+        return palette.map { ToolrollColor.mix($0, .white, 0.28, in: env) }
+    }()
+
+    private var paletteIndex: Int {
+        RepoPill.tintIndex(for: project) % Self.palette.count
+    }
+
     private var baseColor: Color {
-        let index = RepoPill.tintIndex(for: project)
-        return Self.palette[index % Self.palette.count]
+        Self.palette[paletteIndex]
     }
 
     private var foregroundColor: Color {
-        if colorScheme == .dark {
-            return ToolrollColor.mix(baseColor, .white, 0.28, in: env)
-        } else {
-            return ToolrollColor.mix(baseColor, DesignTokens.textPrimary, 0.30, in: env)
-        }
+        colorScheme == .dark ? Self.darkForegrounds[paletteIndex] : Self.lightForegrounds[paletteIndex]
     }
 
     private var fillColor: Color {

@@ -191,19 +191,38 @@ extension CompanionGlance {
         let runningPage = snapshot.inbox[WorkView.running.rawValue]
         let allPage = snapshot.inbox[WorkView.all.rawValue]
         let donePage = snapshot.inbox[WorkView.completed.rawValue]
+        let needsAt = snapshot.inboxSavedAt?[WorkView.needsYou.rawValue]
+        let runningAt = snapshot.inboxSavedAt?[WorkView.running.rawValue]
+        let allAt = snapshot.inboxSavedAt?[WorkView.all.rawValue]
+        let doneAt = snapshot.inboxSavedAt?[WorkView.completed.rawValue]
 
-        // Only the All view was loaded: its groups, and its rows that wait on a person.
-        let source = needsPage ?? allPage
+        func allIsFresher(than otherPage: InboxPage?, otherAt: Date?) -> Bool {
+            guard allPage != nil else { return false }
+            guard otherPage != nil else { return true }
+            guard let allAt else { return false }
+            guard let otherAt else { return true }
+            return allAt > otherAt
+        }
+
+        // Only the All view was loaded, or All was refreshed more recently than Needs you.
+        let useAllForNeeds = allIsFresher(than: needsPage, otherAt: needsAt)
+        let source = useAllForNeeds ? allPage : needsPage
         var needs = (source?.groups?.groups ?? []).map { Self.item($0, showTitles: showTitles) }
-        needs += (source?.otherRows ?? []).filter { needsPage != nil || $0.isWaiting }.map { Self.item($0, showTitles: showTitles) }
+        needs += (source?.otherRows ?? []).filter { !useAllForNeeds || $0.isWaiting }.map { Self.item($0, showTitles: showTitles) }
         needs += (source?.otherNeeds ?? []).map { Self.item($0, showTitles: showTitles) }
         // The Mac's own figure once it groups linked tasks: its rows can be more than the things to do.
-        let needsCount = source?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, needsPage == nil ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
+        let needsCount = source?.forYou.map { snapshot.needsCount ?? $0.count } ?? max(snapshot.needsCount ?? 0, useAllForNeeds ? needs.count : (needsPage?.rows.count ?? 0) + (needsPage?.otherNeeds.count ?? 0))
 
-        let runningRows = runningPage?.rows ?? (allPage?.rows ?? []).filter { $0.rank == 1 }
+        // Prefer the newer of Running and All so switching from Needs you to All never keeps a stale Running page in Live Activity.
+        let useAllForRunning = allIsFresher(than: runningPage, otherAt: runningAt)
+        let runningRows = useAllForRunning ? (allPage?.rows ?? []).filter { $0.rank == 1 } : (runningPage?.rows ?? [])
+        let runningMore = useAllForRunning ? (allPage?.next != nil) : (runningPage?.next != nil)
         let running = runningRows.map { Self.item($0, showTitles: showTitles) }
 
-        let finished = donePage?.rows.first ?? (allPage?.rows ?? []).first { $0.rank == 3 }
+        let useAllForDone = allIsFresher(than: donePage, otherAt: doneAt)
+        let finished = useAllForDone
+            ? ((allPage?.rows ?? []).first { $0.rank == 3 } ?? donePage?.rows.first)
+            : (donePage?.rows.first ?? (allPage?.rows ?? []).first { $0.rank == 3 })
 
         let roadmapNextUp: RoadmapNextUp? = snapshot.roadmapNextUp.map { nextUp in
             let items = nextUp.items.prefix(Self.maxItems).map { entry in
@@ -227,7 +246,7 @@ extension CompanionGlance {
             needsCount: needsCount,
             needs: Array(needs.prefix(Self.maxItems)),
             runningCount: runningRows.count,
-            runningMore: runningPage?.next != nil,
+            runningMore: runningMore,
             running: Array(running.prefix(Self.maxItems)),
             lastResult: finished.map { Self.item($0, showTitles: showTitles) },
             roadmapNextUp: roadmapNextUp
@@ -566,5 +585,87 @@ public enum CompanionGlanceWriter {
     /// shows the problem in Settings from launch and retries.
     public static func needsCleanup(files: some CompanionGlanceFiles, flag: some CompanionScrubFlag) -> Bool {
         flag.pending || (files.glanceExists() && read(files: files, flag: flag) == nil)
+    }
+}
+
+/// One ordered, lock-serialized writer for the App Group glance and marker files.
+/// Checks the claimed revision inside the lock before touching disk so a delayed detached write can never
+/// overwrite a newer write or resurrect a glance after `remove()` / `refresh(fresh: nil)`.
+public final class CompanionGlanceOrderedWriter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var issued: UInt64 = 0
+    private var committed: UInt64 = 0
+
+    public init() {}
+
+    /// Claims the next strictly increasing revision for a detached glance write.
+    public func nextRevision() -> UInt64 {
+        lock.withLock {
+            let next = max(issued, committed) &+ 1
+            issued = next
+            return next
+        }
+    }
+
+    /// Writes `glance` only if `revision` is still the latest claimed revision and newer than the
+    /// last committed write or removal. Returns `nil` without touching disk if superseded.
+    @discardableResult
+    public func writeIfCurrent(
+        _ glance: CompanionGlance,
+        revision: UInt64,
+        files: some CompanionGlanceFiles,
+        flag: some CompanionScrubFlag,
+        now: Date = Date()
+    ) -> CompanionGlanceWriter.Outcome? {
+        lock.withLock {
+            guard revision > committed, revision >= issued else { return nil }
+            if revision > issued { issued = revision }
+            let outcome = CompanionGlanceWriter.write(glance, files: files, flag: flag, now: now)
+            committed = revision
+            return outcome
+        }
+    }
+
+    /// Serializes glance removal with all in-flight writes and advances the revision watermark so
+    /// no earlier write can recreate the file afterward.
+    @discardableResult
+    public func remove(
+        files: some CompanionGlanceFiles,
+        flag: some CompanionScrubFlag
+    ) -> CompanionGlanceWriter.Outcome {
+        lock.withLock {
+            let next = max(issued, committed) &+ 1
+            issued = next
+            committed = next
+            return CompanionGlanceWriter.remove(files: files, flag: flag)
+        }
+    }
+
+    /// Serializes a synchronous refresh (write `fresh`, or remove when nil) and advances the
+    /// revision watermark so no earlier detached write can land afterward.
+    @discardableResult
+    public func refresh(
+        fresh: CompanionGlance?,
+        files: some CompanionGlanceFiles,
+        flag: some CompanionScrubFlag,
+        now: Date = Date()
+    ) -> CompanionGlanceWriter.Outcome {
+        lock.withLock {
+            let next = max(issued, committed) &+ 1
+            issued = next
+            committed = next
+            guard let fresh else { return CompanionGlanceWriter.remove(files: files, flag: flag) }
+            return CompanionGlanceWriter.write(fresh, files: files, flag: flag, now: now)
+        }
+    }
+
+    /// Reads the current glance under the same lock so readers never race a write or removal.
+    public func read(
+        files: some CompanionGlanceFiles,
+        flag: some CompanionScrubFlag
+    ) -> CompanionGlance? {
+        lock.withLock {
+            CompanionGlanceWriter.read(files: files, flag: flag)
+        }
     }
 }

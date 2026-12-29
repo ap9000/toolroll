@@ -306,4 +306,630 @@ struct LiveWatchFeedBuilderTests {
         #expect(incremental.groups[1].status == .running)
         #expect(incremental.groups[1].latestLine == "shell: swift test")
     }
+
+    @Test("Full 500-record main and helper windows evict incrementally with zero full rebuilds")
+    func fullWindowEvictionZeroRebuilds() {
+        #if DEBUG
+        let initial = DebugScrollBenchFixtures.initialLiveRecords()
+        #expect(initial.main.count == LiveWatchFeedBuilder.defaultKeep)
+        #expect(initial.sub.count == LiveWatchFeedBuilder.defaultKeep)
+        #endif
+
+        var allMain: [LiveWatchEntry] = []
+        var feed = LiveWatchFeedBuilder(keep: LiveWatchFeedBuilder.defaultKeep, formatMinute: Self.utcMinute)
+        var nextId = 0
+
+        #if DEBUG
+        for rec in initial.main {
+            let entry = LiveWatchEntry(id: nextId, record: rec)
+            nextId += 1
+            allMain.append(entry)
+            feed.append(entry)
+        }
+        #else
+        for i in 0..<LiveWatchFeedBuilder.defaultKeep {
+            let at = String(format: "2026-12-28T18:%02d:%02dZ", 10 + i / 20, (i * 3) % 60)
+            let rec: LiveRecord = i % 2 == 0
+                ? LiveRecord(kind: .step, at: at, stepId: "init-\(i)", stepKind: "shell", target: "cmd \(i)")
+                : LiveRecord(kind: .done, at: at, stepId: "init-\(i - 1)", ok: true, out: ["ok \(i)"])
+            let entry = LiveWatchEntry(id: nextId, record: rec)
+            nextId += 1
+            allMain.append(entry)
+            feed.append(entry)
+        }
+        #endif
+
+        #expect(feed.recordCount == LiveWatchFeedBuilder.defaultKeep)
+        #expect(feed.fullRebuildCount == 0)
+
+        // Stream 150 more records past the 500-record cap across steps, say, done, and minute boundaries.
+        for seq in 0..<150 {
+            let at = String(format: "2026-12-28T18:%02d:%02dZ", 35 + seq / 20, (seq * 3) % 60)
+            let rec: LiveRecord
+            switch seq % 3 {
+            case 0:
+                rec = LiveRecord(kind: .step, at: at, stepId: "live-\(seq / 3)", stepKind: "shell", target: "swift test \(seq)")
+            case 1:
+                rec = LiveRecord(kind: .say, at: at, text: ["Streaming line \(seq)"])
+            default:
+                rec = LiveRecord(kind: .done, at: at, stepId: "live-\(seq / 3)", ok: seq % 9 != 8, out: ["result \(seq)"])
+            }
+            let entry = LiveWatchEntry(id: nextId, record: rec)
+            nextId += 1
+            allMain.append(entry)
+            feed.append(entry)
+        }
+
+        #expect(feed.recordCount == LiveWatchFeedBuilder.defaultKeep)
+        #expect(feed.fullRebuildCount == 0, "Full-window streaming must evict incrementally without rebuilding all 500 records")
+        let expectedMain = LiveWatchFeedBuilder.buildBlocks(
+            from: Array(allMain.suffix(LiveWatchFeedBuilder.defaultKeep)),
+            keep: LiveWatchFeedBuilder.defaultKeep,
+            formatMinute: Self.utcMinute
+        )
+        #expect(feed.blocks == expectedMain)
+
+        // Full 500-record helper window streaming 150 more records across streams (including exhausting stream 1).
+        var allSub: [LiveWatchEntry] = []
+        var helper = LiveWatchHelperBuilder(keep: LiveWatchFeedBuilder.defaultKeep, formatMinute: Self.utcMinute)
+        var subId = 0
+        #if DEBUG
+        for rec in initial.sub {
+            let entry = LiveWatchEntry(id: subId, record: rec)
+            subId += 1
+            allSub.append(entry)
+            helper.append(entry)
+        }
+        #else
+        for stream in 1...4 {
+            let child = LiveWatchEntry(id: subId, record: LiveRecord(kind: .child, at: "2026-12-28T18:10:00Z", stream: stream, desc: "Helper \(stream)"))
+            subId += 1
+            allSub.append(child)
+            helper.append(child)
+            for s in 1...62 {
+                let at = String(format: "2026-12-28T18:%02d:%02dZ", 10 + s / 10, (s * 5) % 60)
+                let step = LiveWatchEntry(id: subId, record: LiveRecord(kind: .step, at: at, stepId: "s-\(stream)-\(s)", stepKind: "read", target: "F\(s).swift", stream: stream))
+                subId += 1
+                allSub.append(step)
+                helper.append(step)
+                let done = LiveWatchEntry(id: subId, record: LiveRecord(kind: .done, at: at, stepId: "s-\(stream)-\(s)", ok: true, out: ["ok"], stream: stream))
+                subId += 1
+                allSub.append(done)
+                helper.append(done)
+            }
+        }
+        #endif
+
+        for seq in 0..<150 {
+            let stream = (seq % 3) + 2 // streams 2..4 so stream 1 completely evicts out of the 500 window
+            let at = String(format: "2026-12-28T18:%02d:%02dZ", 40 + seq / 20, (seq * 3) % 60)
+            let rec: LiveRecord = seq % 2 == 0
+                ? LiveRecord(kind: .step, at: at, stepId: "sub-live-\(seq)", stepKind: "read", target: "M\(seq).swift", stream: stream)
+                : LiveRecord(kind: .done, at: at, stepId: "sub-live-\(seq - 1)", ok: true, out: ["ok \(seq)"], stream: stream)
+            let entry = LiveWatchEntry(id: subId, record: rec)
+            subId += 1
+            allSub.append(entry)
+            helper.append(entry)
+        }
+
+        #expect(helper.recordCount == LiveWatchFeedBuilder.defaultKeep)
+        #expect(helper.fullRebuildCount == 0, "Full-window helper streaming must evict per-stream with zero full rebuilds")
+        let expectedSub = LiveWatchHelperBuilder.buildHelperGroups(
+            from: Array(allSub.suffix(LiveWatchFeedBuilder.defaultKeep)),
+            keep: LiveWatchFeedBuilder.defaultKeep,
+            formatMinute: Self.utcMinute
+        )
+        #expect(helper.groups == expectedSub)
+    }
+
+    @Test("LiveWatchPendingBuffer bounds scroll queues at 500 and emits explicit cut records on drain")
+    func pendingBufferBoundsQueuesAndRecordsDrops() {
+        var buffer = LiveWatchPendingBuffer(limit: LiveWatchFeedBuilder.defaultKeep)
+        for i in 0..<1_200 {
+            buffer.appendMain(LiveRecord(kind: .say, at: "2026-12-28T18:10:00Z", text: ["line \(i)"]))
+        }
+        #expect(buffer.pendingMainCount == 500)
+        #expect(buffer.droppedMain == 700)
+
+        let drainedMain = buffer.takeMain()
+        #expect(buffer.pendingMainCount == 0)
+        #expect(buffer.droppedMain == 0)
+        #expect(drainedMain.count == 501)
+        #expect(drainedMain.first?.kind == .cut)
+        #expect(drainedMain.first?.dropped == 700)
+        #expect(drainedMain[1].text == ["line 700"])
+        #expect(drainedMain.last?.text == ["line 1199"])
+
+        for i in 0..<900 {
+            let stream = (i % 2) + 1
+            buffer.appendSub(LiveRecord(kind: .step, at: "2026-12-28T18:10:00Z", stepId: "s\(i)", target: "f\(i)", stream: stream))
+        }
+        #expect(buffer.pendingSubCount == 500)
+        #expect(buffer.droppedSub == 400)
+
+        let drainedSub = buffer.takeSub()
+        #expect(buffer.pendingSubCount == 0)
+        #expect(buffer.droppedSub == 0)
+        let cuts = drainedSub.filter { $0.kind == .cut }
+        #expect(cuts.count == 2)
+        #expect(cuts.reduce(0) { $0 + ($1.dropped ?? 0) } == 400)
+        #expect(drainedSub.count == 502)
+        #expect(drainedSub.last?.stepId == "s899")
+    }
+}
+
+private final class InMemoryGlanceFiles: CompanionGlanceFiles, @unchecked Sendable {
+    var glance: CompanionGlance?
+    var marker: UInt64?
+
+    func saveGlance(_ glance: CompanionGlance) throws { self.glance = glance }
+    func loadGlance() -> CompanionGlance? { glance }
+    func glanceExists() -> Bool { glance != nil }
+    func deleteGlance() throws { glance = nil }
+    func saveMarker(_ generation: UInt64) throws { self.marker = generation }
+    func loadMarker() -> UInt64? { marker }
+    func deleteMarker() throws { marker = nil }
+}
+
+private final class InMemoryScrubFlag: CompanionScrubFlag, @unchecked Sendable {
+    var pending = false
+}
+
+@Suite("Ordered persistence, urgent updates, exact run binding, and glance freshness")
+struct CompanionOrderingAndSafetyTests {
+
+    private static func makeGlance(label: String, needsCount: Int) -> CompanionGlance {
+        CompanionGlance(
+            savedAt: Date(timeIntervalSince1970: 1_800_000_000),
+            workspaceLabel: label,
+            showsTitles: true,
+            needsCount: needsCount,
+            needs: [],
+            runningCount: 0,
+            runningMore: false,
+            running: [],
+            lastResult: nil,
+            roadmapNextUp: nil
+        )
+    }
+
+    private static func makeWorkRow(
+        id: String,
+        title: String = "Task",
+        group: WorkRowGroup = .building,
+        rank: Int = 1,
+        detail: String? = "Working",
+        statusToken: String = "running",
+        threadRun: Int? = nil
+    ) -> WorkRow {
+        let statusTone: WorkStatusTone = switch statusToken {
+        case "running": .live
+        case "finished", "completed": .done
+        case "stopped": .problem
+        default: .attention
+        }
+        let wordTone: WorkWordTone = switch statusToken {
+        case "running": .live
+        case "finished", "completed": .done
+        case "stopped": .failed
+        default: .needs
+        }
+        var row = WorkRow(
+            seen: false,
+            id: id,
+            title: title,
+            href: "/t/\(id)",
+            project: "toolroll",
+            age: "1m",
+            status: WorkStatus(label: statusToken, tone: statusTone, token: statusToken),
+            word: WorkWord(word: statusToken, tone: wordTone),
+            chip: nil,
+            group: group,
+            rank: rank,
+            detail: detail
+        )
+        row.threadRun = threadRun
+        return row
+    }
+
+    private static func makeFleetTile(runId: Int, taskId: String, state: String = "working", now: String = "Running") -> LiveFleetTile {
+        LiveFleetTile(
+            runId: runId,
+            taskId: taskId,
+            title: "Build",
+            project: "toolroll",
+            role: "builder",
+            provider: "claude",
+            model: "Claude",
+            seen: false,
+            state: state,
+            now: now,
+            subagentCount: 0,
+            changedFiles: 1,
+            insertions: 5,
+            deletions: 2,
+            startedAt: "2026-12-28T18:00:00Z",
+            stepStates: ["in_progress"],
+            signalAt: "2026-12-28T18:02:00Z",
+            activity: now,
+            local: true
+        )
+    }
+
+    @Test("CompanionGlanceOrderedWriter drops older detached writes after remove, newer write, or refresh")
+    func glanceOrderedWriterPreventsResurrectionAndClobber() {
+        let writer = CompanionGlanceOrderedWriter()
+        let files = InMemoryGlanceFiles()
+        let flag = InMemoryScrubFlag()
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // 1. Detached write claimed before unpair/remove must never resurrect glance after remove().
+        let revBeforeUnpair = writer.nextRevision()
+        let removed = writer.remove(files: files, flag: flag)
+        #expect(removed == .removed)
+
+        let lateAfterRemove = writer.writeIfCurrent(
+            Self.makeGlance(label: "Old Mac", needsCount: 3),
+            revision: revBeforeUnpair,
+            files: files,
+            flag: flag,
+            now: t0
+        )
+        #expect(lateAfterRemove == nil)
+        #expect(writer.read(files: files, flag: flag) == nil)
+        #expect(!files.glanceExists())
+
+        // 2. Older detached revision arriving after a newer detached revision is dropped.
+        let revOld = writer.nextRevision()
+        let revNew = writer.nextRevision()
+        #expect(writer.writeIfCurrent(Self.makeGlance(label: "Newer", needsCount: 2), revision: revNew, files: files, flag: flag, now: t0.addingTimeInterval(1)) == .written)
+        #expect(writer.writeIfCurrent(Self.makeGlance(label: "Older", needsCount: 9), revision: revOld, files: files, flag: flag, now: t0) == nil)
+        #expect(writer.read(files: files, flag: flag)?.workspaceLabel == "Newer")
+        #expect(writer.read(files: files, flag: flag)?.needsCount == 2)
+
+        // 3. Synchronous refresh(fresh:) advances watermark so earlier detached revision cannot overwrite it.
+        let revBeforeRefresh = writer.nextRevision()
+        #expect(writer.refresh(fresh: Self.makeGlance(label: "Refreshed", needsCount: 1), files: files, flag: flag, now: t0.addingTimeInterval(2)) == .written)
+        #expect(writer.writeIfCurrent(Self.makeGlance(label: "Stale", needsCount: 7), revision: revBeforeRefresh, files: files, flag: flag, now: t0) == nil)
+        #expect(writer.read(files: files, flag: flag)?.workspaceLabel == "Refreshed")
+    }
+
+    @Test("CompanionChatBookStore and CompanionSnapshotStore drop stale detached writes after newer saves or deletes")
+    func diskStoresPreventStaleOverwriteAndResurrection() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("ordered-stores-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let chatStore = CompanionChatBookStore(
+            directory: dir.appendingPathComponent("chat", isDirectory: true),
+            tombstones: CompanionPairingTombstones(),
+            writeGate: CompanionThreadSnapshotWriteGate()
+        )
+
+        var oldBook = CompanionChatBook(machineId: "mac-a", deviceId: "dev-1")
+        oldBook.setDraft("old draft", for: ChatThread.lead.key)
+        var newBook = CompanionChatBook(machineId: "mac-a", deviceId: "dev-1")
+        newBook.setDraft("newer draft", for: ChatThread.lead.key)
+
+        // Delayed detached rev1 cannot overwrite newer synchronous save.
+        let chatRev1 = chatStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
+        try chatStore.save(newBook)
+        #expect(try chatStore.save(oldBook, revision: chatRev1) == false)
+        #expect(chatStore.load(machineId: "mac-a", deviceId: "dev-1").drafts[ChatThread.lead.key] == "newer draft")
+
+        // Delayed detached rev2 cannot resurrect book after delete(machineId:deviceId:).
+        let chatRev2 = chatStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
+        chatStore.delete(machineId: "mac-a", deviceId: "dev-1")
+        #expect(try chatStore.save(newBook, revision: chatRev2) == false)
+        #expect(chatStore.load(machineId: "mac-a", deviceId: "dev-1").drafts.isEmpty)
+
+        // Delayed detached rev3 on another pairing cannot resurrect after deleteAll().
+        var bookB = CompanionChatBook(machineId: "mac-b", deviceId: "dev-1")
+        bookB.setDraft("secret draft", for: ChatThread.lead.key)
+        let chatRev3 = chatStore.nextRevision(machineId: "mac-b", deviceId: "dev-1")
+        chatStore.deleteAll()
+        #expect(try chatStore.save(bookB, revision: chatRev3) == false)
+        #expect(chatStore.load(machineId: "mac-b", deviceId: "dev-1").drafts.isEmpty)
+
+        // Same invariants for CompanionSnapshotStore.
+        let snapStore = CompanionSnapshotStore(
+            directory: dir.appendingPathComponent("snap", isDirectory: true),
+            tombstones: CompanionPairingTombstones(),
+            writeGate: CompanionThreadSnapshotWriteGate()
+        )
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let oldSnap = CompanionSnapshot(machineId: "mac-a", deviceId: "dev-1", savedAt: t0, workspaceLabel: "Old", needsCount: 4)
+        let newSnap = CompanionSnapshot(machineId: "mac-a", deviceId: "dev-1", savedAt: t0.addingTimeInterval(5), workspaceLabel: "New", needsCount: 1)
+
+        let snapRev1 = snapStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
+        try snapStore.save(newSnap)
+        #expect(try snapStore.save(oldSnap, revision: snapRev1) == false)
+        #expect(snapStore.load(machineId: "mac-a", deviceId: "dev-1")?.workspaceLabel == "New")
+
+        let snapRev2 = snapStore.nextRevision(machineId: "mac-a", deviceId: "dev-1")
+        snapStore.delete(machineId: "mac-a", deviceId: "dev-1")
+        #expect(try snapStore.save(newSnap, revision: snapRev2) == false)
+        #expect(snapStore.load(machineId: "mac-a", deviceId: "dev-1") == nil)
+
+        let snapB = CompanionSnapshot(machineId: "mac-b", deviceId: "dev-1", savedAt: t0, workspaceLabel: "Mac B", needsCount: 2)
+        let snapRev3 = snapStore.nextRevision(machineId: "mac-b", deviceId: "dev-1")
+        snapStore.deleteAll()
+        #expect(try snapStore.save(snapB, revision: snapRev3) == false)
+        #expect(snapStore.load(machineId: "mac-b", deviceId: "dev-1") == nil)
+    }
+
+    @Test("DirectChatAccessCoordinator enforces monotonic deferred list reads and detects immediate access/urgency changes")
+    func directListOrderingAndImmediateUrgency() {
+        var fence = CompanionSessionFence()
+        fence.enter("mac-a\0dev-1")
+        let pairingTicket = fence.ticket()
+        var coord = DirectChatAccessCoordinator()
+        var persisted: CompanionThreadSnapshot? = CompanionThreadSnapshot(machineId: "mac-a", deviceId: "dev-1")
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        let d1 = DirectChatSummary(id: "d-1", agent: "Claude", title: "One", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "running", activity: "Step 1"))
+        let d2 = DirectChatSummary(id: "d-2", agent: "Codex", title: "Two", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "completed", activity: nil))
+        let initialTicket = coord.beginListRead()
+        #expect(coord.applyList([d1, d2], ticket: initialTicket, pairingTicket: pairingTicket, fence: fence, at: t0, persisted: &persisted).applied)
+
+        // Cosmetic activity update can wait while scrolling.
+        let d1Progress = DirectChatSummary(id: "d-1", agent: "Claude", title: "One", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "running", activity: "Step 2"))
+        #expect(!coord.listRequiresImmediateApply([d1Progress, d2], persisted: persisted))
+
+        // Revoked/vanished thread, readOnly access change, asking, or stuck must apply immediately.
+        #expect(coord.listRequiresImmediateApply([d1], persisted: persisted))
+        let d2ReadOnly = DirectChatSummary(id: "d-2", agent: "Codex", title: "Two", project: "toolroll", changed: 0, readOnly: true, live: ThreadLive(state: "completed", activity: nil))
+        #expect(coord.listRequiresImmediateApply([d1, d2ReadOnly], persisted: persisted))
+        let d1Asking = DirectChatSummary(id: "d-1", agent: "Claude", title: "One", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "asking", activity: "Question"))
+        #expect(coord.listRequiresImmediateApply([d1Asking, d2], persisted: persisted))
+        let d1Stuck = DirectChatSummary(id: "d-1", agent: "Claude", title: "One", project: "toolroll", changed: 0, readOnly: false, live: ThreadLive(state: "stopped", activity: nil))
+        #expect(coord.listRequiresImmediateApply([d1Stuck, d2], persisted: persisted))
+
+        // Concurrent list reads: #2 finishes first and is accepted before buffering; older #1 finishing later is rejected.
+        let ticket1 = coord.beginListRead()
+        let ticket2 = coord.beginListRead()
+        #expect(coord.acceptListRead(ticket2, pairingTicket: pairingTicket, fence: fence) == true)
+        #expect(coord.acceptListRead(ticket1, pairingTicket: pairingTicket, fence: fence) == false)
+
+        // When scroll ends, applying #2 succeeds and #1 is rejected.
+        let res1 = coord.applyAcceptedList([d1, d2], ticket: ticket1, pairingTicket: pairingTicket, fence: fence, at: t0.addingTimeInterval(2), persisted: &persisted)
+        #expect(!res1.applied)
+        let res2 = coord.applyAcceptedList([d1Progress, d2], ticket: ticket2, pairingTicket: pairingTicket, fence: fence, at: t0.addingTimeInterval(3), persisted: &persisted)
+        #expect(res2.applied)
+        #expect(coord.directList?.first?.live?.activity == "Step 2")
+
+        // A refusal purge while a read is buffered invalidates it so refused threads never reappear.
+        let ticket3 = coord.beginListRead()
+        #expect(coord.acceptListRead(ticket3, pairingTicket: pairingTicket, fence: fence) == true)
+        _ = coord.purge(.allDirect, pairingTicket: pairingTicket, fence: fence, persisted: &persisted)
+        let res3 = coord.applyAcceptedList([d1, d2], ticket: ticket3, pairingTicket: pairingTicket, fence: fence, at: t0.addingTimeInterval(4), persisted: &persisted)
+        #expect(!res3.applied)
+        #expect(coord.directList == [])
+    }
+
+    @Test("CompanionUrgentChange distinguishes immediate removals/approvals/stops from cosmetic refreshes")
+    func urgentChangePredicates() {
+        let r1 = Self.makeWorkRow(id: "t-1", detail: "Step 1", threadRun: 41)
+        let r1Progress = Self.makeWorkRow(id: "t-1", detail: "Step 2", threadRun: 41)
+        let r1Stopped = Self.makeWorkRow(id: "t-1", group: .rest, rank: 3, detail: "Stopped", statusToken: "stopped", threadRun: 41)
+        let page1 = InboxPage(rows: [r1], otherNeeds: [], next: nil)
+        let pageProgress = InboxPage(rows: [r1Progress], otherNeeds: [], next: nil)
+        let pageRemoved = InboxPage(rows: [], otherNeeds: [], next: nil)
+        let pageStopped = InboxPage(rows: [r1Stopped], otherNeeds: [], next: nil)
+
+        #expect(!CompanionUrgentChange.inboxRequiresImmediateApply(current: page1, next: pageProgress))
+        #expect(CompanionUrgentChange.inboxRequiresImmediateApply(current: page1, next: pageRemoved))
+        #expect(CompanionUrgentChange.inboxRequiresImmediateApply(current: page1, next: pageStopped))
+
+        let t1 = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "working", now: "Running 1")
+        let t1Progress = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "working", now: "Running 2")
+        let t1Paused = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "paused", now: "Paused")
+        #expect(!CompanionUrgentChange.fleetRequiresImmediateApply(current: [t1], next: [t1Progress]))
+        #expect(CompanionUrgentChange.fleetRequiresImmediateApply(current: [t1], next: []))
+        #expect(CompanionUrgentChange.fleetRequiresImmediateApply(current: [t1], next: [t1Paused]))
+
+        let listsA = ListPreferences()
+        var listsPinned = ListPreferences()
+        listsPinned["task:t-1"] = .pinned
+        var listsArchived = ListPreferences()
+        listsArchived["task:t-1"] = .archived
+        #expect(!CompanionUrgentChange.listsRequiresImmediateApply(current: listsA, next: listsPinned))
+        #expect(CompanionUrgentChange.listsRequiresImmediateApply(current: listsA, next: listsArchived))
+
+        let m1 = PhoneChatMessage(id: 1, role: .assistant, text: "Working on it", createdAt: "2026-12-28T18:00:00Z")
+        let m2 = PhoneChatMessage(id: 2, role: .assistant, text: "Still working", createdAt: "2026-12-28T18:01:00Z")
+        let chat1 = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: true, busy: true, earlier: false, messages: [m1])
+        let chatProgress = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: true, busy: true, earlier: false, messages: [m1, m2])
+        let chatRevoked = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: false, busy: true, earlier: false, messages: [m1])
+        let chatStopped = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), leadName: "Lead", canSend: true, busy: false, earlier: false, messages: [m1])
+        #expect(!CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatProgress))
+        #expect(CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatRevoked))
+        #expect(CompanionUrgentChange.chatRequiresImmediateApply(current: chat1, next: chatStopped))
+
+        #expect(!LiveWatchFeedBuilder.recordRequiresImmediateFlush(LiveRecord(kind: .say, text: ["hi"])))
+        #expect(!LiveWatchFeedBuilder.recordRequiresImmediateFlush(LiveRecord(kind: .done, ok: true)))
+        #expect(LiveWatchFeedBuilder.recordRequiresImmediateFlush(LiveRecord(kind: .done, ok: false)))
+        #expect(LiveWatchFeedBuilder.recordRequiresImmediateFlush(LiveRecord(kind: .over)))
+        #expect(LiveWatchFeedBuilder.recordRequiresImmediateFlush(LiveRecord(kind: .cut, dropped: 5)))
+    }
+
+    @Test("CompanionObservedStore binds live tiles strictly to threadRun when set and never falls back to another run")
+    @MainActor
+    func exactRunBindingNeverTargetsWrongRun() {
+        let store = CompanionObservedStore()
+        let rowPinnedTo41 = Self.makeWorkRow(id: "t-1", threadRun: 41)
+        let page = InboxPage(rows: [rowPinnedTo41], otherNeeds: [], next: nil)
+        let tile42 = Self.makeFleetTile(runId: 42, taskId: "t-1", state: "working", now: "New run 42")
+
+        // Run 41 is gone; fleet only has run 42 for t-1. Store must NOT attach run 42 to the row showing run 41.
+        _ = store.applyInbox(.all, page: page, phase: .loaded, updatedAt: Date(), needsCount: 0, alertBadge: 0, updateCounts: true, demo: false)
+        _ = store.applyLiveFleet([tile42])
+        #expect(store.taskBox("t-1").liveTile == nil)
+
+        // When exact run 41 is present alongside 42, it binds strictly to run 41.
+        let tile41 = Self.makeFleetTile(runId: 41, taskId: "t-1", state: "working", now: "Exact run 41")
+        _ = store.applyLiveFleet([tile41, tile42])
+        #expect(store.taskBox("t-1").liveTile?.runId == 41)
+
+        // When threadRun is nil, falling back to byTask is allowed.
+        let unpinnedRow = Self.makeWorkRow(id: "t-2", threadRun: nil)
+        let tile99 = Self.makeFleetTile(runId: 99, taskId: "t-2", state: "working", now: "Run 99")
+        _ = store.applyInbox(.all, page: InboxPage(rows: [unpinnedRow], otherNeeds: [], next: nil), phase: .loaded, updatedAt: Date(), needsCount: 0, alertBadge: 0, updateCounts: true, demo: false)
+        _ = store.applyLiveFleet([tile99])
+        #expect(store.taskBox("t-2").liveTile?.runId == 99)
+    }
+
+    @Test("CompanionGlance uses fresher All page over stale Running page so finished tasks clear from Live Activity")
+    func glancePrefersFresherAllOverStaleRunning() {
+        let tOld = Date(timeIntervalSince1970: 1_800_000_100)
+        let tNew = Date(timeIntervalSince1970: 1_800_000_200)
+        let runningRow = Self.makeWorkRow(id: "t-run", title: "Finished build", group: .building, rank: 1, statusToken: "running")
+        let doneRow = Self.makeWorkRow(id: "t-run", title: "Finished build", group: .rest, rank: 3, statusToken: "finished")
+
+        // Stale Running page still shows t-run; newer All page shows t-run is now completed (0 running).
+        let snapAllNewer = CompanionSnapshot(
+            machineId: "mac-a",
+            deviceId: "dev-1",
+            savedAt: tNew,
+            workspaceLabel: "Studio",
+            needsCount: 0,
+            inbox: [
+                WorkView.running.rawValue: InboxPage(rows: [runningRow], otherNeeds: [], next: nil),
+                WorkView.all.rawValue: InboxPage(rows: [doneRow], otherNeeds: [], next: nil),
+            ],
+            inboxSavedAt: [
+                WorkView.running.rawValue: tOld,
+                WorkView.all.rawValue: tNew,
+            ]
+        )
+        let glanceAllNewer = CompanionGlance(snapshot: snapAllNewer, showTitles: true)
+        #expect(glanceAllNewer.runningCount == 0)
+        #expect(glanceAllNewer.running.isEmpty)
+
+        // Conversely, when Running page is fresher than All, Running page wins.
+        let snapRunningNewer = CompanionSnapshot(
+            machineId: "mac-a",
+            deviceId: "dev-1",
+            savedAt: tNew.addingTimeInterval(100),
+            workspaceLabel: "Studio",
+            needsCount: 0,
+            inbox: [
+                WorkView.running.rawValue: InboxPage(rows: [runningRow], otherNeeds: [], next: nil),
+                WorkView.all.rawValue: InboxPage(rows: [doneRow], otherNeeds: [], next: nil),
+            ],
+            inboxSavedAt: [
+                WorkView.running.rawValue: tNew.addingTimeInterval(100),
+                WorkView.all.rawValue: tNew,
+            ]
+        )
+        let glanceRunningNewer = CompanionGlance(snapshot: snapRunningNewer, showTitles: true)
+        #expect(glanceRunningNewer.runningCount == 1)
+        #expect(glanceRunningNewer.running.first?.taskId == "t-run")
+    }
+
+    @Test("DirectListBox isolates live direct-chat activity ticks to that single item box without invalidating list layout")
+    @MainActor
+    func directListBoxIsolatesPerItemUpdates() {
+        let box = DirectListBox()
+        let live1 = DirectChatSummary(
+            id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
+            changed: 1, readOnly: false, live: ThreadLive(state: "running", activity: "Pass 1")
+        )
+        let settled = DirectChatSummary(
+            id: "d-done", agent: "Codex", title: "Done thread", project: "toolroll",
+            changed: 0, readOnly: false, live: ThreadLive(state: "completed", activity: "Done")
+        )
+        _ = box.apply([live1, settled])
+        let liveItem = box.itemBox("d-live")
+        let settledItem = box.itemBox("d-done")
+
+        // Activity-only change on running direct chat must NOT invalidate layoutList or sibling item.
+        let live2 = DirectChatSummary(
+            id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
+            changed: 2, readOnly: false, live: ThreadLive(state: "running", activity: "Pass 2")
+        )
+        #expect(!triggersObservation({ box.layoutList }) {
+            _ = box.apply([live2, settled])
+        })
+        let live3 = DirectChatSummary(
+            id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
+            changed: 3, readOnly: false, live: ThreadLive(state: "running", activity: "Pass 3")
+        )
+        #expect(triggersObservation({ liveItem.summary }) {
+            _ = box.apply([live3, settled])
+        })
+        #expect(liveItem.summary?.live?.activity == "Pass 3")
+        #expect(!triggersObservation({ settledItem.summary }) {
+            let live4 = DirectChatSummary(
+                id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
+                changed: 4, readOnly: false, live: ThreadLive(state: "running", activity: "Pass 4")
+            )
+            _ = box.apply([live4, settled])
+        })
+
+        // Status transition to asking or removal DOES invalidate layoutList immediately.
+        let liveAsking = DirectChatSummary(
+            id: "d-live", agent: "Claude", title: "Live thread", project: "toolroll",
+            changed: 4, readOnly: false, live: ThreadLive(state: "asking", activity: "Need answer")
+        )
+        #expect(triggersObservation({ box.layoutList }) {
+            _ = box.apply([liveAsking, settled])
+        })
+        #expect(triggersObservation({ box.layoutList }) {
+            _ = box.apply([liveAsking])
+        })
+        #expect(settledItem.summary == nil)
+
+        box.reset()
+        #expect(box.layoutList == nil)
+        #expect(liveItem.summary == nil)
+    }
+
+    @Test("Scroll bench metrics attribute stalls with timestamps and spans, and task detail fixture has full scrollable content")
+    func scrollBenchMetricsAttributionAndTaskContent() throws {
+        #if DEBUG
+        let metrics = DebugScrollBenchMetrics.shared
+        metrics.beginScreen("for_you", startUptime: 100.0)
+        DebugScrollBenchMetrics.mark("scroll_phase:idle")
+        DebugScrollBenchMetrics.withSpan("scroll_gate.release", detail: "for-you") {}
+        metrics.onRunLoopTurn(startUptime: 101.25, endUptime: 101.30)
+        let snap = metrics.stopCollecting()
+        #expect(snap.longestStallAtMs >= 1249.0 && snap.longestStallAtMs <= 1251.0)
+        #expect(snap.longestStallWhat.contains("scroll_phase:idle"))
+        #expect(snap.stallsOver16ms.count == 1)
+        #expect(snap.topSpans.contains { $0.name == "scroll_gate.release" })
+
+        let json = metrics.formatJSONLine(
+            screen: snap.screen,
+            durationSeconds: 5.0,
+            events: snap.events,
+            reads: snap.reads,
+            redraws: snap.redraws,
+            mainBusyMsPerS: 12.0,
+            longestStallMs: 50.0,
+            longestStallAtMs: snap.longestStallAtMs,
+            longestStallWhat: snap.longestStallWhat,
+            stallsOver16ms: snap.stallsOver16ms,
+            topSpans: snap.topSpans,
+            maxFrameMs: 16.7,
+            frames: 300,
+            droppedFrames: 0,
+            initialOffsetY: 0,
+            endOffsetY: 3200,
+            scrollableRangePt: 4000,
+            totalScrollPt: 4200
+        )
+        #expect(json.contains("\"longest_stall_at_ms\":1250"))
+        #expect(json.contains("\"longest_stall_what\""))
+        #expect(json.contains("\"scrollable_range_pt\":4000"))
+
+        let steps = try DebugScrollBenchFixtures.reviewSteps()
+        let diff = DebugScrollBenchFixtures.reviewDiff()
+        let result = DebugScrollBenchFixtures.reviewResult()
+        #expect(steps.review?.run == 38)
+        #expect(diff.run == 38)
+        #expect(result.run == 38)
+        #expect(diff.files.count == 60)
+        #expect((steps.findings?.count ?? 0) == 10)
+        #endif
+    }
 }

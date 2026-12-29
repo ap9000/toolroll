@@ -122,14 +122,24 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
 
 /// One snapshot file per pairing in Application Support, written atomically with complete file protection (unreadable
 /// while the iPhone is locked), excluded from backups. `deleteAll()` runs on remove, refused, damaged and pair again.
+/// Serialized by `writeGate` so an older detached save can never overwrite a newer write or resurrect a deleted pairing.
 public struct CompanionSnapshotStore: Sendable {
+    public static let sharedWriteGate = CompanionThreadSnapshotWriteGate()
+
     public let directory: URL
     /// Deleted pairings: a save for one is dropped, atomically with the deletion (it can't come back).
     public let tombstones: CompanionPairingTombstones
+    /// Serializes background and synchronous writes and deletes per pairing with monotonic revision checks.
+    public let writeGate: CompanionThreadSnapshotWriteGate
 
-    public init(directory: URL, tombstones: CompanionPairingTombstones = .shared) {
+    public init(
+        directory: URL,
+        tombstones: CompanionPairingTombstones = .shared,
+        writeGate: CompanionThreadSnapshotWriteGate = CompanionSnapshotStore.sharedWriteGate
+    ) {
         self.directory = directory
         self.tombstones = tombstones
+        self.writeGate = writeGate
     }
 
     /// `<Application Support>/CompanionSnapshot`.
@@ -148,8 +158,31 @@ public struct CompanionSnapshotStore: Sendable {
         directory.appendingPathComponent(Self.fileName(machineId: machineId, deviceId: deviceId))
     }
 
+    /// Claims the next strictly increasing revision for a pairing's snapshot writes.
+    public func nextRevision(machineId: String, deviceId: String) -> UInt64 {
+        guard !machineId.isEmpty, !deviceId.isEmpty else { return 0 }
+        return writeGate.nextRevision(for: CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId))
+    }
+
+    /// Saves `snapshot` only if `revision` is still the latest claimed revision for its pairing (and newer than the
+    /// last committed write or deletion).
+    @discardableResult
+    public func save(_ snapshot: CompanionSnapshot, revision: UInt64) throws -> Bool {
+        guard !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty, revision > 0 else { return false }
+        let key = CompanionPairingTombstones.key(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+        return try writeGate.writeIfCurrent(key, revision: revision) {
+            try writeSnapshotIfLive(snapshot, key: key)
+        }
+    }
+
     public func save(_ snapshot: CompanionSnapshot) throws {
         let key = CompanionPairingTombstones.key(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+        _ = try writeGate.writeLatest(key) {
+            try writeSnapshotIfLive(snapshot, key: key)
+        }
+    }
+
+    private func writeSnapshotIfLive(_ snapshot: CompanionSnapshot, key: String) throws -> Bool {
         try tombstones.ifLive(key) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
@@ -181,16 +214,21 @@ public struct CompanionSnapshotStore: Sendable {
 
     /// Removes one pairing's snapshot (the other Macs' stay).
     public func delete(machineId: String, deviceId: String) {
-        tombstones.bury(CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)) {
-            try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+        let key = CompanionPairingTombstones.key(machineId: machineId, deviceId: deviceId)
+        writeGate.delete(key) {
+            tombstones.bury(key) {
+                try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+            }
         }
     }
 
     /// Removes every snapshot (any pairing).
     public func deleteAll() {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-        for name in names where name.hasPrefix("snapshot-") {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        writeGate.deleteAll {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+            for name in names where name.hasPrefix("snapshot-") {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
         }
     }
 }

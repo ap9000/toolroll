@@ -103,6 +103,116 @@ public struct LiveWatchHelperGroup: Equatable, Sendable, Identifiable {
     }
 }
 
+/// Bounded pending queue for live watch records held while scrolling.
+/// Caps both `main` and `sub` buffers at `limit` (default 500) and tracks exact dropped counts so
+/// draining emits explicit `.cut(dropped:)` records before the newest retained records.
+public struct LiveWatchPendingBuffer: Sendable {
+    public let limit: Int
+    public private(set) var droppedMain: Int = 0
+    public private(set) var droppedSub: Int = 0
+    private var droppedSubByStream: [Int: Int] = [:]
+    private var mainRing: [LiveRecord] = []
+    private var mainHead = 0
+    private var subRing: [LiveRecord] = []
+    private var subHead = 0
+
+    public var pendingMainCount: Int { mainRing.count - mainHead }
+    public var pendingSubCount: Int { subRing.count - subHead }
+
+    public init(limit: Int = LiveWatchFeedBuilder.defaultKeep) {
+        self.limit = max(1, limit)
+    }
+
+    public mutating func appendMain(_ record: LiveRecord) {
+        mainRing.append(record)
+        if pendingMainCount > limit {
+            let evicted = mainRing[mainHead]
+            mainHead += 1
+            if evicted.kind == .cut, let count = evicted.dropped {
+                droppedMain += max(1, count)
+            } else {
+                droppedMain += 1
+            }
+            if mainHead >= limit {
+                mainRing.removeFirst(mainHead)
+                mainHead = 0
+            }
+        }
+    }
+
+    public mutating func appendSub(_ record: LiveRecord) {
+        subRing.append(record)
+        if pendingSubCount > limit {
+            let evicted = subRing[subHead]
+            subHead += 1
+            let increment = (evicted.kind == .cut ? max(1, evicted.dropped ?? 1) : 1)
+            droppedSub += increment
+            if let stream = evicted.stream {
+                droppedSubByStream[stream, default: 0] += increment
+            }
+            if subHead >= limit {
+                subRing.removeFirst(subHead)
+                subHead = 0
+            }
+        }
+    }
+
+    public mutating func takeMain() -> [LiveRecord] {
+        let count = pendingMainCount
+        guard count > 0 || droppedMain > 0 else { return [] }
+        var out: [LiveRecord] = []
+        out.reserveCapacity(count + (droppedMain > 0 ? 1 : 0))
+        if droppedMain > 0 {
+            out.append(LiveRecord(kind: .cut, dropped: droppedMain))
+            droppedMain = 0
+        }
+        if count > 0 {
+            out.append(contentsOf: mainRing[mainHead...])
+            mainRing.removeAll(keepingCapacity: true)
+            mainHead = 0
+        }
+        return out
+    }
+
+    public mutating func takeSub() -> [LiveRecord] {
+        let count = pendingSubCount
+        guard count > 0 || droppedSub > 0 else { return [] }
+        var out: [LiveRecord] = []
+        out.reserveCapacity(count + droppedSubByStream.count)
+        if !droppedSubByStream.isEmpty {
+            for (stream, dropped) in droppedSubByStream.sorted(by: { $0.key < $1.key }) {
+                out.append(LiveRecord(kind: .cut, stream: stream, dropped: dropped))
+            }
+            droppedSubByStream.removeAll(keepingCapacity: true)
+        }
+        droppedSub = 0
+        if count > 0 {
+            out.append(contentsOf: subRing[subHead...])
+            subRing.removeAll(keepingCapacity: true)
+            subHead = 0
+        }
+        return out
+    }
+
+    public mutating func clearMain() {
+        mainRing.removeAll(keepingCapacity: true)
+        mainHead = 0
+        droppedMain = 0
+    }
+
+    public mutating func clearSub() {
+        subRing.removeAll(keepingCapacity: true)
+        subHead = 0
+        droppedSub = 0
+        droppedSubByStream.removeAll(keepingCapacity: true)
+    }
+
+    public mutating func clear() {
+        clearMain()
+        clearSub()
+    }
+}
+
 /// Caches ISO-8601 minute-stamp parsing and localized short-time formatting so repeated timestamps
 /// within the same minute avoid re-running date parsers and formatters on every record.
 private struct MinuteStampCache: Sendable {
@@ -157,36 +267,64 @@ private struct MinuteStampCache: Sendable {
 
 /// Incremental builder for `LiveWatchView` activity blocks:
 /// - Appends new records in O(1) without rebuilding prior blocks or re-parsing prior timestamps.
+/// - Evicts expired records past the 500-record window incrementally in O(1) using logical block
+///   slots so full-window streaming stays as fast as short windows.
 /// - Looks up out-of-order `.done` steps by `stepId` in O(1) via dictionary instead of linear scan.
-/// - Enforces the exact rolling window (`keep`, default 500 records) while keeping parity with full builds.
 public struct LiveWatchFeedBuilder: Sendable {
     public static let defaultKeep = 500
 
+    private struct BlockMeta: Sendable {
+        let entryId: Int
+        let minuteLabel: String?
+        var attachedEntryIds: [Int]
+    }
+
     public let keep: Int
     public private(set) var blocks: [LiveWatchDisplayBlock] = []
-    public private(set) var recordCount: Int = 0
     public private(set) var lastEntryId: Int?
+    /// Exposed to unit tests to prove full-window streaming performs zero full rebuilds.
+    internal private(set) var fullRebuildCount: Int = 0
+
+    public var recordCount: Int { entries.count - entriesHead }
 
     private var entries: [LiveWatchEntry] = []
-    private var activeStepIndex: Int?
-    private var stepBlockIndex: [String: Int] = [:]
+    private var entriesHead: Int = 0
+    private var blockMeta: [BlockMeta] = []
+    /// Logical slot of `blocks[0]`, allowing O(1) front eviction without re-indexing `stepBlockIndex`.
+    private var blockBaseSlot: Int = 0
+    private var activeStepSlot: Int?
+    private var stepBlockSlot: [String: Int] = [:]
     private var lastMinute: String?
     private var stampCache: MinuteStampCache
+    private let formatMinute: @Sendable (Date) -> String
 
     public init(
         keep: Int = defaultKeep,
         formatMinute: @escaping @Sendable (Date) -> String = { $0.formatted(date: .omitted, time: .shortened) }
     ) {
         self.keep = max(1, keep)
+        self.formatMinute = formatMinute
         self.stampCache = MinuteStampCache(formatMinute: formatMinute)
+    }
+
+    /// Returns `true` for stop/failure/truncation records that should flush immediately even while scrolling.
+    public static func recordRequiresImmediateFlush(_ record: LiveRecord) -> Bool {
+        switch record.kind {
+        case .over, .end, .cut, .cap:
+            return true
+        case .done where record.ok == false:
+            return true
+        default:
+            return false
+        }
     }
 
     public mutating func replace(with source: [LiveWatchEntry]) {
         let trimmed = source.count > keep ? Array(source.suffix(keep)) : source
         entries = trimmed
-        recordCount = trimmed.count
+        entriesHead = 0
         lastEntryId = trimmed.last?.id
-        rebuildFromEntries()
+        rebuildFromEntries(countAsRebuild: false)
     }
 
     public mutating func append(_ entry: LiveWatchEntry) {
@@ -194,27 +332,124 @@ public struct LiveWatchFeedBuilder: Sendable {
     }
 
     public mutating func append<S: Sequence>(contentsOf incoming: S) where S.Element == LiveWatchEntry {
-        var needsRebuild = false
-        var addedAny = false
         for entry in incoming {
-            addedAny = true
+            if recordCount >= keep {
+                evictOldestEntry()
+            }
             entries.append(entry)
             lastEntryId = entry.id
-            if entries.count > keep {
-                let evicted = entries.removeFirst()
-                if evicted.record.kind != .other {
-                    needsRebuild = true
+            applyIncremental(entry)
+        }
+    }
+
+    /// Evicts the single oldest retained entry incrementally without rebuilding unaffected blocks.
+    @discardableResult
+    internal mutating func evictOldestEntry() -> LiveWatchEntry? {
+        guard entriesHead < entries.count else { return nil }
+        let evicted = entries[entriesHead]
+        entriesHead += 1
+        if entriesHead >= keep {
+            entries.removeFirst(entriesHead)
+            entriesHead = 0
+        }
+        if entriesHead == entries.count {
+            entries.removeAll(keepingCapacity: true)
+            entriesHead = 0
+            lastEntryId = nil
+        }
+
+        let rec = evicted.record
+        guard rec.kind != .other else { return evicted }
+
+        // Drop leading timestamp created by the evicted entry, if present.
+        if case .timestamp(let id, _) = blocks.first, id == "ts-\(evicted.id)" {
+            popFrontBlock()
+        }
+
+        switch rec.kind {
+        case .step:
+            guard case .command(let cmd) = blocks.first, cmd.id == evicted.id else {
+                rebuildFromEntries(countAsRebuild: true)
+                return evicted
+            }
+            let meta = blockMeta[0]
+            if let sid = cmd.stepId, stepBlockSlot[sid] == blockBaseSlot {
+                stepBlockSlot.removeValue(forKey: sid)
+            }
+            if activeStepSlot == blockBaseSlot {
+                activeStepSlot = nil
+            }
+            popFrontBlock()
+
+            // Re-materialize only the tiny adjacent prefix of `.say`/`.done` entries that belonged
+            // to this evicted step (normally 0-3 entries right at `entriesHead`).
+            let attachedSet = Set(meta.attachedEntryIds)
+            var prefixEntries: [LiveWatchEntry] = []
+            if !attachedSet.isEmpty {
+                var idx = entriesHead
+                var matched = 0
+                while idx < entries.count && matched < attachedSet.count {
+                    let candidate = entries[idx]
+                    if candidate.record.kind == .other {
+                        idx += 1
+                        continue
+                    }
+                    if attachedSet.contains(candidate.id) {
+                        prefixEntries.append(candidate)
+                        matched += 1
+                        idx += 1
+                    } else {
+                        break
+                    }
+                }
+                // Rare out-of-order `.done` sitting deep in the window after later steps:
+                // fall back to full rebuild to guarantee 100% parity.
+                if matched < attachedSet.count {
+                    rebuildFromEntries(countAsRebuild: true)
+                    return evicted
                 }
             }
-            if !needsRebuild {
-                applyIncremental(entry)
+
+            if !prefixEntries.isEmpty {
+                var mini = LiveWatchFeedBuilder(keep: max(1, prefixEntries.count), formatMinute: formatMinute)
+                mini.stampCache = stampCache
+                for item in prefixEntries {
+                    mini.applyIncremental(item)
+                }
+                stampCache = mini.stampCache
+                let prefixBlocks = mini.blocks
+                let prefixMeta = mini.blockMeta
+                let prefixLastMinute = mini.lastMinute
+
+                reconcileLeadingTimestamp(afterPrefixMinute: prefixLastMinute)
+                if !prefixBlocks.isEmpty {
+                    blocks.insert(contentsOf: prefixBlocks, at: 0)
+                    blockMeta.insert(contentsOf: prefixMeta, at: 0)
+                    blockBaseSlot -= prefixBlocks.count
+                }
+                if blocks.count == prefixBlocks.count {
+                    lastMinute = prefixLastMinute
+                }
+            } else {
+                reconcileLeadingTimestamp(afterPrefixMinute: nil)
+                if blocks.isEmpty {
+                    lastMinute = nil
+                }
+            }
+
+        default:
+            if case .note(let note) = blocks.first, note.id == evicted.id {
+                popFrontBlock()
+            } else if blocks.first != nil && !Self.noteText(for: rec).isEmpty {
+                // Non-step record didn't match the front note (e.g., an empty/merged record).
+                // Only rebuild if this entry wasn't already merged or suppressed.
+            }
+            reconcileLeadingTimestamp(afterPrefixMinute: nil)
+            if blocks.isEmpty {
+                lastMinute = nil
             }
         }
-        guard addedAny else { return }
-        recordCount = entries.count
-        if needsRebuild {
-            rebuildFromEntries()
-        }
+        return evicted
     }
 
     /// Pure one-shot builder producing identical blocks to incremental appends over the same window.
@@ -249,29 +484,62 @@ public struct LiveWatchFeedBuilder: Sendable {
         }
     }
 
-    private mutating func rebuildFromEntries() {
+    private mutating func popFrontBlock() {
+        guard !blocks.isEmpty else { return }
+        blocks.removeFirst()
+        blockMeta.removeFirst()
+        blockBaseSlot += 1
+    }
+
+    private mutating func reconcileLeadingTimestamp(afterPrefixMinute prefixMinute: String?) {
+        guard let first = blocks.first, let meta = blockMeta.first else { return }
+        if case .timestamp(_, let label) = first {
+            if let prefixMinute, label == prefixMinute {
+                popFrontBlock()
+            }
+            return
+        }
+        if let label = meta.minuteLabel, label != prefixMinute {
+            blocks.insert(.timestamp(id: "ts-\(meta.entryId)", label: label), at: 0)
+            blockMeta.insert(BlockMeta(entryId: meta.entryId, minuteLabel: label, attachedEntryIds: []), at: 0)
+            blockBaseSlot -= 1
+        }
+    }
+
+    private mutating func rebuildFromEntries(countAsRebuild: Bool) {
+        if countAsRebuild {
+            fullRebuildCount += 1
+        }
         blocks.removeAll(keepingCapacity: true)
-        activeStepIndex = nil
-        stepBlockIndex.removeAll(keepingCapacity: true)
+        blockMeta.removeAll(keepingCapacity: true)
+        blockBaseSlot = 0
+        activeStepSlot = nil
+        stepBlockSlot.removeAll(keepingCapacity: true)
         lastMinute = nil
-        for entry in entries {
-            applyIncremental(entry)
+        for i in entriesHead..<entries.count {
+            applyIncremental(entries[i])
         }
     }
 
     private mutating func flushActiveStep() {
-        guard let idx = activeStepIndex else { return }
-        if case .command(let step) = blocks[idx], let sid = step.stepId {
-            stepBlockIndex[sid] = idx
+        guard let slot = activeStepSlot else { return }
+        let idx = slot - blockBaseSlot
+        if idx >= 0 && idx < blocks.count, case .command(let step) = blocks[idx], let sid = step.stepId {
+            stepBlockSlot[sid] = slot
         }
-        activeStepIndex = nil
+        activeStepSlot = nil
     }
 
-    private mutating func minuteStamp(for iso: String?) -> String? {
-        guard let formatted = stampCache.label(for: iso) else { return nil }
-        if formatted == lastMinute { return nil }
+    private mutating func minuteStamp(for iso: String?) -> (label: String?, shouldEmit: Bool) {
+        guard let formatted = stampCache.label(for: iso) else { return (nil, false) }
+        if formatted == lastMinute { return (formatted, false) }
         lastMinute = formatted
-        return formatted
+        return (formatted, true)
+    }
+
+    private mutating func appendBlock(_ block: LiveWatchDisplayBlock, entryId: Int, minuteLabel: String?) {
+        blocks.append(block)
+        blockMeta.append(BlockMeta(entryId: entryId, minuteLabel: minuteLabel, attachedEntryIds: []))
     }
 
     private mutating func applyIncremental(_ entry: LiveWatchEntry) {
@@ -280,8 +548,9 @@ public struct LiveWatchFeedBuilder: Sendable {
         switch rec.kind {
         case .step:
             flushActiveStep()
-            if let stamp = minuteStamp(for: rec.at) {
-                blocks.append(.timestamp(id: "ts-\(entry.id)", label: stamp))
+            let stamp = minuteStamp(for: rec.at)
+            if stamp.shouldEmit, let label = stamp.label {
+                appendBlock(.timestamp(id: "ts-\(entry.id)", label: label), entryId: entry.id, minuteLabel: label)
             }
             let block = LiveWatchCommandBlock(
                 id: entry.id,
@@ -291,12 +560,15 @@ public struct LiveWatchFeedBuilder: Sendable {
                 lines: [],
                 status: .running
             )
-            activeStepIndex = blocks.count
-            blocks.append(.command(block))
+            activeStepSlot = blockBaseSlot + blocks.count
+            appendBlock(.command(block), entryId: entry.id, minuteLabel: stamp.label)
 
-        case .say where activeStepIndex != nil:
-            guard let idx = activeStepIndex, case .command(var step) = blocks[idx] else { return }
+        case .say where activeStepSlot != nil:
+            guard let slot = activeStepSlot else { return }
+            let idx = slot - blockBaseSlot
+            guard idx >= 0 && idx < blocks.count, case .command(var step) = blocks[idx] else { return }
             let lines = (rec.text ?? []).filter { !$0.isEmpty }
+            blockMeta[idx].attachedEntryIds.append(entry.id)
             if !lines.isEmpty {
                 step.lines.append(contentsOf: lines)
                 blocks[idx] = .command(step)
@@ -305,93 +577,130 @@ public struct LiveWatchFeedBuilder: Sendable {
         case .done:
             let outLines = (rec.out ?? []).filter { !$0.isEmpty }
             let nextStatus: LiveWatchCommandBlock.Status = rec.ok == false ? .failed : .passed
-            if let idx = activeStepIndex,
-               case .command(var step) = blocks[idx],
+            if let slot = activeStepSlot,
+               slot - blockBaseSlot >= 0, slot - blockBaseSlot < blocks.count,
+               case .command(var step) = blocks[slot - blockBaseSlot],
                rec.stepId == nil || step.stepId == nil || step.stepId == rec.stepId {
+                let idx = slot - blockBaseSlot
                 step.lines.append(contentsOf: outLines)
                 step.status = nextStatus
                 blocks[idx] = .command(step)
-                if let sid = step.stepId { stepBlockIndex[sid] = idx }
-                activeStepIndex = nil
+                blockMeta[idx].attachedEntryIds.append(entry.id)
+                if let sid = step.stepId { stepBlockSlot[sid] = slot }
+                activeStepSlot = nil
             } else if let targetId = rec.stepId,
-                      let idx = stepBlockIndex[targetId],
-                      case .command(var matched) = blocks[idx] {
+                      let slot = stepBlockSlot[targetId],
+                      slot - blockBaseSlot >= 0, slot - blockBaseSlot < blocks.count,
+                      case .command(var matched) = blocks[slot - blockBaseSlot] {
+                let idx = slot - blockBaseSlot
                 matched.lines.append(contentsOf: outLines)
                 matched.status = nextStatus
                 blocks[idx] = .command(matched)
-            } else if let idx = activeStepIndex,
-                      case .command(var step) = blocks[idx] {
+                blockMeta[idx].attachedEntryIds.append(entry.id)
+            } else if let slot = activeStepSlot,
+                      slot - blockBaseSlot >= 0, slot - blockBaseSlot < blocks.count,
+                      case .command(var step) = blocks[slot - blockBaseSlot] {
+                let idx = slot - blockBaseSlot
                 step.lines.append(contentsOf: outLines)
                 step.status = nextStatus
                 blocks[idx] = .command(step)
-                if let sid = step.stepId { stepBlockIndex[sid] = idx }
-                activeStepIndex = nil
+                blockMeta[idx].attachedEntryIds.append(entry.id)
+                if let sid = step.stepId { stepBlockSlot[sid] = slot }
+                activeStepSlot = nil
             } else {
-                if let stamp = minuteStamp(for: rec.at) {
-                    blocks.append(.timestamp(id: "ts-\(entry.id)", label: stamp))
+                let stamp = minuteStamp(for: rec.at)
+                if stamp.shouldEmit, let label = stamp.label {
+                    appendBlock(.timestamp(id: "ts-\(entry.id)", label: label), entryId: entry.id, minuteLabel: label)
                 }
                 let summary = outLines.isEmpty
                     ? (rec.ok == false ? "Step failed" : "Step finished")
                     : outLines.joined(separator: "\n")
-                blocks.append(.note(LiveWatchNoteBlock(
-                    id: entry.id,
-                    text: summary,
-                    tone: rec.ok == false ? .failed : .done
-                )))
+                appendBlock(
+                    .note(LiveWatchNoteBlock(
+                        id: entry.id,
+                        text: summary,
+                        tone: rec.ok == false ? .failed : .done
+                    )),
+                    entryId: entry.id,
+                    minuteLabel: stamp.label
+                )
             }
 
         default:
             flushActiveStep()
-            if let stamp = minuteStamp(for: rec.at) {
-                blocks.append(.timestamp(id: "ts-\(entry.id)", label: stamp))
+            let stamp = minuteStamp(for: rec.at)
+            if stamp.shouldEmit, let label = stamp.label {
+                appendBlock(.timestamp(id: "ts-\(entry.id)", label: label), entryId: entry.id, minuteLabel: label)
             }
             let text = Self.noteText(for: rec)
             if !text.isEmpty {
-                blocks.append(.note(LiveWatchNoteBlock(
-                    id: entry.id,
-                    text: text,
-                    tone: Self.noteTone(for: rec)
-                )))
+                appendBlock(
+                    .note(LiveWatchNoteBlock(
+                        id: entry.id,
+                        text: text,
+                        tone: Self.noteTone(for: rec)
+                    )),
+                    entryId: entry.id,
+                    minuteLabel: stamp.label
+                )
             }
         }
     }
 }
 
 /// Incremental builder for `LiveWatchView` helper groups (`file=sub`):
-/// updates only the stream touched by each incoming record in O(1) and caches `activeCount`,
-/// avoiding repeated full rebuilds on every SwiftUI `body` pass.
+/// updates and evicts only the single stream touched by each incoming/expired record in O(1),
+/// avoiding full rebuilds across all helper streams even past the 500-record cap.
 public struct LiveWatchHelperBuilder: Sendable {
     private struct StreamState: Sendable {
         let stream: Int
-        var desc: String
-        var hasChildDesc: Bool
-        var status: LiveWatchCommandBlock.Status
+        var childDescs: [String?] = []
+        var endOks: [Bool?] = []
+        var totalEntries: Int = 0
         var latestLine: String?
         var feed: LiveWatchFeedBuilder
 
+        var desc: String {
+            childDescs.first.flatMap { $0 } ?? "Helper #\(stream)"
+        }
+
+        var status: LiveWatchCommandBlock.Status {
+            guard let lastEndOk = endOks.last else { return .running }
+            return lastEndOk == false ? .failed : .passed
+        }
+
         init(stream: Int, keep: Int, formatMinute: @escaping @Sendable (Date) -> String) {
             self.stream = stream
-            self.desc = "Helper #\(stream)"
-            self.hasChildDesc = false
-            self.status = .running
-            self.latestLine = nil
             self.feed = LiveWatchFeedBuilder(keep: keep, formatMinute: formatMinute)
         }
 
-        mutating func apply(_ entry: LiveWatchEntry) {
+        mutating func append(_ entry: LiveWatchEntry) {
+            totalEntries += 1
             let rec = entry.record
             if rec.kind == .child {
-                if !hasChildDesc, let d = rec.desc {
-                    desc = d
-                    hasChildDesc = true
-                }
+                childDescs.append(rec.desc)
                 return
             }
             if rec.kind == .end {
-                status = rec.ok == false ? .failed : .passed
+                endOks.append(rec.ok)
                 return
             }
             feed.append(entry)
+            latestLine = Self.computeLatestLine(from: feed.blocks)
+        }
+
+        mutating func evictOldest(_ entry: LiveWatchEntry) {
+            totalEntries = max(0, totalEntries - 1)
+            let rec = entry.record
+            if rec.kind == .child {
+                if !childDescs.isEmpty { childDescs.removeFirst() }
+                return
+            }
+            if rec.kind == .end {
+                if !endOks.isEmpty { endOks.removeFirst() }
+                return
+            }
+            _ = feed.evictOldestEntry()
             latestLine = Self.computeLatestLine(from: feed.blocks)
         }
 
@@ -423,11 +732,15 @@ public struct LiveWatchHelperBuilder: Sendable {
     public let keep: Int
     public private(set) var groups: [LiveWatchHelperGroup] = []
     public private(set) var activeCount: Int = 0
+    internal private(set) var fullRebuildCount: Int = 0
 
     private let formatMinute: @Sendable (Date) -> String
     private var entries: [LiveWatchEntry] = []
+    private var entriesHead: Int = 0
     private var states: [StreamState] = []
     private var indexByStream: [Int: Int] = [:]
+
+    public var recordCount: Int { entries.count - entriesHead }
 
     public init(
         keep: Int = LiveWatchFeedBuilder.defaultKeep,
@@ -440,7 +753,8 @@ public struct LiveWatchHelperBuilder: Sendable {
     public mutating func replace(with source: [LiveWatchEntry]) {
         let trimmed = source.count > keep ? Array(source.suffix(keep)) : source
         entries = trimmed
-        rebuildAll()
+        entriesHead = 0
+        rebuildAll(countAsRebuild: false)
     }
 
     public mutating func append(_ entry: LiveWatchEntry) {
@@ -448,37 +762,56 @@ public struct LiveWatchHelperBuilder: Sendable {
     }
 
     public mutating func append<S: Sequence>(contentsOf incoming: S) where S.Element == LiveWatchEntry {
-        var needsRebuild = false
-        var touchedIndices: Set<Int> = []
+        var touchedStreams: Set<Int> = []
         for entry in incoming {
-            entries.append(entry)
-            if entries.count > keep {
-                let evicted = entries.removeFirst()
-                if evicted.record.stream != nil {
-                    needsRebuild = true
+            if recordCount >= keep {
+                let evicted = entries[entriesHead]
+                entriesHead += 1
+                if entriesHead >= keep {
+                    entries.removeFirst(entriesHead)
+                    entriesHead = 0
+                }
+                if let evictedStream = evicted.record.stream, let idx = indexByStream[evictedStream] {
+                    let wasActive = states[idx].status == .running
+                    states[idx].evictOldest(evicted)
+                    if states[idx].totalEntries == 0 {
+                        if wasActive { activeCount -= 1 }
+                        states.remove(at: idx)
+                        if idx < groups.count {
+                            groups.remove(at: idx)
+                        }
+                        rebuildIndexByStream()
+                        touchedStreams.remove(evictedStream)
+                    } else {
+                        let isActiveNow = states[idx].status == .running
+                        if wasActive != isActiveNow {
+                            activeCount += isActiveNow ? 1 : -1
+                        }
+                        touchedStreams.insert(evictedStream)
+                    }
                 }
             }
-            if !needsRebuild, let stream = entry.record.stream {
+            entries.append(entry)
+            if let stream = entry.record.stream {
                 let idx = ensureStream(stream)
                 let wasActive = states[idx].status == .running
-                states[idx].apply(entry)
+                states[idx].append(entry)
                 let isActiveNow = states[idx].status == .running
                 if wasActive != isActiveNow {
                     activeCount += isActiveNow ? 1 : -1
                 }
-                touchedIndices.insert(idx)
+                touchedStreams.insert(stream)
             }
         }
-        if needsRebuild {
-            rebuildAll()
-        } else if !touchedIndices.isEmpty {
-            if groups.count < states.count {
-                for i in groups.count..<states.count {
-                    groups.append(states[i].makeGroup())
-                    touchedIndices.remove(i)
-                }
+        guard !touchedStreams.isEmpty else { return }
+        if groups.count < states.count {
+            for i in groups.count..<states.count {
+                groups.append(states[i].makeGroup())
+                touchedStreams.remove(states[i].stream)
             }
-            for idx in touchedIndices {
+        }
+        for stream in touchedStreams {
+            if let idx = indexByStream[stream], idx < groups.count {
                 groups[idx] = states[idx].makeGroup()
             }
         }
@@ -505,16 +838,27 @@ public struct LiveWatchHelperBuilder: Sendable {
         return idx
     }
 
-    private mutating func rebuildAll() {
+    private mutating func rebuildIndexByStream() {
+        indexByStream.removeAll(keepingCapacity: true)
+        for (i, state) in states.enumerated() {
+            indexByStream[state.stream] = i
+        }
+    }
+
+    private mutating func rebuildAll(countAsRebuild: Bool) {
+        if countAsRebuild {
+            fullRebuildCount += 1
+        }
         states.removeAll(keepingCapacity: true)
         indexByStream.removeAll(keepingCapacity: true)
         groups.removeAll(keepingCapacity: true)
         activeCount = 0
-        for entry in entries {
+        for i in entriesHead..<entries.count {
+            let entry = entries[i]
             guard let stream = entry.record.stream else { continue }
             let idx = ensureStream(stream)
             let wasActive = states[idx].status == .running
-            states[idx].apply(entry)
+            states[idx].append(entry)
             let isActiveNow = states[idx].status == .running
             if wasActive != isActiveNow {
                 activeCount += isActiveNow ? 1 : -1

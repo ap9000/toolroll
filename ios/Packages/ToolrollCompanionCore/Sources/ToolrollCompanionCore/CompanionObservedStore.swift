@@ -142,6 +142,14 @@ public final class CountsBox {
 @MainActor
 @Observable
 public final class InboxBox {
+    private struct SectionsCacheKey: Equatable {
+        let revision: UInt64
+        let pendingArchived: Set<String>
+        let needsOnly: Bool
+        let order: NeedsOrder
+        let unifiedDeck: Bool
+    }
+
     public let view: WorkView
     public private(set) var phase: LoadPhase = .idle
     public private(set) var layoutPage: InboxPage?
@@ -149,6 +157,7 @@ public final class InboxBox {
     @ObservationIgnored public private(set) var latestPage: InboxPage?
     @ObservationIgnored public private(set) var updatedAt: Date?
     @ObservationIgnored private var structure = InboxStructure(page: nil, phase: .idle)
+    @ObservationIgnored private var sectionsCache: (key: SectionsCacheKey, sections: [InboxSection])?
 
     public init(view: WorkView) {
         self.view = view
@@ -160,6 +169,30 @@ public final class InboxBox {
 
     public var latestLoadable: Loadable<InboxPage> {
         Loadable(value: latestPage, phase: phase)
+    }
+
+    /// Returns cached `InboxSection`s for the current structural layout, avoiding re-filtering and
+    /// re-sorting hundreds of rows when unrelated view state invalidates the list body.
+    public func cachedSections(
+        for page: InboxPage,
+        pendingArchived: Set<String>,
+        needsOnly: Bool,
+        order: NeedsOrder,
+        unifiedDeck: Bool
+    ) -> [InboxSection] {
+        let key = SectionsCacheKey(
+            revision: structureRevision,
+            pendingArchived: pendingArchived,
+            needsOnly: needsOnly,
+            order: order,
+            unifiedDeck: unifiedDeck
+        )
+        if let cached = sectionsCache, cached.key == key {
+            return cached.sections
+        }
+        let sections = page.sections(needsOnly: needsOnly, order: order, unifiedDeck: unifiedDeck)
+        sectionsCache = (key, sections)
+        return sections
     }
 
     @discardableResult
@@ -184,12 +217,15 @@ public final class InboxBox {
 
     @discardableResult
     public func apply(page: InboxPage?, phase nextPhase: LoadPhase, updatedAt nextUpdatedAt: Date?) -> Bool {
-        let dataChanged = latestPage != page
         if let nextUpdatedAt {
             updatedAt = nextUpdatedAt
         } else if page == nil {
             updatedAt = nil
         }
+        if latestPage == page && phase == nextPhase {
+            return false
+        }
+        let dataChanged = latestPage != page
         latestPage = page
         var notified = false
         if phase != nextPhase {
@@ -201,6 +237,7 @@ public final class InboxBox {
             structure = nextStructure
             layoutPage = page
             structureRevision &+= 1
+            sectionsCache = nil
             notified = true
         }
         return dataChanged || notified
@@ -227,6 +264,7 @@ public final class InboxBox {
     public func clear() {
         updatedAt = nil
         latestPage = nil
+        sectionsCache = nil
         let empty = InboxStructure(page: nil, phase: .idle)
         if phase != .idle { phase = .idle }
         if structure != empty || layoutPage != nil {
@@ -234,6 +272,124 @@ public final class InboxBox {
             layoutPage = nil
             structureRevision &+= 1
         }
+    }
+}
+
+/// Structural fingerprint of the Direct Chat list: changes only when thread membership, ordering,
+/// `readOnly`, or `ThreadStatus` (bucket / Work visibility) changes. Content-only updates (such as
+/// a running direct chat's `activity` or `signalAt`) leave the structure intact so `WorkInboxView`
+/// and `ThreadsView` do not redraw their enclosing list; only that row's `DirectChatItemBox` notifies.
+public struct DirectListStructure: Equatable, Sendable {
+    public struct Slot: Equatable, Sendable {
+        public let id: String
+        public let readOnly: Bool
+        public let status: ThreadStatus
+        public let liveStatus: ThreadStatus?
+
+        public init(_ item: DirectChatSummary) {
+            id = item.id
+            readOnly = item.readOnly
+            status = item.threadStatus
+            liveStatus = item.live?.status
+        }
+    }
+
+    public let present: Bool
+    public let slots: [Slot]
+
+    public init(_ list: [DirectChatSummary]?) {
+        present = list != nil
+        slots = list?.map(Slot.init) ?? []
+    }
+}
+
+/// Per-thread observable model for Direct Chat list rows.
+@MainActor
+@Observable
+public final class DirectChatItemBox {
+    public let id: String
+    public private(set) var summary: DirectChatSummary?
+
+    public init(id: String, summary: DirectChatSummary? = nil) {
+        self.id = id
+        self.summary = summary
+    }
+
+    @discardableResult
+    public func setSummary(_ next: DirectChatSummary?) -> Bool {
+        guard summary != next else { return false }
+        summary = next
+        return true
+    }
+}
+
+/// Splits the Direct Chat list into structural layout (`layoutList`) and per-thread `DirectChatItemBox`es.
+@MainActor
+@Observable
+public final class DirectListBox {
+    public private(set) var layoutList: [DirectChatSummary]?
+    public private(set) var structureRevision: UInt64 = 0
+    @ObservationIgnored public private(set) var latestList: [DirectChatSummary]?
+    @ObservationIgnored private var structure = DirectListStructure(nil)
+    @ObservationIgnored private var items: [String: DirectChatItemBox] = [:]
+
+    public init() {}
+
+    public func itemBox(_ id: String) -> DirectChatItemBox {
+        if let existing = items[id] { return existing }
+        let box = DirectChatItemBox(id: id)
+        items[id] = box
+        return box
+    }
+
+    @discardableResult
+    public func apply(_ next: [DirectChatSummary]?) -> Bool {
+        if latestList == next {
+            return false
+        }
+        let previousById: [String: DirectChatSummary] = Dictionary(
+            (latestList ?? []).map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        latestList = next
+        let changed = true
+        let nextStructure = DirectListStructure(next)
+        if structure != nextStructure {
+            structure = nextStructure
+            layoutList = next
+            structureRevision &+= 1
+        }
+        if let next {
+            let nextIds = Set(next.map(\.id))
+            for (id, box) in items where !nextIds.contains(id) {
+                _ = box.setSummary(nil)
+            }
+            for item in next {
+                if previousById[item.id] == item, items[item.id]?.summary == item {
+                    continue
+                }
+                _ = itemBox(item.id).setSummary(item)
+            }
+        } else {
+            for box in items.values {
+                _ = box.setSummary(nil)
+            }
+        }
+        return changed
+    }
+
+    public func reset() {
+        latestList = nil
+        let empty = DirectListStructure(nil)
+        if structure != empty || layoutList != nil {
+            structure = empty
+            layoutList = nil
+            structureRevision &+= 1
+        }
+        for box in items.values {
+            _ = box.setSummary(nil)
+        }
+        items.removeAll(keepingCapacity: false)
     }
 }
 
@@ -648,6 +804,24 @@ public final class CompanionObservedStore {
 
     // MARK: Targeted mutations with equality checks
 
+    /// Resolves the live tile for a task row. When `threadRun` is specified, ONLY that exact run
+    /// may match — never falling back to a different run of the same task (so Pause/Resume/Stop
+    /// actions can never target the wrong run if the specified run has already disappeared).
+    public static func resolvedTile(
+        for taskId: String,
+        threadRun: Int?,
+        byRun: [Int: LiveFleetTile],
+        byTask: [String: LiveFleetTile]
+    ) -> LiveFleetTile? {
+        if let run = threadRun {
+            guard let tile = byRun[run], tile.taskId.isEmpty || tile.taskId == taskId else {
+                return nil
+            }
+            return tile
+        }
+        return byTask[taskId]
+    }
+
     @discardableResult
     public func applyInbox(
         _ view: WorkView,
@@ -659,12 +833,40 @@ public final class CompanionObservedStore {
         updateCounts: Bool,
         demo: Bool
     ) -> Bool {
-        var changed = inboxBox(view).apply(page: page, phase: phase, updatedAt: updatedAt)
-        for row in page.rows {
-            let box = taskBox(row.id)
-            if box.setRow(row) { changed = true }
-            let effectiveTile = row.threadRun.flatMap { fleet.byRun[$0] } ?? fleet.byTask[row.id]
-            if box.setLiveTile(effectiveTile) { changed = true }
+        let box = inboxBox(view)
+        let previousRows = box.latestPage?.rows
+        let sameOrderAndCount: Bool = {
+            guard let previousRows, previousRows.count == page.rows.count else { return false }
+            for i in previousRows.indices where previousRows[i].id != page.rows[i].id {
+                return false
+            }
+            return true
+        }()
+        var changed = box.apply(page: page, phase: phase, updatedAt: updatedAt)
+        for (index, row) in page.rows.enumerated() {
+            if sameOrderAndCount,
+               let prevRow = previousRows?[index],
+               prevRow == row,
+               let existingBox = tasks[row.id],
+               existingBox.row == row {
+                let effectiveTile = Self.resolvedTile(
+                    for: row.id,
+                    threadRun: row.threadRun,
+                    byRun: fleet.byRun,
+                    byTask: fleet.byTask
+                )
+                if existingBox.setLiveTile(effectiveTile) { changed = true }
+                continue
+            }
+            let item = taskBox(row.id)
+            if item.setRow(row) { changed = true }
+            let effectiveTile = Self.resolvedTile(
+                for: row.id,
+                threadRun: row.threadRun,
+                byRun: fleet.byRun,
+                byTask: fleet.byTask
+            )
+            if item.setLiveTile(effectiveTile) { changed = true }
         }
         if updateCounts {
             if recomputeCounts(total: needsCount, badge: alertBadge, demo: demo) {
@@ -722,7 +924,12 @@ public final class CompanionObservedStore {
 
         // Update every tracked task box whose effective tile changed.
         for (taskId, box) in tasks {
-            let nextTile = (box.row?.threadRun.flatMap { byRun[$0] }) ?? byTask[taskId]
+            let nextTile = Self.resolvedTile(
+                for: taskId,
+                threadRun: box.row?.threadRun,
+                byRun: byRun,
+                byTask: byTask
+            )
             if box.setLiveTile(nextTile) { changed = true }
         }
         for (taskId, tile) in byTask where tasks[taskId] == nil {
@@ -879,5 +1086,149 @@ public final class CompanionObservedStore {
             opened[taskId] = saved.openedAt
         }
         _ = recomputeCounts(total: snapshot.needsCount, badge: nil, demo: demo)
+    }
+}
+
+/// Pure urgency predicates enforcing that access loss, removals, approvals, questions, and
+/// stop/failure states apply immediately even while the user is scrolling, while cosmetic
+/// progress refreshes wait until scrolling stops.
+public enum CompanionUrgentChange {
+    public static func inboxRequiresImmediateApply(current: InboxPage?, next: InboxPage) -> Bool {
+        guard let current else { return true }
+        if current.otherNeeds != next.otherNeeds || current.forYou != next.forYou {
+            return true
+        }
+        // Fast O(N) zero-allocation path when row count and order are unchanged.
+        if current.rows.count == next.rows.count {
+            var sameIds = true
+            for i in current.rows.indices {
+                let prev = current.rows[i]
+                let row = next.rows[i]
+                if prev.id != row.id {
+                    sameIds = false
+                    break
+                }
+                if prev.kind != row.kind
+                    || prev.need != row.need
+                    || prev.archived != row.archived
+                    || prev.movedToRoadmap != row.movedToRoadmap
+                    || prev.status.token != row.status.token
+                    || prev.threadRun != row.threadRun {
+                    return true
+                }
+            }
+            if sameIds { return false }
+        }
+        let nextById = Dictionary(next.rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for oldRow in current.rows where nextById[oldRow.id] == nil {
+            // A task disappeared (removed, archived, or access revoked).
+            return true
+        }
+        let currentById = Dictionary(current.rows.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for row in next.rows {
+            guard let prev = currentById[row.id] else {
+                // Newly appearing approval, question, review, stop, failed, or archived row.
+                let isStoppedOrFailed: Bool = switch row.kind {
+                case .stopped, .failed: true
+                default: false
+                }
+                if row.kind.isNeedsYou || isStoppedOrFailed
+                    || row.archived != nil || row.need != nil {
+                    return true
+                }
+                continue
+            }
+            if prev.kind != row.kind
+                || prev.need != row.need
+                || prev.archived != row.archived
+                || prev.movedToRoadmap != row.movedToRoadmap
+                || prev.status.token != row.status.token
+                || prev.threadRun != row.threadRun {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func fleetRequiresImmediateApply(current: [LiveFleetTile], next: [LiveFleetTile]) -> Bool {
+        let nextByRun = Dictionary(next.map { ($0.runId, $0) }, uniquingKeysWith: { _, last in last })
+        for old in current where old.isActive && nextByRun[old.runId] == nil {
+            // An active run disappeared (stopped or finished).
+            return true
+        }
+        let currentByRun = Dictionary(current.map { ($0.runId, $0) }, uniquingKeysWith: { _, last in last })
+        for tile in next {
+            let blocked = (tile.stepStates ?? []).contains("blocked")
+            let urgentState = tile.state == "needs-you"
+                || tile.state == "failed"
+                || tile.state == "stopped"
+                || tile.state == "done"
+                || tile.isPaused
+                || blocked
+            guard let prev = currentByRun[tile.runId] else {
+                if urgentState { return true }
+                continue
+            }
+            let prevBlocked = (prev.stepStates ?? []).contains("blocked")
+            if prev.state != tile.state
+                || prev.why != tile.why
+                || prev.isPaused != tile.isPaused
+                || prevBlocked != blocked {
+                return true
+            }
+        }
+        return false
+    }
+
+    public static func stepsRequiresImmediateApply(current: StepCards?, next: StepCards) -> Bool {
+        guard let current else { return true }
+        return current.task.state != next.task.state
+            || current.question != next.question
+            || current.agentQuestion != next.agentQuestion
+            || current.waitingTerms != next.waitingTerms
+            || current.review != next.review
+            || current.planStopped != next.planStopped
+            || current.releasable != next.releasable
+            || current.movedToRoadmap != next.movedToRoadmap
+            || current.approvesRelease != next.approvesRelease
+            || current.finish != next.finish
+            || current.liveRun != next.liveRun
+    }
+
+    public static func diffRequiresImmediateApply(current: ResultDiff?, next: ResultDiff) -> Bool {
+        guard let current else { return true }
+        return current.run != next.run || current.current != next.current || current.source != next.source
+    }
+
+    public static func resultRequiresImmediateApply(current: PhoneTaskResult?, next: PhoneTaskResult) -> Bool {
+        guard let current else { return true }
+        return current.run != next.run
+    }
+
+    public static func listsRequiresImmediateApply(current: ListPreferences, next: ListPreferences) -> Bool {
+        current.hasVisibilityChange(comparedTo: next)
+    }
+
+    public static func chatRequiresImmediateApply(current: PhoneChat?, next: PhoneChat) -> Bool {
+        guard let current else { return true }
+        if current.canSend != next.canSend || current.busy != next.busy {
+            return true
+        }
+        if current.messages.count > next.messages.count || current.conversations.count > next.conversations.count {
+            return true
+        }
+        let currentById = Dictionary(current.messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        for msg in next.messages {
+            guard let prev = currentById[msg.id] else {
+                if msg.ask != nil || !msg.cards.isEmpty {
+                    return true
+                }
+                continue
+            }
+            if prev.ask != msg.ask || prev.cards != msg.cards {
+                return true
+            }
+        }
+        return false
     }
 }

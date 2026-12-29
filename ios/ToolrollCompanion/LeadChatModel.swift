@@ -66,7 +66,12 @@ final class LeadChatModel {
     var lastThread: ThreadPage?
     @ObservationIgnored private var liveDetail: DirectChatSummary?
     @ObservationIgnored private var shelfIndex: [String: DirectChatSummary] = [:]
+    @ObservationIgnored let directListBox = DirectListBox()
     private(set) var shelfChats: [String: LiveShelfModel.Lane] = [:]
+    /// Structural layout list for `WorkInboxView` and `ThreadsView`: updates only when thread
+    /// membership, ordering, `readOnly`, or status/bucket changes, never on live activity text ticks.
+    var directLayoutList: [DirectChatSummary]? { directListBox.layoutList }
+    func directItemBox(_ id: String) -> DirectChatItemBox { directListBox.itemBox(id) }
     var directList: [DirectChatSummary]? {
         didSet {
             shelfIndex = Dictionary((directList ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -120,6 +125,7 @@ final class LeadChatModel {
     }
 
     func selectTab(_ target: RootTab) {
+        app?.flushScrollHold()
         if target == .threads && tab == .threads {
             showThreadList()
             return
@@ -133,6 +139,7 @@ final class LeadChatModel {
     }
 
     func showThreadList() {
+        app?.flushScrollHold()
         direct.openLead()
         returnTab = .threads
         lastThread = nil
@@ -141,6 +148,7 @@ final class LeadChatModel {
     }
 
     func setThreadPath(_ path: [ThreadPage]) {
+        app?.flushScrollHold()
         let popped = path.isEmpty && !threadPath.isEmpty
         threadPath = path
         guard popped else { return }
@@ -151,6 +159,7 @@ final class LeadChatModel {
 
     private func syncDirectAccessState() {
         let nextList = directAccess.directList
+        _ = directListBox.apply(nextList)
         let listChanged = directList != nextList
         if listChanged { directList = nextList }
         if let liveDetail, shelfIndex[liveDetail.id] == nil { self.liveDetail = nil }
@@ -180,6 +189,7 @@ final class LeadChatModel {
 
     private func resetThreads() {
         directBoxes = [:]
+        directListBox.reset()
         direct.openLead()
         directAccess.reset()
         syncDirectAccessState()
@@ -230,32 +240,41 @@ final class LeadChatModel {
         let holdScope = app.currentScrollScope
         do {
             let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
-            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
+            guard !Task.isCancelled, scope == app.chatScope,
+                  directAccess.acceptListRead(readTicket, pairingTicket: ticket, fence: fence) else { return }
             let now = Date()
+            let immediate = directAccess.listRequiresImmediateApply(list, persisted: threadSnapshot)
             let finishApply: @MainActor () -> Void = { [weak self] in
                 guard let self, let app = self.app, scope == app.chatScope, self.fence.admits(ticket) else { return }
-                let applied = self.directAccess.applyList(
-                    list,
-                    ticket: readTicket,
-                    pairingTicket: ticket,
-                    fence: self.fence,
-                    at: now,
-                    persisted: &self.threadSnapshot
-                )
-                guard applied.applied else { return }
-                if self.threadSnapshot != nil { self.claimThreadSnapshotRevision() }
-                for id in applied.vanishedIDs {
-                    ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
+                let runBody = {
+                    let applied = self.directAccess.applyAcceptedList(
+                        list,
+                        ticket: readTicket,
+                        pairingTicket: ticket,
+                        fence: self.fence,
+                        at: now,
+                        persisted: &self.threadSnapshot
+                    )
+                    guard applied.applied else { return }
+                    if self.threadSnapshot != nil { self.claimThreadSnapshotRevision() }
+                    for id in applied.vanishedIDs {
+                        ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
+                    }
+                    self.syncDirectAccessState()
+                    if self.directFailure != nil { self.directFailure = nil }
+                    if !applied.vanishedIDs.isEmpty {
+                        self.flushThreadSnapshotSave()
+                    } else if self.threadSnapshot != nil {
+                        self.scheduleThreadSnapshotSave()
+                    }
                 }
-                self.syncDirectAccessState()
-                if self.directFailure != nil { self.directFailure = nil }
-                if !applied.vanishedIDs.isEmpty {
-                    self.flushThreadSnapshotSave()
-                } else if self.threadSnapshot != nil {
-                    self.scheduleThreadSnapshotSave()
-                }
+                #if DEBUG
+                DebugScrollBenchMetrics.withSpan("directList.apply") { runBody() }
+                #else
+                runBody()
+                #endif
             }
-            if directList == nil {
+            if immediate {
                 app.scrollGate.applyImmediately(clearingKey: "directList", finishApply)
             } else {
                 app.scrollGate.applyOrDefer(key: "directList", scope: holdScope, finishApply)
@@ -331,6 +350,7 @@ final class LeadChatModel {
         else { return false }
 
         if threadSnapshot != nil { claimThreadSnapshotRevision() }
+        app.scrollGate.dropDeferred(key: "directList")
         syncDirectAccessState()
         directFailure = nil
 
@@ -449,6 +469,7 @@ final class LeadChatModel {
     @ObservationIgnored private var freshness = ChatWatchFreshness()
     @ObservationIgnored private var watchdog: Task<Void, Never>?
     @ObservationIgnored private var readNumber = 0
+    @ObservationIgnored private var acceptedRead = 0
     @ObservationIgnored private var appliedRead = 0
     private var visible: Bool { lifetime.active }
     @ObservationIgnored private var tokenTurn: Int?
@@ -1552,20 +1573,23 @@ final class LeadChatModel {
                     _ = await ChatMarkdownCache.shared.parseAndCache(messageId: one.messageId, text: one.text)
                 }
             }
-            guard readGate.admits(gen), !Task.isCancelled, number > appliedRead else { return }
+            guard readGate.admits(gen), !Task.isCancelled, number > acceptedRead else { return }
+            acceptedRead = number
+            let immediate = CompanionUrgentChange.chatRequiresImmediateApply(current: chat, next: read)
             let finishApply: @MainActor () -> Void = { [weak self] in
-                guard let self, self.readGate.admits(gen), number > self.appliedRead else { return }
+                guard let self, self.readGate.admits(gen), number == self.acceptedRead, number > self.appliedRead else { return }
                 self.appliedRead = number
                 self.apply(read, clear: self.stream.live == observed)
             }
-            if chat == nil {
+            if immediate {
                 app.scrollGate.applyImmediately(clearingKey: "chat:\(target.key)", finishApply)
             } else {
                 app.scrollGate.applyOrDefer(key: "chat:\(target.key)", scope: holdScope, finishApply)
             }
         } catch {
             guard readGate.admits(gen), !Task.isCancelled else { return }
-            if number > appliedRead || (error as? CompanionRPCError).flatMap({ ChatAccessRefusal.of(code: $0.code) }) != nil {
+            if number > acceptedRead || (error as? CompanionRPCError).flatMap({ ChatAccessRefusal.of(code: $0.code) }) != nil {
+                app.scrollGate.dropDeferred(key: "chat:\(target.key)")
                 readFailed(error)
             }
         }
@@ -2059,8 +2083,9 @@ final class LeadChatModel {
 
     private func scheduleSave() {
         saveTask?.cancel()
-        bookSaveRevision &+= 1
-        let revision = bookSaveRevision
+        guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
+        let revision = store.nextRevision(machineId: book.machineId, deviceId: book.deviceId)
+        bookSaveRevision = revision
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self,
@@ -2070,7 +2095,7 @@ final class LeadChatModel {
             let snapshot = self.book
             let store = self.store
             await Task.detached(priority: .utility) {
-                try? store.save(snapshot)
+                _ = try? store.save(snapshot, revision: revision)
             }.value
         }
     }
@@ -2078,9 +2103,10 @@ final class LeadChatModel {
     private func flushSave() {
         saveTask?.cancel()
         saveTask = nil
-        bookSaveRevision &+= 1
-        guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty else { return }
-        try? store.save(book)
+        guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
+        let revision = store.nextRevision(machineId: book.machineId, deviceId: book.deviceId)
+        bookSaveRevision = revision
+        _ = try? store.save(book, revision: revision)
     }
 
     @discardableResult

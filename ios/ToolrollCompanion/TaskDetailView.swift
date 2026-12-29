@@ -142,6 +142,7 @@ struct TaskDetailView: View {
         let _ = {
             #if DEBUG
             DebugScrollBenchMetrics.recordRedraw("TaskDetailView")
+            DebugScrollBenchMetrics.mark("TaskDetailView.body")
             #endif
         }()
         ScrollViewReader { proxy in
@@ -1527,7 +1528,8 @@ struct TaskDetailView: View {
                 }
                 .padding(.horizontal, 2)
 
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
+                    let protected = Set(steps.value?.passkey?.protectedPaths ?? [])
                     ForEach(Array(value.files.enumerated()), id: \.element.file) { index, entry in
                         Button {
                             openRoute(.diff(DiffRoute(
@@ -1535,7 +1537,8 @@ struct TaskDetailView: View {
                                 additions: entry.additions, deletions: entry.deletions
                             )))
                         } label: {
-                            FileRow(entry: entry, protectedPaths: steps.value?.passkey?.protectedPaths ?? [])
+                            FileRow(entry: entry, isProtected: protected.contains(entry.path))
+                                .equatable()
                         }
                         .buttonStyle(.plain)
                         .disabled(entry.binary)
@@ -2850,10 +2853,14 @@ private struct ExceptionAcceptSheet: View {
     }
 }
 
-private struct FileRow: View {
+private struct FileRow: View, Equatable {
     let entry: ResultDiffEntry
-    var protectedPaths: [String] = []
+    var isProtected: Bool = false
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.entry == rhs.entry && lhs.isProtected == rhs.isProtected
+    }
 
     var body: some View {
         HStack(spacing: 10) {
@@ -2893,8 +2900,6 @@ private struct FileRow: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(entry.path)\(isProtected ? ", protected" : ""), \(entry.additions) added, \(entry.deletions) removed")
     }
-
-    private var isProtected: Bool { protectedPaths.contains(entry.path) }
 }
 
 extension String {
@@ -2954,6 +2959,19 @@ struct ResultEvidenceSection: View {
         VStack(alignment: .leading, spacing: 0) {
             let current = displayedEvidence
             let shots = current?.otherScreenshots ?? []
+            if failed && current != nil {
+                HStack(spacing: 8) {
+                    Text("Couldn’t refresh checks and screenshots.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                    Spacer(minLength: 8)
+                    Button("Retry") { retry += 1 }
+                        .font(.footnote.weight(.medium))
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                }
+                .padding(.bottom, 6)
+            }
             if onDemand && current == nil && !failed {
                 ProgressView()
             } else if failed && current == nil {
@@ -3007,7 +3025,7 @@ struct ResultEvidenceSection: View {
             let read = try? await appState.resultEvidence(task: task, run: run, scope: scope)
             guard !Task.isCancelled else { return }
             guard let read, run == nil || read.run == run else {
-                if evidence == nil { failed = true }
+                failed = true
                 return
             }
             if evidence != read { evidence = read }

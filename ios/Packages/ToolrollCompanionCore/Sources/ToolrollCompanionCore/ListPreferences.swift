@@ -27,7 +27,10 @@ public struct ListPreferences: Codable, Equatable, Sendable {
     }
 
     public subscript(_ id: String) -> ListState {
-        get { items[Self.digest(id)] ?? .normal }
+        get {
+            guard !items.isEmpty else { return .normal }
+            return items[Self.digest(id)] ?? .normal
+        }
         set { items[Self.digest(id)] = newValue == .normal ? nil : newValue }
     }
 
@@ -38,6 +41,17 @@ public struct ListPreferences: Codable, Equatable, Sendable {
             if self[id(row)] == .pinned { pinned.append(row) } else { others.append(row) }
         }
         return pinned + others
+    }
+
+    /// Returns `true` when any item changed hidden visibility (archived/deleted vs visible).
+    public func hasVisibilityChange(comparedTo other: ListPreferences) -> Bool {
+        for (key, state) in items where state.hidden != (other.items[key]?.hidden ?? false) {
+            return true
+        }
+        for (key, state) in other.items where state.hidden != (items[key]?.hidden ?? false) {
+            return true
+        }
+        return false
     }
 }
 

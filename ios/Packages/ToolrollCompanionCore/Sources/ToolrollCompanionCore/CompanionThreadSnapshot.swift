@@ -29,6 +29,11 @@ public struct OrderedReadGate: Equatable, Sendable {
         return true
     }
 
+    /// Returns `true` when `ticket` is the exact most recently accepted read in the current generation.
+    public func isCurrentAccepted(_ ticket: Ticket) -> Bool {
+        ticket.generation == generation && ticket.number == appliedNumber && appliedNumber > 0
+    }
+
     /// Returns `true` when an error for `ticket` may affect state (same generation, and either newer than the last
     /// applied read or an authorization refusal).
     public func acceptsFailure(_ ticket: Ticket, isRefusal: Bool) -> Bool {
@@ -200,8 +205,70 @@ public struct DirectChatAccessCoordinator: Sendable {
         listOrder.begin()
     }
 
+    /// Accepts `ticket` monotonically BEFORE deferring a list apply while scrolling, so an older
+    /// concurrent list read finishing later can never overwrite a newer buffered list.
+    public mutating func acceptListRead(
+        _ ticket: OrderedReadGate.Ticket,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        fence: CompanionSessionFence
+    ) -> Bool {
+        guard fence.admits(pairingTicket) else { return false }
+        return listOrder.accept(ticket)
+    }
+
+    /// Returns `true` when applying `list` removes/revokes any known direct thread (from visible
+    /// list, memory cache, or persisted snapshot), changes access (`readOnly`), or introduces or
+    /// changes a question (`asking` / `needsAnswer`) or stop/stuck state — all of which must apply
+    /// immediately even while scrolling.
+    public func listRequiresImmediateApply(
+        _ list: [DirectChatSummary],
+        persisted: CompanionThreadSnapshot?
+    ) -> Bool {
+        guard let existing = directList else { return true }
+        let allowedIDs = Set(list.map(\.id))
+        if existing.contains(where: { !allowedIDs.contains($0.id) }) { return true }
+        if memoryCache.containsThreadOutside(allowedIDs) { return true }
+        if let persisted {
+            if persisted.directThreads.contains(where: { !allowedIDs.contains($0.id) }) { return true }
+            if persisted.directTails.keys.contains(where: { !allowedIDs.contains($0) }) { return true }
+        }
+        let existingById = Dictionary(uniqueKeysWithValues: existing.map { ($0.id, $0) })
+        for item in list {
+            let prev = existingById[item.id]
+            let status = item.threadStatus
+            if prev == nil {
+                if item.readOnly || status == .asking || status == .stuck { return true }
+                continue
+            }
+            if prev?.readOnly != item.readOnly { return true }
+            if prev?.sessionView?.needsAnswer != item.sessionView?.needsAnswer { return true }
+            if prev?.threadStatus != status,
+               status == .asking || status == .stuck || prev?.threadStatus == .asking || prev?.threadStatus == .stuck {
+                return true
+            }
+        }
+        return false
+    }
+
     public func acceptsListFailure(_ ticket: OrderedReadGate.Ticket, isRefusal: Bool) -> Bool {
         listOrder.acceptsFailure(ticket, isRefusal: isRefusal)
+    }
+
+    /// Applies a list whose `ticket` was already accepted via `acceptListRead(...)`, re-verifying
+    /// that no newer list read or refusal/reset invalidated it in the meantime.
+    @discardableResult
+    public mutating func applyAcceptedList(
+        _ list: [DirectChatSummary],
+        ticket: OrderedReadGate.Ticket,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        fence: CompanionSessionFence,
+        at now: Date,
+        persisted: inout CompanionThreadSnapshot?
+    ) -> ListApplyResult {
+        guard fence.admits(pairingTicket), listOrder.isCurrentAccepted(ticket) else {
+            return ListApplyResult(applied: false, vanishedIDs: [])
+        }
+        return commitList(list, at: now, persisted: &persisted)
     }
 
     @discardableResult
@@ -216,6 +283,14 @@ public struct DirectChatAccessCoordinator: Sendable {
         guard fence.admits(pairingTicket), listOrder.accept(ticket) else {
             return ListApplyResult(applied: false, vanishedIDs: [])
         }
+        return commitList(list, at: now, persisted: &persisted)
+    }
+
+    private mutating func commitList(
+        _ list: [DirectChatSummary],
+        at now: Date,
+        persisted: inout CompanionThreadSnapshot?
+    ) -> ListApplyResult {
         let allowedIDs = Set(list.map(\.id))
         let purgedFromMemory = memoryCache.retainOnly(allowedIDs)
         let purgedFromDisk = persisted?.updateDirectThreads(list, at: now) ?? []
@@ -354,6 +429,10 @@ public struct DirectSnapshotMemoryCache: Sendable {
     }
 
     public var count: Int { entries.count }
+
+    public func containsThreadOutside(_ allowedIDs: Set<String>) -> Bool {
+        entries.keys.contains { !allowedIDs.contains($0) }
+    }
     public var ids: Set<String> { Set(entries.keys) }
 
     /// Stores a bounded, non-authoritative display tail (at most `maxTurnsPerEntry` turns, `version == ""`,
@@ -1270,6 +1349,7 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     public static let shared = CompanionThreadSnapshotWriteGate()
 
     private let lock = NSLock()
+    private var globalWatermark: UInt64 = 0
     private var issued: [String: UInt64] = [:]
     private var committed: [String: UInt64] = [:]
 
@@ -1278,21 +1358,21 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     /// Claims the next strictly increasing revision for a pairing mutation.
     public func nextRevision(for key: String) -> UInt64 {
         lock.withLock {
-            let next = max(issued[key, default: 0], committed[key, default: 0]) &+ 1
+            let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
             issued[key] = next
             return next
         }
     }
 
     /// Serializes a write for `key` at `revision`. Returns `false` without touching disk if a newer revision has
-    /// already been claimed or committed.
+    /// already been claimed or committed (including a `delete` or `deleteAll`).
     @discardableResult
     public func writeIfCurrent(_ key: String, revision: UInt64, write: () throws -> Bool) rethrows -> Bool {
         try lock.withLock {
-            let latestIssued = issued[key, default: 0]
-            let latestCommitted = committed[key, default: 0]
+            let latestIssued = max(globalWatermark, issued[key, default: 0])
+            let latestCommitted = max(globalWatermark, committed[key, default: 0])
             guard revision > latestCommitted, revision >= latestIssued else { return false }
-            if revision > latestIssued { issued[key] = revision }
+            if revision > issued[key, default: 0] { issued[key] = revision }
             let didWrite = try write()
             if didWrite { committed[key] = revision }
             return didWrite
@@ -1303,7 +1383,7 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     @discardableResult
     public func writeLatest(_ key: String, write: () throws -> Bool) rethrows -> Bool {
         try lock.withLock {
-            let next = max(issued[key, default: 0], committed[key, default: 0]) &+ 1
+            let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
             issued[key] = next
             let didWrite = try write()
             if didWrite { committed[key] = next }
@@ -1314,9 +1394,21 @@ public final class CompanionThreadSnapshotWriteGate: @unchecked Sendable {
     /// Serializes deletion for `key`, advancing both revisions so no earlier in-flight write can land afterward.
     public func delete(_ key: String, perform: () -> Void) {
         lock.withLock {
-            let next = max(issued[key, default: 0], committed[key, default: 0]) &+ 1
+            let next = max(globalWatermark, max(issued[key, default: 0], committed[key, default: 0])) &+ 1
             issued[key] = next
             committed[key] = next
+            perform()
+        }
+    }
+
+    /// Serializes wiping every key, advancing the global watermark so no earlier in-flight write for any pairing
+    /// can land afterward.
+    public func deleteAll(perform: () -> Void) {
+        lock.withLock {
+            let maxSeen = max(globalWatermark, max(issued.values.max() ?? 0, committed.values.max() ?? 0))
+            globalWatermark = maxSeen &+ 1
+            issued.removeAll()
+            committed.removeAll()
             perform()
         }
     }
@@ -1428,9 +1520,11 @@ public struct CompanionThreadSnapshotStore: Sendable {
     }
 
     public func deleteAll() {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
-        for name in names where name.hasPrefix("threads-") {
-            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        writeGate.deleteAll {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { return }
+            for name in names where name.hasPrefix("threads-") {
+                try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+            }
         }
     }
 }

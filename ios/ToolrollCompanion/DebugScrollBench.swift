@@ -33,29 +33,31 @@ final class DebugScrollBenchProbe {
     /// Main-thread-only mutable state shared between CFRunLoopObserver and CADisplayLink callbacks.
     private final class State: @unchecked Sendable {
         var active = false
-        var startTime: CFTimeInterval = 0
-        var busyStart: CFTimeInterval = 0
-        var totalBusySeconds: CFTimeInterval = 0
+        var startTime: Double = 0
+        var busyStart: Double = 0
+        var totalBusySeconds: Double = 0
         var longestStallMs: Double = 0
         var lastFrameTimestamp: CFTimeInterval = 0
         var maxFrameMs: Double = 0
         var frames = 0
         var droppedFrames = 0
 
-        func onWake(_ now: CFTimeInterval) {
+        func onWake(_ now: Double) {
             guard active else { return }
             if busyStart == 0 {
                 busyStart = now
             }
         }
 
-        func onSleep(_ now: CFTimeInterval) {
+        func onSleep(_ now: Double) {
             guard active, busyStart > 0 else { return }
-            let span = max(0, now - busyStart)
+            let start = busyStart
+            let span = max(0, now - start)
             busyStart = 0
             totalBusySeconds += span
             let ms = span * 1000.0
             if ms > longestStallMs { longestStallMs = ms }
+            DebugScrollBenchMetrics.shared.onRunLoopTurn(startUptime: start, endUptime: now)
         }
 
         func onFrame(_ link: CADisplayLink) {
@@ -86,9 +88,10 @@ final class DebugScrollBenchProbe {
     private var displayLink: CADisplayLink?
     private var proxy: LinkProxy?
 
-    func start() {
+    @discardableResult
+    func start() -> Double {
         stopObserverAndLink()
-        let now = CACurrentMediaTime()
+        let now = ProcessInfo.processInfo.systemUptime
         state.startTime = now
         state.busyStart = now
         state.totalBusySeconds = 0
@@ -102,7 +105,7 @@ final class DebugScrollBenchProbe {
         let stateBox = state
         let activities: CFRunLoopActivity = [.entry, .afterWaiting, .beforeWaiting, .exit]
         let obs = CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault, activities.rawValue, true, 0) { _, activity in
-            let ts = CACurrentMediaTime()
+            let ts = ProcessInfo.processInfo.systemUptime
             if activity.contains(.beforeWaiting) || activity.contains(.exit) {
                 stateBox.onSleep(ts)
             } else if activity.contains(.entry) || activity.contains(.afterWaiting) {
@@ -119,10 +122,11 @@ final class DebugScrollBenchProbe {
         link.add(to: .main, forMode: .common)
         proxy = linkProxy
         displayLink = link
+        return now
     }
 
     func stop() -> Summary {
-        let now = CACurrentMediaTime()
+        let now = ProcessInfo.processInfo.systemUptime
         state.onSleep(now)
         state.active = false
         stopObserverAndLink()
@@ -245,32 +249,50 @@ struct DebugScrollBenchHost: View {
         let initialOffsetY: Double = scrollView.map { Double($0.contentOffset.y + $0.adjustedContentInset.top) } ?? 0
 
         let probe = DebugScrollBenchProbe()
-        DebugScrollBenchMetrics.shared.beginScreen(target.rawValue)
+        let startUptime = ProcessInfo.processInfo.systemUptime
+        DebugScrollBenchMetrics.shared.beginScreen(target.rawValue, startUptime: startUptime)
         probe.start()
 
-        let scrollDuration: CFTimeInterval = 5.0
-        let deadline = CACurrentMediaTime() + scrollDuration
+        let scrollDuration: Double = 5.0
+        let deadline = startUptime + scrollDuration
         var direction: CGFloat = (target == .leadChat || target == .liveOutput) ? -1.0 : 1.0
         let stepDelta: CGFloat = 240
+        var stepIndex = 0
+        var previousOffsetY: CGFloat? = scrollView?.contentOffset.y
+        var totalScrollPt: Double = 0
+        var scrollableRangePt: Double = 0
 
-        while CACurrentMediaTime() < deadline {
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            stepIndex += 1
             if let sv = scrollView ?? findPrimaryScrollView() {
                 scrollView = sv
+                if let prev = previousOffsetY {
+                    totalScrollPt += Double(abs(sv.contentOffset.y - prev))
+                }
+                previousOffsetY = sv.contentOffset.y
                 let minY = -sv.adjustedContentInset.top
                 let maxY = max(minY, sv.contentSize.height - sv.bounds.height + sv.adjustedContentInset.bottom)
+                scrollableRangePt = max(scrollableRangePt, Double(maxY - minY))
                 if maxY > minY + 10 {
                     var nextY = sv.contentOffset.y + direction * stepDelta
                     if nextY >= maxY {
                         nextY = maxY
                         direction = -1.0
+                        DebugScrollBenchMetrics.mark("scroll_bounce_bottom")
                     } else if nextY <= minY {
                         nextY = minY
                         direction = 1.0
+                        DebugScrollBenchMetrics.mark("scroll_bounce_top")
                     }
-                    sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: nextY), animated: true)
+                    DebugScrollBenchMetrics.withSpan("scroll_step", detail: "#\(stepIndex)") {
+                        sv.setContentOffset(CGPoint(x: sv.contentOffset.x, y: nextY), animated: true)
+                    }
                 }
             }
             try? await Task.sleep(for: .milliseconds(220))
+        }
+        if let sv = scrollView, let prev = previousOffsetY {
+            totalScrollPt += Double(abs(sv.contentOffset.y - prev))
         }
 
         let summary = probe.stop()
@@ -285,11 +307,17 @@ struct DebugScrollBenchHost: View {
             redraws: collected.redraws,
             mainBusyMsPerS: summary.mainBusyMsPerS,
             longestStallMs: summary.longestStallMs,
+            longestStallAtMs: collected.longestStallAtMs,
+            longestStallWhat: collected.longestStallWhat,
+            stallsOver16ms: collected.stallsOver16ms,
+            topSpans: collected.topSpans,
             maxFrameMs: summary.maxFrameMs,
             frames: summary.frames,
             droppedFrames: summary.droppedFrames,
             initialOffsetY: initialOffsetY,
-            endOffsetY: endOffsetY
+            endOffsetY: endOffsetY,
+            scrollableRangePt: scrollableRangePt,
+            totalScrollPt: totalScrollPt
         )
         print(line)
         fflush(stdout)

@@ -60,6 +60,11 @@ struct TaskCommands: View {
     var beforeControl: () -> Void = {}
 
     private var activeRunId: Int? {
+        if let expected = row.threadRun {
+            if let run = liveTile?.runId, run == expected { return run }
+            if let run = steps?.liveRun, run == expected { return run }
+            return nil
+        }
         if let run = liveTile?.runId, run > 0 { return run }
         if let run = steps?.liveRun { return run }
         return nil

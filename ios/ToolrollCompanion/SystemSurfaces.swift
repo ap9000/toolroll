@@ -45,6 +45,7 @@ final class SystemSurfaces {
 
     @ObservationIgnored private let store = ToolrollAppGroup.glanceStore
     @ObservationIgnored private let flag = ToolrollAppGroup.scrubFlag
+    @ObservationIgnored private let orderedWriter = CompanionGlanceOrderedWriter()
     @ObservationIgnored private let activities = LiveActivityController()
     /// Every Mac's snapshot as last published (the Mac on screen first).
     @ObservationIgnored private var lastSources: [(mac: String, snapshot: CompanionSnapshot)]?
@@ -80,7 +81,7 @@ final class SystemSurfaces {
     /// The glance readers may see (nil while a cleanup is unfinished).
     private func readable() -> CompanionGlance? {
         guard let store, let flag else { return nil }
-        return CompanionGlanceWriter.read(files: store, flag: flag)
+        return orderedWriter.read(files: store, flag: flag)
     }
 
     /// Every paired Mac's last snapshot (the one on screen first). With none left, the surfaces are cleared.
@@ -95,13 +96,13 @@ final class SystemSurfaces {
 
     /// Every pairing is gone (removed, refused, damaged): nothing of them stays on a system surface.
     func clear() {
-        writeGeneration &+= 1
+        writeGeneration = 0
         writeTask?.cancel()
         writeTask = nil
         lastSources = nil
         lastReloaded = nil
         lastPublishedGlance = nil
-        if let store, let flag { note(CompanionGlanceWriter.remove(files: store, flag: flag)) }
+        if let store, let flag { note(orderedWriter.remove(files: store, flag: flag)) }
         ToolrollAppGroup.shareDraftStore?.clear()
         WidgetCenter.shared.reloadAllTimelines()
         activities.endAll()
@@ -111,11 +112,11 @@ final class SystemSurfaces {
     /// old file is never read back and rewritten, so a removed pairing's glance can't come back.
     func retryScrub() {
         guard let store, let flag else { return }
-        writeGeneration &+= 1
+        writeGeneration = 0
         writeTask?.cancel()
         writeTask = nil
         let fresh = lastSources.flatMap { CompanionGlance(sources: $0, showTitles: showsTitles) }
-        note(CompanionGlanceWriter.refresh(fresh: fresh, files: store, flag: flag))
+        note(orderedWriter.refresh(fresh: fresh, files: store, flag: flag))
         lastReloaded = nil
         lastPublishedGlance = fresh
         WidgetCenter.shared.reloadAllTimelines()
@@ -129,7 +130,10 @@ final class SystemSurfaces {
         if let lastSources {
             publish(sources: lastSources)
         } else if !showsTitles, let store, let flag {
-            note(CompanionGlanceWriter.refresh(fresh: nil, files: store, flag: flag))
+            writeGeneration = 0
+            writeTask?.cancel()
+            writeTask = nil
+            note(orderedWriter.refresh(fresh: nil, files: store, flag: flag))
             lastReloaded = nil
             WidgetCenter.shared.reloadAllTimelines()
             activities.endAll()
@@ -152,15 +156,16 @@ final class SystemSurfaces {
         lastPublishedGlance = glance
         // A write that stops part-way leaves nothing readable (CompanionGlanceWriter's generation marker).
         if let store, let flag {
-            writeGeneration &+= 1
-            let gen = writeGeneration
+            let rev = orderedWriter.nextRevision()
+            writeGeneration = rev
+            let writer = orderedWriter
             let previous = writeTask
             writeTask = Task.detached(priority: .utility) { [weak self] in
                 await previous?.value
                 guard !Task.isCancelled else { return }
-                let outcome = CompanionGlanceWriter.write(glance, files: store, flag: flag)
+                guard let outcome = writer.writeIfCurrent(glance, revision: rev, files: store, flag: flag) else { return }
                 await MainActor.run {
-                    guard let self, self.writeGeneration == gen else { return }
+                    guard let self, self.writeGeneration == rev else { return }
                     self.note(outcome)
                     if Self.needsReload(old: self.lastReloaded, new: glance) {
                         self.lastReloaded = glance

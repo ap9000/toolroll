@@ -93,6 +93,7 @@ struct WorkInboxView: View {
     /// Which "Up first" lists are open.
     @State private var folds = ForYouFolds()
     @State private var workReload = LiveRead()
+    @State private var rowDialogs = RowActionDialogs()
     @State private var collapsedSectionNames: Set<String> = ["Done", "Finished", "Settled"]
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -168,9 +169,16 @@ struct WorkInboxView: View {
         let _ = {
             #if DEBUG
             DebugScrollBenchMetrics.recordRedraw("WorkInboxView")
+            DebugScrollBenchMetrics.mark("WorkInboxView.body")
             #endif
         }()
-        let shown = display
+        let shown: Display = {
+            #if DEBUG
+            DebugScrollBenchMetrics.withSpan("WorkInboxView.display") { display }
+            #else
+            display
+            #endif
+        }()
         let chats = activeChats
         return NavigationStack(path: $path) {
             VStack(spacing: 0) {
@@ -190,10 +198,14 @@ struct WorkInboxView: View {
                             Section {
                                 if expanded.wrappedValue {
                                     ForEach(chats) { item in
-                                        LiveThreadCard(card: ThreadCard(item), defaultHost: appState.workspaceLabel, selecting: selection.active) {
+                                        LiveDirectThreadRow(
+                                            box: appState.leadChat.directItemBox(item.id),
+                                            fallback: item,
+                                            defaultHost: appState.workspaceLabel,
+                                            selecting: selection.active
+                                        ) {
                                             appState.leadChat.openThread(.direct(item.id), from: .work)
                                         }
-                                        .equatable()
                                         .selectionDisabled()
                                         .opacity(selection.active ? 0.5 : 1)
                                         .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
@@ -229,7 +241,6 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .runningUsage(appState, visible: appState.leadChat.tab == .work && path.isEmpty && !showActivity && (filter == .running || filter == .all))
             .softTopScrollEdge()
             .composerBar {
                 if !appState.isTerminal && !selection.active {
@@ -259,6 +270,7 @@ struct WorkInboxView: View {
             .modifier(NavigationBarSubtitle(text: selection.active ? nil : headerSubtitle))
             .modifier(WorkTitleMenu(enabled: !selection.active && hasTitleMenu) { titleMenuItems })
             .modifier(selectionBars(shown))
+            .rowActionDialogs(rowDialogs, app: appState)
             .toolbar { if !selection.active { workToolbar } }
             .onChange(of: appState.isOffline) { _, offline in if offline { showActivity = false } }
             .navigationDestination(for: Route.self) { route in
@@ -430,7 +442,8 @@ struct WorkInboxView: View {
     /// Waiting cards load as they become visible. Keep the running rows ready below the deck.
     private func prefetchRowDetails() async {
         guard !appState.isOffline else { return }
-        let rows = (page.value?.rows ?? []) + (appState.inbox(.running).value?.rows ?? [])
+        let runningRows = filter == .all ? [] : (appState.inbox(.running).value?.rows ?? [])
+        let rows = (page.value?.rows ?? []) + runningRows
         var seen = Set<String>()
         let wanted = rows.filter { $0.kind == .running && seen.insert($0.id).inserted }.prefix(6)
         let app = appState
@@ -779,7 +792,14 @@ struct WorkInboxView: View {
         var groups = [WorkSection](), pinned = [NeedsEntry]()
         var waitingCount = 0
         var asking = Set<String>()
-        for section in page.sections(needsOnly: filter == .needsYou, order: appState.needsOrder, unifiedDeck: true) {
+        let baseSections = appState.inboxBox(filter.view).cachedSections(
+            for: page,
+            pendingArchived: appState.archiveVisibility.pending,
+            needsOnly: filter == .needsYou,
+            order: appState.needsOrder,
+            unifiedDeck: true
+        )
+        for section in baseSections {
             var entries = [NeedsEntry]()
             for entry in section.entries {
                 if case .ask(let need) = entry, let thread = need.turboThread, !asking.insert(thread).inserted { continue }
@@ -851,7 +871,8 @@ struct WorkInboxView: View {
         .modifier(ListActions(app: appState, id: need.listKey, title: need.title, link: appState.listURL(need.href),
                               archived: archived, canFile: appState.supportsLists,
                               select: allowsSelection ? { selection.enter(need.listKey) } : nil,
-                              deleteDetail: "Removes this request from your list. It stays unanswered and can be restored from Archived.") {
+                              deleteDetail: "Removes this request from your list. It stays unanswered and can be restored from Archived.",
+                              dialogs: rowDialogs) {
             RequestCommands(appState: appState, need: need)
         } preview: { EmptyView() })
     }
@@ -869,7 +890,7 @@ struct WorkInboxView: View {
                     } else {
                         ForYouItemView(item, of: group, lead: first, folds: $folds, act: { openTask(group.id) }, open: openLink)
                             .listRowInsets(EdgeInsets(top: item == .head ? 14 : 4, leading: 16, bottom: item == .head ? 16 : 4, trailing: 16))
-                            .modifier(GroupedRowActions(app: appState, row: row,
+                            .modifier(GroupedRowActions(app: appState, row: row, dialogs: rowDialogs,
                                                         select: allowsSelection ? { selection.enter("task:" + $0) } : nil,
                                                         open: openTask) { row, run in
                                 watchTarget = LiveWatchTarget(taskId: row.id, run: run, title: row.title)
@@ -1249,7 +1270,7 @@ struct WorkInboxView: View {
     private var activeChats: [DirectChatSummary] {
         guard !appState.isOffline, filter != .archived, filter != .done, filter != .queued, appState.workProject == nil else { return [] }
         let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
-        return (appState.leadChat.directList ?? []).filter {
+        return (appState.leadChat.directLayoutList ?? []).filter {
             guard !asking.contains($0.id), !$0.readOnly else { return false }
             if UIDevice.current.userInterfaceIdiom != .phone {
                 return ($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running)
@@ -1288,6 +1309,7 @@ struct WorkInboxView: View {
             fallbackRow: row,
             filter: filter,
             allowsSelection: allowsSelection,
+            dialogs: rowDialogs,
             openTask: openTask,
             onWatchLive: { taskId, runId, title in
                 watchTarget = LiveWatchTarget(taskId: taskId, run: runId, title: title)
@@ -1584,6 +1606,7 @@ private struct ForYouTaskRow: View {
     let fallbackRow: WorkRow
     let filter: WorkFilter
     let allowsSelection: Bool
+    let dialogs: RowActionDialogs
     let openTask: (String) -> Void
     let onWatchLive: (String, Int, String) -> Void
     let onSelect: (String) -> Void
@@ -1592,6 +1615,7 @@ private struct ForYouTaskRow: View {
         let row = taskBox.row ?? fallbackRow
         let steps = taskBox.steps.value
         let tile = taskBox.liveTile
+        let state = taskBox.listState
         HStack {
             if let waits = row.waitsFor, filter != .archived {
                 WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, open: openTask)
@@ -1613,13 +1637,15 @@ private struct ForYouTaskRow: View {
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
-            RowPin(filter != .archived && taskBox.listState == .pinned)
+            RowPin(filter != .archived && state == .pinned)
         }
         .modifier(WorkRowPeekContextMenu(
             appState: appState,
             row: row,
             steps: steps,
             liveTile: tile,
+            listState: state,
+            dialogs: dialogs,
             onOpen: { openTask(row.id) },
             onWatchLive: { runId in
                 onWatchLive(row.id, runId, row.title)
@@ -2156,51 +2182,89 @@ struct WorkRowPeekContextMenu: ViewModifier {
     let row: WorkRow
     let steps: StepCards?
     let liveTile: LiveFleetTile?
+    var listState: ListState? = nil
+    var dialogs: RowActionDialogs? = nil
     let onOpen: () -> Void
     let onWatchLive: (Int) -> Void
     var onFiled: (() -> Void)? = nil
     var allowFiling = true
     var select: (() -> Void)?
-    /// The run a Stop was tapped for, waiting on the confirmation.
+    /// The run a Stop was tapped for, waiting on the confirmation (used only when no list-level `dialogs` host is supplied).
     @State private var stopRun: Int?
     @State private var failure: Failure?
 
+    @ViewBuilder
     func body(content: Content) -> some View {
         let id = "task:" + row.id
-        let archived = row.archived != nil || (appState.usesDemoData && appState.listState(for: id).hidden)
-        content.modifier(ListActions(app: appState, id: id, title: row.title, link: appState.handoffURL(task: row.id),
-                                     archived: archived, canPin: allowFiling, canFile: allowFiling && appState.supportsLists && (row.familyStamp?.isEmpty == false || appState.usesDemoData),
-                                     select: select, deleteDetail: "Moves all versions to Archived for everyone. You can restore the task there.",
-                                     file: { operation, _ in
-            try await appState.fileTask(row.id, stamp: row.familyStamp, operation: operation)
-            onFiled?()
-        }) {
-            TaskCommands(appState: appState, row: row, steps: steps, liveTile: liveTile,
-                         onOpen: onOpen, onWatchLive: onWatchLive, stop: { stopRun = $0 },
-                         failed: { failure = Failure(title: $0, message: $1) })
+        let effectiveState = listState ?? appState.listState(for: id)
+        let archived = row.archived != nil || (appState.usesDemoData && effectiveState.hidden)
+        let base = content.modifier(ListActions(
+            app: appState,
+            id: id,
+            title: row.title,
+            link: appState.handoffURL(task: row.id),
+            archived: archived,
+            pinnedOverride: listState.map { $0 == .pinned },
+            canPin: allowFiling,
+            canFile: allowFiling && appState.supportsLists && (row.familyStamp?.isEmpty == false || appState.usesDemoData),
+            select: select,
+            deleteDetail: "Moves all versions to Archived for everyone. You can restore the task there.",
+            dialogs: dialogs,
+            file: { operation, _ in
+                try await appState.fileTask(row.id, stamp: row.familyStamp, operation: operation)
+                onFiled?()
+            }
+        ) {
+            TaskCommands(
+                appState: appState,
+                row: row,
+                steps: steps,
+                liveTile: liveTile,
+                onOpen: onOpen,
+                onWatchLive: onWatchLive,
+                stop: { run in
+                    if let dialogs {
+                        dialogs.requestStop(taskId: row.id, title: row.title, run: run)
+                    } else {
+                        stopRun = run
+                    }
+                },
+                failed: { title, message in
+                    if let dialogs {
+                        dialogs.reportFailure(title: title, message: message)
+                    } else {
+                        failure = Failure(title: title, message: message)
+                    }
+                }
+            )
         } preview: {
             PeekSummaryPreviewCard(row: row, steps: steps, liveTile: liveTile)
         })
-        // Stop ends the attempt: ask first, and send only after the person confirms.
-        .confirmationDialog("Stop this task?", isPresented: Binding(get: { stopRun != nil }, set: { if !$0 { stopRun = nil } }), titleVisibility: .visible, presenting: stopRun) { run in
-            Button("Stop task", role: .destructive) {
-                stopRun = nil
-                Task {
-                    do {
-                        _ = try await appState.stopTask(taskId: row.id, run: run)
-                    } catch {
-                        failure = Failure(title: "Couldn't stop", message: loadFailureMessage(error))
+        if dialogs != nil {
+            base
+        } else {
+            // Stop ends the attempt: ask first, and send only after the person confirms.
+            base
+                .confirmationDialog("Stop this task?", isPresented: Binding(get: { stopRun != nil }, set: { if !$0 { stopRun = nil } }), titleVisibility: .visible, presenting: stopRun) { run in
+                    Button("Stop task", role: .destructive) {
+                        stopRun = nil
+                        Task {
+                            do {
+                                _ = try await appState.stopTask(taskId: row.id, run: run)
+                            } catch {
+                                failure = Failure(title: "Couldn't stop", message: loadFailureMessage(error))
+                            }
+                        }
                     }
+                    Button("Cancel", role: .cancel) { stopRun = nil }
+                } message: { _ in
+                    Text(row.title)
                 }
-            }
-            Button("Cancel", role: .cancel) { stopRun = nil }
-        } message: { _ in
-            Text(row.title)
-        }
-        .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), presenting: failure) { _ in
-            Button("OK", role: .cancel) { failure = nil }
-        } message: { failure in
-            Text(failure.message)
+                .alert(failure?.title ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } }), presenting: failure) { _ in
+                    Button("OK", role: .cancel) { failure = nil }
+                } message: { failure in
+                    Text(failure.message)
+                }
         }
     }
 

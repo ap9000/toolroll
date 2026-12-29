@@ -18,6 +18,7 @@ public final class ScrollPauseGate {
     private var activeSurfaces: Set<String> = []
     public private(set) var scope: String
     private var deferred: [String: PendingUpdate] = [:]
+    private var acceptedVersions: [String: UInt64] = [:]
     private var nextOrder: UInt64 = 0
     private var listeners: [UUID: @MainActor (Bool) -> Void] = [:]
 
@@ -57,15 +58,31 @@ public final class ScrollPauseGate {
         notifyListeners(nowScrolling)
     }
 
+    /// Releases every tracked scrolling surface, flushes all deferred updates belonging to the
+    /// current scope immediately, and notifies listeners that scrolling is idle.
+    /// Used on tab changes, reconnects, and foreground return so nothing held back while scrolling
+    /// can remain stranded behind an unmounted or replaced scroll view.
+    public func releaseAllSurfacesAndFlush() {
+        activeSurfaces.removeAll()
+        flushDeferred()
+        notifyListeners(false)
+    }
+
     /// Runs `work` immediately when idle, or buffers the latest closure for `key` while scrolling.
-    /// Updates tagged with an outdated `scope` are silently dropped.
+    /// Updates tagged with an outdated `scope` or a `version` older than an already accepted update
+    /// for `key` are silently dropped.
     public func applyOrDefer(
         key: String,
         scope itemScope: String? = nil,
+        version: UInt64? = nil,
         _ work: @escaping @MainActor () -> Void
     ) {
         let targetScope = itemScope ?? scope
         guard targetScope == scope else { return }
+        if let version {
+            guard version > acceptedVersions[key, default: 0] else { return }
+            acceptedVersions[key] = version
+        }
         if !isScrolling {
             deferred.removeValue(forKey: key)
             work()
@@ -75,10 +92,19 @@ public final class ScrollPauseGate {
         deferred[key] = PendingUpdate(scope: targetScope, order: nextOrder, work: work)
     }
 
-    /// Runs an explicit user-initiated mutation immediately without waiting for scroll idle,
-    /// discarding any older deferred update for `clearingKey`.
-    public func applyImmediately(clearingKey key: String? = nil, _ work: @MainActor () -> Void) {
+    /// Runs an urgent or explicit user-initiated mutation immediately without waiting for scroll
+    /// idle, discarding any older deferred update for `clearingKey`. When `version` is provided,
+    /// an older read finishing after a newer accepted one is dropped without replacing newer state.
+    public func applyImmediately(
+        clearingKey key: String? = nil,
+        version: UInt64? = nil,
+        _ work: @MainActor () -> Void
+    ) {
         if let key {
+            if let version {
+                guard version > acceptedVersions[key, default: 0] else { return }
+                acceptedVersions[key] = version
+            }
             deferred.removeValue(forKey: key)
         }
         work()
@@ -96,6 +122,7 @@ public final class ScrollPauseGate {
         let wasScrolling = isScrolling
         scope = newScope
         deferred.removeAll()
+        acceptedVersions.removeAll()
         if clearSurfaces {
             activeSurfaces.removeAll()
         }

@@ -1,17 +1,52 @@
 #if DEBUG
 import Foundation
+import os.signpost
 import ToolrollShared
 
-/// Thread-safe counters and JSON formatter for the DEBUG-only `--scroll-bench` runner.
+/// Thread-safe counters, `os_signpost` emitter, turn-level stall attribution, and JSON formatter
+/// for the DEBUG-only `--scroll-bench` runner.
 public final class DebugScrollBenchMetrics: @unchecked Sendable {
     public static let shared = DebugScrollBenchMetrics()
 
+    public struct StallRecord: Sendable {
+        public let atMs: Double
+        public let ms: Double
+        public let what: [String]
+    }
+
+    public struct SpanStat: Sendable {
+        public let name: String
+        public let count: Int
+        public let totalMs: Double
+        public let maxMs: Double
+    }
+
+    public struct Snapshot: Sendable {
+        public let screen: String
+        public let events: Int
+        public let reads: [String: Int]
+        public let redraws: [String: Int]
+        public let longestStallAtMs: Double
+        public let longestStallWhat: [String]
+        public let stallsOver16ms: [StallRecord]
+        public let topSpans: [SpanStat]
+    }
+
+    private let signpostLog = OSLog(subsystem: "dev.toolroll.companion", category: "ScrollBench")
     private let lock = NSLock()
     private var active = false
     private var screenName = ""
+    private var screenStartTime: Double = 0
     private var redraws: [String: Int] = [:]
     private var reads: [String: Int] = [:]
     private var events = 0
+    private var openSpans: [String] = []
+    private var currentTurnWhat: [String] = []
+    private var spanTotals: [String: (count: Int, totalMs: Double, maxMs: Double)] = [:]
+    private var longestStallMs: Double = 0
+    private var longestStallAtMs: Double = 0
+    private var longestStallWhat: [String] = []
+    private var stallsOver16ms: [StallRecord] = []
 
     private init() {}
 
@@ -38,6 +73,9 @@ public final class DebugScrollBenchMetrics: @unchecked Sendable {
             return
         }
         box.reads[readKind, default: 0] += 1
+        if box.currentTurnWhat.count < 24 {
+            box.currentTurnWhat.append("read:\(readKind)")
+        }
         box.lock.unlock()
     }
 
@@ -52,20 +90,128 @@ public final class DebugScrollBenchMetrics: @unchecked Sendable {
         box.lock.unlock()
     }
 
-    public func beginScreen(_ screen: String) {
+    public static func mark(_ label: String) {
+        let box = shared
+        box.lock.lock()
+        guard box.active else {
+            box.lock.unlock()
+            return
+        }
+        if box.currentTurnWhat.count < 24 {
+            box.currentTurnWhat.append(label)
+        }
+        box.lock.unlock()
+    }
+
+    @inline(__always)
+    public static func withSpan<T>(_ name: StaticString, detail: String? = nil, _ body: () throws -> T) rethrows -> T {
+        let box = shared
+        let active = box.lock.withLock { box.active }
+        guard active else { return try body() }
+        let label = detail.map { "\(name)(\($0))" } ?? "\(name)"
+        let spid = OSSignpostID(log: box.signpostLog)
+        os_signpost(.begin, log: box.signpostLog, name: name, signpostID: spid)
+        let t0 = ProcessInfo.processInfo.systemUptime
+        box.lock.withLock {
+            if box.active {
+                box.openSpans.append(label)
+            }
+        }
+        defer {
+            let elapsedMs = max(0, (ProcessInfo.processInfo.systemUptime - t0) * 1000.0)
+            os_signpost(.end, log: box.signpostLog, name: name, signpostID: spid)
+            box.lock.withLock {
+                if let idx = box.openSpans.lastIndex(of: label) {
+                    box.openSpans.remove(at: idx)
+                }
+                guard box.active else { return }
+                let key = "\(name)"
+                var stat = box.spanTotals[key] ?? (count: 0, totalMs: 0, maxMs: 0)
+                stat.count += 1
+                stat.totalMs += elapsedMs
+                if elapsedMs > stat.maxMs { stat.maxMs = elapsedMs }
+                box.spanTotals[key] = stat
+                if box.currentTurnWhat.count < 24 {
+                    if elapsedMs >= 0.5 {
+                        box.currentTurnWhat.append(String(format: "%@:%.1fms", label, elapsedMs))
+                    } else {
+                        box.currentTurnWhat.append(label)
+                    }
+                }
+            }
+        }
+        return try body()
+    }
+
+    public func onRunLoopTurn(startUptime: Double, endUptime: Double) {
+        lock.lock()
+        guard active else {
+            lock.unlock()
+            return
+        }
+        let ms = max(0, (endUptime - startUptime) * 1000.0)
+        let atMs = max(0, (startUptime - screenStartTime) * 1000.0)
+        var what = currentTurnWhat
+        if !openSpans.isEmpty {
+            what.append(contentsOf: openSpans.map { "open:\($0)" })
+        }
+        currentTurnWhat.removeAll(keepingCapacity: true)
+        if ms > longestStallMs {
+            longestStallMs = ms
+            longestStallAtMs = atMs
+            longestStallWhat = what.isEmpty ? ["ui_layout_or_render"] : what
+        }
+        if ms >= 16.0 {
+            let record = StallRecord(
+                atMs: atMs,
+                ms: ms,
+                what: what.isEmpty ? ["ui_layout_or_render"] : what
+            )
+            stallsOver16ms.append(record)
+            if stallsOver16ms.count > 12 {
+                stallsOver16ms.sort { $0.ms > $1.ms }
+                stallsOver16ms.removeLast(stallsOver16ms.count - 8)
+            }
+        }
+        lock.unlock()
+    }
+
+    public func beginScreen(_ screen: String, startUptime: Double = ProcessInfo.processInfo.systemUptime) {
         lock.withLock {
             screenName = screen
+            screenStartTime = startUptime
             redraws = [:]
             reads = [:]
             events = 0
+            openSpans = []
+            currentTurnWhat = []
+            spanTotals = [:]
+            longestStallMs = 0
+            longestStallAtMs = 0
+            longestStallWhat = []
+            stallsOver16ms = []
             active = true
         }
     }
 
-    public func stopCollecting() -> (screen: String, events: Int, reads: [String: Int], redraws: [String: Int]) {
+    public func stopCollecting() -> Snapshot {
         lock.withLock {
             active = false
-            return (screenName, events, reads, redraws)
+            let sortedStalls = stallsOver16ms.sorted { $0.ms > $1.ms }.prefix(8)
+            let sortedSpans = spanTotals
+                .map { SpanStat(name: $0.key, count: $0.value.count, totalMs: $0.value.totalMs, maxMs: $0.value.maxMs) }
+                .sorted { $0.maxMs > $1.maxMs }
+                .prefix(8)
+            return Snapshot(
+                screen: screenName,
+                events: events,
+                reads: reads,
+                redraws: redraws,
+                longestStallAtMs: longestStallAtMs,
+                longestStallWhat: longestStallWhat,
+                stallsOver16ms: Array(sortedStalls),
+                topSpans: Array(sortedSpans)
+            )
         }
     }
 
@@ -77,12 +223,33 @@ public final class DebugScrollBenchMetrics: @unchecked Sendable {
         redraws: [String: Int],
         mainBusyMsPerS: Double,
         longestStallMs: Double,
+        longestStallAtMs: Double = 0,
+        longestStallWhat: [String] = [],
+        stallsOver16ms: [StallRecord] = [],
+        topSpans: [SpanStat] = [],
         maxFrameMs: Double,
         frames: Int,
         droppedFrames: Int,
         initialOffsetY: Double,
-        endOffsetY: Double
+        endOffsetY: Double,
+        scrollableRangePt: Double = 0,
+        totalScrollPt: Double = 0
     ) -> String {
+        let stallsPayload: [[String: Any]] = stallsOver16ms.map { item in
+            [
+                "at_ms": (item.atMs * 10).rounded() / 10,
+                "ms": (item.ms * 10).rounded() / 10,
+                "what": item.what,
+            ]
+        }
+        let spansPayload: [[String: Any]] = topSpans.map { stat in
+            [
+                "name": stat.name,
+                "count": stat.count,
+                "total_ms": (stat.totalMs * 10).rounded() / 10,
+                "max_ms": (stat.maxMs * 10).rounded() / 10,
+            ]
+        }
         let payload: [String: Any] = [
             "screen": screen,
             "duration_s": (durationSeconds * 100).rounded() / 100,
@@ -93,11 +260,17 @@ public final class DebugScrollBenchMetrics: @unchecked Sendable {
             "redraws_total": redraws.values.reduce(0, +),
             "main_busy_ms_per_s": (mainBusyMsPerS * 100).rounded() / 100,
             "longest_stall_ms": (longestStallMs * 100).rounded() / 100,
+            "longest_stall_at_ms": (longestStallAtMs * 10).rounded() / 10,
+            "longest_stall_what": longestStallWhat,
+            "stalls_over_16ms": stallsPayload,
+            "top_spans": spansPayload,
             "max_frame_ms": (maxFrameMs * 100).rounded() / 100,
             "frames": frames,
             "dropped_frames": droppedFrames,
             "initial_offset_y": (initialOffsetY * 10).rounded() / 10,
             "end_offset_y": (endOffsetY * 10).rounded() / 10,
+            "scrollable_range_pt": (scrollableRangePt * 10).rounded() / 10,
+            "total_scroll_pt": (totalScrollPt * 10).rounded() / 10,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
               let json = String(data: data, encoding: .utf8)
@@ -110,7 +283,7 @@ public final class DebugScrollBenchMetrics: @unchecked Sendable {
 
 /// Deterministic large fixtures for `--scroll-bench`:
 /// 60 For you rows (1 running build, 44 needs-you, 15 queued), 300 settled rows, 30 direct threads,
-/// a 44-message Lead chat, a rich review task, and 240 main + 60 helper live output records.
+/// a 44-message Lead chat, a rich review task, and 500 main + 500 helper live output records.
 public enum DebugScrollBenchFixtures {
     public static let runningTaskId = "t-bench-run"
     public static let runningRunId = 9001
@@ -125,6 +298,7 @@ public enum DebugScrollBenchFixtures {
     private static let staticLeadMessages: [PhoneChatMessage] = buildLeadMessages()
     private static let staticDirectThreads: [DirectChatSummary] = buildStaticDirectThreads()
     private static let staticReviewDiff: ResultDiff = buildReviewDiff()
+    private static let staticReviewSteps: StepCards? = try? buildReviewSteps()
     private static let staticInitialMainRecords: [LiveRecord] = buildInitialMainRecords()
     private static let staticInitialSubRecords: [LiveRecord] = buildInitialSubRecords()
 
@@ -466,10 +640,13 @@ public enum DebugScrollBenchFixtures {
     }
 
     private static func buildReviewDiff() -> ResultDiff {
-        let files = (0..<18).map { i in
-            ResultDiffEntry(
+        // 60 changed files + 10 findings gives TaskDetailView >4,000 pt of scrollable content so
+        // the 5-second scroll bench scrolls continuously from top instead of reversing early.
+        let files = (0..<60).map { i in
+            let folder = ["ios/ToolrollCompanion", "ios/Packages/ToolrollCompanionCore/Sources", "swift/ToolrollShared/Sources"][i % 3]
+            return ResultDiffEntry(
                 file: i,
-                path: "ios/ToolrollCompanion/BenchModule\(i + 1).swift",
+                path: "\(folder)/BenchModule\(i + 1).swift",
                 additions: 24 + (i * 7) % 45,
                 deletions: 8 + (i * 5) % 21,
                 binary: false,
@@ -479,7 +656,7 @@ public enum DebugScrollBenchFixtures {
         return ResultDiff(
             version: 1,
             task: reviewTaskId,
-            run: 412,
+            run: 38,
             totals: ResultDiffTotals(
                 files: files.count,
                 additions: files.reduce(0) { $0 + $1.additions },
@@ -494,12 +671,62 @@ public enum DebugScrollBenchFixtures {
         )
     }
 
-    public static func reviewSteps() throws -> StepCards {
+    private static func buildReviewSteps() throws -> StepCards {
         let base = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.reviewTask)
-        let data = try JSONEncoder().encode(base)
-        let text = String(decoding: data, as: UTF8.self)
-            .replacingOccurrences(of: CompanionDemoFixtures.reviewTask, with: reviewTaskId)
-        return try JSONDecoder().decode(StepCards.self, from: Data(text.utf8))
+        let findings: [StepFinding] = (1...10).map { i in
+            StepFinding(
+                id: 900 + i,
+                source: "review",
+                from: "Codex",
+                severity: i <= 3 ? "HIGH" : "MEDIUM",
+                file: "ios/ToolrollCompanion/BenchModule\(i).swift",
+                line: 40 + i * 17,
+                summary: "Finding #\(i): Verify scroll-hold release ordering, per-row observation isolation, and bounded cache eviction under burst load.",
+                state: i % 2 == 0 ? "accepted" : "with-person"
+            )
+        }
+        return StepCards(
+            version: base.version,
+            task: StepTask(id: reviewTaskId, root: reviewTaskId, title: reviewTitle, state: base.task.state, project: base.task.project),
+            chain: base.chain,
+            headline: base.headline,
+            liveRun: base.liveRun,
+            latestRun: base.latestRun,
+            familyBuilds: base.familyBuilds,
+            models: base.models,
+            cards: base.cards,
+            review: base.review,
+            shell: base.shell,
+            failure: base.failure,
+            waiting: base.waiting,
+            held: base.held,
+            retry: base.retry,
+            planStopped: base.planStopped,
+            plan: base.plan,
+            planQueued: base.planQueued,
+            approval: base.approval,
+            scopeDigest: base.scopeDigest,
+            agentChoices: base.agentChoices,
+            pendingAgentChange: base.pendingAgentChange,
+            landing: base.landing,
+            check: base.check,
+            runChecks: base.runChecks,
+            behindMain: base.behindMain,
+            findings: findings,
+            stopped: base.stopped,
+            movedToRoadmap: base.movedToRoadmap,
+            room: "task:\(reviewTaskId)",
+            passkey: base.passkey,
+            finish: base.finish,
+            question: base.question,
+            messages: base.messages,
+            steer: base.steer
+        )
+    }
+
+    public static func reviewSteps() throws -> StepCards {
+        if let cached = staticReviewSteps { return cached }
+        return try buildReviewSteps()
     }
 
     public static func reviewDiff() -> ResultDiff {
@@ -510,20 +737,22 @@ public enum DebugScrollBenchFixtures {
         PhoneTaskResult(
             task: reviewTaskId,
             deliverable: "code",
-            run: 412,
-            summary: "Rate limits now apply per account instead of per address, with full regression coverage across 18 files.",
+            run: 38,
+            summary: "Rate limits now apply per account instead of per address, with full regression coverage across 60 files and zero scroll-time main-thread stalls.",
             report: nil,
             handoff: TaskResultHandoff(
-                conclusion: "Rate limits now apply per account instead of per address, with the old limits kept as the default and streaming backpressure verified under load.",
+                conclusion: "Rate limits now apply per account instead of per address, with the old limits kept as the default, per-row observation isolation verified across For you and Threads, and streaming backpressure bounded under load.",
                 changes: [
                     "Moved the limiter key from client address to authenticated account id",
                     "Added bounded reply pacing so large responses never stall main-thread rendering",
                     "Verified backwards compatibility with older Mac daemons and empty state recovery",
                     "Split observed state caches so background refreshes never redraw untouched rows",
+                    "Hoisted row confirmation dialogs and alerts out of individual list rows",
+                    "Isolated direct chat item updates so live activity never invalidates enclosing lists",
                 ],
                 verification: [
-                    "swift test --package-path ios/Packages/ToolrollCompanionCore: 148 passed",
-                    "swift test --package-path swift/ToolrollShared: 186 passed",
+                    "swift test --package-path ios/Packages/ToolrollCompanionCore: passed",
+                    "swift test --package-path swift/ToolrollShared: passed",
                     "ios/scripts/check-release-hooks.sh: passed",
                 ],
                 notDone: [
@@ -538,9 +767,12 @@ public enum DebugScrollBenchFixtures {
     }
 
     private static func buildInitialMainRecords() -> [LiveRecord] {
+        // Full 500-record window so the live output benchmark immediately exercises steady-state rolling eviction.
         var out: [LiveRecord] = []
-        out.reserveCapacity(240)
-        for i in 0..<80 {
+        out.reserveCapacity(500)
+        out.append(LiveRecord(kind: .open, at: "2026-12-28T18:09:50Z"))
+        out.append(LiveRecord(kind: .say, at: "2026-12-28T18:09:55Z", text: ["Loaded full 500-record live output window."]))
+        for i in 0..<166 {
             let minute = 10 + (i / 10)
             let sec = (i * 6) % 60
             let at = String(format: "2026-12-28T18:%02d:%02dZ", minute, sec)
@@ -573,8 +805,9 @@ public enum DebugScrollBenchFixtures {
     }
 
     private static func buildInitialSubRecords() -> [LiveRecord] {
+        // Full 500-record helper window (4 streams × 125 records) to exercise full-window helper eviction too.
         var out: [LiveRecord] = []
-        out.reserveCapacity(60)
+        out.reserveCapacity(500)
         for stream in 1...4 {
             out.append(LiveRecord(
                 kind: .child,
@@ -582,14 +815,25 @@ public enum DebugScrollBenchFixtures {
                 stream: stream,
                 desc: "Helper #\(stream): audit view invalidation paths"
             ))
-            for step in 1...14 {
-                let at = String(format: "2026-12-28T18:1%d:%02dZ", stream, step * 3)
+            for step in 1...62 {
+                let minute = 10 + (step / 10)
+                let sec = (step * 5) % 60
+                let at = String(format: "2026-12-28T18:%02d:%02dZ", minute, sec)
+                let stepId = "sub-\(stream)-\(step)"
                 out.append(LiveRecord(
                     kind: .step,
                     at: at,
-                    stepId: "sub-\(stream)-\(step)",
+                    stepId: stepId,
                     stepKind: "read",
                     target: "ios/ToolrollCompanion/Module\(stream)_\(step).swift",
+                    stream: stream
+                ))
+                out.append(LiveRecord(
+                    kind: .done,
+                    at: at,
+                    stepId: stepId,
+                    ok: true,
+                    out: ["Verified module \(stream)_\(step)"],
                     stream: stream
                 ))
             }

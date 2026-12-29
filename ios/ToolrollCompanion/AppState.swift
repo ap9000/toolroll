@@ -71,7 +71,15 @@ private final class LocalNetworkFlag: @unchecked Sendable {
 @MainActor
 @Observable
 final class CompanionAppState {
-    private(set) var connection: CompanionConnectionState = .unpaired
+    private(set) var connection: CompanionConnectionState = .unpaired {
+        didSet {
+            if (oldValue == .demo) != (connection == .demo) {
+                resetScrollHold(clearSurfaces: true)
+            } else if oldValue != .connected && connection == .connected {
+                flushScrollHold()
+            }
+        }
+    }
     let shelfFeed = LiveShelfFeed()
     let directReads = LiveShelfFeed()
     private let shelfNeeds = LiveShelfFeed()
@@ -82,6 +90,18 @@ final class CompanionAppState {
     @ObservationIgnored private var liveCoalescer: LiveRefreshCoalescer<LiveBurstTarget>?
     @ObservationIgnored private lazy var listReads = LiveRead()
     @ObservationIgnored private var pendingFleetForced = false
+    @ObservationIgnored private var discardedOnBackground: Set<LiveBurstTarget> = []
+    @ObservationIgnored private var needsForegroundRefresh = false
+    @ObservationIgnored private var readSequence: UInt64 = 0
+
+    private func nextReadSequence() -> UInt64 {
+        readSequence &+= 1
+        return readSequence
+    }
+
+    func flushScrollHold() {
+        scrollGate.releaseAllSurfacesAndFlush()
+    }
 
     private enum LiveBurstTarget: Hashable, Sendable {
         case work
@@ -353,10 +373,13 @@ final class CompanionAppState {
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let snapshots = CompanionSnapshotStore.standard()
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
+    @ObservationIgnored private var snapshotWriteTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Bool, Never>?
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
     @ObservationIgnored private var epoch = 0 {
         didSet {
+            discardedOnBackground.removeAll()
+            needsForegroundRefresh = false
             resetScrollHold(clearSurfaces: true)
             archiveVisibility = ArchiveVisibility()
             archiveFailure = nil
@@ -715,6 +738,7 @@ final class CompanionAppState {
         macFeatures = nil
         consoleUrl = nil
         connection = .demo
+        resetScrollHold(clearSurfaces: true)
         leadChat.macChanged()
     }
 
@@ -732,6 +756,7 @@ final class CompanionAppState {
         passkeyStatus = nil
         macFeatures = nil
         connection = pairedRecord == nil ? .unpaired : .connecting
+        resetScrollHold(clearSurfaces: true)
         leadChat.macChanged()
         if let record = pairedRecord {
             restoreSnapshot(for: record)
@@ -792,7 +817,7 @@ final class CompanionAppState {
         }
     }
 
-    private func writeSnapshot(record: PairedWorkspaceRecord) {
+    private func writeSnapshot(record: PairedWorkspaceRecord, synchronous: Bool = false) {
         let now = lastUpdated ?? Date()
         let snapshot = liveStore.exportSnapshot(
             machineId: record.machineId,
@@ -811,7 +836,19 @@ final class CompanionAppState {
         if let id = activeMacID { macSnapshots[id] = snapshot }
         publishSurfaces()
         let store = snapshots
-        Task.detached(priority: .utility) { try? store.save(snapshot) }
+        let rev = store.nextRevision(machineId: record.machineId, deviceId: record.deviceId)
+        if synchronous {
+            snapshotWriteTask?.cancel()
+            snapshotWriteTask = nil
+            _ = try? store.save(snapshot, revision: rev)
+        } else {
+            let previous = snapshotWriteTask
+            snapshotWriteTask = Task.detached(priority: .utility) {
+                await previous?.value
+                guard !Task.isCancelled else { return }
+                _ = try? store.save(snapshot, revision: rev)
+            }
+        }
     }
 
     private static func sameSnapshotContent(_ lhs: CompanionSnapshot, _ rhs: CompanionSnapshot) -> Bool {
@@ -841,6 +878,8 @@ final class CompanionAppState {
         if mac.id == activeMacID {
             snapshotTask?.cancel()
             snapshotTask = nil
+            snapshotWriteTask?.cancel()
+            snapshotWriteTask = nil
         }
         snapshots.delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionThreadSnapshotStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
@@ -1027,6 +1066,7 @@ final class CompanionAppState {
                 guard let live, CompanionMacPin(record: live.record) == session.pin else { return false }
                 adopt(live, session: session, record: record)
             }
+            flushScrollHold()
             return true
         }
         let task = Task { await performConnect(quiet: quiet, ticket: ticket, session: session) }
@@ -1149,6 +1189,7 @@ final class CompanionAppState {
                 return false
             }
             adopt(result, session: session, record: record)
+            flushScrollHold()
             refreshTick += 1
             return true
         case .failure(let error):
@@ -1397,6 +1438,7 @@ final class CompanionAppState {
     func handleForeground() async {
         let wasActive = isActive
         isActive = true
+        flushScrollHold()
         // Back within the grace: the socket is still open, so the checks below find it alive.
         cancelPendingDisconnect()
         if !wasActive { leadChat.foreground() }
@@ -1416,9 +1458,22 @@ final class CompanionAppState {
             // A lock still owed from leaving. Covered: the unlock sends it first.
             if lockState == .open { await payOwedLock() }
             if liveEventsTask == nil { restartLiveEvents() }
+            if needsForegroundRefresh || !discardedOnBackground.isEmpty {
+                let dropped = discardedOnBackground
+                discardedOnBackground.removeAll()
+                needsForegroundRefresh = false
+                refreshTick += 1
+                if !dropped.isEmpty {
+                    await flushLiveBurst(dropped)
+                }
+            }
         case .promoteConnected:
+            discardedOnBackground.removeAll()
+            needsForegroundRefresh = false
             startBackgroundReconnect()
         case .reconnect(let resetConnectedState):
+            discardedOnBackground.removeAll()
+            needsForegroundRefresh = false
             connectionGeneration &+= 1
             if resetConnectedState {
                 connectedPath = nil
@@ -1435,12 +1490,24 @@ final class CompanionAppState {
         liveTerminals.clear()
         isActive = false
         connectionGeneration &+= 1
-        resetScrollHold(clearSurfaces: true)
+        let pendingTargets = liveCoalescer?.pendingTargets ?? []
+        let hadLiveStream = liveEventsTask != nil
+        liveCoalescer?.reset()
+        pendingUpdateStatus = nil
+        // Apply any already-fetched deferred UI updates before writing the offline snapshot, then clear scroll hold.
+        scrollGate.releaseAllSurfacesAndFlush()
+        scrollGate.reset(scope: currentScrollScope, clearSurfaces: true)
+        discardedOnBackground.formUnion(pendingTargets)
+        if !pendingTargets.isEmpty || hadLiveStream {
+            needsForegroundRefresh = true
+        }
         stopLiveEvents()
         lifecycle += 1
         leadChat.background()
         cancelRetry()
-        if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen { writeSnapshot(record: record) }
+        if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen {
+            writeSnapshot(record: record, synchronous: true)
+        }
         guard !isDemoMode, pairing == .idle else { return }
         await lockOnLeave()
         // A connect still in flight belongs to the old epoch: retire it, so foreground starts a fresh one instead of
@@ -1925,35 +1992,51 @@ final class CompanionAppState {
     private func readInbox(_ view: WorkView, quiet: Bool) async {
         let asked = inboxTicket(view)
         let holdScope = currentScrollScope
+        let seq = nextReadSequence()
         if !quiet { _ = store.inboxBox(view).setPhase(.loading) }
         do {
             let page = try await fetch { try await $0.workRows(view: view, cursor: nil, order: asked.order, project: asked.project) }
             guard asked == inboxTicket(view) else { return }
+            let box = store.inboxBox(view)
+            let previewRevision = box.structureRevision
+            let mergedPreview = InboxMerge.refreshed(current: box.latestPage, firstPage: page)
+            let immediate = !quiet || CompanionUrgentChange.inboxRequiresImmediateApply(current: box.latestPage, next: mergedPreview)
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, asked == self.inboxTicket(view) else { return }
-                let box = self.store.inboxBox(view)
-                let merged = InboxMerge.refreshed(current: box.latestPage, firstPage: page)
-                let updatedAt: Date? = (!self.isDemoMode && !self.isDebugFrozen) ? Date() : nil
-                let updateCounts = view == .needsYou || view == .all || self.store.counts.needsCount == nil
-                let changed = self.store.applyInbox(
-                    view,
-                    page: merged,
-                    phase: .loaded,
-                    updatedAt: updatedAt,
-                    needsCount: page.askingCount,
-                    alertBadge: page.alertBadge,
-                    updateCounts: updateCounts,
-                    demo: self.usesDemoData
-                )
-                if (view == .needsYou || view == .all), asked.project == nil {
-                    self.noteShelfNeeds(merged, project: page.projectName)
+                let runBody = {
+                    let box = self.store.inboxBox(view)
+                    let prevStructureRev = box.structureRevision
+                    let merged = (prevStructureRev == previewRevision && box.latestPage?.hasLoadedMore != true)
+                        ? mergedPreview
+                        : InboxMerge.refreshed(current: box.latestPage, firstPage: page)
+                    let updatedAt: Date? = (!self.isDemoMode && !self.isDebugFrozen) ? Date() : nil
+                    let updateCounts = view == .needsYou || view == .all || self.store.counts.needsCount == nil
+                    let changed = self.store.applyInbox(
+                        view,
+                        page: merged,
+                        phase: .loaded,
+                        updatedAt: updatedAt,
+                        needsCount: page.askingCount,
+                        alertBadge: page.alertBadge,
+                        updateCounts: updateCounts,
+                        demo: self.usesDemoData
+                    )
+                    if (view == .needsYou || view == .all), asked.project == nil,
+                       box.structureRevision != prevStructureRev || self.shelfTasks.isEmpty {
+                        self.noteShelfNeeds(merged, project: page.projectName)
+                    }
+                    self.noteSuccess(changed: changed)
                 }
-                self.noteSuccess(changed: changed)
+                #if DEBUG
+                DebugScrollBenchMetrics.withSpan("inbox.apply", detail: view.rawValue) { runBody() }
+                #else
+                runBody()
+                #endif
             }
-            if quiet {
-                scrollGate.applyOrDefer(key: "inbox:\(view.rawValue)", scope: holdScope, apply)
+            if immediate {
+                scrollGate.applyImmediately(clearingKey: "inbox:\(view.rawValue)", version: seq, apply)
             } else {
-                scrollGate.applyImmediately(clearingKey: "inbox:\(view.rawValue)", apply)
+                scrollGate.applyOrDefer(key: "inbox:\(view.rawValue)", scope: holdScope, version: seq, apply)
             }
             if asked.project == nil, let badge = page.alertBadge, isActive, !isDemoMode, !isDebugFrozen {
                 try? await UNUserNotificationCenter.current().setBadgeCount(badge)
@@ -2037,17 +2120,19 @@ final class CompanionAppState {
     /// shows as one line, keeping what was read before.
     func loadResult(_ task: String, quiet: Bool = false) async {
         let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
+        let seq = nextReadSequence()
         do {
             let result = try await fetch { try await $0.taskResult(task: task) }
             guard started == epoch, demo == isDemoMode else { return }
+            let immediate = !quiet || CompanionUrgentChange.resultRequiresImmediateApply(current: store.taskBox(task).result.value, next: result)
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
                 _ = self.store.taskBox(task).setResult(Loadable(value: result, phase: .loaded))
             }
-            if quiet {
-                scrollGate.applyOrDefer(key: "result:\(task)", scope: holdScope, apply)
+            if immediate {
+                scrollGate.applyImmediately(clearingKey: "result:\(task)", version: seq, apply)
             } else {
-                scrollGate.applyImmediately(clearingKey: "result:\(task)", apply)
+                scrollGate.applyOrDefer(key: "result:\(task)", scope: holdScope, version: seq, apply)
             }
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.unsupported {
             guard started == epoch, demo == isDemoMode else { return }
@@ -2061,6 +2146,7 @@ final class CompanionAppState {
 
     func loadSteps(_ task: String, quiet: Bool = false) async {
         let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
+        let seq = nextReadSequence()
         if !quiet { _ = store.taskBox(task).setStepsPhase(.loading) }
         do {
             var steps = try await fetch { try await $0.taskSteps(task: task) }
@@ -2069,15 +2155,16 @@ final class CompanionAppState {
             #endif
             guard started == epoch, demo == isDemoMode else { return }
             let captured = steps
+            let immediate = !quiet || CompanionUrgentChange.stepsRequiresImmediateApply(current: store.taskBox(task).steps.value, next: captured)
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
                 let changed = self.store.taskBox(task).setSteps(Loadable(value: captured, phase: .loaded))
                 self.noteSuccess(changed: changed)
             }
-            if quiet {
-                scrollGate.applyOrDefer(key: "steps:\(task)", scope: holdScope, apply)
+            if immediate {
+                scrollGate.applyImmediately(clearingKey: "steps:\(task)", version: seq, apply)
             } else {
-                scrollGate.applyImmediately(clearingKey: "steps:\(task)", apply)
+                scrollGate.applyOrDefer(key: "steps:\(task)", scope: holdScope, version: seq, apply)
             }
         } catch {
             // A quiet refresh that fails also marks what is on screen as old, so the dock offers Try again over it.
@@ -2089,19 +2176,21 @@ final class CompanionAppState {
 
     func loadDiff(_ task: String, quiet: Bool = false) async {
         let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
+        let seq = nextReadSequence()
         if !quiet { _ = store.taskBox(task).setDiffPhase(.loading) }
         do {
             let diff = try await fetch { try await $0.taskDiff(task: task, run: nil) }
             guard started == epoch, demo == isDemoMode else { return }
+            let immediate = !quiet || CompanionUrgentChange.diffRequiresImmediateApply(current: store.taskBox(task).diff.value, next: diff)
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
                 let changed = self.store.taskBox(task).setDiff(Loadable(value: diff, phase: .loaded))
                 self.noteSuccess(changed: changed)
             }
-            if quiet {
-                scrollGate.applyOrDefer(key: "diff:\(task)", scope: holdScope, apply)
+            if immediate {
+                scrollGate.applyImmediately(clearingKey: "diff:\(task)", version: seq, apply)
             } else {
-                scrollGate.applyImmediately(clearingKey: "diff:\(task)", apply)
+                scrollGate.applyOrDefer(key: "diff:\(task)", scope: holdScope, version: seq, apply)
             }
         } catch {
             guard started == epoch, demo == isDemoMode, !quiet else { return }
@@ -2305,6 +2394,9 @@ final class CompanionAppState {
 
     private func flushLiveBurst(_ targets: Set<LiveBurstTarget>) async {
         guard !Task.isCancelled, isActive, !targets.isEmpty else { return }
+        #if DEBUG
+        DebugScrollBenchMetrics.mark("live_burst:\(targets.count)")
+        #endif
         if targets.contains(.everything) {
             threadRefresh &+= 1
             liveInboxReads.refresh(.everything)
@@ -2566,6 +2658,7 @@ final class CompanionAppState {
         pendingFleetForced = false
         guard !isOffline else { return }
         let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
+        let seq = nextReadSequence()
         do {
             let response = try await fetch { source in
                 if usage { return try await source.agentsLiveWithUsage() }
@@ -2575,17 +2668,25 @@ final class CompanionAppState {
             if usage { usageTiles = response.tiles }
             let tiles = response.tiles.map(\.withoutUsage)
             let lanes = tiles.compactMap(\.shelfLane)
+            let immediate = forced || CompanionUrgentChange.fleetRequiresImmediateApply(current: store.fleet.tiles, next: tiles)
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
-                if self.shelfTiles != lanes { self.shelfTiles = lanes }
-                let changed = self.store.applyLiveFleet(tiles)
-                self.noteLiveRuns(tiles)
-                self.noteSuccess(changed: changed)
+                let runBody = {
+                    if self.shelfTiles != lanes { self.shelfTiles = lanes }
+                    let changed = self.store.applyLiveFleet(tiles)
+                    self.noteLiveRuns(tiles)
+                    self.noteSuccess(changed: changed)
+                }
+                #if DEBUG
+                DebugScrollBenchMetrics.withSpan("fleet.apply") { runBody() }
+                #else
+                runBody()
+                #endif
             }
-            if forced {
-                scrollGate.applyImmediately(clearingKey: "fleet", apply)
+            if immediate {
+                scrollGate.applyImmediately(clearingKey: "fleet", version: seq, apply)
             } else {
-                scrollGate.applyOrDefer(key: "fleet", scope: holdScope, apply)
+                scrollGate.applyOrDefer(key: "fleet", scope: holdScope, version: seq, apply)
             }
         } catch {
             if usage && started == epoch { usageTiles = [] }
@@ -2601,20 +2702,22 @@ final class CompanionAppState {
     /// Loads live worktree diff (`run.diff`) for an active run, falling back cleanly if unavailable.
     func loadLiveRunDiff(runId: Int, taskId: String, quiet: Bool = false) async {
         let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
+        let seq = nextReadSequence()
         let box = store.runBox(runId)
         if !quiet { _ = box.setDiffPhase(.loading) }
         do {
             let live = try await fetch { try await $0.liveRunDiff(runId: runId) }
             guard started == epoch, demo == isDemoMode else { return }
+            let immediate = !quiet || box.diff.value == nil || box.diff.value?.live != live.live
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
                 let changed = self.store.runBox(runId).setDiff(Loadable(value: live, phase: .loaded))
                 self.noteSuccess(changed: changed)
             }
-            if quiet {
-                scrollGate.applyOrDefer(key: "runDiff:\(runId)", scope: holdScope, apply)
+            if immediate {
+                scrollGate.applyImmediately(clearingKey: "runDiff:\(runId)", version: seq, apply)
             } else {
-                scrollGate.applyImmediately(clearingKey: "runDiff:\(runId)", apply)
+                scrollGate.applyOrDefer(key: "runDiff:\(runId)", scope: holdScope, version: seq, apply)
             }
         } catch {
             guard started == epoch, demo == isDemoMode else { return }
@@ -2973,21 +3076,19 @@ final class CompanionAppState {
     var decideDeckState: Loadable<DecideDeckResponse> { store.decideDeck.state }
 
     func loadDecideDeck(quiet: Bool = false) async {
-        let started = epoch, demo = isDemoMode, holdScope = currentScrollScope
+        let started = epoch, demo = isDemoMode
+        let seq = nextReadSequence()
         if !quiet { _ = store.decideDeck.setPhase(.loading) }
         do {
             let deck = try await fetch { try await $0.decideDeck() }
             guard started == epoch, demo == isDemoMode else { return }
+            // Decide deck holds approvals and questions — always apply immediately.
             let apply: @MainActor () -> Void = { [weak self] in
                 guard let self, started == self.epoch, demo == self.isDemoMode else { return }
                 let changed = self.store.decideDeck.set(Loadable(value: deck, phase: .loaded))
                 self.noteSuccess(changed: changed)
             }
-            if quiet {
-                scrollGate.applyOrDefer(key: "decideDeck", scope: holdScope, apply)
-            } else {
-                scrollGate.applyImmediately(clearingKey: "decideDeck", apply)
-            }
+            scrollGate.applyImmediately(clearingKey: "decideDeck", version: seq, apply)
         } catch {
             guard !quiet, started == epoch, demo == isDemoMode else { return }
             _ = store.decideDeck.setPhase(failurePhase(error, keeping: store.decideDeck.state))
@@ -4426,17 +4527,23 @@ final class CompanionAppState {
                 snapshot = CompanionSnapshot(machineId: current.record.machineId, deviceId: current.record.deviceId, savedAt: Date(), workspaceLabel: current.displayLabel)
             }
             guard var snapshot else { return }
+            let savedAt = Date()
             snapshot.inbox[WorkView.needsYou.rawValue] = InboxPage(firstPage: n)
             snapshot.inbox[WorkView.running.rawValue] = InboxPage(rows: r.rows, otherNeeds: [], next: r.next)
+            var savedMap = snapshot.inboxSavedAt ?? [:]
+            savedMap[WorkView.needsYou.rawValue] = savedAt
+            savedMap[WorkView.running.rawValue] = savedAt
+            snapshot.inboxSavedAt = savedMap
             snapshot.needsCount = n.askingCount
-            snapshot.savedAt = Date()
+            snapshot.savedAt = savedAt
             snapshot.workspaceLabel = current.displayLabel
             // On screen meanwhile: its own reads take over the snapshot.
             if activeMacID != mac.id {
                 macSnapshots[mac.id] = snapshot
                 publishSurfaces()
                 let store = snapshots
-                Task.detached(priority: .utility) { try? store.save(snapshot) }
+                let rev = store.nextRevision(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+                Task.detached(priority: .utility) { _ = try? store.save(snapshot, revision: rev) }
             }
         } catch {
             if case .refused = CompanionConnectionPolicy.verdict(for: error), !session.retired, let current = pairings.mac(mac.id) {
@@ -4978,18 +5085,27 @@ extension CompanionAppState {
             guard let self, self.supportsLists, !self.usesDemoData, self.canRunActions else { return }
             self.listRevision += 1
             let scope = self.canvasSession, ticket = self.listRevision, holdScope = self.currentScrollScope
+            let seq = self.nextReadSequence()
             do {
                 let saved = try await self.fetch { try await $0.listPreferences() }
                 guard scope == self.canvasSession, ticket == self.listRevision else { return }
                 self.actOwner()?.workKeys.settleArchivedItems(in: saved)
+                let immediate = !quiet || CompanionUrgentChange.listsRequiresImmediateApply(current: self.store.lists.preferences, next: saved)
                 let apply: @MainActor () -> Void = {
                     guard scope == self.canvasSession else { return }
-                    if self.store.applyLists(saved, demo: self.usesDemoData) { self.scheduleSnapshot() }
+                    let runBody = {
+                        if self.store.applyLists(saved, demo: self.usesDemoData) { self.scheduleSnapshot() }
+                    }
+                    #if DEBUG
+                    DebugScrollBenchMetrics.withSpan("lists.apply") { runBody() }
+                    #else
+                    runBody()
+                    #endif
                 }
-                if quiet {
-                    self.scrollGate.applyOrDefer(key: "lists", scope: holdScope, apply)
+                if immediate {
+                    self.scrollGate.applyImmediately(clearingKey: "lists", version: seq, apply)
                 } else {
-                    self.scrollGate.applyImmediately(clearingKey: "lists", apply)
+                    self.scrollGate.applyOrDefer(key: "lists", scope: holdScope, version: seq, apply)
                 }
             } catch {
                 guard !quiet, scope == self.canvasSession, !Task.isCancelled else { return }

@@ -142,6 +142,67 @@ final class ScrollPerformanceTests: XCTestCase {
         XCTAssertTrue(flushed)
     }
 
+    func testScrollPauseGateRejectsOlderOutOfOrderReadsWhileScrollingAndIdle() {
+        let gate = ScrollPauseGate(scope: "mac-a")
+        var applied: [String] = []
+
+        // While scrolling, newer read #2 arrives first, then slower older read #1 finishes.
+        gate.setScrolling(true, surface: "for-you")
+        gate.applyOrDefer(key: "inbox:all", version: 2) { applied.append("read-2") }
+        gate.applyOrDefer(key: "inbox:all", version: 1) { applied.append("read-1-deferred") }
+        gate.applyImmediately(clearingKey: "inbox:all", version: 1) { applied.append("read-1-urgent") }
+        XCTAssertEqual(applied, [], "Older read must not clear or overwrite newer buffered read")
+        XCTAssertEqual(gate.pendingCount, 1)
+
+        // Ending scroll lands only read #2.
+        gate.setScrolling(false, surface: "for-you")
+        XCTAssertEqual(applied, ["read-2"])
+
+        // When idle, older read #1 or #2 arriving after #4 is still dropped.
+        gate.applyOrDefer(key: "inbox:all", version: 4) { applied.append("read-4") }
+        gate.applyOrDefer(key: "inbox:all", version: 3) { applied.append("read-3-deferred") }
+        gate.applyImmediately(clearingKey: "inbox:all", version: 3) { applied.append("read-3-urgent") }
+        XCTAssertEqual(applied, ["read-2", "read-4"])
+    }
+
+    func testScrollPauseGateReleaseAllSurfacesFlushesHeldUpdatesAndUnpausesCoalescer() async {
+        let clock = ManualClock()
+        var applied: [String] = []
+        var flushes: [Set<String>] = []
+        var flushSignal: CheckedContinuation<Void, Never>?
+
+        let gate = ScrollPauseGate(scope: "mac-a")
+        let coalescer = LiveRefreshCoalescer<String>(
+            window: .milliseconds(220),
+            sleep: { duration in try await clock.sleep(duration) },
+            onFlush: { batch in
+                flushes.append(batch)
+                flushSignal?.resume()
+                flushSignal = nil
+            }
+        )
+        gate.addListener { scrolling in coalescer.setPaused(scrolling) }
+
+        // Scroll view starts scrolling and then unmounts / backgrounds without firing setScrolling(false).
+        gate.setScrolling(true, surface: "for-you")
+        gate.applyOrDefer(key: "inbox:all", version: 1) { applied.append("buffered-inbox") }
+        coalescer.receive("work")
+        XCTAssertTrue(gate.isScrolling)
+        XCTAssertEqual(applied, [])
+        XCTAssertEqual(flushes, [])
+
+        // Tab switch, reconnect, or foreground return clears stuck surfaces and flushes everything immediately.
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            flushSignal = cont
+            gate.releaseAllSurfacesAndFlush()
+        }
+
+        XCTAssertFalse(gate.isScrolling)
+        XCTAssertEqual(gate.pendingCount, 0)
+        XCTAssertEqual(applied, ["buffered-inbox"])
+        XCTAssertEqual(flushes, [["work"]])
+    }
+
     // MARK: - LiveRefreshCoalescer
 
     func testCoalescerMergesBurstIntoSingleFlush() async {
@@ -325,5 +386,32 @@ final class ScrollPerformanceTests: XCTestCase {
         let midA = ShelfScrollViewport(offsetY: 220, contentHeight: 1400, viewportHeight: 750)
         let midB = ShelfScrollViewport(offsetY: 420, contentHeight: 1400, viewportHeight: 750)
         XCTAssertEqual(midA, midB)
+    }
+
+    // MARK: - RelativeTime fast UTC parser
+
+    func testRelativeTimeFastUTCParserMatchesISO8601() {
+        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+
+        let samples = [
+            "1970-01-01T00:00:00Z",
+            "2024-02-29T23:59:59Z",
+            "2026-12-28T18:20:05Z",
+            "2026-12-28T18:20:05.250Z",
+            "2026-12-28T10:20:05-08:00",
+        ]
+        for raw in samples {
+            let expected = isoFrac.date(from: raw) ?? iso.date(from: raw)
+            let actual = RelativeTime.date(raw)
+            XCTAssertNotNil(expected)
+            XCTAssertNotNil(actual)
+            if let expected, let actual {
+                XCTAssertEqual(actual.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.0005, "Mismatch for \(raw)")
+            }
+        }
+        XCTAssertNil(RelativeTime.date("2026-02-31T00:00:00Z"))
+        XCTAssertNil(RelativeTime.date("not-a-date"))
     }
 }

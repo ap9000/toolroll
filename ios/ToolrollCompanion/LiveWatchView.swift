@@ -666,12 +666,24 @@ struct LiveWatchView: View {
 
     private func appendMain(_ record: LiveRecord) {
         streamBuffer.appendMain(record)
-        scheduleBufferedFlush()
+        if LiveWatchFeedBuilder.recordRequiresImmediateFlush(record) {
+            appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+                drainBufferedRecords()
+            }
+        } else {
+            scheduleBufferedFlush()
+        }
     }
 
     private func appendSub(_ record: LiveRecord) {
         streamBuffer.appendSub(record)
-        scheduleBufferedFlush()
+        if LiveWatchFeedBuilder.recordRequiresImmediateFlush(record) {
+            appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+                drainBufferedRecords()
+            }
+        } else {
+            scheduleBufferedFlush()
+        }
     }
 
     private func scheduleBufferedFlush() {
@@ -711,6 +723,9 @@ struct LiveWatchView: View {
                 appendMain(record)
             }
             if !Task.isCancelled {
+                appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+                    drainBufferedRecords()
+                }
                 phase = .finished
                 AccessibilityNotification.Announcement("This run finished").post()
             }
@@ -744,6 +759,9 @@ struct LiveWatchView: View {
                 }
             }
             if !Task.isCancelled {
+                appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
+                    drainBufferedRecords()
+                }
                 phase = .finished
                 AccessibilityNotification.Announcement("This run finished").post()
             }
@@ -787,14 +805,14 @@ struct LiveWatchView: View {
 
 // MARK: - Supporting Models & Subviews
 
-/// Non-observable queue that accumulates incoming watch records while the user is scrolling so
-/// zero records are lost and zero SwiftUI state writes occur under a moving finger.
+/// Non-observable bounded queue that accumulates incoming watch records while the user is scrolling
+/// so memory stays bounded, skipped counts are preserved explicitly via `.cut`, and zero SwiftUI
+/// state writes occur under a moving finger.
 @MainActor
 private final class LiveWatchStreamBuffer {
     var active = true
     private var nextId = 0
-    private var pendingMain: [LiveRecord] = []
-    private var pendingSub: [LiveRecord] = []
+    private var queue = LiveWatchPendingBuffer(limit: LiveWatchFeedBuilder.defaultKeep)
 
     func makeEntry(_ record: LiveRecord) -> LiveWatchEntry {
         defer { nextId += 1 }
@@ -802,38 +820,31 @@ private final class LiveWatchStreamBuffer {
     }
 
     func appendMain(_ record: LiveRecord) {
-        pendingMain.append(record)
+        queue.appendMain(record)
     }
 
     func appendSub(_ record: LiveRecord) {
-        pendingSub.append(record)
+        queue.appendSub(record)
     }
 
     func takeMain() -> [LiveRecord] {
-        guard !pendingMain.isEmpty else { return [] }
-        let out = pendingMain
-        pendingMain.removeAll(keepingCapacity: true)
-        return out
+        queue.takeMain()
     }
 
     func takeSub() -> [LiveRecord] {
-        guard !pendingSub.isEmpty else { return [] }
-        let out = pendingSub
-        pendingSub.removeAll(keepingCapacity: true)
-        return out
+        queue.takeSub()
     }
 
     func clearMain() {
-        pendingMain.removeAll(keepingCapacity: true)
+        queue.clearMain()
     }
 
     func clearSub() {
-        pendingSub.removeAll(keepingCapacity: true)
+        queue.clearSub()
     }
 
     func clear() {
-        clearMain()
-        clearSub()
+        queue.clear()
     }
 }
 

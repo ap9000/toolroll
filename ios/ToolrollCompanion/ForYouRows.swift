@@ -13,7 +13,19 @@ struct ScrollPauseModifier: ViewModifier {
         if #available(iOS 18, *) {
             content
                 .onScrollPhaseChange { _, phase in
-                    gate.setScrolling(phase != .idle, surface: surface)
+                    let scrolling = phase != .idle
+                    #if DEBUG
+                    DebugScrollBenchMetrics.mark("scroll_phase:\(phase)")
+                    if !scrolling {
+                        DebugScrollBenchMetrics.withSpan("scroll_gate.release", detail: surface) {
+                            gate.setScrolling(false, surface: surface)
+                        }
+                    } else {
+                        gate.setScrolling(true, surface: surface)
+                    }
+                    #else
+                    gate.setScrolling(scrolling, surface: surface)
+                    #endif
                 }
                 .onDisappear {
                     gate.setScrolling(false, surface: surface)
@@ -64,6 +76,7 @@ struct TaskLiveTickObserver: View {
 struct GroupedRowActions: ViewModifier {
     let app: CompanionAppState
     let row: WorkRow?
+    var dialogs: RowActionDialogs? = nil
     let select: ((String) -> Void)?
     let open: (String) -> Void
     let watch: (WorkRow, Int) -> Void
@@ -74,6 +87,7 @@ struct GroupedRowActions: ViewModifier {
                 app: app,
                 taskBox: app.taskBox(row.id),
                 fallbackRow: row,
+                dialogs: dialogs,
                 select: select,
                 open: open,
                 watch: watch
@@ -90,6 +104,7 @@ private struct GroupedTaskRowContext<Content: View>: View {
     let app: CompanionAppState
     let taskBox: TaskItemBox
     let fallbackRow: WorkRow
+    let dialogs: RowActionDialogs?
     let select: ((String) -> Void)?
     let open: (String) -> Void
     let watch: (WorkRow, Int) -> Void
@@ -99,6 +114,7 @@ private struct GroupedTaskRowContext<Content: View>: View {
         let row = taskBox.row ?? fallbackRow
         content().modifier(WorkRowPeekContextMenu(
             appState: app, row: row, steps: taskBox.steps.value, liveTile: taskBox.liveTile,
+            listState: taskBox.listState, dialogs: dialogs,
             onOpen: { open(row.id) }, onWatchLive: { watch(row, $0) },
             select: select.map { enter in { enter(row.id) } }
         ))
