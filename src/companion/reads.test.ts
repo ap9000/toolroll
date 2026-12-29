@@ -154,7 +154,7 @@ describe("the phone's reads, as its account", () => {
       { status: "needs-decision", key: "lock", question },
       { status: "needs-decision", key: "scope", question: "Include archives?" },
     ] }, T0);
-    const read = async () => await reads.taskSteps(principal, { task }) as { agentQuestion: { id: number; digest: string } };
+    const read = async () => await reads.taskSteps(principal, { task }, true) as { agentQuestion: { id: number; digest: string } };
     const ask = (await read()).agentQuestion;
     expect(ask).toMatchObject({ text: question, run, closed: null });
     const params = { action: "task-reply", task, run, target: ask.id, digest: ask.digest, note: "Keep the lock." };
@@ -174,13 +174,18 @@ describe("the phone's reads, as its account", () => {
     closeRunQuestions(store, run, T0);
     expect(await refusal(() => act(late))).toMatchObject({ code: "changed" });
     expect((await read()).agentQuestion).toMatchObject({ id: next.id, closed: expect.any(String) });
+    place("waiting", repo);
+    place("cancelled", repo);
+    expect(store.addEdge("waiting", "cancelled").ok).toBe(true);
+    store.setTaskState("cancelled", "cancelled", T0);
+    expect(await reads.taskSteps(principal, { task: "waiting" }, true)).not.toHaveProperty("recovery");
     const ref = place("t-held", repo);
     store.hold(ref, "Waiting for confirmation", null, T0);
-    const held = await reads.taskSteps(principal, { task: "t-held" }) as { releasable: { id: number; digest: string } };
+    const held = await reads.taskSteps(principal, { task: "t-held" }, true) as { releasable: { id: number; digest: string } };
     const release = await sign({ action: "release-hold", task: "t-held", target: held.releasable.id, digest: held.releasable.digest });
     store.holdOwned({ taskRef: ref, ownerKind: "backoff", ownerId: `launch:${ref}`, reason: "Launch stopped.", until: null }, T0);
     expect(await refusal(() => act(release))).toMatchObject({ code: "changed" });
-    const both = await reads.taskSteps(principal, { task: "t-held" }) as typeof held;
+    const both = await reads.taskSteps(principal, { task: "t-held" }, true) as typeof held;
     expect(both.releasable).toMatchObject({ reason: "Waiting for confirmation\nLaunch stopped." });
     const fresh = await sign({ action: "release-hold", task: "t-held", target: both.releasable.id, digest: both.releasable.digest });
     const session = { ...fresh, assertion: { useFreshSession: true } };

@@ -1,3 +1,4 @@
+import { applyRecovery, changedRequest } from "../native-recovery.js";
 import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
 import { cardButtonProject } from "../chat-card.js";
@@ -1214,6 +1215,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const provider = url.pathname.split("/")[2]!;
     if (!isProviderId(provider)) return refuse(response, who, 400, "unknown provider", "/");
     if (who.role !== "approver") return refuse(response, who, 403, "Only an operator can resume an agent's work.", "/");
+    const body = readForm(ctx.posted, CONSOLE_FORMS.resumeTasks);
+    if (body.has("shown") || body.has("task")) {
+      if (who.via !== "cookie" || who.authority === "local-owner" || store.isDemo() ||
+          !applyRecovery(store, body.get("task") ?? "", who.name, clock(), "resume", body.get("shown") ?? "", visible, provider))
+        return refuse(response, who, 409, changedRequest, "/");
+      return redirect(response, "/");
+    }
     liftAuthPause(store, provider, "person", who.name, clock());
     return redirect(response, "/");
   }

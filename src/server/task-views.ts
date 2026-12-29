@@ -681,6 +681,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
               }
             : null,
           canEditRoute: who.role === "approver",
+          canChangeDependencies: who.via === "cookie" && who.authority !== "local-owner" && runtime.store.isInstanceOperator(who.name),
           // Results routing (slice 1): the family's saved record, or the one its rows give now; never a reason to fail the page.
           resultRecord: resultRecordWordsOf(runtime.store, taskId, runtime.evidenceRoot, now),
           spendDefaults: runtime.store.getSpendDefaults(),

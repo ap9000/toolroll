@@ -26,7 +26,7 @@ import { checkAccessHere, type CheckAccess } from "./check-access.js";
 import { PROJECT_SANDBOX_DEFAULT } from "./legacy-access.js";
 import { defaultEffortFor, isProviderId, providerEffort, validateSpec, type AgentSpec, type EffortLevel, type Phase, type ProviderId } from "./provider.js";
 import type { Store, TaskRef } from "./store.js";
-import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type UnattendedPermissionMode } from "./scope.js";
+import { ACP_LIMITS, CLAUDE_LIMITS, CODEX_SHAPED_LIMITS, GEMINI_LIMITS, PI_LIMITS, type ExecutionProfile, type Scope, type UnattendedPermissionMode } from "./scope.js";
 import { buildsOnly, isAcpProvider, ownSignInOf } from "./acp-agents.js";
 import { exactModelId, legEffort, legOf, phaseBar, PHASES, recommendRoute, routeFromJson, routeProblems, sameSpec, type CandidateTier, type ExactSpec, type PhaseRoute, type RouteCandidate, type RouteCandidates, type RouteEvidenceKind } from "./phase-routing.js";
 import { readAuthModeStrict } from "./keys.js";
@@ -841,6 +841,30 @@ export function resolveAgentAuthority(store: Store, repo: string, acceptance: re
     candidates: candidates.candidates,
     overrides: [],
   });
+  return authorityForRoute(store, repo, route, candidates.candidates);
+}
+
+export function builderResolvesTask(store: Store, ref: TaskRef, scope: Scope, builder: ExactSpec, by: string, now: Date) {
+  if (!ref.repo || ref.routeOverrides === null) return false;
+  const plan = exactPinOf(ref.planProvider ?? null, ref.planModel ?? null, "plan");
+  const build = exactPinOf(ref.agentProvider ?? null, ref.agentModel ?? null, "build");
+  const choices = taskAgentChoicesOf(ref);
+  if (!plan.ok || !build.ok || !choices.ok) return false;
+  const pins = { plan: plan.pin, build: build.pin };
+  const candidates = resolveRouteCandidates(store, ref.repo, pins);
+  if (!candidates.ok) return false;
+  const route = recommendRoute({
+    qualityMode: scope.qualityMode ?? "default",
+    evidence: [...new Set(scope.acceptance.flatMap(one => one.evidence))] as RouteEvidenceKind[],
+    publication: store.publicationAuthorityOf(ref.repo, now),
+    candidates: candidates.candidates, pins, taskChoices: choices.choices, size: ref.sizing ?? null, headroom: store.planHeadroom(now),
+    overrides: [...(ref.routeOverrides ?? []).filter(one => one.phase !== "build"),
+      { phase: "build", provider: builder.provider, model: builder.model, by, at: now.toISOString() }],
+  });
+  return sameSpec(builder, legOf(route, "build")) && authorityForRoute(store, ref.repo, route, candidates.candidates, ref).ok;
+}
+
+function authorityForRoute(store: Store, repo: string, route: PhaseRoute, candidates: RouteCandidates, ref?: TaskRef): AgentAuthority {
   const problems = routeProblems(route);
   if (problems.length > 0) return { ok: false, problem: problems.join("; ") };
   const build = legOf(route, "build");
@@ -848,10 +872,11 @@ export function resolveAgentAuthority(store: Store, repo: string, acceptance: re
   // The repair model rides as a flag only when the leg says more than
   // "the build's own model" — an inheriting repair stays the stable
   // literal "inherit" (= the exact build model), as saveScope files it.
-  const inheriting = candidates.candidates.repair.routine === null && repair.chosen === "recommended" && repair.tier === "routine" && repair.model === build.model;
+  const inheriting = candidates.repair.routine === null && repair.chosen === "recommended" && repair.tier === "routine" && repair.model === build.model;
   const buildEffort = legEffort(route, "build");
   const repairEffort = legEffort(route, "repair");
-  const resolved = resolveScopeProfile(store, repo, undefined, {
+  const resolved = resolveScopeProfile(store, repo, ref && { agentProvider: ref.agentProvider, agentModel: ref.agentModel }, {
+    ...(ref && { permissionMode: store.orgPolicy().ceiling === "escalated" ? ref.permissionMode ?? store.permissionDefault().mode : "auto" }),
     provider: build.provider,
     model: build.model,
     ...(inheriting ? {} : { repairModel: repair.model }),

@@ -185,6 +185,7 @@ describe("streams and links (L3–L6)", () => {
 
 test("a paired phone can read What's new when advertised", async () => {
   const { engine, pair } = engineOf({
+    taskSteps: (_p, _params, recovery) => ({ recovery: recovery === true }),
     whatsNew: (p, params) => ({ kind: p.kind, before: params["before"] }),
     runWatchSubscribe: () => ({ ok: true, unsubscribe: () => {} }),
   });
@@ -192,6 +193,10 @@ test("a paired phone can read What's new when advertised", async () => {
   const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
   expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["watches.v2", "whats-new.v1"] } });
   expect(await s.call("whats-new", { before: "0.9.202" })).toMatchObject({ ok: true, result: { kind: "paired-device", before: "0.9.202" } });
+  expect(await s.call("task.steps")).toMatchObject({ result: { recovery: false } });
+  const upgraded = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+  expect(await upgraded.call("device.hello", { features: ["task.recovery.v1"] })).toMatchObject({ result: { features: expect.arrayContaining(["task.recovery.v1"]) } });
+  expect(await upgraded.call("task.steps")).toMatchObject({ result: { recovery: true } });
 });
 
 describe("lead chat routes (ADR 0006)", () => {

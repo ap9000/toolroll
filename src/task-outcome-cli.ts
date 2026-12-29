@@ -20,7 +20,7 @@ import { activeRemote } from './remote-run.js';
 import { underAgent } from './prompt.js';
 import { landingOf, publishesThroughPullRequests } from './local-landing.js';
 
-export async function runTaskOutcomeCommand(action: 'complete' | 'revise', positional: readonly string[], flags: Map<string, string | true>, context: {
+export async function runTaskOutcomeCommand(action: 'complete' | 'revise' | 'unblock', positional: readonly string[], flags: Map<string, string | true>, context: {
   store: Store; evidenceRoot: string; json: boolean; write: (line: string) => void; now: Date;
   operator: () => Promise<VerifiedApprover | null>;
   /** The command it answers as: `task accept --finish` is this same completion under its own name. */
@@ -29,11 +29,29 @@ export async function runTaskOutcomeCommand(action: 'complete' | 'revise', posit
   caller?: () => ShellCaller;
 }): Promise<number> {
   const command = context.command ?? `task ${action}`;
-  const emit = (result: { ok: boolean; reason?: string; message?: string; result?: unknown; pullRequest?: unknown }, lines?: string[]) => {
+  const emit = (result: { ok: boolean; reason?: string; message?: string; result?: unknown; pullRequest?: unknown; blocked?: string; blocker?: string }, lines?: string[]) => {
     context.write(context.json ? envelopeJson({ ...result, command }) : result.ok ? (lines ?? []).join('\n') : result.message ?? 'The action was refused.');
     return result.ok ? 0 : result.reason === 'usage' ? 2 : 3;
   };
   const fail = (reason: string, message: string) => emit({ ok: false, reason, message });
+  if (action === 'unblock') {
+    const { store, now } = context;
+    const task = positional[0], on = flags.get('on'), key = flags.get('key');
+    if (!task || typeof on !== 'string') return fail('usage', 'Use toolroll task unblock <id> --on <id> --as <operator>.');
+    const actor = currentActor();
+    if (actor?.lead || actor?.grok) return fail('refused', 'Only an instance operator can remove a dependency.');
+    const operator = await context.operator();
+    const removed = operator && store.transact(() => {
+      if (!reproveApprover(store, operator).ok || !store.isInstanceOperator(operator.name)) return null;
+      const remote = activeRemote();
+      if (remote && ![task, on].every(id => remote.allows(store.lookupRef(id)?.repo ?? null))) return null;
+      if (!store.getTask(task)) return { ok: false, reason: 'unknown-task' };
+      return store.removeEdge(task, on, { at: now, ...(typeof key === 'string' && { idempotencyKey: key }) });
+    });
+    if (!removed) return fail('refused', 'Only an instance operator can remove a dependency.');
+    if (!removed.ok) return fail(removed.reason, removed.reason === 'unknown-task' ? 'Unknown task.' : task + ' was not waiting on ' + on);
+    return emit({ ok: true, blocked: task, blocker: on }, [task + ' no longer waits for ' + on + '.']);
+  }
   if (currentActor()?.grok === true && action === 'complete') {
     return fail('grok-forbidden', 'Grok Bot cannot accept or complete tasks. Open the console link to accept it yourself.');
   }

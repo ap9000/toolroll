@@ -742,7 +742,7 @@ ${process.platform === "win32" ? "  toolroll config unconfined-agents [allow|ref
   toolroll task state <id> <state> [--reason <text>]   queued|running|done|failed|cancelled
       [--replaced-by <id>]              cancelled because <id> replaces it: it reads "Replaced by <id>"
   toolroll task block <id> --on <id> <id> waits for <on>
-  toolroll task unblock <id> --on <id>  stop waiting for <on>
+  toolroll task unblock <id> --on <id> --as <operator>  stop waiting for <on>
   toolroll task next <id> [--undo]   move it to the front of ITS
                                         queue (scheduling only — approval
                                         is still required); --undo puts it
@@ -11391,6 +11391,7 @@ function taskAction(
   context: Context,
 ): number | Promise<number> {
   switch (action) {
+    case "unblock":
     case "complete":
     case "revise":
       // Local-owner slice 1: the terminal's local owner accepts on its own road, which never checks a password; chosen
@@ -11451,8 +11452,6 @@ function taskAction(
       return askTask(rest, flags, context);
     case "block":
       return blockTask(rest, flags, context);
-    case "unblock":
-      return unblockTask(rest, flags, context);
     case "next":
       return nextTask(rest, flags, context);
     case "steer":
@@ -12827,25 +12826,6 @@ function pauseRunningBuild(
     asked.duplicate ? `Build #${named} of ${id} was already asked to pause with that request; nothing changed.`
       : note === undefined ? `Pausing build #${named} of ${id}. Its next note continues it; \`task stop\` ends it.`
       : `Pausing build #${named} of ${id}, then sending your note. \`task show ${id}\` says when it has been read.`,
-  ]);
-}
-
-/** The mirror of block: stop waiting. Removal cannot create a cycle. */
-function unblockTask(
-  positional: readonly string[],
-  flags: Map<string, string | true>,
-  context: Context,
-): number {
-  const { store, write, json } = context;
-  const id = positional[0];
-  const on = text(flags, "on");
-  if (id === undefined || on === undefined) return fail(write, json, "task unblock", "usage", "`toolroll task unblock <id> --on <id>`", EXIT.usage);
-  if (store.getTask(id) === null) return fail(write, json, "task unblock", "unknown-task", `no task \`${id}\``, EXIT.refused);
-
-  const result = store.removeEdge(id, on, mutationFrom(flags, context.now));
-  if (!result.ok) return fail(write, json, "task unblock", "not-waiting", `${id} was not waiting on ${on}`, EXIT.refused);
-  return succeed(write, json, "task unblock", { blocked: id, blocker: on }, () => [
-    `${id} no longer waits for ${on}.`,
   ]);
 }
 

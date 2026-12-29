@@ -1,3 +1,4 @@
+import { visibleProposal } from "./chat-task-actions.js";
 import { cardPlainOf, isCardProposal } from "./chat-card.js";
 import { chatEstimates } from "./spend.js";
 import { currentLocalOwner } from "./local-owner.js";
@@ -275,7 +276,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     carryLeadFollow(store, who, session, thread, true, now);
   }
 
-  const pendingProposals = (): LeadProposal[] => store.listLeadProposals(thread.id, ["pending"]);
+  const pendingProposals = (): LeadProposal[] => store.listLeadProposals(thread.id, ["pending"]).filter(p => visibleProposal(store, who.name, p));
   // Ordinals are assigned once per proposal and never reused within this
   // run (slice-2 review, finding 4): `confirm 2` means the card printed as
   // 2, whatever the console did to its neighbours meanwhile.

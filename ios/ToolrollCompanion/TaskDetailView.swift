@@ -313,7 +313,9 @@ struct TaskDetailView: View {
             }
         }
         .onDisappear { appState.unfocusLiveTask(taskId) }
-        .sheet(isPresented: Binding(get: { recoverySettings != nil }, set: { if !$0 { recoverySettings = nil } })) {
+        .sheet(isPresented: Binding(get: { recoverySettings != nil }, set: { if !$0 { recoverySettings = nil } }), onDismiss: {
+            Task { await appState.loadTask(taskId, quiet: true) }
+        }) {
             SettingsView(appState: appState, initialPage: recoverySettings)
         }
         .onChange(of: liveAsk?.id, initial: true) { _, id in
@@ -2107,6 +2109,10 @@ struct TaskDetailView: View {
             pausedBar
         } else if steps.failure != nil {
             recoveryAction
+        } else if let request = cards.recovery, request.choices?.isEmpty == true {
+            Button(request.kind == "route" ? "Set up agents" : "Open projects") {
+                recoverySettings = request.kind == "route" ? .agents : .projects
+            }.buttonStyle(ThemeButtonStyle())
         } else if let request = cards.recovery, request.kind != "plan" && needsPasskeySetup {
             ApprovalsNeedPasskeyCard(appState: appState)
         } else if let request = cards.recovery {

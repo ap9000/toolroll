@@ -47,7 +47,7 @@ import { RESULT_IMAGES_PER_TURN_CAP, selectResultImages, type ResultImagePick } 
 import { CHAT_CONTROLS, chatControlHref, isChatControl, type ChatControl } from "./chat-controls.js";
 import { taskLinkOf } from "./task-link.js";
 import { LIMITS } from "./decision.js";
-import { CHAT_TASK_ACTIONS, chatTaskRun, chatTaskStamp, isChatTaskAction } from "./chat-task-actions.js";
+import { CHAT_TASK_ACTIONS, chatTaskRun, chatTaskStamp, isChatTaskAction, mayChangeDependency, operatorRequired } from "./chat-task-actions.js";
 /**
  * The lead's tools (mate arc §2): reads over the approver's ceiling and
  * proposals that become rows — never a write. Every result passes through
@@ -1175,10 +1175,11 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_task_action: {
-    description: "Propose stop/resume/retry/plan/wait_for/stop_waiting/run_checks/run_full_checks/add_tests for currentExecution. Stop/resume needs get_task control.run; resume is the person's own approval, on its card. run_checks and run_full_checks check the latest result's exact commit; add_tests files a task to write tests for it.",
+    description: "Propose stop/resume/retry/plan/wait_for/stop_waiting/run_checks/run_full_checks/add_tests for currentExecution. Only instance operators can stop_waiting. Stop/resume needs get_task control.run; resume is the person's own approval, on its card. run_checks and run_full_checks check the latest result's exact commit; add_tests files a task to write tests for it.",
     handle: (ctx, args) => {
       const task = taskIdOf(args), operation = args["operation"];
       if (task === null || !isChatTaskAction(operation)) return { ok: false, message: "Choose a task and an available action." };
+      if (!mayChangeDependency(ctx.store, ctx.who.name, operation)) return { ok: false, message: operatorRequired };
       const stamp = chatTaskStamp(ctx.store, ctx.who, task);
       if (stamp === null) return { ok: false, message: "Read the current task version before proposing this action." };
       const run = operation === "stop" || operation === "resume" ? chatTaskRun(ctx.store, task, operation, ctx.now) : null;
@@ -1196,8 +1197,8 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   },
   get_controls: {
     description: "List chat actions and UI controls; links execute nothing.",
-    handle: () => ({ ok: true, body: {
-      confirmedInChat: ["create task", "change scope", "choose agents", "prioritize", "assign worker", "hold", "remove hold", "guide next attempt", "repair dependency", "add or remove dependency", "retry task", "request plan", "stop current attempt", "review resume with password", "answer decision", "save result feedback", "request same-task revision", "create or change a flow", "add, move, approve or send back a flow card"],
+    handle: ctx => ({ ok: true, body: {
+      confirmedInChat: ["create task", "change scope", "choose agents", "prioritize", "assign worker", "hold", "remove hold", "guide next attempt", "repair dependency", ctx.store.isInstanceOperator(ctx.who.name) ? "add or remove dependency" : "add dependency", "retry task", "request plan", "stop current attempt", "review resume with password", "answer decision", "save result feedback", "request same-task revision", "create or change a flow", "add, move, approve or send back a flow card"],
       existingControls: Object.entries(CHAT_CONTROLS).map(([id, entry]) => ({ id, label: entry.label, needsTask: "target" in entry, needsProject: id === "skills" || id === "tools" })),
       rule: "Approvals, credentials and dedicated controls retain their existing checks. Never claim a control was used just because its card is shown.",
     } }),
@@ -2517,7 +2518,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   propose_dependency_repair: {
-    description: "Read get_task. Retry failed dependency, replace with unfinished work, or unlink; confirm graph change.",
+    description: "Read get_task. Retry a failed dependency. Only instance operators can replace or remove it.",
     handle: (ctx, args) => {
       const taskId = taskIdOf(args);
       const ref = taskId === null ? null : admittedRef(ctx, taskId);
@@ -2526,17 +2527,18 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       if (blocker === null || !ctx.store.blockers(taskId).includes(blocker)) {
         return { ok: false, message: "that task is no longer waiting for the selected work — read it again with get_task" };
       }
+      if (!mayChangeDependency(ctx.store, ctx.who.name, args["operation"])) return { ok: false, message: operatorRequired };
+      if (!admittedRef(ctx, blocker)) return notFound();
       const blockedBy = ctx.store.getTask(blocker);
       if (blockedBy === null || (blockedBy.state !== "failed" && blockedBy.state !== "cancelled")) {
         return { ok: false, message: "the task it was waiting for is no longer failed or cancelled — read the task again" };
       }
       const operation = args["operation"];
       if (operation !== "retry" && operation !== "unlink" && operation !== "replace") {
-        return { ok: false, message: "choose try again, wait for another task, or continue without it" };
+        return { ok: false, message: "Choose how to handle the unfinished task." };
       }
       if (operation === "retry") {
-        if (blockedBy.state !== "failed") return { ok: false, message: "only failed work can be tried again; wait for a different task or continue without cancelled work" };
-        if (admittedRef(ctx, blocker) === null) return { ok: false, message: "the failed task is outside this conversation's projects" };
+        if (blockedBy.state !== "failed") return { ok: false, message: "This task was cancelled and can’t be retried." };
       }
       let replacement: string | null = null;
       let replacementTitle: string | null = null;

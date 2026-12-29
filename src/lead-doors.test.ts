@@ -126,6 +126,23 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     const draft = vi.fn(() => 1);
     expect(executeLeadTool({ ...ctx, draft }, "show_control", { control: "phoneTerminals", level: "control" })).toMatchObject({ ok: true });
     expect(draft).toHaveBeenCalledExactlyOnceWith("control", { control: "phoneTerminals", task: "", taskTitle: "" });
+    expect(store.setAccountProjects("alex", [REPO], "root", clock()).ok).toBe(true);
+    who = principal();
+    session();
+    const limited = { store, who, now: clock(), step: 1, readDecisions: new Map(), draft: () => 1 };
+    store.addEdge("a", "b");
+    store.setTaskState("b", "failed", clock());
+    expect(executeLeadTool(limited, "get_controls", {})).toMatchObject({
+      ok: true, body: { confirmedInChat: expect.not.arrayContaining(["add or remove dependency"]) }
+    });
+    expect(executeLeadTool(limited, "propose_task_action", { task: "a", operation: "stop_waiting", dependency: "b" })).toMatchObject({ ok: false });
+    expect(executeLeadTool(limited, "propose_dependency_repair", { task: "a", operation: "unlink", blocker: "b" })).toMatchObject({ ok: false });
+    const old = pending("task_action", { task: "a", operation: "stop_waiting", dependency: "b", stamp: chatTaskStamp(store, who, "a") });
+    const repair = pending("repair", { task: "a", operation: "unlink", blocker: "b", sawBlockerState: "failed" });
+    for (const card of [old, repair]) {
+      expect(confirmLeadProposal(store, who, card, clock(), { authority: "full", via: "cli" })).toMatchObject({ ok: false });
+      expect(store.blockers("a")).toEqual(["b"]);
+    }
   });
 
   test("stop confirmation commits its receipt before signalling; rollback and replay signal nothing", () => {

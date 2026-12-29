@@ -46,6 +46,11 @@ the older format.
   prepared builds still run their checks. The result explains how to include the missing images.
 - **Build updates in Lead.** After a retry, Lead gets one update for the saved result.
   A stopped build no longer reports success.
+- **Task recovery.** Older apps keep their usual controls. Only instance operators can remove a dependency.
+  Builder choices now check the whole plan, and you can retry a failed stop check.
+- **Sign-in alerts.** When an agent signs back in, the alert clears for everyone who received it.
+- **Unblock a task.** On iPhone and Mac, choose a project or builder, remove a failed dependency, check that a build stopped or resume tasks after signing in.
+  On Mac, reply to a running agent and retry after a launch or storage issue.
 
 ## 0.9.263 — 2026-12-28
 

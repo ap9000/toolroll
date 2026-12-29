@@ -49,7 +49,7 @@ const routes = {
   "roadmap.promote.preview": "none", "roadmap.promote": "none",
   "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
   "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
-  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry",
+  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry", "task.recover": "policy",
   "task.plan": "retry", "task.replan": "send-back", "task.decline": "stop", "task.steer": "none",
   "task.stop": "stop", "task.pause": "none", "harness_problem.dismiss": "none",
   "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",
@@ -59,7 +59,7 @@ const routes = {
 } as const satisfies Record<string, Act>;
 
 export const cardActs = {
-  stop: "stop", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "none",
+  stop: "stop", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "policy",
   run_checks: "none", run_full_checks: "none", add_tests: "none",
   finding_send: "none", finding_resend: "none", memory_decide: "control", lead_about_you: "control",
   lead_identity: "control", task_archive: "restore", task_restore: "restore", suggestion_not_now: "none",
@@ -89,6 +89,8 @@ export function phoneAct(method: string, params: Params): Act {
   }
   if (method === "browser.open" && typeof params.url === "string" && params.url.trim() !== "") return "browser";
   if (method === "passkey.policy" && params.action === "fast") return "policy.fast";
+  if (method === "task.recover" && (params.action === "retry" || params.action === "recheck")) return "retry";
+  if (method === "task.recover" && params.action === "route") return "policy.models";
   if (method === "task.respond" && params.action === "release-hold") return "flow.release-hold";
   if (method === "task.archive" && params.challenge !== undefined) return "flow.task.archive";
   if (method === "task.pause" && params.mode === "resume") return "resume";

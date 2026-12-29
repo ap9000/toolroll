@@ -3842,7 +3842,7 @@ final class CompanionAppState {
     @discardableResult
     func recoverTask(_ edit: TaskRecovery, on page: String) async -> Bool {
         guard steps(page).value?.recovery == edit.request else { return false }
-        return await runWorkControl(task: page, action: .recover(edit), confirmMessage: "Saved.") { source, key in
+        return await runWorkControl(task: page, action: .recover(edit), confirmMessage: edit.request.confirmation) { source, key in
             try await source.recoverTask(edit, key: key)
         }
     }
@@ -4125,7 +4125,7 @@ final class CompanionAppState {
         var change: TaskChange?
         do {
             switch action {
-            case .recover(let edit) where edit.request.kind != "plan" && supportsChangeSessions:
+            case .recover(let edit) where edit.request.usesTaskChallenge && supportsChangeSessions:
                 change = try TaskChange(edit)
             case .filing(let task, let stamp, .archive) where supportsChangeSessions:
                 change = TaskChange(archive: task, stamp: stamp)

@@ -48,6 +48,7 @@ public struct TaskChange: Sendable {
         var finding, round, run: Int?
         var requirements: [String]?
         var verb, action, idempotencyKey, challenge: String?
+        var target: String?
         var assertion: WebAuthnAssertion?
     }
 
@@ -66,6 +67,14 @@ public struct TaskChange: Sendable {
         case "archive":
             method = "task.archive"
             fields.stamp = request.stamp
+        case "initial":
+            method = "task.plan"
+            fields.digest = request.digest
+        case "retry", "unlink", "recheck", "resume", "place", "route":
+            method = "task.recover"
+            fields.action = request.kind
+            fields.target = edit.selection ?? request.target
+            fields.digest = request.digest
         case "plan":
             method = "task.plan"
             fields.source = request.source
