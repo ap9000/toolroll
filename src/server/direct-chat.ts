@@ -312,7 +312,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
         return typeof repo === "string" && canReachThread(owner, { owner, repo }) ? repo : null;
       };
       const repo = allowed();
-      const info = repo === null ? null : directSessionInfo(store, threadId, owner, repo, runtime.clock());
+      const info = repo === null ? null : directSessionInfo(store, threadId, owner, repo, runtime.clock(), runtime.fromThisComputer(ctx.request));
       if (!info || allowed() !== repo) return checked(ctx, 404, "refusal", { error: "Chat thread not found." });
       if (!admit(ctx, null).ok) return checked(ctx, 403, "refusal", { error: "Your sign-in changed. Sign in again." });
       return checked(ctx, 200, "sessionInfo", info);

@@ -1,12 +1,14 @@
 import { directChatPostureOf, isDirectChatProvider, normalizeDirectChatEffort } from "../agent-thread/providers.js";
+import { currentBootId } from "../boot-identity.js";
 import { ENGINE_API_VERSION, SESSION_PROCESS_LIMIT, type SessionInfo } from "../contracts/engine-api.js";
 import { COMPUTER_ACCESS } from "../launch-access.js";
 import { cleanLiveText, liveSecretHit } from "../live-records.js";
+import { thisMachine } from "../machine-identity.js";
 import { projectName } from "../project.js";
 import { MODELS_JOIN } from "../reported-usage.js";
 import { sessionEffort } from "../run-model.js";
 import { knownGroupUsage } from "../session-usage.js";
-import { runAccounting, type Run, type Store } from "../store.js";
+import { runAccounting, witnessIsLocal, type Run, type Store } from "../store.js";
 
 type Processes = NonNullable<SessionInfo["processes"]>;
 
@@ -43,20 +45,27 @@ function duration(start: string | undefined, finish: string | undefined, live: b
 
 function addProcess(list: Processes, value: unknown, group: boolean): Processes[number] | undefined {
   const pid = count(value);
-  if (!pid || pid <= 1 || list.some(one => one.pid === pid)) return;
+  if (!pid || pid <= 1) return;
+  const existing = list.find(one => one.pid === pid);
+  if (existing) {
+    existing.group ||= group;
+    return existing;
+  }
   const process = { pid, group };
   list.push(process);
   return process;
 }
 
 function runProcesses(store: Store, run: number) {
-  const rows = store.handle.prepare(`SELECT id, pid, process_group FROM run_process INDEXED BY work_unsettled_custody
+  const rows = store.handle.prepare(`SELECT id, pid, process_group, host, machine_id, boot_id FROM run_process INDEXED BY work_unsettled_custody
     WHERE run = ? AND exited_at IS NULL AND container_empty_at IS NULL ORDER BY id DESC LIMIT ?`).all(run, SESSION_PROCESS_LIMIT * 2 + 1);
+  if (!rows.length) return {};
   const processes: Processes = [];
+  const here = thisMachine();
   for (const row of rows) {
-    if (processes.length > SESSION_PROCESS_LIMIT) break;
+    if (!witnessIsLocal(row, here) || (row["boot_id"] !== null && row["boot_id"] !== currentBootId())) continue;
     const entry = addProcess(processes, row["pid"], row["process_group"] === 1);
-    if (!entry?.group) continue;
+    if (!entry || row["process_group"] !== 1 || entry.cpuPercent !== undefined) continue;
     const usage = knownGroupUsage(store, run, Number(row["id"]), entry.pid);
     if (usage && Number.isFinite(usage.cpuPercent) && usage.cpuPercent >= 0) {
       entry.cpuPercent = usage.cpuPercent;
@@ -81,20 +90,20 @@ function runAccess(store: Store, run: number) {
   return { access, network };
 }
 
-export function runSessionInfo(store: Store, run: Run, repo: string, now: Date): SessionInfo {
+export function runSessionInfo(store: Store, run: Run, repo: string, now: Date, showHost: boolean): SessionInfo {
   const live = run.finishedAt === null && run.outcome === null;
   const startedAt = timestamp(run.startedAt), finishedAt = timestamp(run.finishedAt);
   const accounting = runAccounting(store, run.id);
   const amount = accounting?.amount;
   return {
     version: ENGINE_API_VERSION, run: run.id, live, startedAt, finishedAt, elapsedMs: duration(startedAt, finishedAt, live, now),
-    ...identity(run.provider, run.modelReported ?? run.model, run.sessionId, repo, run.worktree, run.branch),
+    ...identity(run.provider, run.modelReported ?? run.model, run.sessionId, repo, showHost ? run.worktree : undefined, run.branch),
     ...sessionEffort(store, run), ...runAccess(store, run.id),
     tokensIn: count(run.tokensIn ?? accounting?.usage.in), tokensOut: count(run.tokensOut ?? accounting?.usage.out),
     cacheRead: count(accounting?.usage.cacheRead), cacheWrite: count(accounting?.usage.cacheWrite),
     costUsd: amount?.kind === "api" ? amount.microusd / 1_000_000 : amount?.kind === "subscription" ? amount.reportedUsd ?? undefined : undefined,
     coveredByPlan: amount?.kind === "subscription" ? true : undefined,
-    ...(live ? runProcesses(store, run.id) : {}),
+    ...(live && showHost ? runProcesses(store, run.id) : {}),
   };
 }
 
@@ -114,7 +123,7 @@ function chatUsage(json: unknown) {
 
 const TURN_LIMIT = 128;
 
-export function directSessionInfo(store: Store, threadId: string, owner: string, repo: string, now: Date): SessionInfo | null {
+export function directSessionInfo(store: Store, threadId: string, owner: string, repo: string, now: Date, showHost: boolean): SessionInfo | null {
   const thread = store.handle.prepare(`SELECT provider, model_id, effort, provider_session_id, clone_path, branch, created_at, is_legacy,
     CASE WHEN length(CAST(usage_json AS BLOB)) <= 4096 THEN usage_json END AS usage
     FROM direct_chat_thread WHERE id=? AND owner=? AND repo=? AND archived_at IS NULL`).get(threadId, owner, repo);
@@ -127,7 +136,7 @@ export function directSessionInfo(store: Store, threadId: string, owner: string,
   const last = turns[0];
   const live = last?.["status"] === "running" || last?.["open_custody"] === 1;
   const processes: Processes = [];
-  if (live && last["settled_at"] === null) {
+  if (showHost && live && last["settled_at"] === null) {
     addProcess(processes, last["agent_pid"], true);
     addProcess(processes, last["pid"], last["pgid"] === last["pid"]);
   }
@@ -142,7 +151,7 @@ export function directSessionInfo(store: Store, threadId: string, owner: string,
   return {
     version: ENGINE_API_VERSION, threadId, live, startedAt: timestamp(thread["created_at"]), finishedAt: timestamp(last?.["finished_at"]),
     elapsedMs, latestTurnOnly: latestTurnOnly ? true : undefined,
-    ...identity(provider, thread["model_id"], thread["provider_session_id"], repo, thread["clone_path"], thread["branch"]),
+    ...identity(provider, thread["model_id"], thread["provider_session_id"], repo, showHost ? thread["clone_path"] : undefined, thread["branch"]),
     requestedEffort: normalizeDirectChatEffort(text(thread["effort"], 16), provider) ?? undefined,
     access: thread["is_legacy"] === 1 ? undefined : directChatPostureOf(provider).detail,
     ...chatUsage(thread["usage"]), processes: processes.length ? processes : undefined,

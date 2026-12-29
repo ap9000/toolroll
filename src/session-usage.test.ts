@@ -49,6 +49,40 @@ test("peek reports one total per open group and drops an exit during the read", 
   } finally { store.close(); }
 });
 
+test("narrow, empty and out-of-order samples preserve fresh readings until they expire", async () => {
+  const store = openStore(":memory:");
+  try {
+    const { runId } = liveBuild(store, now);
+    const insert = store.handle.prepare("INSERT INTO run_process (run, pid, host, process_group, observed_at) VALUES (?, ?, ?, 1, ?)");
+    const record = (pid: number) => Number(insert.run(runId, pid, hostname(), now.toISOString()).lastInsertRowid);
+    const a = record(A), b = record(B);
+    let time = 0;
+    const clock = () => time;
+    const usage = { cpuPercent: 42, rssBytes: 2048 };
+    const sample = (ids: number[]) => withSessionUsage(store, [{ runId }], async () => new Map(ids.map(id => [id, usage])), clock);
+    const read = (id: number, pid: number) => knownGroupUsage(store, runId, id, pid, clock);
+    await sample([a]);
+    await sample([]);
+    expect.soft(read(a, A)).toEqual(usage);
+    await sample([a]);
+    await sample([b]);
+    expect.soft(read(a, A)).toEqual(usage);
+    await withSessionUsage(store, [{ runId }], async () => {
+      time = 100;
+      await sample([a]);
+      return new Map([[a, { cpuPercent: 1, rssBytes: 10 }]]);
+    }, clock);
+    expect.soft(read(a, A)).toEqual(usage);
+    time = 2_000;
+    expect(read(b, B)).toBeUndefined();
+    expect.soft(read(a, A)).toEqual(usage);
+    const ids = Array.from({ length: 256 }, (_, i) => record(fakePid(i + 2)));
+    await sample(ids);
+    expect(read(a, A)).toBeUndefined();
+    expect(read(ids[255]!, fakePid(257))).toEqual(usage);
+  } finally { store.close(); }
+});
+
 test("an idle group is measured, a missing or recycled leader has no reading", () => {
   const row = { id: 1, run: 8, pid: A, host: hostname(), machineId: null, bootId: null, observed: now.toISOString(), runStart: now.toISOString() };
   let tick = 0;

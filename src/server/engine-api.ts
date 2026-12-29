@@ -212,8 +212,12 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       if (url.searchParams.size !== 1 || url.searchParams.get("session") !== "1") return refusal(response, 400, "request");
       const admitted = visibleRun(ctx, runId);
       if (!admitted) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
-      const info = runSessionInfo(store, admitted.run, admitted.repo, clock());
-      if (visibleRun(ctx, runId)?.repo !== admitted.repo) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
+      const canSeeHost = (run: Run) => who.via === "cookie" && runtime.options.localRunner !== undefined
+        && run.runner === runtime.options.localRunner && !store.isDemo() && store.isInstanceOperator(who.name) && runtime.fromThisComputer(request);
+      const showHost = canSeeHost(admitted.run);
+      const info = runSessionInfo(store, admitted.run, admitted.repo, clock(), showHost);
+      const current = visibleRun(ctx, runId);
+      if (current?.repo !== admitted.repo || (showHost && !canSeeHost(current.run))) return remoteStands(ctx) ? refusal(response, 404, "run") : undefined;
       return sendChecked(response, 200, "sessionInfo", info);
     }
     const query = liveQueryOf(url);

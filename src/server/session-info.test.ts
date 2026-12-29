@@ -5,25 +5,36 @@ import { expect, onTestFinished, test } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
 import { liveBuild, LIVE_REPO } from "../../test/live-steer-fixture.js";
 import { serverRequest } from "../../test/server-request.js";
-import { sessionInfoSchema } from "../contracts/engine-api.js";
+import { mintApiToken } from "../api-tokens.js";
+import { injectBootIdentity } from "../boot-identity.js";
+import { sessionInfoSchema, type SessionInfo } from "../contracts/engine-api.js";
 import { declareNewInstallSolo } from "../install-mode.js";
+import { injectMachineIdentity } from "../machine-identity.js";
+import { setOwnerMode } from "../owner-mode.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
+import { withSessionUsage } from "../session-usage.js";
 import { openStore } from "../store.js";
 
 const now = new Date("2026-12-02T12:00:00Z");
 const start = "2026-12-02T11:59:00.000Z";
 const end = "2026-12-02T11:59:30.000Z";
 const host = "127.0.0.1:49211";
+const machine = "a".repeat(32);
+const boot = "00000000-0000-4000-8000-000000000001";
 
-async function world() {
+async function world(localRunner = "builder-1") {
+  injectMachineIdentity({ ok: true, id: machine, source: "injected" }, ["here"]);
+  injectBootIdentity({ ok: true, id: boot, source: "injected" });
+  onTestFinished(() => { injectMachineIdentity(null); injectBootIdentity(null); });
   const root = mkdtempSync(join(tmpdir(), "session-info-"));
   const store = openStore(":memory:");
   const alex = addApprover(store, "alex", now);
   if (!alex.ok) throw Error("bootstrap failed");
   declareNewInstallSolo(store, "alex", now);
-  const server = createDecisionServer({ store, configDir: root, evidenceRoot: root, allowedHosts: [host],
-    repo: LIVE_REPO, admittedRepos: () => [LIVE_REPO], localRunner: "builder-1", clock: () => now });
+  const server = createDecisionServer({ store, configDir: root, evidenceRoot: root, allowedHosts: [host, "100.64.0.1:49211"],
+    tailnetInterfaces: () => ({ utun4: [{ address: "100.64.0.1", family: "IPv4", internal: false, netmask: "255.192.0.0", mac: "00:00:00:00:00:00", cidr: "100.64.0.1/10" }] }),
+    repo: LIVE_REPO, admittedRepos: () => [LIVE_REPO], localRunner, clock: () => now });
   onTestFinished(() => {
     server.close();
     store.close();
@@ -37,14 +48,69 @@ async function world() {
   }
   const cookie = await signIn("alex", alex.token);
   const get = (path: string, extra = {}) => serverRequest(server, path, { host, cookie, ...extra });
-  const info = async (path: string) => {
-    const res = await get(path);
+  const remote = (path: string) => serverRequest(server, path, { host: "100.64.0.1:49211", cookie },
+    { remoteAddress: "100.64.0.9", localAddress: "100.64.0.1" });
+  const info = async (path: string, read = get) => {
+    const res = await read(path);
     expect(res.status).toBe(200);
     expect(res.body).not.toContain("private-value");
     return sessionInfoSchema.parse(JSON.parse(res.body));
   };
-  return { store, get, info, signIn, alex };
+  return { store, get, info, signIn, alex, remote, server };
 }
+
+function expectHostHidden(session: SessionInfo) {
+  expect(session.project).toBe("thing");
+  expect.soft([session.folder, session.processes, session.moreProcesses]).toEqual([undefined, undefined, undefined]);
+}
+
+test("only an operator on the runner's computer can read its folder and process list", async () => {
+  const { store, get, info, signIn, alex, remote, server } = await world();
+  const { runId } = liveBuild(store, new Date(start), { worktree: "/Users/person/Toolroll/work" });
+  const path = `/agents/live/run/${runId}?session=1`;
+  const insert = store.handle.prepare("INSERT INTO run_process(run, pid, host, process_group, observed_at) VALUES (?, ?, 'here', 1, ?)");
+  for (let i = 0; i < 17; i++) insert.run(runId, fakePid(i), start);
+  expect(await info(path)).toMatchObject({ folder: "/Users/person/Toolroll/work", moreProcesses: true });
+  expectHostHidden(await info(path, remote));
+  const token = mintApiToken();
+  store.createApiToken({ id: token.id, account: "alex", name: "remote", secretHash: token.hash, access: "read",
+    expiresAt: "2026-12-03T12:00:00Z", by: "alex" }, now);
+  const identity = store.workspaceIdentity();
+  expectHostHidden(await info(path, url => serverRequest(server, url, { host, authorization: `Bearer ${token.token}`,
+    "x-toolroll-client": "terminal-remote", "x-toolroll-workspace": identity.id, "x-toolroll-recovery": identity.recoveryGeneration })));
+  for (const name of ["viewer", "limited"]) {
+    const person = addApprover(store, name, now, { name: "alex", token: alex.token });
+    if (!person.ok) throw Error("second account");
+    if (name === "viewer") store.handle.prepare("UPDATE approver SET role='viewer' WHERE name=?").run(name);
+    else expect(store.setAccountProjects(name, [LIVE_REPO], "alex", now)).toEqual({ ok: true });
+    const cookie = await signIn(name, person.token);
+    expectHostHidden(await info(path, url => get(url, { cookie })));
+  }
+  store.recordInstallationFact("demo", "1", now);
+  expectHostHidden(await info(path));
+});
+
+test("even a local operator cannot read host details from another runner", async () => {
+  const { store, info } = await world("another-runner");
+  const { runId } = liveBuild(store, new Date(start));
+  store.handle.prepare("INSERT INTO run_process(run, pid, host, process_group, observed_at) VALUES (?, ?, 'here', 1, ?)").run(runId, fakePid(), start);
+  expectHostHidden(await info(`/agents/live/run/${runId}?session=1`));
+});
+
+test("a local PID keeps its measured group across duplicates and excludes other machines and boots", async () => {
+  const { store, info } = await world();
+  const { runId } = liveBuild(store, new Date(start));
+  const insert = store.handle.prepare("INSERT INTO run_process(run, pid, host, process_group, observed_at, machine_id, boot_id) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  const group = insert.run(runId, fakePid(), "old-name", 1, start, machine, boot);
+  const usage = { cpuPercent: 14, rssBytes: 1024 };
+  await withSessionUsage(store, [{ runId }], async () => new Map([[Number(group.lastInsertRowid), usage]]));
+  for (const kind of [1, 0]) insert.run(runId, fakePid(), "here", kind, start, null, null);
+  insert.run(runId, fakePid(1), "elsewhere", 1, start, null, null);
+  insert.run(runId, fakePid(2), "here", 1, start, "b".repeat(32), boot);
+  insert.run(runId, fakePid(3), "here", 1, start, machine, boot.slice(0, -1) + "2");
+  const live = await info(`/agents/live/run/${runId}?session=1`);
+  expect(live.processes).toEqual([{ pid: fakePid(), group: true, ...usage }]);
+});
 
 test("a project run exposes only its bounded open processes and stops the clock at finish", async () => {
   const { store, get, info, signIn, alex } = await world();
@@ -86,7 +152,7 @@ test("a project run exposes only its bounded open processes and stops the clock 
 });
 
 test("direct session reads only the owner's admitted chat and excludes idle time, prompts and missing usage", async () => {
-  const { store, get, info } = await world();
+  const { store, get, info, remote } = await world();
   const thread = "a".repeat(32);
   const path = `/engine/direct-chats/${thread}?session=1`;
   const db = store.handle;
@@ -105,6 +171,8 @@ test("direct session reads only the owner's admitted chat and excludes idle time
   expect(chat.tokensOut ?? chat.coveredByPlan).toBeUndefined();
   expect((await get(path + "&session=1")).status).toBe(400);
   expect((await get(path, { "x-forwarded-for": "100.64.0.1" })).status).toBe(403);
+  setOwnerMode(store, "fast", "alex", now);
+  expectHostHidden(await info(path, remote));
   db.prepare("UPDATE direct_chat_turn SET status='completed', finished_at=? WHERE seq=2").run(now.toISOString());
   db.prepare("INSERT INTO direct_chat_custody(turn_id, agent_pid, agent_pgid, agent_start) VALUES (?, ?, ?, ?)")
     .run("c".repeat(32), fakePid(3), fakePid(3), start);
