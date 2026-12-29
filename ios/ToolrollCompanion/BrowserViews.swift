@@ -129,6 +129,9 @@ struct BrowserHomeView: View {
                             PhoneUpdateLink(appState: appState, feature: "Browser sharing") {
                                 Text("Update Toolroll on your Mac")
                                     .font(DesignTokens.typeHeadline)
+                                Text("Browser sharing needs a newer version of Toolroll.")
+                                    .font(DesignTokens.typeFootnote)
+                                    .multilineTextAlignment(.center)
                             }
                         }
                         .padding(24)

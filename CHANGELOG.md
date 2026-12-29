@@ -23,6 +23,8 @@ the older format.
 
 ### Fixed
 
+- **iPad inbox.** Choosing Open inbox in All Macs reveals Needs you even when the sidebar is hidden.
+- **Older Macs.** Lead cards keep their review instructions. Browser sharing and Roadmap explain why an update is needed.
 - **Switch Macs safely.** On iPhone, a workflow approval or error from the previous Mac stays off the new one.
 - **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.

@@ -330,6 +330,9 @@ struct RoadmapView: View {
                 PhoneUpdateLink(appState: appState, feature: "Roadmap") {
                     Text("Update Toolroll on your Mac")
                         .font(DesignTokens.typeHeadline)
+                    Text("Roadmap needs a newer version of Toolroll.")
+                        .font(DesignTokens.typeFootnote)
+                        .multilineTextAlignment(.center)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

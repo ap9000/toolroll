@@ -315,7 +315,10 @@ struct IPadRootView: View {
             }
         }.last
         switch route {
-        case .needsYou: filter = .needsYou
+        case .needsYou:
+            filter = .needsYou
+            columns = .all
+            if selection == .allMacs { selection = nil }
         case .running: filter = .running
         case .task(let id): select(.task(id))
         default: break

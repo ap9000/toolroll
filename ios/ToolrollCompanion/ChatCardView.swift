@@ -348,15 +348,6 @@ private extension PhoneChatDestination {
     }
 }
 
-private extension PhoneChatCard {
-    var proposalDetails: [String] {
-        if let display { return display.lines }
-        // Older Macs use this placeholder instead of a preview.
-        if kind == "action", lines == ["Full terms and confirmation are shown on the review screen."] { return [] }
-        return lines
-    }
-}
-
 /// An approval card's sheet: the Mac's own words and bound facts for exactly this card (never the lead's words alone),
 /// then one act — with the passkey only when the Mac will ask for it.
 struct CardApprovalSheet: View {

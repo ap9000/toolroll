@@ -234,6 +234,14 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let approval: PhoneApprovalAct?
     /// A tap card that also needs this iPhone's approvals unlocked (a steer Resume).
     public let needsUnlock: Bool
+
+    public var proposalDetails: [String] {
+        if let display { return display.lines }
+        // Older Macs may send the review instruction as the only explanation.
+        if kind == "action", note?.isEmpty == false, lines == ["Full terms and confirmation are shown on the review screen."] { return [] }
+        return lines
+    }
+
     /// The lead pointing at a task (its result, plan or page): nothing to confirm, so it only opens here.
     public var opensTask: Bool {
         if case .result = destination { return false }
