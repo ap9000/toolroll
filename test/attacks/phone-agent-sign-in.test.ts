@@ -211,12 +211,18 @@ test.skipIf(loadPtySpawn() === null)("what a program prints before anyone listen
 test.skipIf(loadPtySpawn() === null)("a start stopped at any moment leaves nothing running", async () => {
   // While it is admitted, some turns of the event loop later, and once the program runs.
   for (const moment of [0, 1, 5, 50, "running"] as const) {
-    const stopping = new AbortController(), mark = lasting();
-    let admit = () => {};
-    const admitted = new Promise<void>(done => { admit = done; });
-    const { started } = run(`exec /bin/sleep ${mark}`, stopping.signal, () => { admit(); if (moment === 0) stopping.abort(); return null; });
-    const ended = started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
-    await admitted;
+    let stopping = new AbortController(), mark = lasting(), ended: Promise<unknown>, admitted: boolean;
+    // A start gives up after three seconds, which a busy computer can spend before it is admitted: that one has no moment
+    // to stop at and must leave nothing either, so the moment is tried again.
+    do {
+      stopping = new AbortController(); mark = lasting();
+      let admit = () => {};
+      const admission = new Promise<true>(done => { admit = () => done(true); });
+      const { started } = run(`exec /bin/sleep ${mark}`, stopping.signal, () => { admit(); if (moment === 0) stopping.abort(); return null; });
+      ended = started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
+      admitted = await Promise.race([admission, ended.then(() => false)]);
+      if (!admitted) expect(running(mark)).toBe(false);
+    } while (!admitted);
     if (moment === "running") await expect.poll(() => running(mark), { timeout: 10_000 }).toBe(true);
     else for (let turn = 0; turn < moment; turn++) await new Promise(setImmediate);
     stopping.abort();
