@@ -137,6 +137,59 @@ public enum ChatRole: String, Codable, Equatable, Sendable {
     case assistant
 }
 
+public enum PhoneChatDestination: Codable, Equatable, Sendable {
+    public enum Screen: String, Codable, Sendable {
+        case settings, projects, lead, appearance, agents, approvals, terminals, workflows
+    }
+
+    case screen(name: Screen)
+    case task(id: String)
+    case result(task: String, run: Int)
+    case workflow(project: String, id: Int)
+    case flowCard(flow: Int, card: Int)
+
+    // Old information cards only have paths. Never pass one to a browser or interpret an arbitrary URL.
+    public static func legacy(_ path: String) -> Self? {
+        switch path {
+        case "/settings": return .screen(name: .settings)
+        case "/projects": return .screen(name: .projects)
+        case "/settings/lead": return .screen(name: .lead)
+        case "/settings/general?section=appearance": return .screen(name: .appearance)
+        case "/settings/agents#providers": return .screen(name: .agents)
+        case "/settings/approval#fast-approvals": return .screen(name: .approvals)
+        case "/settings/phone#phone-devices": return .screen(name: .terminals)
+        case "/flows", "/recipes": return .screen(name: .workflows)
+        default:
+            if let id = CompanionTaskId.fromHref(path) {
+                let task = "/t/\(id)"
+                if [task, task + "?decide=1", task + "#findings", task + "?tab=result&section=checks#result-decision"].contains(path) {
+                    return .task(id: id)
+                }
+                let version = task + "?version="
+                if let revision = taskID(in: path, after: version, allowing: "#approve") {
+                    return .task(id: revision)
+                }
+                let prefix = task + "?tab=result&run="
+                if path.hasPrefix(prefix), let run = Int(path.dropFirst(prefix.count).prefix(while: \.isNumber)), run > 0,
+                   ["", "&section=changes", "&section=checks", "&section=checks#result-decision"].contains(where: { path == prefix + String(run) + $0 }) {
+                    return .result(task: id, run: run)
+                }
+            }
+            if let ref = flowCardRef(path), ref.flow > 0, ref.card > 0, path == "/flows/\(ref.flow)?card=\(ref.card)" {
+                return .flowCard(flow: ref.flow, card: ref.card)
+            }
+            if let id = taskID(in: path, after: "/chat?task=", allowing: "#task-chat-action") { return .task(id: id) }
+            return nil
+        }
+    }
+
+    private static func taskID(in path: String, after prefix: String, allowing anchor: String) -> String? {
+        guard path.hasPrefix(prefix) else { return nil }
+        let value = path.dropFirst(prefix.count)
+        return CompanionTaskId.valid(String(value.hasSuffix(anchor) ? value.dropLast(anchor.count) : value))
+    }
+}
+
 /// One of the lead's proposals; allowlisted reversible cards can be confirmed inline on `chat.cards.v1` Macs.
 public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public struct Display: Codable, Equatable, Sendable {
@@ -145,6 +198,17 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         public let lines: [String]
         public let stop: Bool?
     }
+    public let destination: PhoneChatDestination?
+    private let targets: [PhoneChatDestination?]?
+
+    public func target(for button: ChatCardButton) -> PhoneChatDestination? {
+        guard let card else { return nil }
+        guard let targets else { return .legacy(button.path) }
+        if let unblock = card.activity?.unblock, unblock.path == button.path { return targets.first ?? nil }
+        guard let index = card.buttons.firstIndex(of: button), targets.indices.contains(index) else { return nil }
+        return targets[index]
+    }
+
     public let card: ChatCard?
     public let data: Bool
     public let display: Display?
@@ -170,12 +234,26 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let approval: PhoneApprovalAct?
     /// A tap card that also needs this iPhone's approvals unlocked (a steer Resume).
     public let needsUnlock: Bool
+
+    public var proposalDetails: [String] {
+        if let display { return display.lines }
+        // Older Macs may send the review instruction as the only explanation.
+        if kind == "action", note?.isEmpty == false, lines == ["Full terms and confirmation are shown on the review screen."] { return [] }
+        return lines
+    }
+
     /// The lead pointing at a task (its result, plan or page): nothing to confirm, so it only opens here.
-    public var opensTask: Bool { kind == "control" && state == "pending" && task != nil && !truncated }
+    public var opensTask: Bool {
+        if case .result = destination { return false }
+        return kind == "control" && state == "pending" && task != nil && !truncated
+    }
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
-                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil, workflow: Bool = false) {
+                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil, workflow: Bool = false,
+                destination: PhoneChatDestination? = nil) {
+        self.destination = destination
+        self.targets = nil
         self.workflow = workflow && !truncated && state == "pending" && kind == "action"
         self.card = nil
         self.data = false
@@ -197,11 +275,13 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case card, data, workflow, taskHeadline, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
+    private enum CodingKeys: String, CodingKey { case destination, targets, card, data, workflow, taskHeadline, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        destination = try? c.decodeIfPresent(PhoneChatDestination.self, forKey: .destination)
+        targets = try? c.decode([Lenient<PhoneChatDestination>].self, forKey: .targets).map(\.value)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "action"
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? "Proposal"
@@ -219,13 +299,15 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         direct = isTruncated ? nil : try c.decodeIfPresent(DirectCard.self, forKey: .direct)
         canConfirm = isTruncated ? false : ((try? c.decodeIfPresent(Bool.self, forKey: .canConfirm)) ?? false)
         actionLabel = isTruncated ? nil : (try? c.decodeIfPresent(String.self, forKey: .actionLabel))
-        // A card cut short never acts here; an act missing what it binds is no act (the card then offers the Mac).
+        // A card cut short can still navigate, but must never authorize an action.
         approval = isTruncated ? nil : ((try? c.decodeIfPresent(PhoneApprovalAct.self, forKey: .act)) ?? nil)
         needsUnlock = !isTruncated && ((try? c.decodeIfPresent(Bool.self, forKey: .unlock)) ?? false)
     }
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(destination, forKey: .destination)
+        try c.encodeIfPresent(targets, forKey: .targets)
         try c.encodeIfPresent(card, forKey: .card)
         if data { try c.encode(true, forKey: .data) }
         if workflow { try c.encode(true, forKey: .workflow) }
@@ -504,7 +586,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public var visibleCards: [PhoneChatCard] {
         let actions = Set(cards.filter { $0.kind == "task_action" && $0.state == "pending" && $0.canConfirm && !$0.truncated }.compactMap(\.task))
         return cards.filter { card in
-            guard card.kind == "control", card.state == "pending", !card.truncated, !card.canConfirm,
+            guard card.opensTask, !card.canConfirm,
                   card.approval == nil, card.note == nil, card.said == nil, let task = card.task,
                   actions.contains(task), card.lines.allSatisfy({ $0 == card.label }) else { return true }
             return false

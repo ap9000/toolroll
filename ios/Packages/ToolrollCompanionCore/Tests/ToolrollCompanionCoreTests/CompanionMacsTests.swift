@@ -372,6 +372,47 @@ func macAddressedRefusesOtherMacs() throws {
     #expect(throws: CompanionMacRoutingError.notActive) { _ = try prepared.value(for: nil) }
 }
 
+@Test("A workflow decision and its errors stay with the pairing that opened the card")
+@MainActor
+func workflowDecisionAcrossMacs() async throws {
+    let settings = MemorySettings()
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: MemorySecrets(), makeId: counterIds())
+    let now = Date(timeIntervalSince1970: 1)
+    let a = try store.add(keys(record(machine: "m-a", pub: Data(repeating: 10, count: 32)), 10), now: now).mac
+    let b = try store.add(keys(record(machine: "m-b", pub: Data(repeating: 11, count: 32)), 20), now: now).mac
+    let source = DemoCompanionSource(latency: .zero)
+    let flow = CompanionDemoFlow.read.flow.id, card = CompanionDemoFlow.read.card.id
+    enum Step { case unchanged, cardRead, skillRead, staleError, inactive, currentError, wrongCard }
+    for step in [Step.unchanged, .cardRead, .skillRead, .staleError, .inactive, .currentError, .wrongCard] {
+        store.setActive(a.id, now: now)
+        var presented: FlowCardRead?
+        let expectedCard = step == .wrongCard ? card + 1 : card
+        let problem = await FlowDecisionRunner.open(flow: flow, card: expectedCard, currentScope: { store.activeId }, readCard: { scope in
+            #expect(scope == a.id)
+            let read = try await source.flowCard(flow: flow, card: card)
+            if step == .cardRead { store.setActive(b.id, now: now) }
+            return read
+        }, readSkill: { scope in
+            #expect(scope == a.id && store.activeId == a.id)
+            if step == .inactive { throw CompanionMacRoutingError.notActive }
+            if step == .staleError { store.setActive(b.id, now: now) }
+            if step == .staleError || step == .currentError {
+                throw CompanionRPCError(code: CompanionRPCError.notFound, message: "Card removed")
+            }
+            let skill = try await source.workflowSkillRead(flow: flow, card: card)
+            #expect(skill.session == nil)
+            if step == .skillRead { store.setActive(b.id, now: now) }
+            return skill.session
+        }, present: { read, _, _ in presented = read })
+        #expect(presented == (step == .unchanged ? CompanionDemoFlow.read : nil))
+        switch step {
+        case .currentError: #expect(problem == "Card removed")
+        case .wrongCard: #expect(problem != nil)
+        default: #expect(problem == nil, "Unexpected failure during \(step)")
+        }
+    }
+}
+
 // MARK: - Per-Mac data on disk
 
 private func tempDir() -> URL {

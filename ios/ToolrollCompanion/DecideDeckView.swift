@@ -53,9 +53,11 @@ struct DecideDeckView: View {
         return 0
     }
 
-    /// What "Open card" does for this card: its task, or its workflow decision; nil when it has neither.
     private func opener(_ card: DecideCard) -> (() -> Void)? {
         if let taskId = card.taskId { return { onOpenTask(taskId) } }
+        if let item = card.roadmapItemId, appState.supportsRoadmap {
+            return { onDismiss?(); appState.open(.roadmapItem(item)) }
+        }
         if flowCardRef(card.href) != nil, let onOpenFlow { return { onOpenFlow(card.href) } }
         return nil
     }

@@ -180,6 +180,54 @@ public enum FlowDecisionRunner {
         case changed(FlowCardRead)
     }
 
+    // Present synchronously with the last pairing check so a switch cannot retarget the sheet.
+    @MainActor
+    public static func open(
+        flow: Int, card: Int, currentScope: () -> String?,
+        readCard: @MainActor (String) async throws -> FlowCardRead,
+        readSkill: @MainActor (String) async throws -> SkillStepSession?,
+        present: (FlowCardRead, SkillStepSession?, String) -> Void
+    ) async -> String? {
+        do {
+            try await presentCard(flow: flow, card: card, currentScope: currentScope,
+                                  readCard: readCard, readSkill: readSkill, present: present)
+            return nil
+        } catch CompanionMacRoutingError.notActive {
+            return nil
+        } catch is CancellationError {
+            return nil
+        } catch {
+            return (error as? CompanionRPCError)?.message ?? "Couldn't read that card. Try again."
+        }
+    }
+
+    // Alert routing needs the original connection error to decide whether to keep waiting.
+    @MainActor
+    public static func presentCard(
+        flow: Int, card: Int, currentScope: () -> String?,
+        readCard: @MainActor (String) async throws -> FlowCardRead,
+        readSkill: @MainActor (String) async throws -> SkillStepSession?,
+        present: (FlowCardRead, SkillStepSession?, String) -> Void
+    ) async throws {
+        guard !Task.isCancelled, let scope = currentScope() else { throw CancellationError() }
+        func checkScope() throws {
+            guard !Task.isCancelled, scope == currentScope() else { throw CancellationError() }
+        }
+        do {
+            let read = try await readCard(scope)
+            try checkScope()
+            guard read.flow.id == flow, read.card.id == card else {
+                throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "This workflow card changed. Refresh and try again.")
+            }
+            let session = try await readSkill(scope)
+            try checkScope()
+            present(read, session, scope)
+        } catch {
+            try checkScope()
+            throw error
+        }
+    }
+
     @MainActor
     public static func run(
         _ read: FlowCardRead,

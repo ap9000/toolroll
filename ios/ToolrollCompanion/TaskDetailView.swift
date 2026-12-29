@@ -6,6 +6,8 @@ import ToolrollSharedUI
 struct TaskDetailView: View {
     let appState: CompanionAppState
     let taskId: String
+    var linkedRun: Int?
+    @State private var resultSelection = LinkedResultSelection.loading
     @State private var loadedTask: String?
     private var visibleOpening: String? {
         guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil, finishItem == nil, exceptionTarget == nil,
@@ -146,6 +148,35 @@ struct TaskDetailView: View {
             DebugScrollBenchMetrics.mark("TaskDetailView.body")
             #endif
         }()
+        if let run = linkedRun, resultSelection == .loading {
+            ProgressView("Loading result…").task {
+                let scope = appState.chatScope
+                await appState.loadResult(taskId)
+                guard !Task.isCancelled, scope == appState.chatScope else { return }
+                let result = appState.result(taskId)
+                resultSelection.resolve(run: run, latest: result.value?.run, failed: result.failure != nil)
+            }
+        } else if let run = linkedRun, resultSelection == .historical {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
+                    Text("Build #\(run)").font(DesignTokens.typeTitle2)
+                    if appState.supportsResultEvidence {
+                        ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: nil, onDemand: true)
+                    } else {
+                        Text("This Mac can’t show earlier builds here.")
+                    }
+                    Button("Open current task") { resultSelection = .current }
+                        .frame(minHeight: DesignTokens.targetTouch)
+                }
+                .padding(DesignTokens.phoneGutter)
+            }
+            .phoneTitle("Result")
+        } else {
+            currentTask
+        }
+    }
+
+    private var currentTask: some View {
         ScrollViewReader { proxy in
             ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -238,12 +269,6 @@ struct TaskDetailView: View {
                         ThreadBreadcrumbView(project: headerProject, title: title,
                                              subtitle: steps.value?.latestRun.map { "#\($0)" }, compact: true)
                     }
-                }
-            }
-            if handoffURL != nil, !waitingForAnswer, next != .unblockTask, closedAsk == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
-                        .accessibilityLabel("Open on Mac")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
@@ -3352,7 +3377,7 @@ private struct ResultFailureCard: View {
                 Text(verbatim: reason).font(.subheadline).foregroundStyle(ToolrollTheme.body)
             }
             if failure?.timedOut == true {
-                Text("A busy Mac can cause this, so the work may be fine. You can run the checks again in Toolroll on your Mac.")
+                Text("A busy Mac can cause a timeout. Ask the lead to run the checks again.")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.body)
                     .padding(.top, 2)

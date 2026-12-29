@@ -29,6 +29,28 @@ struct PhoneWhatsNew: View {
     }
 }
 
+struct PhoneUpdateLink<Fallback: View>: View {
+    let appState: CompanionAppState
+    let feature: String
+    @ViewBuilder let fallback: () -> Fallback
+    @State private var showing = false
+
+    var body: some View {
+        if appState.supportsUpdates, let mac = appState.activeMacID {
+            VStack(spacing: DesignTokens.spaceSm) {
+                Text(verbatim: feature + " needs a newer version of Toolroll.")
+                    .font(DesignTokens.typeFootnote)
+                    .multilineTextAlignment(.center)
+                Button("Check for updates") { showing = true }
+                    .frame(minHeight: DesignTokens.targetTouch)
+                    .sheet(isPresented: $showing) { UpdateSheet(appState: appState, targetMacID: mac) }
+            }
+        } else {
+            fallback()
+        }
+    }
+}
+
 /// Toolroll update sheet (triage A51):
 /// reached from Settings → Paired Mac or a `toolroll://updates` deep link.
 /// Every mutating action confirms with a fresh Face ID / passkey assertion bound to the exact attemptId and versions.

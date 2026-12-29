@@ -1894,27 +1894,43 @@ final class CompanionAppState {
 
     /// The same, from a deck card's link or a started workflow's "Open run" card.
     func openFlowDecision(href: String) async -> String? {
-        SystemRouter.shared.cancelAlert()
-        do {
-            try await presentFlowDecision(href: href)
-            return nil
-        } catch let rpc as CompanionRPCError {
-            return rpc.message
-        } catch {
-            return "Couldn't read that card. Try again."
+        guard let ref = flowCardRef(href) else {
+            SystemRouter.shared.cancelAlert()
+            return "This workflow card is unavailable."
         }
+        return await openFlowDecision(flow: ref.flow, card: ref.card)
     }
 
-    func presentFlowDecision(href: String, current: () -> Bool = { true }) async throws {
-        guard let ref = flowCardRef(href) else { return }
-        let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
-        guard current() else { throw CancellationError() }
-        if supportsSkillWorkflows,
-           let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
-            guard current() else { throw CancellationError() }
-            activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
+    func openFlowDecision(flow: Int, card: Int) async -> String? {
+        SystemRouter.shared.cancelAlert()
+        let started = epoch
+        return await FlowDecisionRunner.open(flow: flow, card: card, currentScope: { started == epoch ? chatScope : nil },
+            readCard: { scope in try await chatFetch(scope: scope) { try await $0.flowCard(flow: flow, card: card) } },
+            readSkill: { scope in try await flowSkill(flow: flow, card: card, scope: scope) },
+            present: showFlowDecision)
+    }
+
+    func presentFlowDecision(href: String, current: () -> Bool) async throws {
+        guard let ref = flowCardRef(href) else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "This workflow card is unavailable.")
+        }
+        let started = epoch
+        try await FlowDecisionRunner.presentCard(flow: ref.flow, card: ref.card,
+            currentScope: { current() && started == epoch ? chatScope : nil },
+            readCard: { scope in try await chatFetch(scope: scope) { try await $0.flowCard(flow: ref.flow, card: ref.card) } },
+            readSkill: { scope in try await flowSkill(flow: ref.flow, card: ref.card, scope: scope) },
+            present: showFlowDecision)
+    }
+
+    private func flowSkill(flow: Int, card: Int, scope: String) async throws -> SkillStepSession? {
+        guard supportsSkillWorkflows else { return nil }
+        return try await chatFetch(scope: scope) { try await $0.workflowSkillRead(flow: flow, card: card) }.session
+    }
+
+    private func showFlowDecision(_ read: FlowCardRead, session: SkillStepSession?, scope: String) {
+        if let session {
+            activeSkillRun = LiveSkillRun(read: read, session: session, scope: scope)
         } else {
-            guard current() else { throw CancellationError() }
             flowDecision = read
         }
     }
@@ -3440,7 +3456,7 @@ final class CompanionAppState {
             do {
                 let preview = try await owner.source.roadmapPromotePreview(itemId: itemId, repo: choice.digest ?? card.repo)
                 guard let repo = preview.repo, !repo.isEmpty else {
-                    return (false, "Choose a project on your Mac before turning this into a task.")
+                    return (false, "Open this item in Roadmap and choose a project under Turn into task.")
                 }
                 if let expectedVersion = choice.roadmapVersion, preview.itemVersion != expectedVersion {
                     await loadDecideDeck(quiet: true)
@@ -5426,7 +5442,7 @@ extension CompanionAppState {
             let result = try await session.source.changeFast(on: on, digest: digest, challenge: challenge.challenge, assertion: assertion)
             guard isCurrent(ticket, session) else { return nil }
             await refreshPasskeyStatus()
-            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check the current Fast setting on your Mac."
+            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check Fast in Settings → Approvals and safety."
         } catch is CancellationError {
             return nil
         } catch {
