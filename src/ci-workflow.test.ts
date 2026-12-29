@@ -413,6 +413,18 @@ describe("the CI workflows", () => {
     expect(names(pr(["src/containment.ts"])).filter(name => !all.includes(name) && !skippedShards.includes(name))).toEqual([REPEAT]);
   });
 
+  test("the Windows repeats: one job on a pull request; the 20 cold starts only by hand or on a flake-proof/ branch", () => {
+    const repeat = workflow("windows-containment-repeat.yml"), cold = workflow("windows-cold-start.yml");
+    expect(Object.keys(repeat.on).sort()).toEqual(["pull_request", "workflow_dispatch"]);
+    expect(repeat.jobs["repeat"]!.strategy).toBeUndefined();
+    expect(cold.on).toEqual({ workflow_dispatch: null, push: { branches: ["flake-proof/**"] } });
+    expect(cold.jobs["cold"]!.strategy?.matrix?.["start"]).toEqual(Array.from({ length: 20 }, (_, at) => at + 1));
+    for (const one of [repeat, cold]) {
+      expect(one.permissions, one.file).toEqual({ contents: "read" });
+      for (const job of Object.values(one.jobs)) expect((job as { "timeout-minutes"?: unknown })["timeout-minutes"], one.file).toBe(15);
+    }
+  });
+
   test("every job that installs the candidate takes its Node's newest patch release: a cached older one hid SQLite 3.54.1 from 0.9.105's suite", () => {
     const steps = workflows.flatMap(one => Object.entries(one.jobs).flatMap(([id, job]) => (job.steps ?? [])
       .filter(step => step.uses?.startsWith("actions/setup-node@") && step.with?.["cache"] === "npm").map(step => ({ where: `${one.file} ${id}`, step }))));
@@ -1309,7 +1321,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     `${prefix}-${event.kind === "pull_request" ? `pr-${number}` : run}`;
 
   test("item 5: a newer push cancels any pull request's older run (including release-*); never a main push's, a call's or the schedule's", () => {
-    for (const [file, prefix] of [["ci.yml", "ci"], ["journeys.yml", "journeys"], ["journeys-app.yml", "journeys-app"], ["native-lanes.yml", "native"]] as const) {
+    for (const [file, prefix] of [["ci.yml", "ci"], ["journeys.yml", "journeys"], ["journeys-app.yml", "journeys-app"], ["native-lanes.yml", "native"], ["windows-containment-repeat.yml", "windows-repeat"]] as const) {
       expect(concurrencyOf(file), file).toEqual({
         group: `${prefix}-\${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}`,
         "cancel-in-progress": "${{ github.ref != 'refs/heads/main' }}",
