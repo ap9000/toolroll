@@ -18,6 +18,7 @@ type Input = { kind: "write"; data: string } | { kind: "resize"; cols: number; r
 
 export function startAgentPty(store: Store, repos: () => string[], env: () => NodeJS.ProcessEnv, program: Program,
   pane: Pane, standIn: PtySpawn | null, admit: () => string | null, stop?: AbortSignal): Promise<Pty> {
+  if (stop?.aborted) return Promise.reject(new TerminalError("The terminal didn't start."));
   const deadline = Date.now() + BACKGROUND_STATUS_TIMEOUT_MS;
   const job: SetupJob = { ...statusSource(store, repos, env(), deadline), ...program, pane, native: standIn === null };
   const worker = statusWorker();
@@ -37,15 +38,30 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
       worker.kill("SIGKILL");
     };
     const timer = setTimeout(() => fail(), Math.max(0, deadline - Date.now()));
-    worker.on("error", () => worker.kill("SIGKILL"));
-    worker.once("close", () => {
+    // A worker that loses its parent ends whatever it started, even a program it hasn't told us about yet, so it gets
+    // a moment to. The caller hears about the end only once the worker is gone ("close" below).
+    let force: NodeJS.Timeout | undefined;
+    const abort = () => {
+      if (ended) return;
       clearTimeout(timer);
+      // Node says "close" only when the other side hung up, so here the exit is the end.
+      worker.once("exit", closed);
+      if (worker.connected) worker.disconnect();
+      force = setTimeout(() => worker.kill("SIGKILL"), 1_000);
+    };
+    worker.on("error", () => worker.kill("SIGKILL"));
+    const closed = () => {
+      clearTimeout(timer);
+      clearTimeout(force);
+      stop?.removeEventListener("abort", abort);
       killGroup(pid);
+      pid = 0;
       if (!ended) {
         finish({ exitCode: -1 });
         reject(new TerminalError("The terminal didn't start."));
       }
-    });
+    };
+    worker.once("close", closed);
     worker.on("message", (message: Output | { kind: "admit" }) => {
       if (message.kind === "started") pid = message.pid;
       if (ended) return;
@@ -84,9 +100,6 @@ export function startAgentPty(store: Store, repos: () => string[], env: () => No
         case "exit": pid = 0; finish(message.exit);
       }
     });
-    // Ends the worker, and with it whatever it started ("close" above).
-    const abort = () => { if (!ended) fail(); };
-    if (stop?.aborted) return abort();
     stop?.addEventListener("abort", abort, { once: true });
     worker.send(job);
   });

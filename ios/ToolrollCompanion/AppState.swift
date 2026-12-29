@@ -627,7 +627,8 @@ final class CompanionAppState {
     }
 
     /// Starts an agent's own sign-in on the Mac on screen. Always a passkey of its own, never the unlocked session.
-    func startAgentSignIn(_ provider: String) async throws -> AgentSignIn {
+    func startAgentSignIn(_ provider: String, pairing opened: String?) async throws -> AgentSignIn {
+        guard opened == chatScope else { throw CompanionMacRoutingError.notActive }
         if isDemoMode { return await demoSource.startSampleSignIn() }
         guard !actionInFlight, supportsModels, canRunActions, let pairing = chatScope,
               let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
@@ -637,9 +638,12 @@ final class CompanionAppState {
         guard isCurrent(ticket, session), pairing == chatScope, AgentSignIn.matches(challenge, provider: provider) else {
             throw ApprovalLocalRefusal("Update Toolroll in Settings to sign in from here.")
         }
+        try Task.checkCancellation()
         let assertion = try await confirmWithPasskey(challenge, demo: false)
+        try Task.checkCancellation()
         guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
-        return try await session.source.startAgentSignIn(provider, challenge: challenge.challenge, assertion: assertion)
+        // From here the Mac may already be starting it, so the answer is always read: closing the sheet stops it by its ID.
+        return try await Task { try await session.source.startAgentSignIn(provider, challenge: challenge.challenge, assertion: assertion) }.value
     }
 
     var whatsNewAvailability: WhatsNewAvailability {

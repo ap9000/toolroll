@@ -35,14 +35,16 @@ export function signInCode(output: string): string | null {
 }
 
 type State = "starting" | "waiting" | "checking" | "done" | "failed";
-type Attempt = { device: string; account: string; id: string; state: State; code: string | null; expiresAt: number; message?: string; check(): void; end(state: "done" | "failed", message?: string): void };
+type Attempt = { device: string; account: string; id: string; state: State; code: string | null; expiresAt: number; message?: string; check(): void; end(state: "done" | "failed", message?: string): void;
+  /** Settles once its program has ended, and its folder is removed. */
+  gone: Promise<void> };
 
 /**
  * Signing Codex in from a paired iPhone. Codex runs its own code sign-in on this computer and keeps the login there; the
  * phone gets only the address and the one-time code, and only the phone that started it. Each start needs a live passkey.
  * One attempt at a time, in memory, ended at 15 minutes, on cancel, when the phone's access ends, or with the console.
  */
-export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, changed: () => void) {
+export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, canStart: () => boolean, changed: () => void) {
   const { store } = runtime;
   const gate = deviceActors(runtime, { sameWorkspace: true });
   let current: Attempt | null = null, closed = false;
@@ -72,9 +74,10 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
   function run(p: Phone): void {
     const folder = mkdtempSync(join(tmpdir(), "toolroll-sign-in-"));
     const stop = new AbortController();
-    let pty: Pty | null = null, output = "";
+    let pty: Pty | null = null, output = "", left = () => {};
     const one: Attempt = { device: p.deviceId, account: p.accountName, id: sha256(folder).slice(0, 32), state: "starting", code: null,
       expiresAt: runtime.clock().getTime() + LIMIT_MS,
+      gone: new Promise<void>(done => { left = () => { rmSync(folder, { recursive: true, force: true }); done(); }; }),
       // Once Codex has finished, only its own status decides.
       check() { const why = open() ? problem() : null; if (why !== null) one.end("failed", why); },
       end(state, message) {
@@ -83,8 +86,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
         one.state = state; one.code = null; output = "";
         if (message !== undefined) one.message = message;
         stop.abort();
-        if (pty !== null) killGroup(pty.pid);
-        rmSync(folder, { recursive: true, force: true });
+        if (pty !== null) { killGroup(pty.pid); pty.kill("SIGKILL"); }
         changed();
       } };
     const open = () => one.state === "starting" || one.state === "waiting";
@@ -95,7 +97,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
     watch.unref();
     current = one;
     void start(PROGRAM, { cwd: folder, cols: 200, rows: 40 }, () => over() ? FAILED : problem(), stop.signal).then(started => {
-      if (over()) return;
+      if (over()) { started.onExit(left); started.kill("SIGKILL"); return; }
       pty = started;
       pty.onData(data => {
         if (one.state !== "starting" || output.length >= OUTPUT_CAP) return;
@@ -107,6 +109,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       });
       pty.onExit(({ exitCode }) => {
         pty = null;
+        left();
         if (over()) return;
         one.check();
         if (over()) return;
@@ -115,7 +118,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
         changed();
         void finish(one, p, () => over() ? FAILED : standing()).catch(() => one.end("failed", FAILED));
       });
-    }).catch(() => one.end("failed", "Codex couldn't start its sign-in. Try again in a moment."));
+    }).catch(() => { one.end("failed", "Codex couldn't start its sign-in. Try again in a moment."); left(); });
   }
 
   /** Codex says it finished. Its own status command decides, and only then does its paused work start again. */
@@ -141,7 +144,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
     /** Whether the phone may offer it: Codex is here on a ChatGPT sign-in, and is signed out or stopped on its sign-in. */
     offered: (p: Phone, state: string): boolean => state !== "not-installed" && (state !== "signed-in" || authPauseOf(store, "codex") !== null)
       && store.isInstanceOperator(p.accountName) && !store.isDemo() && blocked() === null
-      && readAuthMode("codex", runtime.providerHome) === "subscription",
+      && readAuthMode("codex", runtime.providerHome) === "subscription" && canStart(),
     read: (p: Phone, params: Params) => {
       onlyKeys(params, ["provider"]);
       operator(p); providerOf(params);
@@ -157,6 +160,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       operator(p); providerOf(params);
       // An unlocked session never starts one: this always takes a passkey of its own.
       if (proof.kind === "lease") refuse("passkey_step_up_required", "Confirm this sign-in with your passkey.");
+      if (closed) refuse("refused", FAILED);
       const before = await runtime.connectionCheck("codex", true);
       if (closed) refuse("refused", FAILED);
       if (before.state === "not-installed") refuse("refused", "Codex isn't installed.");
@@ -186,7 +190,7 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ch
       if (current !== null && mine(p, current) && current.id === stringOf(params, "id", true) && current.state !== "checking") current.end("failed", "Sign-in cancelled.");
       return view(p);
     },
-    /** The console is stopping. */
-    close: () => { closed = true; current?.end("failed", FAILED); },
+    /** The console is stopping. Settles once nothing it started is left. */
+    close: async (): Promise<void> => { closed = true; current?.end("failed", FAILED); await current?.gone; },
   };
 }

@@ -127,6 +127,7 @@ struct AgentSignInView: View {
         pairing = appState.chatScope
         do {
             let now = try await appState.agentSignIn(provider)
+            guard pairing == appState.chatScope, !Task.isCancelled else { return dismiss() }
             if now.state == .busy {
                 problem = "Another iPhone is signing in to \(name). Try again when it finishes."
                 return
@@ -134,9 +135,7 @@ struct AgentSignInView: View {
             if now.isOpen {
                 read = now
             } else {
-                // Its own task, so closing the sheet mid-start still learns which sign-in to stop on the Mac.
-                let starting = Task { try await appState.startAgentSignIn(provider) }
-                let started = try await starting.value
+                let started = try await appState.startAgentSignIn(provider, pairing: pairing)
                 if Task.isCancelled {
                     if let id = started.id { stop(id) }
                     return
@@ -154,7 +153,6 @@ struct AgentSignInView: View {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
             guard pairing == appState.chatScope else { return dismiss() }
-            if let ends = open.expires, Date.now > ends { problem = "The code expired. Try again."; return }
             // While the person is in Safari there is nobody to show anything to.
             guard appState.appIsActive else { continue }
             let next: AgentSignIn
@@ -164,6 +162,9 @@ struct AgentSignInView: View {
                 problem = error.message
                 return
             } catch {
+                if appState.isTerminal { problem = "This iPhone’s access to your Mac changed."; return }
+                // The Mac decides when a code is over. Only without an answer does the phone go by its own clock.
+                if let ends = open.expires, Date.now > ends { problem = "The code expired. Try again."; return }
                 // A dropped connection keeps the code on screen; the Mac is asked again.
                 continue
             }

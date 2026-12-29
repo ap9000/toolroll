@@ -1,8 +1,12 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { startAgentPty } from "../../src/agent-pty.js";
 import { CODEX_SIGN_IN_URL, signInCode } from "../../src/companion/agent-sign-in.js";
+import { keysDir } from "../../src/keys.js";
 import type { PairedDevicePrincipal } from "../../src/companion/daemon.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { derivePasskeyUserHandle } from "../../src/companion/webauthn.js";
@@ -17,11 +21,11 @@ const CODE = "ABCD-EFGHI";
 const PRINTED = `\u001b[94mWelcome to Codex\u001b[0m\r\n1. Open this link\r\n   \u001b[94m${CODEX_SIGN_IN_URL}\u001b[0m\r\n2. Enter this code\r\n   \u001b[94m${CODE}\u001b[0m\r\n`;
 type Program = { args: string[]; cwd: string; env: NodeJS.ProcessEnv; print(text: string): void; exit(code: number): void };
 type View = { state: string; id?: string; url?: string; code?: string; message?: string };
-let dir: string, bins: string, store: Store, server: ReturnType<typeof createDecisionServer>, now: Date, connected: boolean, answering: () => void, programs: Program[];
+let dir: string, bins: string, store: Store, server: ReturnType<typeof createDecisionServer>, now: Date, connected: boolean, answering: () => void, programs: Program[], folders: string[];
 
 beforeEach(() => {
   dir = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-")));
-  now = new Date("2026-12-28T10:00:00Z"); connected = false; programs = []; answering = () => {};
+  now = new Date("2026-12-28T10:00:00Z"); connected = false; programs = []; folders = []; answering = () => {};
   const repo = join(dir, "shop");
   // Never beside the database: nothing in Toolroll's own folder may run.
   bins = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-bin-")));
@@ -36,7 +40,7 @@ beforeEach(() => {
     let print: (text: string) => void = () => {}, exit: (code: number) => void = () => {};
     programs.push({ args, cwd: options.cwd, env: options.env, print: text => print(text), exit: code => exit(code) });
     return { pid: 2_147_000_000, tty: null, pendingInput: () => 0, onData: listen => { print = listen; },
-      onExit: listen => { exit = code => listen({ exitCode: code }); }, write() {}, resize() {}, kill() {} };
+      onExit: listen => { exit = code => listen({ exitCode: code }); }, write() {}, resize() {}, kill: () => exit(137) };
   });
 });
 /** Without a stand-in, the program in `bins` runs for real, in Toolroll's own guarded terminal. */
@@ -49,7 +53,7 @@ function open(spawn?: PtySpawn): void {
 }
 /** A server that never listened has nothing to stop, and says so. */
 const stop = () => new Promise<void>(done => { server.close(() => done()); });
-afterEach(async () => { await stop(); store.close(); for (const one of [dir, bins]) rmSync(one, { recursive: true, force: true }); });
+afterEach(async () => { await stop(); store.close(); for (const one of [dir, bins, ...folders]) rmSync(one, { recursive: true, force: true }); });
 
 function pair(accountName: string, deviceId: string, byte: number): PairedDevicePrincipal {
   const { id: workspaceId, recoveryGeneration } = store.workspaceIdentity();
@@ -147,7 +151,7 @@ test.each(["expired", "revoked", "console closed"] as const)("an %s sign-in ends
     expect(() => read()).toThrow();
     // A phone in good standing asks: the revoked one's sign-in is over, and its folder is gone.
     expect((phoneActionsOf(server)!.agents!.signIn.read(pair("alex", "second", 4), { provider: "codex" }) as View).state).toBe("none");
-    expect(existsSync(programs[0]!.cwd)).toBe(false);
+    await expect.poll(() => existsSync(programs[0]!.cwd)).toBe(false);
     return;
   }
   expect(read()).toMatchObject({ state: "failed" });
@@ -168,6 +172,60 @@ test.skipIf(loadPtySpawn() === null)("a code printed at once is still seen, and 
   await stop();
   await expect.poll(() => { try { process.kill(pid, 0); return true; } catch { return false; } }, { timeout: 10_000 }).toBe(false);
   await expect(signIn.start(phone, await prove() as never)).rejects.toMatchObject({ code: "refused" });
+});
+
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Toolroll's own guarded start, with a program that notes its process first. */
+function run(script: string, signal?: AbortSignal, admit: () => string | null = () => null) {
+  const cwd = realpathSync(mkdtempSync(join(tmpdir(), "phone-sign-in-run-")));
+  folders.push(cwd);
+  writeFileSync(join(bins, "codex"), `#!/bin/sh\necho $$ > pid\n${script}\n`);
+  return { cwd, started: startAgentPty(store, () => [join(dir, "shop")], () => ({ PATH: bins, HOME: dir }), { binary: "codex", args: ["login"] },
+    { cwd, cols: 80, rows: 24 }, null, admit, signal) };
+}
+const noted = (cwd: string) => { try { return Number(readFileSync(join(cwd, "pid"), "utf8")); } catch { return 0; } };
+
+test.skipIf(loadPtySpawn() === null)("what a program prints before anyone listens is kept, and so is its end", async () => {
+  const { cwd, started } = run("printf 'early words'\nexit 3");
+  const pty = await started;
+  await expect.poll(() => noted(cwd) > 0 && !alive(noted(cwd)), { timeout: 10_000 }).toBe(true);
+  // Long enough for the worker's last messages: a whole other process starts and ends.
+  await promisify(execFile)(process.execPath, ["-e", "0"]);
+  let heard = "";
+  pty.onData(text => { heard += text; });
+  expect(await new Promise(done => pty.onExit(({ exitCode }) => done(exitCode)))).toBe(3);
+  expect(heard).toContain("early words");
+});
+
+test.skipIf(loadPtySpawn() === null)("a start stopped at any moment leaves nothing running", async () => {
+  for (const wait of [0, 1, 3, 10, 30]) {
+    const stopping = new AbortController();
+    let asked = 0;
+    const { cwd, started } = run("exec /bin/sleep 600", stopping.signal, () => { asked++; setTimeout(() => stopping.abort(), wait); return null; });
+    const ended = await started.then(pty => new Promise(done => pty.onExit(() => done("ended"))), () => "refused");
+    expect(["ended", "refused"]).toContain(ended);
+    expect(asked).toBeGreaterThan(0);
+    if (noted(cwd) > 0) await expect.poll(() => alive(noted(cwd))).toBe(false);
+  }
+});
+
+test("a console that stops while Codex is being asked starts nothing", async () => {
+  const { phone, signIn, prove } = await setUp();
+  const asked = await prove();
+  let stopped: Promise<void> | undefined;
+  answering = () => { answering = () => {}; stopped = stop(); };
+  await expect(signIn.start(phone, asked as never)).rejects.toMatchObject({ code: "refused" });
+  await stopped;
+  expect(programs).toHaveLength(0);
+});
+
+test("a phone is offered a sign-in only for a ChatGPT sign-in", async () => {
+  const { phone } = await setUp(), agents = phoneActionsOf(server)!.agents!;
+  const offered = () => agents.signIn.offered(phone, "signed-out");
+  expect(offered()).toBe(true);
+  mkdirSync(keysDir(dir), { recursive: true });
+  writeFileSync(join(keysDir(dir), "codex.auth"), "api-key");
+  expect(offered()).toBe(false);
 });
 
 test("losing access while Codex answers leaves its paused work paused", async () => {
