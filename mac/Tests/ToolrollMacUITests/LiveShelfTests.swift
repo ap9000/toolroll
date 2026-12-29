@@ -50,14 +50,24 @@ private func checkShelfJourney(animated: Bool) async throws {
         if let scroll = view as? NSScrollView, scroll.documentVisibleRect.height > 200 { return scroll }
         return view?.subviews.lazy.compactMap(transcript).first
     }
-    try await until("the Lead transcript to open at its end") {
-        guard let scroll = transcript(screen.window.contentView), let document = scroll.documentView else { return false }
+    func atEnd(_ scroll: NSScrollView?) -> Bool {
+        guard let scroll, let document = scroll.documentView else { return false }
         return scroll.documentVisibleRect.minY > 300 && abs(document.frame.height - scroll.documentVisibleRect.maxY) < 2
+    }
+    let summary = "3 live · 2 projects"
+    #expect(store.primaryShelf.selection.expanded)
+    try await until("the open shelf above the Lead transcript") {
+        shelfFrame("toolroll, ", in: screen.window.contentView) != nil && atEnd(transcript(screen.window.contentView))
+    }
+    let openHeight = try #require(transcript(screen.window.contentView)).documentVisibleRect.height
+    try await press(summary)
+    #expect(!store.primaryShelf.selection.expanded)
+    try await until("the folded shelf to give the Lead transcript its height back") {
+        guard let scroll = transcript(screen.window.contentView) else { return false }
+        return scroll.documentVisibleRect.height > openHeight + 100 && atEnd(scroll)
     }
     let scroll = try #require(transcript(screen.window.contentView))
     let fullHeight = scroll.documentVisibleRect.height
-    let summary = "3 live · 2 projects"
-    #expect(!store.primaryShelf.selection.expanded)
     try await press(summary)
     try await until("the unseen waiting project") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
@@ -126,8 +136,7 @@ private func checkShelfJourney(animated: Bool) async throws {
     try await until("the outgoing pane to own Escape") { other.mounted && store.ownsEscape(other) }
     let split = Screen(pane())
     try await until("both shelf views to be mounted") { other.mounts.count == 2 }
-    #expect(!other.selection.expanded && !store.ownsEscape(store.primaryShelf))
-    try await until("the split pane to open its projects") { split.press(summary) }
+    #expect(other.selection.expanded && !store.ownsEscape(store.primaryShelf))
     try await until("the split pane to open cadence") { split.press("Check the build, cadence · Running tests") }
     outgoing.window.contentView = nil
     try await until("the outgoing shelf to unmount") { other.mounts.count == 1 }
