@@ -251,6 +251,7 @@ struct TurboStepCard: View {
             }
             Button("Don't allow") { answer(.answer(request, .deny)) }
                 .buttonStyle(ThemeButtonStyle(.secondary, compact: false, plain: canAllow))
+                .accessibilityIdentifier("step.deny")
         }
         .disabled(!enabled || saving)
     }

@@ -46,6 +46,9 @@ func renderWindowsForReview() async throws {
     }
     let only = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_ONLY"]
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    #if DEBUG
+    if only == "needs" { return try await renderNeeds(in: URL(fileURLWithPath: out)) }
+    #endif
     let demoChat = try #require(DemoFixtures.directChatThreads.first)
     let builders = try SharedDemoFixtures.decode("lead-builders", as: LeadChatCard.self)
     #expect(builders.card?.blocks.count == 3)

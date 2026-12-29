@@ -1882,6 +1882,9 @@ final class CompanionAppState {
     /// `quiet`: a background refresh. The phase doesn't go to loading, and a failure keeps what's shown. A refresh
     /// with more than page 1 loaded keeps the loaded tail (C2).
     func loadInbox(_ view: WorkView, quiet: Bool = false) async {
+        #if DEBUG && targetEnvironment(simulator)
+        if view == .needsYou, loadWalkRead("harness") { return }
+        #endif
         if view == .needsYou, quiet, hasShelfHost, !isDemoMode, !isOffline {
             if workProject != nil { await liveInboxReads.request(view).value }
             await refreshShelfNeeds(pushed: true)
@@ -1977,7 +1980,38 @@ final class CompanionAppState {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    private struct WalkRead: Decodable {
+        let id: String
+        let row: WorkRow?
+        let steps: StepCards?
+        let detail: FlowCardRead?
+        let inbox: WorkRows?
+        let href: String?
+    }
+
+    func loadWalkRead(_ id: String) -> Bool {
+        guard isDemoMode, let json = ProcessInfo.processInfo.environment["TOOLROLL_NEED_READ"],
+              let read = try? JSONDecoder().decode(WalkRead.self, from: Data(json.utf8)), read.id == id else { return false }
+        if let inbox = read.inbox {
+            cache.inbox[.needsYou] = Loadable(value: InboxPage(firstPage: inbox), phase: .loaded)
+            cache.needsCount = inbox.needsCount
+        } else if let detail = read.detail {
+            guard let ref = flowCardRef(read.href), detail.flow.id == ref.flow, detail.card.id == ref.card else { return false }
+            flowDecision = detail
+        } else {
+            guard read.row?.id == id, EngineLink(read.row?.href) == .task(id) else { return false }
+            cache.rows[id] = read.row
+            cache.steps[id] = Loadable(value: read.steps, phase: read.steps == nil ? .failed("No such task.") : .loaded)
+        }
+        return true
+    }
+    #endif
+
     func loadTask(_ task: String, quiet: Bool = false) async {
+        #if DEBUG && targetEnvironment(simulator)
+        if loadWalkRead(task) { return }
+        #endif
         if !isDemoMode { cache.opened[task] = Date() }
         async let steps: Void = loadSteps(task, quiet: quiet)
         async let diff: Void = loadDiff(task, quiet: quiet)

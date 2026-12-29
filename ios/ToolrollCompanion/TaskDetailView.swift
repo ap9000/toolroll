@@ -870,6 +870,7 @@ struct TaskDetailView: View {
                 .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight && !changingPlan))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
+                .accessibilityIdentifier("task.approve")
                 .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
 
                 let replan = Button("Change plan") {
@@ -2099,6 +2100,7 @@ struct TaskDetailView: View {
             }
             .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
             .disabled(appState.actionInFlight || !appState.canRunActions)
+            .accessibilityIdentifier("task.unhold")
 
         } else if let stopped = cards.planStopped {
             Button {
@@ -2110,6 +2112,7 @@ struct TaskDetailView: View {
             }
             .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
             .disabled(appState.actionInFlight || !appState.canRunActions)
+            .accessibilityIdentifier("task.plan")
 
         } else if let retry = cards.retry {
             CardActionRow {
@@ -2129,6 +2132,7 @@ struct TaskDetailView: View {
                     Text("Retry build")
                 }
                 .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
+                .accessibilityIdentifier("task.retry")
                 .disabled(appState.actionInFlight || !appState.canRunActions)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -2284,6 +2288,7 @@ struct TaskDetailView: View {
                 }
                 .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
+                .accessibilityIdentifier("task.approve")
                 if notice?.kind != .changed {
                     caption(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
                 }
@@ -2353,6 +2358,7 @@ struct TaskDetailView: View {
                         actionLabel(alwaysAsks != nil ? "Accept with passkey" : "Accept result", glyph: until == nil)
                     }
                     .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
+                    .accessibilityIdentifier("task.complete")
                     .disabled(appState.actionInFlight || !appState.canRunActions)
                 }
             }

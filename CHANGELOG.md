@@ -9,6 +9,7 @@ the older format.
 
 ### New
 
+- **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Archive several threads.** On iPhone, hold a row in For you or Threads, select more, then tap Archive.
   The old hold menu moved to More when one row is selected. Find archived chats in Threads → More → Show archived.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,

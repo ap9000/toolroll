@@ -5769,6 +5769,15 @@ public final class WorkbenchStore {
 
     static let planChangedWords = "The plan changed. Review it, then approve."
 
+    #if DEBUG
+    func loadWalkRead(card: ApprovalCard?, result: TaskResultResponse?, diff: ResultDiffResponse?) {
+        precondition(activeProfile.isDemo)
+        approvalCard = card.flatMap { reviewablePlan($0, root: selectedTaskId ?? "") }
+        taskResult = result
+        diffResponse = diff
+    }
+    #endif
+
     private func reviewablePlan(_ card: ApprovalCard, root: String) -> ApprovalCard? {
         guard card.task == (stepCards?.task.id ?? root), card.task == root || stepCards?.task.root == root,
               card.digest?.isEmpty == false, card.nonce?.isEmpty == false,

@@ -632,6 +632,7 @@ public struct TaskCockpitView: View {
                     Button("Plan Again") {
                         Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
+                    .accessibilityIdentifier("task.requestPlan")
                 }
                 if store.stepCards?.retry != nil {
                     Button("Retry Build") {
@@ -671,6 +672,7 @@ public struct TaskCockpitView: View {
         .toolrollGlassCapsule(interactive: true)
         .fixedSize()
         .help("More Task Actions")
+        .accessibilityIdentifier("task.more")
     }
 
     private func inPlaceNoticeBar(_ notice: WorkbenchNotice) -> some View {
@@ -1237,6 +1239,7 @@ public struct TaskCockpitView: View {
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                     .disabled(store.busyLabel != nil)
+                    .accessibilityIdentifier("task.approve")
                 }
             }
         }
@@ -2033,6 +2036,7 @@ public struct TaskCockpitView: View {
                         Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .accessibilityIdentifier("task.plan")
                 }
                 Button("Open Live") {
                     store.setTaskViewMode(.terminal)
@@ -2119,6 +2123,7 @@ public struct TaskCockpitView: View {
                         Task { [sender = store.sender] in await store.retrySelectedTask(from: sender) }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
+                    .accessibilityIdentifier("task.retry")
                 } else if store.stepCards?.plan != nil {
                     Button("Retry") {
                         Task { [sender = store.sender] in await store.planAgainSelectedTask(from: sender) }
@@ -2165,6 +2170,7 @@ public struct TaskCockpitView: View {
                     Task { [sender = store.sender] in await store.holdOrResumeSelectedTask(from: sender) }
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .accessibilityIdentifier("task.unhold")
                 Button("Open Live") {
                     store.setTaskViewMode(.terminal)
                 }

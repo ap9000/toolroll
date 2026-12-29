@@ -158,6 +158,7 @@ struct ResultAcceptanceButton: View {
     var body: some View {
         Button(label) { submit(shown) }
         .disabled(submitting || store.busyLabel != nil)
+        .accessibilityIdentifier("task.complete")
         .alert("Accept result?", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
         ), presenting: pending) { pressed in

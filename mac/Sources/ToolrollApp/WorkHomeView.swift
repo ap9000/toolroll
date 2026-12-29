@@ -1110,6 +1110,7 @@ struct WorkHomeView: View {
                     Task { [sender = store.sender] in await store.dismissHarnessProblem(needId: need.id, from: sender) }
                 }
                 .buttonStyle(KitButtonStyle())
+                .accessibilityIdentifier("harness.dismiss")
                 .padding([.horizontal, .bottom], 16)
             } else if flowCardRef(href: need.action?.href) != nil {
                 Button("Decide") {
