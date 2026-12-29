@@ -5,6 +5,8 @@
  * stale form writes nothing; a Passwordless session passes with no password; a switch applies exactly the diff it
  * showed. An identity-provider re-check is proved the same way, through the shared prover, and reaches the same write.
  */
+import { astra, leadModels } from "../test/lead-effort.js";
+import { leadConfigFor, saveSubscriptionLead } from "./project-lead.js";
 import { serverRequest } from "../test/server-request.js";
 import type { ModelsMenus, ModelsView } from "./settings-data.js";
 import { chatModels } from "./agent-thread/chat-models.js";
@@ -66,6 +68,74 @@ const post = async (headers: Record<string, string>, path: string, body: URLSear
   return { status: response.status, location: decodeURIComponent(response.headers.get("location") ?? "") };
 };
 const rows = () => store.listPhaseConfig(INSTALLATION_SCOPE).map(one => `${one.phase}:${one.model}`);
+
+test("Lead effort belongs to one model and scope, with a fresh operator proof and a safe fallback", async () => {
+  leadModels(dir);
+  const cookie = await login("alex", password);
+  const { csrf } = await page(cookie);
+  const read = async (scope: string) => JSON.parse((await serverRequest(server, "/engine/models?lead=1&scope=" + encodeURIComponent(scope), { host, cookie })).body).lead;
+  const provider = "codex-subscription", lead = provider + "|" + astra;
+  const now = new Date("2026-12-27T12:00:00Z");
+  for (const scope of [INSTALLATION_SCOPE, repo]) {
+    const project = scope === repo ? repo : null;
+    const initial = await read(scope);
+    expect(initial.catalog.find((one: { provider: string }) => one.provider === provider).options).toContainEqual(
+      expect.objectContaining({ value: astra, efforts: ["low", "high", "persistent"] }));
+    const save = (digest: string, effort: string, proof = password, pair = lead) => post({ cookie }, "/settings/models/agent",
+      new URLSearchParams({ csrf, scope, digest, lead: pair, "lead-effort": effort, password: proof }));
+    expect((await save(initial.digest, "persistent", "")).location).toContain("problem=");
+    expect((await save(initial.digest, "persistent")).location).toContain("said=");
+    expect((await save(initial.digest, "high")).location).toContain("problem=");
+    expect(leadConfigFor(store, project)?.effort).toBe("persistent");
+    const saved = await read(scope);
+    for (const pair of ["codex-subscription|gpt-6.2-astra", "codex-subscription|default", "claude-subscription|opus",
+      "gemini-subscription|neon", "grok-subscription|grok", "openrouter-api|model"]) {
+      expect((await save(saved.digest, "persistent", password, pair)).location).toContain("problem=");
+    }
+    for (const model of ["haiku", HAIKU]) {
+      expect((await save(saved.digest, "max", password, "claude-subscription|" + model)).location).toContain("problem=");
+    }
+    leadModels(dir, false);
+    const missing = await read(scope);
+    expect(missing).toMatchObject({ effort: null, effortUnavailable: true });
+    expect(missing.catalog.find((one: { provider: string }) => one.provider === provider).options).toContainEqual(
+      expect.objectContaining({ value: astra, efforts: ["low", "high"] }));
+    if (project === null) {
+      await post({ cookie }, "/chat/config", new URLSearchParams({ csrf, token: password, provider, model: astra, "daily-turns": "23" }));
+      expect(store.getChatConfig()).toMatchObject({ dailyTurns: 23, effort: "persistent" });
+      saveSubscriptionLead(store, repo, { provider, model: astra }, "alex", now);
+      expect(leadConfigFor(store, repo)?.effort).toBe("persistent");
+      saveSubscriptionLead(store, repo, null, "alex", now);
+    }
+    leadModels(dir);
+    expect(await read(scope)).toMatchObject({ effort: "persistent" });
+    for (const effort of ["high", null, "persistent"] as const) {
+      saveSubscriptionLead(store, project, { provider, model: astra, effort }, "alex", now);
+      expect(leadConfigFor(store, project)?.effort).toBe(effort);
+    }
+    saveSubscriptionLead(store, project, { provider, model: astra }, "alex", now);
+    expect(leadConfigFor(store, project)?.effort).toBe("persistent");
+    saveSubscriptionLead(store, project, { provider, model: "gpt-6.2-astra" }, "alex", now);
+    expect(leadConfigFor(store, project)?.effort).toBeNull();
+    saveSubscriptionLead(store, project, { provider, model: astra, effort: "persistent" }, "alex", now);
+  }
+  saveSubscriptionLead(store, repo, null, "alex", now);
+  expect(leadConfigFor(store, repo)?.effort).toBe("persistent");
+  store.handle.prepare("UPDATE chat_config SET model = ? WHERE id = 1").run("gpt-6.2-astra");
+  expect(store.getChatConfig()?.effort).toBeNull();
+  store.handle.prepare("UPDATE chat_config SET provider = ?, model = ? WHERE id = 1").run("claude-subscription", astra);
+  expect(store.getChatConfig()?.effort).toBeNull();
+  const web = (model: string, effort: string) => post({ cookie }, "/chat/config",
+    new URLSearchParams({ csrf, token: password, return: "/settings/lead", provider, model, effort }));
+  expect((await web(astra, "persistent")).location).not.toContain("problem=");
+  expect(store.getChatConfig()?.effort).toBe("persistent");
+  expect((await web("gpt-6.2-astra", "persistent")).location).toContain("problem=");
+  expect(store.getChatConfig()?.model).toBe(astra);
+  await web(astra, "auto");
+  expect(store.getChatConfig()?.effort).toBeNull();
+  store.clearChatConfig();
+  expect(store.installationFact("lead-effort.v1")).toBeNull();
+});
 
 test("a second signed-in agent is an offer only, saved through the model guard or dismissed across sessions", async () => {
   const owner = store.listApprovers()[0]!.name;

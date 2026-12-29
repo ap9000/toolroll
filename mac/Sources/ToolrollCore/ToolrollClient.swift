@@ -1229,6 +1229,16 @@ public actor ToolrollClient {
         throw ToolrollClientError.refused("Could not start agent \(kind) (HTTP \(status)).")
     }
 
+    public func fetchLead(scope: String) async throws -> LeadSettings {
+        struct Read: Decodable { let lead: LeadSettings? }
+        let query = Self.formEncoded([("lead", "1"), ("scope", scope)])
+        let response = try await send(try makeRequest(path: "/engine/models?" + query), as: Read.self)
+        guard let lead = response.lead, lead.scope == scope else {
+            throw ToolrollClientError.refused("Lead settings are unavailable. Reload or update Toolroll.")
+        }
+        return lead
+    }
+
     public func fetchModels() async throws -> ModelsReadResponse {
         try await send(try makeRequest(path: "/engine/models?reviewSuggestion=1"), as: ModelsReadResponse.self)
     }
@@ -1240,10 +1250,10 @@ public actor ToolrollClient {
     public func updateModels(digest: String, fields: [String: String], password: String = "") async throws -> String {
         var formFields: [(String, String)] = [
             ("digest", digest),
-            ("scope", "installation"),
+            ("scope", fields["scope"] ?? "installation"),
             ("password", password),
         ]
-        for (k, v) in fields.sorted(by: { $0.key < $1.key }) {
+        for (k, v) in fields.filter({ $0.key != "scope" }).sorted(by: { $0.key < $1.key }) {
             formFields.append((k, v))
         }
         return try await sendFormAct(

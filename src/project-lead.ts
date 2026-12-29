@@ -1,9 +1,10 @@
 import { isSubscriptionChatProvider } from "./converse.js";
+import type { LeadEffort } from "./lead-effort.js";
 import { validModelId } from "./provider.js";
 import { carriedChatDailyTurns, type SubscriptionChatProviderId, type ChatConfig, type Store } from "./store.js";
 
 // Only the routing choice belongs to the project. Credentials, the on/off switch and limits stay installation-wide.
-type LeadChoice = { provider: SubscriptionChatProviderId; model: string };
+export type LeadChoice = { provider: SubscriptionChatProviderId; model: string; effort?: LeadEffort | null };
 export const projectLeadKey = (repo: string) => "project-lead.v1:" + repo;
 
 export function projectLead(store: Store, repo: string | null): LeadChoice | null {
@@ -14,11 +15,11 @@ export function projectLead(store: Store, repo: string | null): LeadChoice | nul
   if (!isSubscriptionChatProvider(choice.provider) || typeof choice.model !== "string" || !validModelId(choice.model)) {
     throw new Error("Invalid project Lead setting.");
   }
-  return { provider: choice.provider, model: choice.model };
+  return { provider: choice.provider, model: choice.model, effort: choice.effort ?? null };
 }
 
-function subscriptionConfig(current: ChatConfig | null, { provider, model }: LeadChoice) {
-  return { provider, model, dailyTurns: carriedChatDailyTurns(provider, current),
+function subscriptionConfig(current: ChatConfig | null, { provider, model, effort }: LeadChoice) {
+  return { provider, model, ...(effort === undefined ? {} : { effort }), dailyTurns: carriedChatDailyTurns(provider, current),
     weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
 }
 
@@ -38,6 +39,10 @@ export function saveSubscriptionLead(store: Store, repo: string | null, choice: 
   } else if (choice === null) {
     store.handle.prepare("DELETE FROM installation_fact WHERE key = ?").run(projectLeadKey(repo));
   } else {
+    if (choice.effort === undefined) {
+      const previous = projectLead(store, repo) ?? store.getChatConfig();
+      if (previous?.provider === choice.provider && previous.model === choice.model) choice = { ...choice, effort: previous.effort ?? null };
+    }
     store.handle.prepare("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)")
       .run(projectLeadKey(repo), JSON.stringify(choice), now.toISOString());
   }

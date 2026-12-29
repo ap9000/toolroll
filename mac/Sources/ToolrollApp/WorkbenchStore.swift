@@ -12,6 +12,7 @@ import enum ToolrollShared.ChatImageLimits
 import class ToolrollShared.ChatSecrets
 import struct ToolrollShared.ForYouFolds
 import struct ToolrollShared.LeadPage
+import struct ToolrollShared.LeadSelection
 import class ToolrollShared.LiveShelfFeed
 import struct ToolrollShared.NotificationChannelSettings
 import struct ToolrollShared.NotificationStatePreferences
@@ -617,6 +618,9 @@ public final class WorkbenchStore {
     public var modelPasswordPrompt: String?
     public var modelChangeError: String?
     public var isCheckingModelCatalog: Bool = false
+    var changingLead = false
+    var sampleLeadEffort: String?
+    var leadSettingsRevision = 0
     private var pendingModelFields: (fields: [String: String], digest: String?, pressed: Pressed)?
     public private(set) var candidatesResponse: CandidatesListResponse?
     public private(set) var diffResponse: ResultDiffResponse?
@@ -883,6 +887,7 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                if changingLead { cancelModelChange() }
                 shelfFeed.reset()
                 directReads.reset()
                 usageTiles = []
@@ -994,6 +999,7 @@ public final class WorkbenchStore {
     }
 
     private func useSampleWorkspace() {
+        sampleLeadEffort = nil
         preferredOrchestrationMode = "lead"
         cancelModelChange()
         localReconnectTask?.cancel()
@@ -4292,10 +4298,21 @@ public final class WorkbenchStore {
         }
     }
 
+    func saveLead(_ read: LeadSettings, selection: LeadSelection?, from sender: Sender) async {
+        guard still(sender) != nil, modelsRead.canChange, busyLabel == nil, modelPasswordPrompt == nil else { return }
+        var fields = ["scope": read.scope, "lead": "clear"]
+        if let selection {
+            fields["lead"] = selection.provider + "|" + selection.model
+            fields["lead-effort"] = selection.effort
+        }
+        await submitModelFields(fields, friendlyLabel: "Lead", digest: read.digest, from: sender)
+    }
+
     func cancelModelChange() {
         pendingModelFields = nil
         modelPasswordPrompt = nil
         modelChangeError = nil
+        changingLead = false
     }
 
     public func retryPendingModelChange(password: String) async {
@@ -4327,11 +4344,18 @@ public final class WorkbenchStore {
 
     private func submitModelFields(_ fields: [String: String], friendlyLabel: String, password: String = "", digest: String? = nil, from sender: Sender) async {
         guard let sender = still(sender) else { return }
+        changingLead = fields["lead"] != nil
         busyLabel = "Switching to \(friendlyLabel)…"
         modelChangeError = nil
         defer { busyLabel = nil }
 
         if activeProfile.isDemo {
+            if fields["lead"] != nil {
+                sampleLeadEffort = fields["lead-effort"] == "auto" ? nil : fields["lead-effort"]
+                cancelModelChange()
+                leadSettingsRevision += 1
+                return
+            }
             let updatedRoles = modelsRead.roles.map { role -> ModelRoleSummary in
                 guard let nextVal = fields[role.key] else { return role }
                 let nextLabel = role.choices.flatMap(\.models).first(where: { $0.value == nextVal })?.label ?? friendlyLabel
@@ -4341,9 +4365,7 @@ public final class WorkbenchStore {
                 version: modelsRead.version, canChange: modelsRead.canChange, digest: modelsRead.digest,
                 problem: nil, defaultAgent: modelsRead.defaultAgent, roles: updatedRoles, presets: modelsRead.presets
             )
-            modelPasswordPrompt = nil
-            modelChangeError = nil
-            pendingModelFields = nil
+            cancelModelChange()
             notice = WorkbenchNotice(kind: .info, message: "Switched to \(friendlyLabel).")
             return
         }
@@ -4356,10 +4378,9 @@ public final class WorkbenchStore {
             }
             let reply = try await client.updateModels(digest: digest ?? modelsRead.digest, fields: fields, password: password)
             guard self.client === client else { return }
-            modelPasswordPrompt = nil
-            modelChangeError = nil
-            pendingModelFields = nil
+            cancelModelChange()
             notice = WorkbenchNotice(kind: .info, message: reply)
+            if fields["lead"] != nil { leadSettingsRevision += 1 }
             if let refreshed = try? await client.fetchModels(), self.client === client {
                 modelsRead = refreshed
             }
@@ -5021,6 +5042,7 @@ public final class WorkbenchStore {
     }
 
     public func switchProfile(name: String) async {
+        cancelModelChange()
         savedLogin.clear()
         if name == "local" {
             _ = await connectToLocalConsoleIfAvailable(silent: false)
@@ -5065,6 +5087,7 @@ public final class WorkbenchStore {
     public func savePairedProfile(_ profile: ConnectionProfile) async {
         do {
             try profileStore.save(profile: profile, makeActive: true)
+            cancelModelChange()
             sseTask?.cancel()
             sseTask = nil
             sseConnected = false

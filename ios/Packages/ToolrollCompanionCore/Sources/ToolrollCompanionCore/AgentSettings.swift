@@ -16,13 +16,13 @@ public struct AgentSettings: Decodable, Sendable {
         public let role: String
         public let provider, model: String?
         public let overridden: Bool
+        public var effort: String?
+        public var effortUnavailable: Bool?
+        public var selection: LeadSelection { LeadSelection(provider: provider, model: model, effort: effort) }
     }
 
     public struct Group: Decodable, Sendable, Identifiable {
-        public struct Option: Decodable, Sendable, Identifiable {
-            public var id: String { value }
-            public let label, value: String
-        }
+        public typealias Option = LeadModel
         public var id: String { provider }
         public let provider, label, logo: String
         public let roles: [String]
@@ -40,6 +40,14 @@ public struct AgentSettings: Decodable, Sendable {
     public let notice: String?
     public let checkedAt: String?
     public var toolDiagnostics: [ToolDiagnostic]?
+
+    public var offersLeadEffort: Bool {
+        catalog.contains { $0.roles.contains("lead") && $0.options.contains { $0.efforts != nil } }
+    }
+
+    public func leadModel(_ selection: LeadSelection) -> LeadModel? {
+        catalog.first { $0.provider == selection.provider && $0.roles.contains("lead") }?.options.first { $0.value == selection.model }
+    }
 
     public var scopeLabel: String? {
         project == "all" ? "All projects" : projects.first { $0.id == project }?.name
@@ -85,7 +93,10 @@ public struct ModelChange: Sendable {
     public private(set) var repairFollowed: [RepairChange] = []
     public let provider, model: String?
 
-    public init(settings: AgentSettings, role: String, provider: String?, model: String?) {
+    public let effort: String?
+
+    public init(settings: AgentSettings, role: String, provider: String?, model: String?, effort: String? = nil) {
+        self.effort = effort
         self.project = settings.project
         self.title = settings.scopeLabel
         self.digest = settings.digest
@@ -98,6 +109,7 @@ public struct ModelChange: Sendable {
         let verb, action: String?
         let project, digest, role: String
         let provider, model: String?
+        let effort: String?
         let clear: Bool?
         let challenge: String?
         let assertion: WebAuthnAssertion?
@@ -107,7 +119,7 @@ public struct ModelChange: Sendable {
     func params(challenge: String? = nil, assertion: WebAuthnAssertion? = nil) -> Params {
         Params(verb: challenge == nil ? "policy" : nil, action: challenge == nil ? "models" : nil,
                project: project, digest: digest, role: role, provider: provider, model: model,
-               clear: provider == nil ? true : nil, challenge: challenge, assertion: assertion,
+               effort: effort, clear: provider == nil ? true : nil, challenge: challenge, assertion: assertion,
                repairFollowed: challenge == nil || repairFollowed.isEmpty ? nil : repairFollowed)
     }
 
@@ -124,7 +136,7 @@ public struct ModelChange: Sendable {
               let binding = response.binding, binding.verb == "policy", binding.action == "models" else { return false }
         return title != nil && binding.title == title && binding.project == project
             && binding.digest == digest && binding.role == role
-            && binding.provider == provider && binding.model == model
+            && binding.provider == provider && binding.model == model && binding.effort == effort
             && (binding.repairFollowed ?? []) == repairFollowed
     }
 }
@@ -156,7 +168,26 @@ public extension CompanionDataSource {
     func setModel(_ change: ModelChange, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSettings { throw unsupportedModels }
 }
 
+actor DemoLeadChoices {
+    private var choices: [String: ModelChange] = [:]
+
+    func update(_ change: ModelChange) {
+        choices[change.project] = change.provider == nil ? nil : change
+    }
+
+    func choice(_ project: String) -> AgentSettings.Choice {
+        let saved = choices[project] ?? choices["all"]
+        return .init(role: "lead", provider: saved?.provider ?? "codex-subscription", model: saved?.model ?? LeadModel.sample.value,
+                     overridden: project != "all" && choices[project] != nil, effort: saved?.effort == "auto" ? nil : saved?.effort)
+    }
+}
+
 extension DemoCompanionSource {
+    public func saveSampleLead(_ change: ModelChange) async throws -> AgentSettings {
+        await sampleLead.update(change)
+        return try await agentSettings(project: change.project, check: false)
+    }
+
     public func agentSettings(project: String, check: Bool) async throws -> AgentSettings {
         guard !check else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Checks need a paired Mac.") }
         let projects = try await workProjects().projects.map { AgentSettings.Project(id: $0.id, name: $0.name) }
@@ -165,8 +196,10 @@ extension DemoCompanionSource {
                 .init(role: "plan", provider: "claude", model: "Opus", overridden: false),
                 .init(role: "build", provider: "codex", model: nil, overridden: false),
                 .init(role: "review", provider: "claude", model: "Sonnet", overridden: false),
-                .init(role: "lead", provider: "codex-subscription", model: "default", overridden: false)
-            ], catalog: [], notice: "Sample choices. Pair a Mac to change them.", checkedAt: nil)
+                await sampleLead.choice(project)
+            ], catalog: [.init(provider: "codex-subscription", label: "Codex", logo: "codex", roles: ["lead"],
+                              options: [.sample, .init(label: "Default", value: "default", efforts: [])])],
+            notice: "Sample Lead changes stay in this demo.", checkedAt: nil)
         try settings.validate(project: project)
         return settings
     }

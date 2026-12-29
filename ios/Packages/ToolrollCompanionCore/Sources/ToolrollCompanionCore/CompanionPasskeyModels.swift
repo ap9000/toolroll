@@ -263,6 +263,7 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
     public let role: String?
     public let provider: String?
     public let model: String?
+    public let effort: String?
     public let repairFollowed: [RepairChange]?
     /** Update (`verb: "update"`): exact action, attemptId, escalate flag, versions, and schedule. */
     public let on: Bool?
@@ -289,6 +290,7 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
         self.role = role
         self.provider = provider
         self.model = model
+        self.effort = nil
         self.repairFollowed = nil
         self.sawDigest = sawDigest
         self.stopRequestedAt = stopRequestedAt

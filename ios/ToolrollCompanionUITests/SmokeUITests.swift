@@ -3,6 +3,41 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testSavePersistentLead() {
+        let device = XCUIDevice.shared
+        let original = device.appearance
+        defer { device.appearance = original }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            let name = appearance == .dark ? "dark" : "light"
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "settings"]
+            app.launch()
+            let home = app.tabBars.buttons["For you"]
+            XCTAssertTrue(home.waitForExistence(timeout: 10))
+            if home.isHittable, !home.isSelected { home.tap() }
+            XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
+            // Settings covers the tab bar, which has a Lead button of its own.
+            let lead = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lead'")).allElementsBoundByIndex.first { $0.isHittable }
+            XCTAssertNotNil(lead)
+            lead?.tap()
+            let role = app.buttons["models.role.lead"].firstMatch
+            XCTAssertTrue(role.waitForExistence(timeout: 5))
+            role.tap()
+            let picker = app.descendants(matching: .any)["lead.effort"].firstMatch
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.tap()
+            app.buttons["Persistent"].firstMatch.tap()
+            XCTAssertTrue(app.staticTexts["Works longer and looks for follow-ups. Uses more of your plan."].waitForExistence(timeout: 5))
+            keep(app, "demo-lead-effort-" + name)
+            app.buttons["Save"].firstMatch.tap()
+            XCTAssertTrue(role.waitForExistence(timeout: 5))
+            XCTAssertTrue(role.label.contains("Persistent"))
+            keep(app, "demo-lead-saved-" + name)
+            app.terminate()
+        }
+    }
+
     func testDemoOpensOnForYou() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]

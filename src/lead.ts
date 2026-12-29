@@ -47,6 +47,7 @@ import { writeOrWait } from "./busy-retry.js";
 import { briefly, isDatabaseBusy, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
+import { resolveLeadEffort } from "./lead-effort.js";
 import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "./chat-evidence.js";
 import type { Integration } from "./integrations.js";
@@ -71,7 +72,7 @@ import {
   supportsAnthropicDeferredTools,
   unwrapLeadCall,
   LEAD_USE_TOOL,
-  type LeadEffort,
+  type DirectLeadEffort,
   type LeadHistoryMessage,
   type LeadImageAttachment,
   type LeadProviderAnswer,
@@ -88,7 +89,6 @@ import {
   createSubscriptionLeadSession,
   performSubscriptionLeadRequest,
   type SubscriptionFollowUpInput,
-  type SubscriptionLeadEffort,
   type SubscriptionLeadRequest,
   type SubscriptionLeadRunner,
   type SubscriptionLeadSession,
@@ -191,6 +191,7 @@ export type LeadTurnInput = {
   /** Exact image from the transport record of the message being answered. */
   replyImage?: import("./result-review.js").FeedbackImage;
   fetcher?: typeof fetch;
+  codexHome?: string | undefined;
   /** Injected by tests; production invokes the isolated local harness. */
   subscriptionRunner?: SubscriptionLeadRunner;
   /** Optional per-reply live session factory (tests); production uses `createSubscriptionLeadSession` when `subscriptionRunner` is not overridden. */
@@ -245,7 +246,7 @@ export type LeadTurnInput = {
   /** Where attachments are kept, for get_attachment (absent: it says it can't read them here). */
   attachments?: AttachmentFiles;
   /** Thinking effort override for Claude subscription and direct Anthropic API turns (`low` for wake/status turns, `medium` for operator turns). */
-  effort?: SubscriptionLeadEffort;
+  effort?: DirectLeadEffort;
 };
 
 /** Why a chat's standing changed under a turn: each has its own plain words (LEAD_CHANNEL_COPY). */
@@ -335,8 +336,9 @@ function leadStepBudget(args: {
   remainingMs: number;
   localTime: string;
   remainingBudgetUsd?: number | undefined;
+  persistent: boolean;
 }): string {
-  return formatLiveBudgetStatus({
+  const status = formatLiveBudgetStatus({
     step: args.step,
     maxSteps: args.maxSteps,
     stepLabel: "Step",
@@ -348,6 +350,10 @@ function leadStepBudget(args: {
     localTime: args.localTime,
     ...(args.step >= args.maxSteps ? { note: "final step: reply now without calling tools" } : {}),
   });
+  if (!args.persistent) return status;
+  const minutes = (Math.floor(args.remainingMs / 600) / 100).toFixed(2);
+  const steps = Math.max(1, args.maxSteps - args.step + 1);
+  return status + "\nYou must answer within the remaining " + minutes + " minutes and " + steps + " steps, including this one.";
 }
 
 /** The last messages of the thread as provider-neutral history, newest kept first until the byte cap. */
@@ -709,7 +715,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
   }
 
-  // Route, model and effort are decided ONCE before step 1 and stay fixed for the whole reply.
+  // Only withdrawal from the catalog can drop a chosen effort during a reply.
   // If quick can't answer, it finishes its own reply cleanly and hands off to main as a new reply (`handoff`).
   const quickOn = leadQuickAnswersOn(store);
   const quickModel = quickOn ? quickLeadModel(store) : config.model;
@@ -724,13 +730,15 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     quickModel,
     quickAllowed: quickOn && store.agentPolicyRefusal(config.provider, quickModel) === null,
     direct,
-    ...(input.effort === undefined ? {} : { explicitEffort: input.effort }),
+    ...(input.automatic ? { explicitEffort: "low" } : input.effort === undefined ? {} : { explicitEffort: input.effort }),
+    codexHome: input.codexHome,
+    savedEffort: config.effort ?? null,
     handoffToMain: handoff !== undefined,
   });
   const route = replyPlan.route;
   const isQuick = route === "fast";
   const stepModel = replyPlan.model;
-  const replyEffort = replyPlan.effort;
+  let replyEffort = replyPlan.effort;
 
   let now = clock();
   store.sweepStaleLeadTurns(now);
@@ -775,7 +783,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (carryQuickState) stripAssistantThinking(rawHistory);
   const standingDirectionsSha = createHash("sha256").update(standingDirections).digest("hex");
   const sessionDataKey = direct && handoff === undefined
-    ? `${session.id}\u0000${thread.id}\u0000${who.name}\u0000${who.ceilingDigest}\u0000${who.repos.join("\u001f")}\u0000${config.provider}\u0000${stepModel}\u0000${standingDirectionsSha}`
+    ? `${session.id}\u0000${thread.id}\u0000${who.name}\u0000${who.ceilingDigest}\u0000${who.repos.join("\u001f")}\u0000${config.provider}\u0000${stepModel}\u0000${replyEffort}\u0000${standingDirectionsSha}`
     : null;
   const savedSessionData = sessionDataKey === null ? null : getSessionDataState(store, sessionDataKey);
   const canReuseSessionBaseline = savedSessionData !== null
@@ -874,7 +882,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     : new Set();
   // A direct model sees a loaded tool only once it is announced.
   if (direct && findTools.found.size > 0) history.push({ role: "tool_addition", tools: [...findTools.found] });
-  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number; effortSent: LeadEffort | null } => {
+  const composeDirect = (key: string, tools: readonly LeadToolSchema[], includeImages = true, stepBudget?: string): { url: string; headers: Record<string, string>; body: string; maxOutputTokens: number; effortSent: DirectLeadEffort | null } => {
     if (!direct) throw new Error("not a direct chat provider");
     // Anthropic prompt caching (direct and via OpenRouter): the last tool that isn't deferred ends the first breakpoint,
     // system the second, history before DATA the third, and the growing tail the fourth.
@@ -891,7 +899,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       dataAnchor,
       ...(cache === undefined ? {} : { cache }),
       ...(useDeferredToolAdditions ? { deferredTools: deferredToolNames } : { loadedTools: LEAD_TOOL_SCHEMAS }),
-      ...(replyEffort === null ? {} : { effort: replyEffort }),
+      ...(replyEffort === "low" || replyEffort === "medium" || replyEffort === "high" ? { effort: replyEffort } : {}),
       ...(stepBudget === undefined ? {} : { stepBudget }),
     });
   };
@@ -901,6 +909,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // any tool found later and the per-step stamp are already covered by the worst case. What is sent each round is
   // smaller (the advertised set) and is scanned whole before every dispatch.
   const worstCaseStepBudget = leadStepBudget({
+    persistent: replyEffort === "persistent",
     step: LEAD_MAX_STEPS,
     maxSteps: Math.max(1, LEAD_MAX_STEPS - 1),
     elapsedMs: TURN_WALL_CLOCK_MS,
@@ -1068,6 +1077,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     ceilingDigest: who.ceilingDigest,
     provider: config.provider,
     model: config.model,
+    effort: config.effort ?? null,
     stepModel,
     isQuick,
     channel: input.channel ?? "console",
@@ -1348,7 +1358,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const remainingMs = TURN_WALL_CLOCK_MS - (now.getTime() - turnStartedAt);
     if (remainingMs <= 0) return timedOut(false);
     // Tools available to execute in this step: core tools plus any tools `find_tools` found in earlier steps.
-    // Model and effort (`stepModel`, `replyEffort`) are fixed for the whole reply before step 1.
+    // A withdrawn level cannot resume a thread started with that level.
+    if (subscriptionProvider === "codex-subscription" && replyEffort && !resolveLeadEffort(subscriptionProvider, stepModel, replyEffort, input.codexHome).effort) {
+      replyEffort = null;
+      if (liveSubSession !== null) {
+        subSessionFallenBack = true;
+        await closeLiveSubSession();
+      }
+    }
     const activeTools = isQuick ? LEAD_TOOL_SCHEMAS.filter(one => quickAdvertises(one.name)) : advertisedTools();
     const wireTools = direct ? fixedDirectTools : activeTools;
     const coreToolsCount = isQuick ? wireTools.length : wireTools.filter(one => LEAD_CORE_TOOLS.has(one.name)).length;
@@ -1358,6 +1375,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ? Math.max(0, startingRemainingMicrousd - settled) / 1_000_000
       : undefined;
     const stepBudget = leadStepBudget({
+      persistent: replyEffort === "persistent",
       step: steps + 1,
       maxSteps,
       elapsedMs,
@@ -1387,7 +1405,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     const directFallbackBudget = directStamped ? undefined : stepBudget;
     const request = direct ? composeDirect(input.key as string, wireTools, true, directFallbackBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
-    const stepEffort = direct ? (request as { effortSent: LeadEffort | null }).effortSent : replyEffort;
+    let stepEffort = direct ? (request as { effortSent: DirectLeadEffort | null }).effortSent : replyEffort;
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
     const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, directFallbackBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
@@ -1553,7 +1571,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         history,
         tools: wireTools,
         coreToolsCount,
-        effort: replyEffort ?? "medium",
+        ...(replyEffort === null ? {} : { effort: replyEffort }),
+        codexHome: input.codexHome,
         stepBudget,
         timeoutMs: remainingMs,
         signal: controller.signal,
@@ -1580,7 +1599,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           ...(standingDirections === "" ? {} : { standingDirections }),
           coreTools: wireTools.slice(0, coreToolsCount),
           ...(isQuick ? {} : { allSessionTools: LEAD_TOOL_SCHEMAS }),
-          effort: replyEffort ?? "medium",
+          ...(replyEffort === null ? {} : { effort: replyEffort }),
+          codexHome: input.codexHome,
           streamingText: input.onProgress !== undefined,
         });
       }
@@ -1594,6 +1614,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
             // for this step and any remaining steps of this reply.
             subSessionFallenBack = true;
             await closeLiveSubSession();
+            if (liveResult.problem === "effort-unavailable") {
+              replyEffort = null;
+              stepEffort = null;
+              delete subRequest.effort;
+            }
             const fallbackRunner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
             return await fallbackRunner(subRequest).catch(() => ({ ok: false as const, problem: "provider-error" }));
           }

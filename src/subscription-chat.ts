@@ -10,6 +10,7 @@
  * are still interpreted and executed by lead.ts, where every act remains a
  * proposal that needs a human confirmation card.
  */
+import { resolveLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { ownCommand } from "./toolroll-guard.js";
 import { deterministicJson } from "./canonical-json.js";
@@ -60,7 +61,12 @@ function geminiLaunch(request: SubscriptionLeadRequest, ownKeys = false) {
   };
 }
 
-export type SubscriptionLeadEffort = "low" | "medium" | "high";
+export type SubscriptionLeadEffort = LeadEffort;
+
+function codexEffort({ model, effort, codexHome }: Pick<SubscriptionLeadRequest, "model" | "effort" | "codexHome">): string[] {
+  const listed = resolveLeadEffort("codex-subscription", model, effort, codexHome).effort;
+  return listed ? ["-c", `model_reasoning_effort="${listed}"`] : [];
+}
 
 export type SubscriptionLeadRequest = {
   /** The Lead step's durable dispatch witness, invoked only at the actual launch. */
@@ -80,7 +86,8 @@ export type SubscriptionLeadRequest = {
    * `--json-schema` (Codex's `--output-schema`) in place of the lead envelope, and its JSON text comes back as the
    * answer's text, unread, for the caller's own schema to parse. */
   outputSchema?: Record<string, unknown>;
-  /** Thinking effort for Claude subscription turns (`low` for wake/status/one-shot turns, `medium` for operator turns). */
+  codexHome?: string | undefined;
+  /** Omit for the model’s default. */
   effort?: SubscriptionLeadEffort;
   /** Optional Claude prompt-cache TTL override (`5m` for one-shot helpers whose prefix never repeats). */
   cacheTtl?: "5m" | "1h";
@@ -540,6 +547,7 @@ export async function performSubscriptionLeadRequest(
         "-c", "features.multi_agent=false", "-c", "features.skill_mcp_dependency_install=false",
         ...LEAD_NATIVE_TOOLS_OFF.codex,
         ...(request.model === "default" ? [] : ["--model", request.model]),
+        ...codexEffort(request),
         "-",
       ];
     } else if (request.provider === "gemini-subscription") {
@@ -739,6 +747,7 @@ export type SubscriptionLeadSessionInit = {
   standingDirections?: string;
   coreTools: readonly LeadToolSchema[];
   allSessionTools?: readonly LeadToolSchema[];
+  codexHome?: string | undefined;
   effort?: SubscriptionLeadEffort;
   cacheTtl?: "5m" | "1h";
   streamingText?: boolean;
@@ -1159,6 +1168,7 @@ function createCodexResumeSession(
 ): SubscriptionLeadSession {
   let scratchDir: string | null = null;
   let codexHome: CodexHome | null = null;
+  let source: string;
   let schemaFile: string | null = null;
   let threadId: string | null = null;
   let broken = false;
@@ -1170,7 +1180,8 @@ function createCodexResumeSession(
       scratchDir = mkdtempSync(join(tmpdir(), "standing-orders-mate-"));
       // Reply-private CODEX_HOME: holds a copy of auth.json and an empty sessions dir destroyed at reply end,
       // so resumed threads NEVER cross replies, people, or tasks and never pollute ~/.codex/sessions.
-      codexHome = isolatedCodexHome(codexHomeSource(), scratchDir, { signIn: true, sessions: null });
+      source = codexHomeSource();
+      codexHome = isolatedCodexHome(source, scratchDir, { signIn: true, sessions: null });
       schemaFile = join(scratchDir, "response-schema.json");
       const schema = subscriptionLeadSessionOutputSchema(init.coreTools, init.allSessionTools);
       writeFileSync(schemaFile, deterministicJson(schema), { mode: 0o600 });
@@ -1233,6 +1244,12 @@ function createCodexResumeSession(
         ];
       }
 
+      const effortArgs = codexEffort({ ...init, codexHome: init.codexHome ?? source });
+      if (init.effort && !effortArgs.length) {
+        broken = true;
+        return { ok: false, problem: "effort-unavailable", fallbackEligible: true };
+      }
+      args.splice(-1, 0, ...effortArgs);
       const result = await runner("codex", args, {
         cwd,
         stdin: stdinPayload,

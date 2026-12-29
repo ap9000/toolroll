@@ -1,4 +1,5 @@
 import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
+import { savedLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
@@ -543,7 +544,9 @@ export type ChatSnapshot = {
   publicationsSaturated: boolean;
 };
 
+
 export type ChatConfig = {
+  effort?: LeadEffort | null;
   provider: ChatProviderId;
   model: string;
   dailyTurns: number;
@@ -8828,7 +8831,7 @@ export class Store {
   /** Save the lead's chat provider and limits. Every write by this release records
    * `LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT` (INSERT OR IGNORE) so a cap saved by this release counts as a recorded
    * choice and settles the one-time upgrade lift. */
-  setChatConfig(config: { provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
+  setChatConfig(config: { effort?: LeadEffort | null; provider: ChatProviderId; model: string; dailyTurns: number; weeklyCeilingMicrousd: number; priceInMicrousd: number; priceOutMicrousd: number; }, by: string, now: Date,): void {
     const direct = config.provider === "anthropic-api" || config.provider === "openrouter-api";
     if (!Number.isInteger(config.dailyTurns) || config.dailyTurns < 0) {
       throw new Error(`chat_config.daily_turns must be a non-negative integer (got ${config.dailyTurns})`);
@@ -8837,6 +8840,11 @@ export class Store {
       throw new Error(`chat_config.daily_turns must be positive for direct API provider ${config.provider}`);
     }
     this.transact(() => {
+      const { provider, model, effort } = config;
+      const previous = effort === undefined ? this.getChatConfig() : null;
+      const same = previous?.provider === provider && previous.model === model;
+      this.runSql("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES ('lead-effort.v1', ?, ?)",
+        JSON.stringify({ provider, model, effort: same ? previous.effort ?? null : effort ?? null }), now.toISOString());
       this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
                   (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
                   excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);
@@ -8845,7 +8853,8 @@ export class Store {
   }
 
   getChatConfig(): ChatConfig | null {
-    return this.mapOne("SELECT * FROM chat_config WHERE id = 1", (row) => ({
+    return this.mapOne("SELECT *, (SELECT value FROM installation_fact WHERE key = 'lead-effort.v1') AS choice FROM chat_config WHERE id = 1", (row) => ({
+      ...savedLeadEffort(row["choice"], String(row["provider"]), String(row["model"])),
                                                                              provider: String(row["provider"]) as ChatProviderId, model: String(row["model"]),
                                                                              dailyTurns: Number(row["daily_turns"]),
                                                                              weeklyCeilingMicrousd: Number(row["weekly_ceiling_microusd"]),
@@ -8855,7 +8864,12 @@ export class Store {
                                                                            }));
   }
 
-  clearChatConfig(): void { this.runSql("DELETE FROM chat_config WHERE id = 1"); }
+  clearChatConfig(): void {
+    this.transact(() => {
+      this.runSql("DELETE FROM chat_config WHERE id = 1");
+      this.runSql("DELETE FROM installation_fact WHERE key = 'lead-effort.v1'");
+    });
+  }
 
   /**
    * Admit one turn transactionally. The one-live-turn-per-approver rule, the daily turn cap, and the rolling

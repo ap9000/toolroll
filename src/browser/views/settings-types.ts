@@ -720,6 +720,8 @@ export type LeadCompareViewData = {
 export type LeadViewData = {
   facts: LeadFormFacts;
   current: {
+    effort?: string | null;
+    effortUnavailable?: boolean;
     provider: string;
     model: string;
     weeklyCeilingMicrousd: number;

@@ -37,6 +37,16 @@ with its words kept, and opens read only. The same action is **New conversation*
 The lead treats messages from the phone as its own work. It can draft suggestions, but it can't approve, accept, land,
 ship or resume anything for you. Removing the phone in Settings → Phone stops anything it sent that hasn't run yet.
 
+## Lead effort
+
+In Settings → Lead, choose All projects or one project, tap Lead and choose a model. Effort appears when the
+model offers levels. Auto uses the usual setting. If a level disappears, the Lead uses Auto until it returns.
+
+`models.read.v1` includes `efforts` on Lead options and the selected `effort` or `effortUnavailable` on the role.
+The phone includes the same optional `effort` in the `policy/models` passkey challenge and `models.set.v1`.
+A listed level sets it and `auto` clears it. Omission keeps it only for the same provider and model.
+Older Macs omit the list, so the phone omits the picker and the field.
+
 ## Starting work and sending it back
 
 **New task** (the pencil at the top of Work) files a task on your Mac, as New task there does: pick the project, say what

@@ -10,6 +10,8 @@ the older format.
 ### New
 
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
 - **Archive several threads.** On iPhone, hold a row in For you or Threads, select more, then tap Archive.
   The old hold menu moved to More when one row is selected. Find archived chats in Threads → More → Show archived.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
