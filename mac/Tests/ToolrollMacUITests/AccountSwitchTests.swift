@@ -108,7 +108,7 @@ struct AccountSwitchTests {
 
     @Test("A refused login file never hides a verified, removable Keychain password")
     func approvalPassword() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
+        let root = URL(fileURLWithPath: "/private/tmp/tr-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let folder = root.appendingPathComponent(".toolroll-secrets"), file = folder.appendingPathComponent("up-login.txt")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
