@@ -132,6 +132,9 @@ test("only a current, project-scoped app read carries the hostile document", asy
     expect(call("page_write", { ...change, slug: "private", expected_digest: privatePage.page.digest }).ok).toBe(false);
     for (const [slug, content] of [
       ["quoted", '<script>const re = /foo/g; const path = "/foo/g";</script>'],
+      ["string-path", '<script>el.innerHTML = "<p>Total</p>"; const path = "/private/project";</script>'],
+      ["template-path", '<script>el.innerHTML = `<div>${v}</div>`; const path = `</private/project>`;</script>'],
+      ["same-literal", '<script>el.innerHTML = `<p>${v}</p> /foo/g`;</script>'],
       ["fake-image", '<img src="data:image/jpeg;base64,/private/project/settings">'],
       ["later", "x".repeat(18000) + '<script>const folder = "/private/project/settings"</script>'],
     ] as const) {
@@ -168,6 +171,9 @@ test("an app must be one inline document on disk and at publication", () => {
       '<p style="background: u&#114;l(../private)">', '<svg><use xlink:href="outside.svg"/></svg>',
       '<style/><br>{}body{background:url(../outside)}</style>', '<STYLE media="all" / >',
       '<script/>', '<script type="module" />alert(1)</script>',
+      '<svg><style>body{background:u&#114;l(../private)}</style></svg>',
+      '<math><mrow><style>body{background:u&#x72;l(../private)}</style></mrow></math>',
+      '<svg><svg></svg><style>p { margin: 0 }</style></svg>',
     ].map(document),
   ]) {
     expect(updatePage(repo, slug, { ...edit, body }), body).toMatchObject({ ok: false, error: "bad-app" });

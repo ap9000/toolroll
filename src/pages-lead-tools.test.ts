@@ -232,7 +232,7 @@ test("committed Page references survive stop and failure, collapse across window
   rmSync(join(repo, "docs/pages/pricing.md"));
   expect(replyPages(store, name, [repo], ids)[0]).toMatchObject({ deleted: true });
 
-  const app = "estimator", source = "<html><script>let price = 10</script></html>";
+  const app = "estimator", source = '<html><script>let price = 10; el.innerHTML = `<p>${price}</p>`</script></html>';
   const made = createPage(repo, app, { now, actor: name, rationale: "Estimate", genre: "app", body: source });
   if (!made.ok) throw Error(made.message);
   const revise = (body: string) => {
@@ -276,6 +276,11 @@ test.each([
   ["custom", "<x-card>Price</x-card>"],
   ["image", '<img src="data:image/jpeg;base64,/9j/4AAQSkZJRg==">'],
   ["pattern", '<script>const words = "food".replace(/foo/g, "goo")</script>'],
+  ["string", '<script>el.innerHTML = "<p>Total</p>"</script>'],
+  ["template", '<script>el.innerHTML = `<div class="row">${v}</div>`</script>'],
+  ["fragments", '<script>el.innerHTML = `<b>Cost</b>${v}<x-row></x-row >${n}` + `<p>Done</p>`</script>'],
+  ["escaped-string", '<script>el.innerHTML = "<p class=\\"row\\">Total</p>"</script>'],
+  ["after-svg", '<svg><circle /></svg><style>p { margin: 0 }</style>'],
 ])("app with %s content can be replaced only after every part has been read", (slug, content) => {
   const { store, repo, now, call } = sectionTools();
   const rationale = "Refresh the estimate", body = "<html>" + content + "</html>";
