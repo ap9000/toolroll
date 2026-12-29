@@ -95,6 +95,12 @@ private final class DraftTextView: UITextView {
     }
     let app = try read(json)
     #expect(app.html.contains("canary"))
+    let header = try #require(app.responseHeaders["Content-Security-Policy"])
+    #expect(header.contains("sandbox allow-scripts"))
+    #expect(!header.contains("navigate-to"))
+    #expect(throws: CanvasPageConflict.self) {
+        try read(json.replacingOccurrences(of: header, with: header + "; navigate-to 'none'"))
+    }
     #expect(!String(decoding: CanvasPageExport(page).html(), as: UTF8.self).contains("canary"))
     #expect(throws: CanvasPageConflict.self) {
         try read(json.replacingOccurrences(of: "allow-scripts", with: "allow-scripts allow-same-origin"))

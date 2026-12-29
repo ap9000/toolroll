@@ -5,11 +5,11 @@ export const PAGE_TOO_LARGE = "Shorten the page to fit within 256 KB, including 
 export const PAGE_GENRES = ["note", "spec", "roadmap", "user-journey", "design", "ab-decision", "deck", "app"] as const;
 export const PAGE_APP_FALLBACK = "This viewer can’t run interactive apps.";
 
-// Every runner must apply this policy before parsing any bytes. CSP alone cannot
-// stop self-navigation. Require an isolated, ephemeral, opaque origin with no
-// network, files, navigation, popups, referrer, credentials or host bridge.
-// Clients unable to enforce all of these keep showing the ordinary Page body.
-export const PAGE_APP_CSP = "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; navigate-to 'none'";
+// Runners must deliver this as the app document's HTTP Content-Security-Policy
+// response header. A meta tag drops sandbox. Block all navigation separately.
+// Require an isolated, ephemeral, opaque origin without network, files, popups,
+// referrer, credentials or host bridge. Otherwise show the ordinary Page body.
+export const PAGE_APP_CSP = "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 // Only the explicit app=1 read with project, slug and digest returns source.
 // A separate response prevents older viewers from editing or exporting it.

@@ -270,6 +270,47 @@ function sectionTools() {
   return { store, repo, file, person, now, slug, call };
 }
 
+test.each([
+  ["large", "Café 🌱".repeat(2800)],
+  ["escaped", '"'.repeat(6000)],
+  ["custom", "<x-card>Price</x-card>"],
+  ["image", '<img src="data:image/jpeg;base64,/9j/4AAQSkZJRg==">'],
+  ["pattern", '<script>const words = "food".replace(/foo/g, "goo")</script>'],
+])("app with %s content can be replaced only after every part has been read", (slug, content) => {
+  const { store, repo, now, call } = sectionTools();
+  const rationale = "Refresh the estimate", body = "<html>" + content + "</html>";
+  expect(call("page_create", { slug, rationale, genre: "app", body }).ok).toBe(true);
+  if (slug === "large") {
+    const first = call("page_read", { slug });
+    if (!first.ok) throw Error(first.message);
+    const { nextOffset } = first.body as { nextOffset: number };
+    expect(nextOffset).toBeGreaterThan(0);
+    expect(updatePage(repo, slug, { actor: "editor", now, rationale, title: "New estimate", expectedDigest: digest(repo, slug) }).ok).toBe(true);
+    expect(call("page_read", { slug, offset: nextOffset }).ok).toBe(false);
+  }
+  const expected_digest = digest(repo, slug);
+  const replace = () => call("page_write", { slug, rationale, expected_digest, body: "<html>Updated</html>" });
+  let source = "", offset = 0;
+  for (;;) {
+    const part = call("page_read", { slug, offset });
+    if (!part.ok) throw Error(part.message);
+    expect(toolResultBytes(JSON.stringify(part.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+    const { page, nextOffset } = part.body as { page: { body: string; digest: string }; nextOffset?: number };
+    expect(page.digest).toBe(expected_digest);
+    expect(page.body?.length).toBeGreaterThan(0);
+    expect(page.body.isWellFormed()).toBe(true);
+    source += page.body;
+    if (nextOffset === undefined) break;
+    expect(nextOffset).toBeGreaterThan(offset);
+    expect(call("page_read", { slug, offset: nextOffset + 1 }).ok).toBe(false);
+    expect(replace().ok).toBe(false);
+    offset = nextOffset;
+  }
+  expect(source).toBe(body);
+  expect(replace().ok).toBe(true);
+  store.close();
+});
+
 test.each(["long", "escaped", "redacted"])("%s specs grant edits only to sections actually returned within the tool budget", kind => {
   const { store, repo, file, slug, call } = sectionTools();
   const launch = "## Launch\nCafé opens Friday.\n";

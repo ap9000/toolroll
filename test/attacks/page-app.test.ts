@@ -106,6 +106,7 @@ test("only a current, project-scoped app read carries the hostile document", asy
     expect(response.headers.get("cache-control")).toBe("no-store");
     const fixture = JSON.parse(readFileSync(new URL("../fixtures/page-app.json", import.meta.url), "utf8"));
     expect(payload.csp).toBe(fixture.csp);
+    expect(payload.csp).not.toContain("navigate-to");
     expect(response.body).not.toMatch(/<|escapedCanary/);
     expect((await serverRequest(server, url, { host })).status).not.toBe(200);
     const hidden = readPage(other, slug);
@@ -129,6 +130,19 @@ test("only a current, project-scoped app read carries the hostile document", asy
     expect(read.ok).toBe(true);
     expect(JSON.stringify(read)).not.toContain("/private/project");
     expect(call("page_write", { ...change, slug: "private", expected_digest: privatePage.page.digest }).ok).toBe(false);
+    for (const [slug, content] of [
+      ["quoted", '<script>const re = /foo/g; const path = "/foo/g";</script>'],
+      ["fake-image", '<img src="data:image/jpeg;base64,/private/project/settings">'],
+      ["later", "x".repeat(18000) + '<script>const folder = "/private/project/settings"</script>'],
+    ] as const) {
+      const guarded = createPage(repo, slug, { ...input, body: "<html>" + content + "</html>" });
+      if (!guarded.ok) throw Error(guarded.message);
+      const guardedRead = call("page_read", { slug });
+      expect(guardedRead).toMatchObject({ ok: true, body: { truncated: true } });
+      expect(guardedRead).not.toHaveProperty("body.page.body");
+      expect(guardedRead).not.toHaveProperty("body.nextOffset");
+      expect(call("page_write", { ...change, slug, expected_digest: guarded.page.digest }).ok).toBe(false);
+    }
   } finally {
     await new Promise<void>(resolve => server.close(() => resolve()));
     store.close();
@@ -152,6 +166,8 @@ test("an app must be one inline document on disk and at publication", () => {
       '<iframe srcdoc="test"></iframe>', '<object data="local.html"></object>', '<form action="/">',
       '<META HTTP-EQUIV="refresh" content="0;url=/">', '<style>@import "app.css"</style>',
       '<p style="background: u&#114;l(../private)">', '<svg><use xlink:href="outside.svg"/></svg>',
+      '<style/><br>{}body{background:url(../outside)}</style>', '<STYLE media="all" / >',
+      '<script/>', '<script type="module" />alert(1)</script>',
     ].map(document),
   ]) {
     expect(updatePage(repo, slug, { ...edit, body }), body).toMatchObject({ ok: false, error: "bad-app" });

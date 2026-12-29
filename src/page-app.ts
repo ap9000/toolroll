@@ -1,10 +1,29 @@
 import { Parser } from "htmlparser2";
+import { createRequire } from "node:module";
+import type ts from "typescript-parser";
+
+// Only regex delimiters are syntax. A path in a string, template or comment
+// can look identical, so a text match alone must never exempt it.
+function regexSlashes(script: string, start: number, offsets: number[]) {
+  if (script.indexOf("/") === script.lastIndexOf("/")) return;
+  const t = createRequire(import.meta.url)("typescript-parser") as typeof ts;
+  const source = t.createSourceFile("app.js", script, t.ScriptTarget.Latest);
+  if ((source as ts.SourceFile & { parseDiagnostics?: unknown[] }).parseDiagnostics?.length) return;
+  function visit(node: ts.Node) {
+    if (t.isRegularExpressionLiteral(node) && /\/[dgimsuvy]*$/.test(node.text)) {
+      const open = start + node.getStart(source);
+      offsets.push(open, open + node.text.lastIndexOf("/"));
+    }
+    t.forEachChild(node, visit);
+  }
+  visit(source);
+}
 
 // Check the file format and declared resources only. Script can construct arbitrary
 // requests at runtime, so even a valid document still needs the client sandbox.
-export function validPageApp(html: string, closingSlashes?: number[]): boolean {
+export function validPageApp(html: string, slashes?: number[]): boolean {
   if (!/^\s*(?:<!doctype\s+html\s*>\s*)?<html[\s>]/i.test(html) || html.includes("\0")) return false;
-  let root = false, closed = false, depth = 0, tag = "";
+  let root = false, closed = false, depth = 0, styleDepth = 0, tag = "";
   const invalid = () => { throw Error("Invalid app document"); };
   const css = (text: string) => {
     if (/\\|\/\*|@import|(?:url|image-set|image|src)\s*\(/i.test(text)) invalid();
@@ -19,17 +38,32 @@ export function validPageApp(html: string, closingSlashes?: number[]): boolean {
       if (/^(?:base|link|frame|frameset|iframe|fencedframe|form|object|embed|applet|portal)$/.test(name)) invalid();
       tag = name;
     },
+    onopentag(name) {
+      // Browsers keep reading raw text after a self-closing style or script.
+      if ((name === "style" || name === "script") && /\/\s*>$/.test(html.slice(parser.startIndex, parser.endIndex + 1))) invalid();
+      if (name === "style") styleDepth++;
+    },
     onattribute(name, value) {
-      if (tag === "img" && name === "src" && /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/]+=*$/i.test(value)) return;
+      if (tag === "img" && name === "src" && /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/]+=*$/i.test(value)) {
+        // Of the allowed images only a JPEG signature starts with a base64
+        // slash. Keep path-shaped text inside a fake data URL private.
+        if (slashes && value.includes(",/9j/")) {
+          const at = html.slice(parser.startIndex, parser.endIndex + 1).indexOf(value);
+          if (at >= 0) slashes.push(parser.startIndex + at + value.indexOf(",") + 1);
+        }
+        return;
+      }
       if (/^(?:src|srcdoc|srcset|href|xlink:href|poster|background|ping|action|formaction|manifest|http-equiv|attributionsrc)$/.test(name)) invalid();
       if (name === "style") css(value);
     },
     ontext(text) {
-      if (tag === "style") css(text);
+      if (styleDepth) css(text);
+      if (slashes && tag === "script") regexSlashes(text, parser.startIndex, slashes);
     },
     onclosetag(name, implied) {
-      if (!implied && html.startsWith("</", parser.startIndex) && /^[a-z][a-z0-9]*$/.test(name)) {
-        closingSlashes?.push(parser.startIndex + 1);
+      if (name === "style") styleDepth--;
+      if (!implied && html.startsWith("</", parser.startIndex) && /^[a-z][a-z0-9-]*$/.test(name)) {
+        slashes?.push(parser.startIndex + 1);
       }
       depth--;
       tag = "";
@@ -43,12 +77,10 @@ export function validPageApp(html: string, closingSlashes?: number[]): boolean {
   return root && closed;
 }
 
-// A closing tag looks like an absolute path to the Lead. Mask only its
-// syntactic slash, never slashes in attributes, text or scripts. NUL cannot
-// occur in a valid app, so the replacement is reversible after redaction.
-export function maskClosingTags(html: string): string {
+// NUL cannot occur in a valid app, so masking is reversible after redaction.
+export function maskAppSlashes(html: string): string {
   const offsets: number[] = [];
-  if (!validPageApp(html, offsets)) throw Error("Read this app again.");
+  if (!validPageApp(html, offsets)) return html;
   const text = html.split("");
   for (const index of offsets) text[index] = "\0";
   return text.join("");
