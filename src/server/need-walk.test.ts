@@ -489,7 +489,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     expect(advanceFlows(store, repo, now).problems).toEqual([]);
     const notice = store.listNotifications().find(n => n.kind === "flow-decision")!;
     expect(notice.link).toBe("/flows/" + flow + "?card=" + card);
-    expect(alertLineOf(notice, null).url).toBe("/");
+    expect(alertLineOf(notice, null).url).toBe("/?alert=" + notice.id);
     const entry = store.getFlowCard(card)!.entry;
     const sibling = store.addFlowCard({ flow, title: "Refund $25", description: null, stage: "refund", by: name, byKind: "person" }, now);
     const keyOfAsk = (id: number) => "flow-decide:" + id + ":" + entry + ":ask:1";
@@ -577,8 +577,10 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       for (const kind of notice.alerts) {
         const saved = insert(kind, notice.link, false);
         const destination = alertLineOf(saved, null).url;
-        expect(destination, kind).toBe(notice.delivered);
-        expect(destination !== notice.link, kind).toBe("gap" in notice);
+        // "alert": the tap names this alert, and the app opens its own screen (alert-place.ts).
+        const opens = notice.delivered === "alert";
+        expect(destination, kind).toBe(opens ? "/?alert=" + saved.id : notice.delivered);
+        expect(!opens && destination !== notice.link, kind).toBe("gap" in notice);
       }
     }
     if (client !== "web") writeFileSync(join(out, client + ".json"), JSON.stringify(demos));
