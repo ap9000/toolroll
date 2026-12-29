@@ -38,7 +38,8 @@ enum NextStep: Equatable {
             self = .unblockTask
         } else if kind == .decide, row?.need?.ask == .answer {
             self = steps?.agentQuestion == nil && steps?.waiting == nil ? .answerQuestion : .none
-        } else if kind == .decide, !(stepsCurrent && steps?.planApproved == true) {
+        } else if kind == .decide, row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true,
+                  !(stepsCurrent && steps?.planApproved == true) {
             self = .approvePlan
         } else if kind == .review {
             self = .reviewChanges

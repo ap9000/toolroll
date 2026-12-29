@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { gitIn } from "../../test/warm-pool.js";
+import { PAGE_APP_CSP, PAGE_APP_FALLBACK } from "../contracts/canvas-page.js";
 import { createPage, pageProjectId, readPage } from "../pages.js";
 import { leadClaim } from "../lead-voice.js";
 import { attachReadExecutor, ReadExecutor } from "../read-executor.js";
@@ -142,6 +143,38 @@ describe("the Canvas reads, as the phone's account", () => {
     expect(await save("user-journey")).toEqual(saved);
     await expect(save("note")).rejects.toMatchObject({ code: "idempotency_key_conflict" });
     await expect(save("deck", { operation: "update", expectedDigest: "a".repeat(64) })).rejects.toMatchObject({ code: "invalid_params" });
+  });
+
+  test("only a paired reader of the exact app sees its bytes, even at the Page limit", async () => {
+    const slug = "counter", project = pageProjectId(mine.repo)!;
+    const body = "<html><script>parent.document.write('canary')</script>" + "\u0001".repeat(261_700) + "</html>";
+    const input = { genre: "app", actor: "alex", rationale: "Count orders", now: T0, body };
+    for (const repo of [mine.repo, hidden.repo]) {
+      store.upsertProject(repo, "Shop", T0);
+      expect(createPage(repo, slug, input).ok).toBe(true);
+    }
+    const made = readPage(mine.repo, slug);
+    if (!made.ok) throw Error(made.message);
+    const digest = made.page.digest;
+    const { s } = await phoneFor(reads);
+    const read = (params: Record<string, unknown>) => s.call("canvas.page.read", params);
+    const older = await read({ project, slug });
+    expect(older).toMatchObject({ ok: true, result: { canEdit: false, page: { body: PAGE_APP_FALLBACK, digest } } });
+    expect(JSON.stringify(older)).not.toMatch(/canary|htmlBase64|draftScope/);
+    const request = { project, slug, digest, app: "1" };
+    const result = await read(request);
+    expect(result).toEqual({ ok: true, result: { digest, htmlBase64: Buffer.from(body).toString("base64"), csp: PAGE_APP_CSP } });
+    expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThan(MAX_LOGICAL_UNARY_RESPONSE_BYTES);
+    for (const extra of [{ app: true }, { app: "2" }, { base: "head" }, { blocks: "0" }, { history: "list" }]) {
+      expect(await read({ ...request, ...extra })).toEqual({ ok: false, code: "invalid_params" });
+    }
+    const note = createPage(mine.repo, "plain", { ...input, genre: "note", body: "<html></html>" });
+    if (!note.ok) throw Error(note.message);
+    for (const extra of [{ project: pageProjectId(hidden.repo) }, { digest: "0".repeat(64) }, { slug: "plain", digest: note.page.digest }]) {
+      expect(await read({ ...request, ...extra })).toEqual({ ok: false, code: "not_found" });
+    }
+    expect(store.setAccountProjects("bea", [], "alex", T0)).toEqual({ ok: true });
+    expect((await read(request)).ok).toBe(false);
   });
 
   test("Page summaries belong to the person and disappear after project or device revocation", async () => {

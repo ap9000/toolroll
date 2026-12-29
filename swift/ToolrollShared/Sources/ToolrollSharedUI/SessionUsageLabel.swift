@@ -47,7 +47,8 @@ private struct WatchUsage: ViewModifier {
                     guard !Task.isCancelled else { return }
                     let result = try? await read()
                     guard !Task.isCancelled else { return }
-                    values = result ?? [:]
+                    let next = result ?? [:]
+                    if values != next { values = next }
                 }
             }
     }

@@ -46,6 +46,7 @@ extension WorkbenchStore {
     var isOpeningTask: Bool { openingTaskId != nil && openingTaskId == selectedTaskId && stepCards == nil }
 
     func open(_ link: EngineLink) {
+        notifier.discardTap()
         switch link {
         case .task(let id): Task { await selectTask(id) }
         case .queued: isQueueOpen = true
@@ -61,5 +62,98 @@ extension WorkRow {
 
     var isUnread: Bool {
         seen == false && (isWaiting || (status == .finished && rank == 3 && archived == nil && movedToRoadmap == nil))
+    }
+}
+
+extension WorkbenchStore {
+    @discardableResult
+    func openNotification(_ selection: DesktopNotifier.Selection) async -> Bool {
+        guard let client, let tap = notifier.currentTap else { return false }
+        let owner = sender
+        func current() -> Bool { still(owner)?.client === client && notifier.active && notifier.currentTap == tap }
+        isNotificationBellOpen = false
+        do {
+            switch selection {
+            case .home, .requests: openWorkHome()
+            case .task(let id):
+                guard ToolrollClient.validFiledTaskId(id) else { openWorkHome(); return true }
+                let steps = try await client.fetchSteps(taskId: id)
+                guard current() else { return false }
+                await selectTask(id, steps: steps)
+            case .chat(let id):
+                guard isLocalSession, ToolrollClient.isHex32ThreadId(id) else { openWorkHome(); return true }
+                let detail = try await client.fetchDirectChatDetail(threadId: id)
+                guard current() else { return false }
+                guard detail.thread.id == id else { openWorkHome(); return true }
+                selectChatThread(id, detail: detail)
+            case .alert(let id):
+                let target = try await client.alertTarget(id)
+                guard current() else { return false }
+                guard let target else { openWorkHome(); return true }
+                let project = projectsRead?.projects.first { $0.path == target.project && resolvedProjectPath(for: $0.name) == target.project }?.name
+                switch target.place {
+                case .workflow:
+                    if let ref = flowCardRef(href: target.cardPath) {
+                        let decision = try await readFlowDecision(ref, client: client)
+                        guard current() else { return false }
+                        openWorkHome()
+                        flowDecision = decision
+                    } else {
+                        openWorkHome()
+                        isWorkflowListOpen = true
+                    }
+                case .lead:
+                    selectedProject = project
+                    openLeadCanvas()
+                case .projects, .project, .sync, .integrations:
+                    if let project { openProjectSettings(projectName: project) }
+                    else if target.place == .project && target.project == nil { openLiveFleet() }
+                    else { openWorkHome() }
+                case .providers, .models, .checkAgent: showSettings(.agents)
+                case .sessions, .backups, .storage: showSettings(.connection)
+                case .updates: showSettings(.about)
+                case .system: openLiveFleet()
+                case .board, .spend: openWorkHome()
+                }
+            }
+        } catch {
+            guard current() else { return false }
+            switch error {
+            case ToolrollClientError.unreachable, ToolrollClientError.unauthenticated, is CancellationError: return false
+            case ToolrollClientError.httpStatus(let status, _) where status >= 500: return false
+            default: openWorkHome()
+            }
+        }
+        return true
+    }
+
+    func openAsk(_ ask: NeedRow) {
+        notifier.discardTap()
+        isNotificationBellOpen = false
+        let href = ask.action?.href ?? ask.href
+        if let ref = flowCardRef(href: href), ask.id == "flow:\(ref.card)" {
+            Task { [sender] in
+                guard still(sender) != nil else { return }
+                await openFlowDecision(href: href)
+            }
+        } else if let href, href.hasPrefix("/t/"), let id = href.split(separator: "/").dropFirst().first,
+                  (href == "/t/\(id)" || href == "/t/\(id)/release"),
+                  id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) {
+            Task { [sender] in
+                guard still(sender) != nil else { return }
+                await selectTask(String(id))
+            }
+        } else if ask.id.hasPrefix("project-access:"), let name = ask.project,
+                  resolvedProjectPath(for: name) == String(ask.id.dropFirst("project-access:".count)) {
+            openProjectSettings(projectName: name)
+        } else if ask.id == "setup:project" {
+            isAddProjectSheetOpen = true
+        } else if ask.id == "setup:agent" {
+            showSettings(.agents)
+        } else if ask.id == "setup:builder" || (ask.id.hasPrefix("harness-problem:") && href == "/system") {
+            openLiveFleet()
+        } else {
+            openWorkHome()
+        }
     }
 }

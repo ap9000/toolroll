@@ -64,9 +64,9 @@ struct DirectChatView: View {
     @State private var composerFocused = false
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
-    @State private var phaseScrolling = false
+    @State private var scrollActivity = ScrollActivityFlag()
     @GestureState private var dragging = false
-    private var userScrolling: Bool { phaseScrolling || dragging }
+    private var userScrolling: Bool { scrollActivity.isScrolling || dragging }
     @State private var prewarmTask: Task<Void, Never>?
     @State private var changes = false
     @State private var visible = false
@@ -728,7 +728,7 @@ struct DirectChatView: View {
             .modifier(EndAnchor(following: scrollFollow.followingBottom))
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
-                userScrolling: userScrolling,
+                userScrolling: { userScrolling },
                 shelfResizing: { app.shelfResizing },
                 coordinateSpaceName: "directChatScroll",
                 onResize: { proxy.scrollTo("end", anchor: .bottom) },
@@ -739,13 +739,16 @@ struct DirectChatView: View {
                     }
                 }
             ))
-            .modifier(UserScrollTracker(isScrolling: $phaseScrolling, dragging: $dragging))
+            .modifier(UserScrollTracker(scrollActivity: scrollActivity, dragging: $dragging) {
+                scrollThrottler.cancel()
+            })
+            .scrollPauseGate(app.scrollGate, surface: "direct:\(id)")
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded {
                 if value.turns.last?.secretCard == nil || value.turns.last?.secretCard?.result != nil { dismissKeyboard() }
             })
-            .onChange(of: userScrolling) { _, scrolling in
+            .onChange(of: dragging) { _, scrolling in
                 if scrolling { scrollThrottler.cancel() }
             }
             .onChange(of: value.version) { _, _ in
@@ -764,13 +767,10 @@ struct DirectChatView: View {
                 proxy.scrollTo("end", anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
-                if scrollFollow.showsJumpButton {
-                    JumpToLatestButton(newReply: scrollFollow.newReply) {
-                        scrollFollow.state.jumpToBottom()
-                        scrollThrottler.reset()
-                        proxy.scrollTo("end", anchor: .bottom)
-                    }
-                    .padding(.bottom, 8)
+                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: true) {
+                    scrollFollow.state.jumpToBottom()
+                    scrollThrottler.reset()
+                    proxy.scrollTo("end", anchor: .bottom)
                 }
             }
             .refreshable {
@@ -788,6 +788,7 @@ struct DirectChatView: View {
                        leadName: agent ?? snapshot?.chat.agent ?? "", onOpenTask: { _ in }, onOpenOnMac: { _ in },
                        onRetry: { _ in }, onEdit: { _ in }, onRemove: { _ in }, loader: chat.attachmentLoader,
                        cacheScope: "direct:\(id)", streaming: streaming)
+            .equatable()
     }
 
     private func loadSteps(before: Int?) async throws -> DirectChatStepsResponse {

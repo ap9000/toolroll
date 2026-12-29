@@ -111,7 +111,7 @@ struct IPadRootView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
-                appState: appState, chat: chat, selection: Binding(get: { selection }, set: { if let next = $0 { select(next) } }), filter: $filter,
+                appState: appState, chat: chat, selection: Binding(get: { selection }, set: { if let next = $0 { router.cancelAlert(); select(next) } }), filter: $filter,
                 newTask: { dismissKeyboard(); showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { dismissKeyboard(); showSettings = true },
                 jump: { showJump = true }, pairAnother: { dismissKeyboard(); showScanner = true }, pairAgain: { dismissKeyboard(); showScanner = true },
                 remove: { confirmRemove = true },
@@ -175,7 +175,10 @@ struct IPadRootView: View {
         } message: {
             Text("This \(CompanionDeviceName.current) forgets the pairing and its keys. Your Mac already removed it.")
         }
-        .onChange(of: commands.generation) { _, _ in handle(commands.last) }
+        .onChange(of: commands.generation) { _, _ in router.cancelAlert(); handle(commands.last) }
+        .onChange(of: path) { router.cancelAlert() }
+        .onChange(of: filter) { router.cancelAlert() }
+        .cancelAlertOnPresentation(showSettings || showNewTask || showCanvas || showBrowser || showJump || showScanner || watchTarget != nil)
         .onChange(of: router.generation) { _, _ in takeRoutes() }
         .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: true))
         .onChange(of: chat.tab, initial: true) { _, tab in
@@ -253,13 +256,13 @@ struct IPadRootView: View {
         case .roadmap:
             IPadRoadmapView(
                 appState: appState,
-                onOpenTask: { taskId in select(.task(taskId)) }
+                onOpenTask: { taskId in router.cancelAlert(); select(.task(taskId)) }
             )
         case .deck:
             NavigationStack {
                 DecideDeckView(
                     appState: appState,
-                    onOpenTask: { taskId in select(.task(taskId)) },
+                    onOpenTask: { taskId in router.cancelAlert(); select(.task(taskId)) },
                     onOpenFlow: { href in Task { if let error = await appState.openFlowDecision(href: href) { appState.notice = error } } }
                 )
             }
@@ -311,7 +314,7 @@ struct IPadRootView: View {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .threads, .direct, .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
+            case .alert, .threads, .direct, .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -467,6 +470,7 @@ private struct IPadSidebar: View {
             .padding(.bottom, 24)
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .scrollPauseGate(appState.scrollGate, surface: "ipad-sidebar")
         .environment(\.showsStaleData, appState.isOffline)
         .onChange(of: appState.chatScope) { _, _ in folds = ForYouFolds() }
         .onChange(of: page.value?.groups?.groups ?? [], initial: true) { _, groups in folds.keep(groups) }
@@ -474,15 +478,15 @@ private struct IPadSidebar: View {
             guard !appState.isTerminal else { return }
             await appState.loadInbox(filter.view)
             if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-            if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
             await appState.loadWorkProjects()
-            await appState.loadLiveFleet(quiet: true)
+            await appState.loadLiveFleet(afterAction: true)
             appState.refreshOtherMacs(force: true)
         }
         .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
-            await appState.loadInbox(filter.view)
+            await appState.loadInbox(filter.view, quiet: page.value != nil)
             if filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-            if filter != .running { await appState.loadInbox(.running, quiet: true) }
+            if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
             if filter == .needsYou { await appState.loadInbox(.completed, quiet: true) }
             await appState.loadLiveFleet(quiet: true)
             await prefetch()
@@ -496,9 +500,11 @@ private struct IPadSidebar: View {
                 if appState.needsTimedRefresh { await reloadQuietly() }
             }
         }
-        .onChange(of: appState.liveWorkTick) { _, _ in
-            guard appState.canAutoRefresh else { return }
-            Task { await reloadQuietly(fromLive: true) }
+        .background {
+            LiveWorkTickObserver(app: appState) {
+                guard appState.canAutoRefresh else { return }
+                Task { await reloadQuietly(fromLive: true) }
+            }
         }
     }
 
@@ -506,7 +512,7 @@ private struct IPadSidebar: View {
     private func reloadQuietly(fromLive: Bool = false) async {
         if !fromLive || filter != .needsYou { await appState.loadInbox(filter.view, quiet: true) }
         if !fromLive && filter != .needsYou && filter != .all { await appState.loadInbox(.needsYou, quiet: true) }
-        if filter != .running { await appState.loadInbox(.running, quiet: true) }
+        if filter == .needsYou { await appState.loadInbox(.running, quiet: true) }
         await appState.loadLiveFleet(quiet: true)
     }
 
@@ -672,12 +678,12 @@ private struct IPadSidebar: View {
                 } else if filter == .needsYou {
                     entries(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder))
                 } else {
-                    ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
+                    ForEach(shown) { row in taskRow(row, includeDiff: true) }
                     ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision) }
                 }
                 if !running.isEmpty {
                     SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)
-                    ForEach(running) { row in taskRow(row, diff: nil) }
+                    ForEach(running) { row in taskRow(row, includeDiff: false) }
                 }
                 if value.next != nil {
                     Button(value.moreFailure == nil ? "Load more" : "Try loading more") { Task { await appState.loadMore(filter.view) } }
@@ -696,7 +702,7 @@ private struct IPadSidebar: View {
     private func entries(_ entries: [NeedsEntry]) -> some View {
         ForEach(entries) { entry in
             switch entry {
-            case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
+            case .task(let row): taskRow(row, includeDiff: true)
             case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
             }
         }
@@ -729,42 +735,16 @@ private struct IPadSidebar: View {
         chat.tab = .work
     }
 
-    private func taskRow(_ row: WorkRow, diff: ResultDiff?) -> some View {
-        let selected = selection == .task(row.id)
-        let steps = appState.steps(row.id).value
-        let tile = appState.liveTile(for: row.id)
-        return Group {
-            if let waits = row.waitsFor {
-                WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, chevron: false, open: openTask)
-            } else {
-                Button { openTask(row.id) } label: {
-                    WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, defaultHost: appState.workspaceLabel, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .card(radius: DesignTokens.radiusCard)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .overlay {
-            if selected {
-                RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
-            }
-        }
-        .hoverEffect(.lift)
-        .opacity(appState.isOffline ? 0.72 : 1)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .modifier(WorkRowPeekContextMenu(
+    private func taskRow(_ row: WorkRow, includeDiff: Bool) -> some View {
+        IPadTaskRow(
             appState: appState,
-            row: row,
-            steps: steps,
-            liveTile: tile,
-            onOpen: { openTask(row.id) },
-            onWatchLive: { runId in
-                watchLive(row.id, runId, row.title)
-            },
-            allowFiling: false
-        ))
+            taskBox: appState.taskBox(row.id),
+            fallbackRow: row,
+            includeDiff: includeDiff,
+            selected: selection == .task(row.id),
+            openTask: openTask,
+            watchLive: watchLive
+        )
     }
 
     private var emptyTitle: String {
@@ -1081,5 +1061,55 @@ struct ComposerDropTarget: ViewModifier {
                 }
             }
         }
+    }
+}
+
+private struct IPadTaskRow: View {
+    let appState: CompanionAppState
+    let taskBox: TaskItemBox
+    let fallbackRow: WorkRow
+    let includeDiff: Bool
+    let selected: Bool
+    let openTask: (String) -> Void
+    let watchLive: (String, Int, String) -> Void
+
+    var body: some View {
+        let row = taskBox.row ?? fallbackRow
+        let steps = taskBox.steps.value
+        let tile = taskBox.liveTile
+        let diff = includeDiff ? taskBox.diff.value : nil
+        Group {
+            if let waits = row.waitsFor {
+                WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, chevron: false, open: openTask)
+            } else {
+                Button { openTask(row.id) } label: {
+                    WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, defaultHost: appState.workspaceLabel, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
+                        .equatable()
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .card(radius: DesignTokens.radiusCard)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)
+            }
+        }
+        .hoverEffect(.lift)
+        .opacity(appState.isOffline ? 0.72 : 1)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .modifier(WorkRowPeekContextMenu(
+            appState: appState,
+            row: row,
+            steps: steps,
+            liveTile: tile,
+            onOpen: { openTask(row.id) },
+            onWatchLive: { runId in
+                watchLive(row.id, runId, row.title)
+            },
+            allowFiling: false
+        ))
     }
 }

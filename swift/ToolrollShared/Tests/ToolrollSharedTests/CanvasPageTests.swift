@@ -81,6 +81,34 @@ private final class DraftTextView: UITextView {
     #expect(pictures.map(\.id) == [original.id, other.id])
 }
 
+@Test func pageAppRequiresTheSavedVersionAndPolicy() throws {
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/page-app.json")
+    let json = try String(contentsOf: file, encoding: .utf8)
+    let page = CanvasPageDetail.Page(slug: "counter", path: "docs/pages/counter.md",
+                                     frontmatter: .init(title: "Counter", genre: "app", status: "draft"),
+                                     digest: String(repeating: "a", count: 64), body: "App unavailable.")
+    var detail = CanvasPageDetail(project: .init(id: "project", name: "Shop"), page: page,
+                                  canEdit: false, options: [], returns: [])
+    func read(_ text: String) throws -> CanvasPageApp {
+        let reply = try JSONDecoder().decode(CanvasPageApp.Reply.self, from: Data(text.utf8))
+        return try CanvasPageApp(reply, for: detail)
+    }
+    let app = try read(json)
+    #expect(app.html.contains("canary"))
+    let header = try #require(app.responseHeaders["Content-Security-Policy"])
+    #expect(header.contains("sandbox allow-scripts"))
+    #expect(!header.contains("navigate-to"))
+    #expect(throws: CanvasPageConflict.self) {
+        try read(json.replacingOccurrences(of: header, with: header + "; navigate-to 'none'"))
+    }
+    #expect(!String(decoding: CanvasPageExport(page).html(), as: UTF8.self).contains("canary"))
+    #expect(throws: CanvasPageConflict.self) {
+        try read(json.replacingOccurrences(of: "allow-scripts", with: "allow-scripts allow-same-origin"))
+    }
+    detail.page.digest = String(repeating: "b", count: 64)
+    #expect(throws: CanvasPageConflict.self) { try read(json) }
+}
+
 @Test func checklistUsesTheOriginalLineInTheSelectedOption() throws {
     let source = "## Option A\r\n- [ ] Ship\r\n## Option B\r\n🎁\r\n- [ ] Ship\r\n```\r\n- [ ] Ship\r\n```"
     let checklist = PageChecklist(source)

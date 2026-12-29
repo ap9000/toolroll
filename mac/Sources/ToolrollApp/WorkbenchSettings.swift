@@ -49,6 +49,7 @@ extension WorkbenchStore {
     }
 
     func showSettings(_ pane: SettingsPane) {
+        notifier.discardTap()
         settingsPane = pane
         ToolrollWindowCoordinator.shared.openSettingsWindow?()
     }

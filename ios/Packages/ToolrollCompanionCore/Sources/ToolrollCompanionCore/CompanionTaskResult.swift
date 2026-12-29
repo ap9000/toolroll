@@ -9,6 +9,7 @@ public struct PhoneTaskResult: Decodable, Equatable, Sendable {
     public let deliverable: String
     public let run: Int?
     public let summary: String?
+    public private(set) var evidence: ResultEvidenceSummary?
     public let report: TaskResultReport?
     public let handoff: TaskResultHandoff?
     public let screenshots: [Caption]
@@ -29,7 +30,7 @@ public struct PhoneTaskResult: Decodable, Equatable, Sendable {
         self.screenshots = screenshots
     }
 
-    private enum CodingKeys: String, CodingKey { case task, deliverable, run, summary, report, handoff, screenshots }
+    private enum CodingKeys: String, CodingKey { case task, deliverable, run, summary, evidence, report, handoff, screenshots }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -37,6 +38,7 @@ public struct PhoneTaskResult: Decodable, Equatable, Sendable {
         deliverable = try c.decodeIfPresent(String.self, forKey: .deliverable) ?? "code"
         run = try c.decodeIfPresent(Int.self, forKey: .run)
         summary = try c.decodeIfPresent(String.self, forKey: .summary)
+        evidence = try c.decodeIfPresent(ResultEvidenceSummary.self, forKey: .evidence)
         report = try c.decodeIfPresent(TaskResultReport.self, forKey: .report)
         handoff = try c.decodeIfPresent(TaskResultHandoff.self, forKey: .handoff)
         screenshots = try c.decodeIfPresent([Caption].self, forKey: .screenshots) ?? []

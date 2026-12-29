@@ -54,6 +54,11 @@ struct ToolrollCompanionApp: App {
                 // an AddToRoadmapIntent / Share extension draft (opens pre-filled sheet; never silent-submits).
                 .task {
                     let args = ProcessInfo.processInfo.arguments
+                    if appState.isDemoMode && args.contains("--demo-alert") {
+                        SystemRouter.shared.route(CompanionPushWithdrawal.route(from: [
+                            "notificationId": "7", "url": "/?alert=7", "alertScope": CompanionPushWithdrawal.scope(device: "demo", id: 7)
+                        ]))
+                    }
                     if let i = args.firstIndex(of: "--siri-draft"), i + 1 < args.count,
                        case .success(let text) = CompanionLeadDraft.validate(args[i + 1]) {
                         SystemRouter.shared.route(.lead(draft: text))
@@ -64,12 +69,20 @@ struct ToolrollCompanionApp: App {
                     }
                 }
                 #endif
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                    appState.protectedDataChanged(true)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataWillBecomeUnavailableNotification)) { _ in
+                    appState.protectedDataChanged(false)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     appState.sceneChanged(inactive: phase == .inactive)
                     switch phase {
                     case .active:
+                        appState.protectedDataChanged(UIApplication.shared.isProtectedDataAvailable)
                         Task { await appState.handleForeground() }
                     case .background:
+                        SystemRouter.shared.cancelAlert()
                         Task { await appState.handleBackground() }
                     default:
                         break
@@ -97,6 +110,28 @@ private struct RootView: View {
                 // The pairing flow's last step: turn on approvals with a passkey.
                 TurnOnApprovalsView(appState: appState).readableColumn()
             } else {
+                #if DEBUG
+                if DebugScrollBench.isEnabled {
+                    DebugScrollBenchHost(appState: appState)
+                        .modifier(PhoneAppearance(app: appState))
+                } else {
+                    normalRootContent
+                }
+                #else
+                normalRootContent
+                #endif
+            }
+        }
+        // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
+        .onOpenURL { SystemRouter.shared.open($0) }
+        .animation(interactionSpring, value: appState.pairing)
+        .animation(interactionSpring, value: appState.approvalsSetup == nil)
+        .sensoryFeedback(.success, trigger: appState.pairedCount)
+        .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
+    }
+
+    @ViewBuilder
+    private var normalRootContent: some View {
                 #if DEBUG && targetEnvironment(simulator)
                 if let benchTarget = DebugTerminalBench.targetID {
                     DebugTerminalBenchView(appState: appState, terminalID: benchTarget)
@@ -144,14 +179,6 @@ private struct RootView: View {
                 .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
                 #endif
-            }
-        }
-        // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
-        .onOpenURL { SystemRouter.shared.open($0) }
-        .animation(interactionSpring, value: appState.pairing)
-        .animation(interactionSpring, value: appState.approvalsSetup == nil)
-        .sensoryFeedback(.success, trigger: appState.pairedCount)
-        .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
     }
 }
 

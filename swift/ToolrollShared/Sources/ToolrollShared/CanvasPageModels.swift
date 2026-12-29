@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public extension CanvasFeature {
@@ -196,6 +197,32 @@ public struct CanvasPageDetail: Codable, Sendable, Hashable {
         self.options = options
         self.returns = returns
         self.base = base
+    }
+}
+
+// Keep executable input out of Codable page snapshots, drafts and exports.
+// The server owns the policy. Reject unknown policies until the runner supports them.
+public struct CanvasPageApp: Sendable {
+    public struct Reply: Decodable, Sendable {
+        fileprivate let digest, csp: String
+        fileprivate let htmlBase64: Data
+    }
+
+    public let html: String
+    // Meta tags ignore sandbox. Require these HTTP response headers on the
+    // isolated document and block all navigation, or show the Page fallback.
+    public let responseHeaders: [String: String]
+
+    public init(_ reply: Reply, for detail: CanvasPageDetail) throws {
+        guard detail.page.frontmatter.genre == "app",
+              reply.digest == detail.page.digest,
+              reply.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              SHA256.hash(data: Data(reply.csp.utf8)).withUnsafeBytes({ Data($0).base64EncodedString() })
+                == "K78xHntCTDPltZgs+K26mTnFVIZ/yl8enYQE8PDf8MA=",
+              !reply.htmlBase64.isEmpty, reply.htmlBase64.count <= 256 * 1024,
+              let html = String(data: reply.htmlBase64, encoding: .utf8) else { throw CanvasPageConflict() }
+        self.html = html
+        responseHeaders = ["Content-Security-Policy": reply.csp]
     }
 }
 

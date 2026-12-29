@@ -19,6 +19,7 @@ const PASS = "e2e-contracts-12345";
 const FIXTURE_DIR = join(REPO_ROOT, "test", "fixtures", "engine-api");
 
 const FIXTURE_MAP: Record<string, EngineResponseName> = {
+  "session-info.json": "sessionInfo",
   "live-session-window.json": "liveSessionWindow",
   "live-session-window-sub-missing.json": "liveSessionWindow",
   "live-session-window-thread.json": "liveSessionWindow",

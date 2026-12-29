@@ -231,6 +231,28 @@ test("committed Page references survive stop and failure, collapse across window
   expect(replyPages(store, name, [repo], [ref], new Date("2027-02-01"))[0]?.undone).toBeUndefined();
   rmSync(join(repo, "docs/pages/pricing.md"));
   expect(replyPages(store, name, [repo], ids)[0]).toMatchObject({ deleted: true });
+
+  const app = "estimator", source = '<html><script>let price = 10; el.innerHTML = `<p>${price}</p>`</script></html>';
+  const made = createPage(repo, app, { now, actor: name, rationale: "Estimate", genre: "app", body: source });
+  if (!made.ok) throw Error(made.message);
+  const revise = (body: string) => {
+    expect(executeLeadTool(edit.ctx, "page_read", { slug: app }).ok).toBe(true);
+    expect(executeLeadTool(edit.ctx, "page_write", {
+      slug: app, body, expected_digest: digest(repo, app), rationale: "Update the estimate",
+    }).ok).toBe(true);
+  };
+  revise(source.replace("10", "20"));
+  const appRef = pageRefsFor(store, name, [repo], [edit.id]).get(edit.id)!.find(one => one.id !== ref)!;
+  const appCard = () => replyPages(store, name, [repo], [appRef.id], now)[0]!;
+  const earlier = appCard().undo;
+  expect(earlier).toBeTruthy();
+  revise(source.replace("10", "30"));
+  const latest = appCard();
+  expect(JSON.stringify(latest)).not.toContain("price");
+  expect(latest.digest).toBe(digest(repo, app));
+  expect(undoReplyPage(store, name, () => [repo], project, app, String(appRef.id), earlier, undoneAt).ok).toBe(false);
+  expect(undoReplyPage(store, name, () => [repo], project, app, String(appRef.id), latest.undo, undoneAt).ok).toBe(true);
+  expect(readFileSync(join(repo, made.page.path), "utf8").endsWith(source)).toBe(true);
   store.close();
 });
 
@@ -247,6 +269,52 @@ function sectionTools() {
   const file = join(repo, "docs/pages/plan.md");
   return { store, repo, file, person, now, slug, call };
 }
+
+test.each([
+  ["large", "Café 🌱".repeat(2800)],
+  ["escaped", '"'.repeat(6000)],
+  ["custom", "<x-card>Price</x-card>"],
+  ["image", '<img src="data:image/jpeg;base64,/9j/4AAQSkZJRg==">'],
+  ["pattern", '<script>const words = "food".replace(/foo/g, "goo")</script>'],
+  ["string", '<script>el.innerHTML = "<p>Total</p>"</script>'],
+  ["template", '<script>el.innerHTML = `<div class="row">${v}</div>`</script>'],
+  ["fragments", '<script>el.innerHTML = `<b>Cost</b>${v}<x-row></x-row >${n}` + `<p>Done</p>`</script>'],
+  ["escaped-string", '<script>el.innerHTML = "<p class=\\"row\\">Total</p>"</script>'],
+  ["after-svg", '<svg><circle /></svg><style>p { margin: 0 }</style>'],
+])("app with %s content can be replaced only after every part has been read", (slug, content) => {
+  const { store, repo, now, call } = sectionTools();
+  const rationale = "Refresh the estimate", body = "<html>" + content + "</html>";
+  expect(call("page_create", { slug, rationale, genre: "app", body }).ok).toBe(true);
+  if (slug === "large") {
+    const first = call("page_read", { slug });
+    if (!first.ok) throw Error(first.message);
+    const { nextOffset } = first.body as { nextOffset: number };
+    expect(nextOffset).toBeGreaterThan(0);
+    expect(updatePage(repo, slug, { actor: "editor", now, rationale, title: "New estimate", expectedDigest: digest(repo, slug) }).ok).toBe(true);
+    expect(call("page_read", { slug, offset: nextOffset }).ok).toBe(false);
+  }
+  const expected_digest = digest(repo, slug);
+  const replace = () => call("page_write", { slug, rationale, expected_digest, body: "<html>Updated</html>" });
+  let source = "", offset = 0;
+  for (;;) {
+    const part = call("page_read", { slug, offset });
+    if (!part.ok) throw Error(part.message);
+    expect(toolResultBytes(JSON.stringify(part.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+    const { page, nextOffset } = part.body as { page: { body: string; digest: string }; nextOffset?: number };
+    expect(page.digest).toBe(expected_digest);
+    expect(page.body?.length).toBeGreaterThan(0);
+    expect(page.body.isWellFormed()).toBe(true);
+    source += page.body;
+    if (nextOffset === undefined) break;
+    expect(nextOffset).toBeGreaterThan(offset);
+    expect(call("page_read", { slug, offset: nextOffset + 1 }).ok).toBe(false);
+    expect(replace().ok).toBe(false);
+    offset = nextOffset;
+  }
+  expect(source).toBe(body);
+  expect(replace().ok).toBe(true);
+  store.close();
+});
 
 test.each(["long", "escaped", "redacted"])("%s specs grant edits only to sections actually returned within the tool budget", kind => {
   const { store, repo, file, slug, call } = sectionTools();

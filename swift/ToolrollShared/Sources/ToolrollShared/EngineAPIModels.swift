@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "8342daab986e3926929f9cff3521a94f92294fe4c98a708e26bcf8208a8cbc76"
+    public static let engineContractDigest = "368ba551c0fd73af3824ddebbb79b1d4ec0e3c763234260075c6122fd3b4ff91"
     public static let engineAPIVersion = 1
 }
 
@@ -476,6 +476,78 @@ public enum LiveSessionId: Codable, Equatable, Sendable {
         case .run(let n): try c.encode(n)
         case .thread(let s): try c.encode(s)
         }
+    }
+}
+
+public struct SessionProcess: Codable, Equatable, Sendable {
+    public let pid: Int
+    public let group: Bool
+    public let cpuPercent: Double?
+    public let rssBytes: Int?
+
+    public init(pid: Int, group: Bool, cpuPercent: Double? = nil, rssBytes: Int? = nil) {
+        self.pid = pid
+        self.group = group
+        self.cpuPercent = cpuPercent
+        self.rssBytes = rssBytes
+    }
+}
+
+public struct SessionInfo: Codable, Equatable, Sendable {
+    public let version: Int
+    public let run: Int?
+    public let threadId: String?
+    public let live: Bool
+    public let provider: String?
+    public let model: String?
+    public let effort: String?
+    public let requestedEffort: String?
+    public let startedAt: String?
+    public let finishedAt: String?
+    public let elapsedMs: Int?
+    public let latestTurnOnly: Bool?
+    public let tokensIn: Int?
+    public let tokensOut: Int?
+    public let cacheRead: Int?
+    public let cacheWrite: Int?
+    public let costUsd: Double?
+    public let coveredByPlan: Bool?
+    public let providerSessionId: String?
+    public let project: String?
+    public let folder: String?
+    public let branch: String?
+    public let access: String?
+    public let network: String?
+    public let processes: [SessionProcess]?
+    public let moreProcesses: Bool?
+
+    public init(version: Int = 1, run: Int? = nil, threadId: String? = nil, live: Bool, provider: String? = nil, model: String? = nil, effort: String? = nil, requestedEffort: String? = nil, startedAt: String? = nil, finishedAt: String? = nil, elapsedMs: Int? = nil, latestTurnOnly: Bool? = nil, tokensIn: Int? = nil, tokensOut: Int? = nil, cacheRead: Int? = nil, cacheWrite: Int? = nil, costUsd: Double? = nil, coveredByPlan: Bool? = nil, providerSessionId: String? = nil, project: String? = nil, folder: String? = nil, branch: String? = nil, access: String? = nil, network: String? = nil, processes: [SessionProcess]? = nil, moreProcesses: Bool? = nil) {
+        self.version = version
+        self.run = run
+        self.threadId = threadId
+        self.live = live
+        self.provider = provider
+        self.model = model
+        self.effort = effort
+        self.requestedEffort = requestedEffort
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.elapsedMs = elapsedMs
+        self.latestTurnOnly = latestTurnOnly
+        self.tokensIn = tokensIn
+        self.tokensOut = tokensOut
+        self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+        self.costUsd = costUsd
+        self.coveredByPlan = coveredByPlan
+        self.providerSessionId = providerSessionId
+        self.project = project
+        self.folder = folder
+        self.branch = branch
+        self.access = access
+        self.network = network
+        self.processes = processes
+        self.moreProcesses = moreProcesses
     }
 }
 
@@ -1093,7 +1165,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let title: String
     public let href: String
     public let project: String?
-    public let age: String
+    public var age: String
     public let status: WorkStatus
     public let word: WorkWord
     public let ask: String?
@@ -1102,7 +1174,7 @@ public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
     public let rank: Int?
     public let check: WorkCheck?
     public let landed: String?
-    public let detail: String?
+    public var detail: String?
     public let problem: String?
     public let need: NeedRow?
     public let waiting: WorkWaiting?
@@ -1183,6 +1255,7 @@ public struct ProviderLimit: Codable, Equatable, Sendable {
 }
 
 public struct WorkRows: Codable, Equatable, Sendable {
+    public let alerts: [Int]?
     public let alertBadge: Int?
     public let version: Int
     public let project: String?
@@ -1197,7 +1270,8 @@ public struct WorkRows: Codable, Equatable, Sendable {
     public let spend: SpendSummary?
     public let limits: [ProviderLimit]?
 
-    public init(alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+    public init(alerts: [Int]? = nil, alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+        self.alerts = alerts
         self.alertBadge = alertBadge
         self.version = version
         self.project = project
@@ -1841,23 +1915,123 @@ public struct ResultDiffEntry: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct EvidenceCheckRow: Codable, Equatable, Sendable {
+    public let label: String
+    public let result: String
+    public let artifact: Int?
+
+    public init(label: String, result: String, artifact: Int? = nil) {
+        self.label = label
+        self.result = result
+        self.artifact = artifact
+    }
+}
+
+public struct EvidenceChecks: Codable, Equatable, Sendable {
+    public let status: String
+    public let level: String?
+    public let exitCode: Int?
+    public let logArtifactId: Int?
+    public let skipped: Bool
+    public let stale: Bool
+    public let shortened: Bool
+    public let rows: [EvidenceCheckRow]
+    public let omittedRows: Int
+
+    public init(status: String, level: String? = nil, exitCode: Int? = nil, logArtifactId: Int? = nil, skipped: Bool, stale: Bool, shortened: Bool, rows: [EvidenceCheckRow] = [], omittedRows: Int) {
+        self.status = status
+        self.level = level
+        self.exitCode = exitCode
+        self.logArtifactId = logArtifactId
+        self.skipped = skipped
+        self.stale = stale
+        self.shortened = shortened
+        self.rows = rows
+        self.omittedRows = omittedRows
+    }
+}
+
+public struct EvidenceScreenshot: Codable, Equatable, Sendable {
+    public let artifact: Int
+    public let caption: String
+    public let side: String
+
+    public init(artifact: Int, caption: String, side: String) {
+        self.artifact = artifact
+        self.caption = caption
+        self.side = side
+    }
+}
+
+public struct EvidenceHunk: Codable, Equatable, Sendable {
+    public let file: Int
+    public let header: String
+    public let lines: [String]
+
+    public init(file: Int, header: String, lines: [String] = []) {
+        self.file = file
+        self.header = header
+        self.lines = lines
+    }
+}
+
+public struct ResultEvidenceSummary: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let commit: String
+    public let receipt: String
+    public let checks: EvidenceChecks
+    public let screenshots: [EvidenceScreenshot]
+    public let omittedScreenshots: Int
+    public let unavailableScreens: Int
+    public let files: [ResultDiffEntry]
+    public let hunks: [EvidenceHunk]
+    public let omittedFiles: Int
+    public let omittedHunks: Int
+    public let omittedLines: Int
+    public let shortenedLines: Int
+    public let patchTruncated: Bool
+    public let problem: String?
+
+    public init(task: String, run: Int, commit: String, receipt: String, checks: EvidenceChecks, screenshots: [EvidenceScreenshot] = [], omittedScreenshots: Int, unavailableScreens: Int, files: [ResultDiffEntry] = [], hunks: [EvidenceHunk] = [], omittedFiles: Int, omittedHunks: Int, omittedLines: Int, shortenedLines: Int, patchTruncated: Bool, problem: String? = nil) {
+        self.task = task
+        self.run = run
+        self.commit = commit
+        self.receipt = receipt
+        self.checks = checks
+        self.screenshots = screenshots
+        self.omittedScreenshots = omittedScreenshots
+        self.unavailableScreens = unavailableScreens
+        self.files = files
+        self.hunks = hunks
+        self.omittedFiles = omittedFiles
+        self.omittedHunks = omittedHunks
+        self.omittedLines = omittedLines
+        self.shortenedLines = shortenedLines
+        self.patchTruncated = patchTruncated
+        self.problem = problem
+    }
+}
+
 public struct ResultDiff: Codable, Equatable, Sendable {
     public let version: Int
     public let task: String
     public let run: Int?
     public let totals: ResultDiffTotals?
     public let files: [ResultDiffEntry]
+    public let evidence: ResultEvidenceSummary?
     public let patchTruncated: Bool
     public let problem: String?
     public let source: String?
     public let current: Bool?
 
-    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
+    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], evidence: ResultEvidenceSummary? = nil, patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
         self.version = version
         self.task = task
         self.run = run
         self.totals = totals
         self.files = files
+        self.evidence = evidence
         self.patchTruncated = patchTruncated
         self.problem = problem
         self.source = source
@@ -2121,6 +2295,7 @@ public struct ResultCheckRow: Codable, Equatable, Sendable {
 }
 
 public struct TaskResultResponse: Codable, Equatable, Sendable {
+    public let evidence: ResultEvidenceSummary?
     public let version: Int
     public let task: String
     public let deliverable: String
@@ -2136,7 +2311,8 @@ public struct TaskResultResponse: Codable, Equatable, Sendable {
     public let proof: [ResultCheckRow]?
     public let unavailableScreens: Int?
 
-    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = [], revision: String? = nil, proof: [ResultCheckRow]? = nil, unavailableScreens: Int? = nil) {
+    public init(evidence: ResultEvidenceSummary? = nil, version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = [], revision: String? = nil, proof: [ResultCheckRow]? = nil, unavailableScreens: Int? = nil) {
+        self.evidence = evidence
         self.version = version
         self.task = task
         self.deliverable = deliverable
@@ -4393,6 +4569,7 @@ public struct DecideAgentQuote: Codable, Equatable, Sendable {
 }
 
 public struct DecideCard: Codable, Equatable, Sendable {
+    public let evidence: ResultEvidenceSummary?
     public let id: String
     public let kind: String
     public let source: String
@@ -4424,7 +4601,8 @@ public struct DecideCard: Codable, Equatable, Sendable {
     public let hasUnansweredRequiredQuestion: Bool
     public let agentQuote: DecideAgentQuote?
 
-    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: DecideAgentQuote? = nil) {
+    public init(evidence: ResultEvidenceSummary? = nil, id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: DecideAgentQuote? = nil) {
+        self.evidence = evidence
         self.id = id
         self.kind = kind
         self.source = source

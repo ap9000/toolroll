@@ -100,6 +100,7 @@ export type DecideChoice = {
 };
 
 export type DecideCard = {
+  evidence?: import("./contracts/engine-api.js").ResultEvidenceSummary;
   id: string;
   kind: DecideCardKind;
   source: DecideCardSource;

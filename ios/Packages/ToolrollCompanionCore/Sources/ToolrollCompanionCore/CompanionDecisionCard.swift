@@ -394,7 +394,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let version: Int
     public let task: StepTask
     public let chain: StepChain
-    public let headline: String?
+    public internal(set) var headline: String?
     public private(set) var fileOverlap: String?
     /// What holds a waiting task up, with the tasks it names as links (nil from an older Mac).
     public private(set) var waitsFor: [LinkedWords]?

@@ -66,23 +66,14 @@ public struct LiveShelfTime<Content: View>: View {
     }
 }
 
-private struct ShelfViewport: Equatable {
-    let height: CGFloat
-    let gap: CGFloat
-
-    init(height: CGFloat, gap: CGFloat) {
-        self.height = height.rounded()
-        self.gap = min(2, max(0, gap.rounded()))
-    }
-}
-
-// Task pages and the Mac's direct chat open at the top. Only resize them from the end if it was visible.
+// Task pages and the Mac's direct chat open at the top. Only resize them from the end if the user
+// had already scrolled down to the bottom of overflowing content.
 public struct ShelfThreadScroll<Content: View>: View {
     private let proxy: ScrollViewProxy
     private let content: Content
     @Namespace private var end
     private final class History {
-        var previous: ShelfViewport?
+        var previous: ShelfScrollViewport?
     }
     @State private var history = History()
 
@@ -94,17 +85,22 @@ public struct ShelfThreadScroll<Content: View>: View {
     public var body: some View {
         if #available(iOS 18, macOS 15, *) {
             ScrollView { content.id(end) }
-                .onScrollGeometryChange(for: ShelfViewport.self) { geometry in
-                    let height = geometry.containerSize.height
-                    let offset = geometry.contentOffset.y + geometry.contentInsets.top
-                    return ShelfViewport(height: height, gap: geometry.contentSize.height - offset - height)
+                .onScrollGeometryChange(for: ShelfScrollViewport.self) { geometry in
+                    let height = Double(geometry.containerSize.height)
+                    let offset = Double(geometry.contentOffset.y + geometry.contentInsets.top)
+                    let contentHeight = Double(geometry.contentSize.height)
+                    return ShelfScrollViewport(offsetY: offset, contentHeight: contentHeight, viewportHeight: height)
                 } action: { old, new in resize(from: old, to: new) }
         } else {
             ScrollView {
                 content.id(end)
-                    .onGeometryChange(for: ShelfViewport?.self) { geometry in
+                    .onGeometryChange(for: ShelfScrollViewport?.self) { geometry in
                         guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
-                        return ShelfViewport(height: bounds.height, gap: geometry.size.height - bounds.maxY)
+                        return ShelfScrollViewport(
+                            offsetY: Double(bounds.minY),
+                            contentHeight: Double(geometry.size.height),
+                            viewportHeight: Double(bounds.height)
+                        )
                     } action: { next in
                         let previous = history.previous
                         history.previous = next
@@ -114,8 +110,8 @@ public struct ShelfThreadScroll<Content: View>: View {
         }
     }
 
-    private func resize(from old: ShelfViewport, to new: ShelfViewport) {
-        guard old.gap <= 1, new.height > 0, new.height < old.height, new.gap > 0 else { return }
+    private func resize(from old: ShelfScrollViewport, to new: ShelfScrollViewport) {
+        guard ShelfScrollResizePolicy.shouldKeepBottom(from: old, to: new) else { return }
         // A second scroll animation would trail the moving edge of the drawer.
         var transaction = Transaction(animation: nil)
         transaction.disablesAnimations = true
@@ -126,17 +122,19 @@ public struct ShelfThreadScroll<Content: View>: View {
 private struct ShelfSurface: ViewModifier {
     let expanded: Bool
     @Environment(\.toolrollInterface) private var style
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     @ViewBuilder func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: expanded ? DesignTokens.spaceXl : DesignTokens.radiusComposer,
                                      style: .continuous)
         if opaque || style == .classic || expanded {
-            content.background(DesignTokens.surfaceRaised, in: shape).background(DesignTokens.surfaceCell, in: shape)
+            content.background(colors.composerFill(scheme), in: shape).background(colors.surfaceCell, in: shape)
         } else if #available(iOS 26, macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {
-            content.background(DesignTokens.surfaceFloat, in: shape)
+            content.background(colors.surfaceCell, in: shape)
         }
     }
 }
@@ -245,7 +243,7 @@ public struct LiveShelfView: View {
     }
 
     private var contents: some View {
-        let pinnedTabs = !large && (project?.lanes.count ?? 0) > 1 && limit > target * 3
+        let pinnedTabs = !large && project != nil && limit > target * 3
         return VStack(spacing: 0) {
             if !scrollingHeader { Divider() }
             if pinnedTabs, let project, let lane { tabs(project, lane).fixedSize(horizontal: false, vertical: true) }
@@ -259,7 +257,7 @@ public struct LiveShelfView: View {
                 VStack(spacing: 0) {
                     if scrollingHeader { header; Divider() }
                     if let project, let lane {
-                        if !pinnedTabs && project.lanes.count > 1 { tabs(project, lane) }
+                        if !pinnedTabs { tabs(project, lane) }
                         steps(lane)
                     } else {
                         let groups = selection.projects(in: model)
@@ -369,8 +367,8 @@ public struct LiveShelfView: View {
                     : AnyLayout(HStackLayout(spacing: 12))
                 layout {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: group.name).fontWeight(.medium).foregroundStyle(primary)
-                        Text(verbatim: group.detail).font(DesignTokens.typeFootnote)
+                        Text(verbatim: group.heading).fontWeight(.medium).foregroundStyle(primary)
+                        Text(verbatim: group.subheading).font(DesignTokens.typeFootnote)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Text(verbatim: group.count).font(DesignTokens.typeFootnote).monospacedDigit().layoutPriority(1)
@@ -381,7 +379,7 @@ public struct LiveShelfView: View {
             .frame(minHeight: rowHeight).contentShape(Rectangle())
         }
         .accessibilityIdentifier("shelf.project.\(group.id)")
-        .accessibilityLabel(Text(verbatim: "\(group.name), \(group.detail), \(group.count)"))
+        .accessibilityLabel(Text(verbatim: "\(group.heading), \(group.subheading), \(group.count)"))
     }
 
     private func tabs(_ group: LiveShelfModel.Project, _ lane: LiveShelfModel.Lane) -> some View {

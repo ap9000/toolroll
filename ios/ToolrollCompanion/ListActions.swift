@@ -1,5 +1,144 @@
+import Observation
 import SwiftUI
 import ToolrollCompanionCore
+
+/// Shared list-level presentation host for row actions (Stop confirmation, Delete confirmation,
+/// and action failures). Hoisting these 3 modals out of individual `List` rows eliminates hundreds
+/// of per-row SwiftUI presentation hosts that otherwise stall scrolling and list diffing.
+@MainActor
+@Observable
+final class RowActionDialogs {
+    struct StopTarget {
+        let taskId: String
+        let title: String
+        let run: Int
+    }
+
+    struct DeleteTarget {
+        let title: String
+        let detail: String
+        let perform: @MainActor () -> Void
+    }
+
+    struct Failure {
+        let title: String
+        let message: String
+    }
+
+    var stopTarget: StopTarget?
+    var deleteTarget: DeleteTarget?
+    var failure: Failure?
+    @ObservationIgnored private var busyIds: Set<String> = []
+
+    func requestStop(taskId: String, title: String, run: Int) {
+        stopTarget = StopTarget(taskId: taskId, title: title, run: run)
+    }
+
+    func requestDelete(title: String, detail: String, perform: @escaping @MainActor () -> Void) {
+        deleteTarget = DeleteTarget(title: title, detail: detail, perform: perform)
+    }
+
+    func reportFailure(title: String, message: String) {
+        failure = Failure(title: title, message: message)
+    }
+
+    func run(
+        id: String,
+        app: CompanionAppState,
+        failureTitle: String = "Couldn’t change this item",
+        change: @escaping @MainActor () async throws -> Void
+    ) {
+        guard busyIds.insert(id).inserted else { return }
+        let scope = app.canvasSession
+        Task { [weak self] in
+            defer { self?.busyIds.remove(id) }
+            guard scope == app.canvasSession else { return }
+            do {
+                try await change()
+                if scope == app.canvasSession { UIImpactFeedbackGenerator(style: .light).impactOccurred() }
+            } catch is CancellationError {
+            } catch {
+                guard scope == app.canvasSession else { return }
+                let message = (error as? ApprovalLocalRefusal)?.message
+                    ?? (error as? CompanionRPCError)?.message
+                    ?? loadFailureMessage(error)
+                self?.failure = Failure(title: failureTitle, message: message)
+            }
+        }
+    }
+
+    func reset() {
+        stopTarget = nil
+        deleteTarget = nil
+        failure = nil
+        busyIds.removeAll()
+    }
+}
+
+private struct RowActionDialogsModifier: ViewModifier {
+    @Bindable var dialogs: RowActionDialogs
+    let app: CompanionAppState
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(
+                "Stop this task?",
+                isPresented: Binding(get: { dialogs.stopTarget != nil }, set: { if !$0 { dialogs.stopTarget = nil } }),
+                titleVisibility: .visible,
+                presenting: dialogs.stopTarget
+            ) { target in
+                Button("Stop task", role: .destructive) {
+                    dialogs.stopTarget = nil
+                    let scope = app.canvasSession
+                    Task {
+                        guard scope == app.canvasSession else { return }
+                        do {
+                            _ = try await app.stopTask(taskId: target.taskId, run: target.run)
+                        } catch {
+                            if scope == app.canvasSession {
+                                dialogs.reportFailure(title: "Couldn't stop", message: loadFailureMessage(error))
+                            }
+                        }
+                    }
+                }
+                Button("Cancel", role: .cancel) { dialogs.stopTarget = nil }
+            } message: { target in
+                Text(target.title)
+            }
+            .alert(
+                dialogs.deleteTarget.map { "Delete “\($0.title)”?" } ?? "Delete?",
+                isPresented: Binding(get: { dialogs.deleteTarget != nil }, set: { if !$0 { dialogs.deleteTarget = nil } }),
+                presenting: dialogs.deleteTarget
+            ) { target in
+                Button("Delete", role: .destructive) {
+                    dialogs.deleteTarget = nil
+                    target.perform()
+                }
+                Button("Cancel", role: .cancel) { dialogs.deleteTarget = nil }
+            } message: { target in
+                Text(target.detail)
+            }
+            .background {
+                Color.clear
+                    .alert(
+                        dialogs.failure?.title ?? "",
+                        isPresented: Binding(get: { dialogs.failure != nil }, set: { if !$0 { dialogs.failure = nil } }),
+                        presenting: dialogs.failure
+                    ) { _ in
+                        Button("OK", role: .cancel) { dialogs.failure = nil }
+                    } message: { failure in
+                        Text(failure.message)
+                    }
+            }
+            .onChange(of: app.canvasSession) { _, _ in dialogs.reset() }
+    }
+}
+
+extension View {
+    func rowActionDialogs(_ dialogs: RowActionDialogs, app: CompanionAppState) -> some View {
+        modifier(RowActionDialogsModifier(dialogs: dialogs, app: app))
+    }
+}
 
 /// A shared menu for the three ways to invoke a row action. Only Archive (or Restore)
 /// leads the trailing edge. A destructive role on a swipe would animate removal before consent.
@@ -9,11 +148,13 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     let title: String
     var link: URL?
     var archived = false
+    var pinnedOverride: Bool? = nil
     var canPin = true
     var canFile = true
     var canSwipe = true
     var select: (() -> Void)?
     var deleteDetail = "You can restore it from Archived."
+    var dialogs: RowActionDialogs? = nil
     var file: ((TaskFiling, Bool) async throws -> Void)?
     @ViewBuilder var extra: () -> Extra
     @ViewBuilder var preview: () -> Preview
@@ -21,7 +162,7 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     @State private var failure: String?
     @State private var busy = false
 
-    private var pinned: Bool { app.lists[id] == .pinned }
+    private var pinned: Bool { pinnedOverride ?? (app.listState(for: id) == .pinned) }
 
     @ViewBuilder private func context(_ content: Content) -> some View {
         if let select, canFile, !archived, app.canSelectThreads {
@@ -33,28 +174,42 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
         }
     }
 
+    @ViewBuilder
     func body(content: Content) -> some View {
-        context(content)
+        let base = context(content)
             .accessibilityActions { menu }
             .swipeActions(edge: .leading) { pinButton.tint(.orange) }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if canFile && canSwipe && app.canRunActions {
                     archiveButton(swipe: true).tint(.blue)
                     if !archived {
-                        Button("Delete", systemImage: "trash") { confirming = true }.tint(.red)
+                        Button("Delete", systemImage: "trash") { triggerDelete() }.tint(.red)
                     }
                 }
             }
-            .alert("Delete “\(title)”?", isPresented: $confirming) {
-                Button("Delete", role: .destructive) { apply(.delete) }
-                Button("Cancel", role: .cancel) {}
-            } message: { Text(deleteDetail) }
-            .background {
-                Color.clear
-                    .alert("Couldn’t change this item", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                        Button("OK", role: .cancel) {}
-                    } message: { Text(failure ?? "") }
-            }
+        if dialogs != nil {
+            base
+        } else {
+            base
+                .alert("Delete “\(title)”?", isPresented: $confirming) {
+                    Button("Delete", role: .destructive) { apply(.delete) }
+                    Button("Cancel", role: .cancel) {}
+                } message: { Text(deleteDetail) }
+                .background {
+                    Color.clear
+                        .alert("Couldn’t change this item", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                            Button("OK", role: .cancel) {}
+                        } message: { Text(failure ?? "") }
+                }
+        }
+    }
+
+    private func triggerDelete() {
+        if let dialogs {
+            dialogs.requestDelete(title: title, detail: deleteDetail) { apply(.delete) }
+        } else {
+            confirming = true
+        }
     }
 
     @ViewBuilder private var pinButton: some View {
@@ -82,7 +237,7 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
             archiveButton(swipe: false)
             if !archived {
                 Divider()
-                Button("Delete", systemImage: "trash", role: .destructive) { confirming = true }
+                Button("Delete", systemImage: "trash", role: .destructive) { triggerDelete() }
                     .tint(.red)
             }
         }
@@ -100,6 +255,10 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     }
 
     private func perform(_ change: @escaping @MainActor () async throws -> Void) {
+        if let dialogs {
+            dialogs.run(id: id, app: app, change: change)
+            return
+        }
         guard !busy else { return }
         let scope = app.canvasSession
         busy = true

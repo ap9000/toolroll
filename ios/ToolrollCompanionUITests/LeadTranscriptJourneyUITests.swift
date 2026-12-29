@@ -144,9 +144,11 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             XCTAssertEqual(bar.label, "3 live · 2 projects")
             let seen = app.buttons["shelf.project.agent-clubhouse"].firstMatch
             XCTAssertTrue(seen.waitForExistence(timeout: 10))
-            XCTAssertEqual(seen.label, "agent-clubhouse, Review the plan, 1 waiting")
+            XCTAssertEqual(seen.label, "Make the refresh cookie strict, agent-clubhouse · Review the plan, 1 waiting")
             shot("shelf-\(mode)-seen")
             app.buttons["shelf.project.cadence"].tap()
+            XCTAssertTrue(app.buttons["shelf.lane.direct-" + String(repeating: "3", count: 32)].waitForExistence(timeout: 10))
+            shot("shelf-\(mode)-one-task")
             let open = app.buttons["shelf.open.direct-" + String(repeating: "3", count: 32)].firstMatch
             XCTAssertTrue(open.waitForExistence(timeout: 10))
             XCTAssertGreaterThanOrEqual(open.frame.height, 44)

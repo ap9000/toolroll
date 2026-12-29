@@ -145,11 +145,12 @@ public enum HostBadgePolicy {
 public enum ThreadBucket: String, CaseIterable, Identifiable, Sendable {
     case needsYou = "Needs you"
     case running = "Running"
+    case waiting = "Waiting"
     case settled = "Settled"
 
     public var id: String { rawValue }
 
-    /// Settled is collapsed by default; Needs you and Running start expanded.
+    /// Settled is collapsed by default; the rest start expanded.
     public var defaultExpanded: Bool {
         self != .settled
     }

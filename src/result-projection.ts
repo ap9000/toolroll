@@ -29,12 +29,12 @@ import { CHECK_SCREENSHOT_CAPTURE } from "./check-screenshots.js";
 import type { CheckAccess } from "./check-access.js";
 import { LIMITS } from "./decision.js";
 import type { RunNetworkRecord } from "./egress.js";
-import { readVerifiedArtifact, readVerifiedProofForRun, reportShotsOf, type ReportShot } from "./evidence.js";
+import { readVerifiedArtifact, readVerifiedProofForRun, reportShotsOf, type ReportShot, type verifyArtifact } from "./evidence.js";
 import { isInternalErrorReason, NEEDS, runReasonWords, type FailureExplanation } from "./needs-you.js";
 import type { RouteStamp } from "./phase-routing.js";
 import { oneLineOf } from "./plain-words.js";
 import { projectName } from "./project.js";
-import { coverageStateWords, coverageWords, dispatchStatusToken, GOAL_ASSESSMENT_PENDING, manualReviewCriterionOf, manualReviewOnly, passFraction, personCheckWords, plainReasonWords, reviewConflict, semanticCoverage, type CriterionEvidenceRef, type CriterionMatrixRow, type ProofVerdict } from "./proof.js";
+import { coverageStateWords, coverageWords, dispatchStatusToken, GOAL_ASSESSMENT_PENDING, manualReviewCriterionOf, manualReviewOnly, passFraction, personCheckWords, plainReasonWords, reviewConflict, semanticCoverage, type CriterionEvidenceRef, type CriterionMatrixRow, type ParsedProof, type ProofVerdict } from "./proof.js";
 import type { PullRequestView } from "./pull-request-flow.js";
 import { releaseCoverageOf } from "./release-coverage.js";
 import { acceptWithChecksOf, resultActsOf, SEND_BACK_PUBLISHED, SEND_BACK_UNPUBLISHED, type ResultActFacts } from "./result-acts.js";
@@ -534,6 +534,30 @@ function sharedResultFactsOf(
   };
 }
 
+export function screenshotView(run: Run, screenshotArtifacts: Artifact[], root: string, proof: ParsedProof | null,
+  verify: typeof verifyArtifact) {
+  // Two names cleaned to the same words don't say whose caption it is.
+  const captionFor = (path: string): string => { const said = proof?.screenshots.filter(one => one.path === path) ?? []; return said.length === 1 ? said[0]!.caption : path; };
+  const screenshots = screenshotArtifacts.flatMap((artifact): ResultScreenshot[] => {
+    const fromCheck = CHECK_SCREENSHOT_CAPTURE.exec(artifact.capture);
+    if (fromCheck !== null && fromCheck[2] !== run.headRevision) return [];
+    const path = fromCheck?.[1] ?? SCREENSHOT_CAPTURE.exec(artifact.capture)?.[1];
+    if (path === undefined) return [];
+    let problem: string | null = null;
+    try {
+      const read = verify(root, artifact);
+      if (!read.ok) problem = read.problem;
+    } catch {
+      problem = "the file could not be read";
+    }
+    return [{ path, caption: fromCheck !== null ? `From Checks: ${path.slice("evidence/checks/".length)}` : captionFor(path), artifactId: artifact.id, sha256: artifact.sha256, problem }];
+  });
+  const stored = new Set(screenshots.map(one => one.path));
+  const uncapturedScreenshots = (proof?.screenshots ?? []).map(one => one.path).filter(path => !stored.has(path));
+
+  return { screenshots, uncapturedScreenshots };
+}
+
 export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], root: string, includeChecks = true): ProofBundleView | null {
   const verdictRow = store.proofVerdictFor(run.id);
   const acceptanceRow = store.proofAcceptance(run.id);
@@ -546,24 +570,7 @@ export function proofBundleView(store: Store, run: Run, artifacts: Artifact[], r
   }
 
   const proof = proofView !== null && proofView.ok ? proofView.proof : null;
-  // Two names cleaned to the same words don't say whose caption it is.
-  const captionFor = (path: string): string => { const said = proof?.screenshots.filter(one => one.path === path) ?? []; return said.length === 1 ? said[0]!.caption : path; };
-  const screenshots = screenshotArtifacts.flatMap((artifact): ResultScreenshot[] => {
-    const fromCheck = CHECK_SCREENSHOT_CAPTURE.exec(artifact.capture);
-    if (fromCheck !== null && fromCheck[2] !== run.headRevision) return [];
-    const path = fromCheck?.[1] ?? SCREENSHOT_CAPTURE.exec(artifact.capture)?.[1];
-    if (path === undefined) return [];
-    let problem: string | null = null;
-    try {
-      const read = readVerifiedArtifact(root, artifact);
-      if (!read.ok) problem = read.problem;
-    } catch {
-      problem = "the file could not be read";
-    }
-    return [{ path, caption: fromCheck !== null ? `From Checks: ${path.slice("evidence/checks/".length)}` : captionFor(path), artifactId: artifact.id, sha256: artifact.sha256, problem }];
-  });
-  const stored = new Set(screenshots.map(one => one.path));
-  const uncapturedScreenshots = (proof?.screenshots ?? []).map(one => one.path).filter(path => !stored.has(path));
+  const { screenshots, uncapturedScreenshots } = screenshotView(run, screenshotArtifacts, root, proof, readVerifiedArtifact);
 
   let checkLog: ProofBundleView["checkLog"] = null;
   if (includeChecks && checkLogArtifact !== null) {
@@ -681,6 +688,7 @@ export type ReviewDiffHunk = { header: string; lines: ReviewDiffLine[] };
 export type ReviewDiffFile = { path: string; oldPath: string | null; meta: string[]; hunks: ReviewDiffHunk[] };
 export type ReviewDiff = { files: ReviewDiffFile[]; linesTruncated: boolean };
 
+export const REVIEW_HUNK_HEADER = /^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@(.*)$/;
 const REVIEW_DIFF_LINE_CAP = 4_000;
 
 export function parseReviewDiff(text: string, mode: "lines" | "index" = "lines"): ReviewDiff {
@@ -721,7 +729,7 @@ export function parseReviewDiff(text: string, mode: "lines" | "index" = "lines")
       file.meta.push(raw);
       continue;
     }
-    const hunkHeader = /^@@ -([0-9]+)(?:,[0-9]+)? \+([0-9]+)(?:,[0-9]+)? @@(.*)$/.exec(raw);
+    const hunkHeader = REVIEW_HUNK_HEADER.exec(raw);
     if (hunkHeader !== null) {
       oldLine = Number(hunkHeader[1]);
       newLine = Number(hunkHeader[2]);

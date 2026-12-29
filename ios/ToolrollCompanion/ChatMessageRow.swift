@@ -10,13 +10,14 @@ import ToolrollSharedUI
 
 /// One message: the person's in a filled bubble on the right with how it's doing, the lead's as plain text across the
 /// width with its cards. Long-press: Copy, Share, Select text.
-struct ChatMessageRow: View {
+struct ChatMessageRow: View, Equatable {
     let item: ChatTimelineItem
     let leadName: String
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
     var onOpenCardPath: (String) -> Void = { _ in }
-    var taskLink: (String) -> URL? = { _ in nil }
+    var consoleURL: String?
+    private func taskLink(_ task: String) -> URL? { CompanionHandoff.taskURL(consoleUrl: consoleURL, taskId: task) }
     let onRetry: (String) -> Void
     var canRetry = false
     let onEdit: (String) -> Void
@@ -53,7 +54,35 @@ struct ChatMessageRow: View {
     // Don't fold a reply out from under someone already reading it.
     @State private var seenHere = false
 
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.item == rhs.item
+            && lhs.leadName == rhs.leadName
+            && lhs.consoleURL == rhs.consoleURL
+            && lhs.canRetry == rhs.canRetry
+            && (lhs.onRemoveWaiting != nil) == (rhs.onRemoveWaiting != nil)
+            && lhs.loader === rhs.loader
+            && (lhs.onOpenDiff != nil) == (rhs.onOpenDiff != nil)
+            && lhs.canActOnCards == rhs.canActOnCards
+            && lhs.actingCards == rhs.actingCards
+            && (lhs.onDirect != nil) == (rhs.onDirect != nil)
+            && lhs.threads == rhs.threads
+            && lhs.offline == rhs.offline
+            && (lhs.onWorkflow != nil) == (rhs.onWorkflow != nil)
+            && lhs.cardOutcomes == rhs.cardOutcomes
+            && lhs.approvalAsksPasskey == rhs.approvalAsksPasskey
+            && lhs.askedAt == rhs.askedAt
+            && lhs.canAnswer == rhs.canAnswer
+            && lhs.cacheScope == rhs.cacheScope
+            && lhs.streaming == rhs.streaming
+            && lhs.liveRowFollows == rhs.liveRowFollows
+    }
+
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("ChatMessageRow")
+            #endif
+        }()
         if case .message(let message) = item, let fold = message.work?.fold,
            message.cards.isEmpty, message.attachments.isEmpty, message.ask == nil {
             WorkFold(id: "\(cacheScope):\(item.id)", label: fold, time: RelativeTime.date(message.createdAt)) {
@@ -204,7 +233,7 @@ struct ChatMessageRow: View {
         ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
             proposal(card)
         }
-        let shortcuts = message.visibleCards.filter(\.opensTask)
+        let shortcuts = message.taskShortcuts
         if !shortcuts.isEmpty {
             ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
         }
@@ -239,6 +268,7 @@ struct ChatMessageRow: View {
                 }
             } else {
                 LiveThreadCard(card: ThreadCard(item), offline: offline) { onDirect(id) }
+                    .equatable()
                     .padding(14)
                     .card(radius: 22)
             }

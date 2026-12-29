@@ -125,9 +125,12 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     const keys = ["project", "slug", "idempotencyKey"];
     const live = !write && params["blocks"] !== undefined ? pages.pageBlocksRequest(params, params.slug) : null;
     if (params["blocks"] !== undefined && !live) return refuse("invalid_params", "Check the page blocks request.");
+    const app = pages.pageAppDigest(params);
+    if (params["app"] !== undefined && (write || live || !app)) return refuse("invalid_params", "Check the app request.");
     const citing = !write && !live && params["evidence"] !== undefined;
     const browsing = !write && !live && (citing || params["history"] !== undefined || params["digest"] !== undefined);
-    onlyKeys(params, live ? ["project", "slug", "digest", "blocks"] : browsing ? ["project", "slug", citing ? "evidence" : "history", "digest"] : !write ? ["project", "slug", "base"] : operation === "undo"
+    const selection = app ? "app" : live ? "blocks" : citing ? "evidence" : "history";
+    onlyKeys(params, live || browsing ? ["project", "slug", "digest", selection] : !write ? ["project", "slug", "base"] : operation === "undo"
       ? [...keys, "operation", "reply", "undo"] : editing
       ? [...keys, "operation", "title", "body", "draftScope", ...(creating ? ["genre"] : ["expectedDigest"])]
       : [...keys, "option", "expectedDigest"]);
@@ -161,10 +164,18 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       });
       const canvasProject = ["user-journey", "design", "spec"].includes(page.frontmatter.genre)
         ? phoneProjects(runtime, phone, new Set([repo]))[0]?.id : undefined;
-      return { ok: true, project, ...rights(repo), ...(canvasProject && { canvasProject }), page, options: pages.pageOptions(page.body, page.frontmatter.genre), returns };
+      return { ok: true, project, ...(page.frontmatter.genre === "app" ? { canEdit: false } : rights(repo)), ...(canvasProject && { canvasProject }), page, options: pages.pageOptions(page.body, page.frontmatter.genre), returns };
     };
 
     if (!write) {
+      if (app) {
+        return () => {
+          check();
+          const result = pages.readPageApp(repo, slug, app);
+          check();
+          return result ?? missing();
+        };
+      }
       if (live) {
         const folder = pageFolderId(repo);
         if (!folder) return missing();
@@ -204,7 +215,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     }
 
     const genre = params["genre"];
-    if (genre !== undefined && !pages.isPageGenre(genre)) return refuse("invalid_params", "Choose a page type.");
+    if (genre !== undefined && (!pages.isPageGenre(genre) || genre === "app")) return refuse("invalid_params", "Choose a page type.");
     const key = idempotencyKeyOf(params);
     if (operation === "undo") {
       const projects = () => {
@@ -237,6 +248,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
       const page = read(repo, slug);
       if (prior) return prior["digest"] === page.digest ? detail(page) : stale();
       if (expectedDigest !== page.digest) return stale();
+      if (page.frontmatter.genre === "app") return refuse("refused", "Ask the Lead to update this app.");
       if (!editing && !pages.pageOptions(page.body, page.frontmatter.genre).some(one => one.key === option)) return refuse("unknown_option", "Choose an option on this page.");
     }
     const limit = writes.take(phone.deviceId, person, clock().getTime());
@@ -250,7 +262,7 @@ export function createPageHandler(runtime: Runtime, pageBase: typeof pages.pageB
     if (intent["replayed"]) return refuse("outcome_unknown", "Check this page before applying again.");
     check();
     const now = clock();
-    const input = { actor: person, now, decision: { store, repo, project: id }, allowed: () => { check(); return true; }, ...change, ...(genre === undefined ? {} : { genre }) };
+    const input = { actor: person, now, textOnly: true, decision: { store, repo, project: id }, allowed: () => { check(); return true; }, ...change, ...(genre === undefined ? {} : { genre }) };
     const saved = expectedDigest === null ? pages.createPage(repo, slug, input)
       : pages.updatePage(repo, slug, { ...input, expectedDigest });
     if (!saved.ok) {

@@ -10,6 +10,7 @@ import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/
 
 import type { WorkRows, StepCards } from "../contracts/engine-api.js";
 
+import type { AlertKind } from "../alert-place.js";
 import type { NeedKey } from "../needs-you.js";
 import { createRequire } from "node:module";
 
@@ -547,10 +548,9 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     const kinds = Object.values(walk).flatMap(path => path.alerts ?? []).concat(paths.notices.task.alerts);
     const insert = (kind: string, link: string, onTask: boolean) => {
       const dedupeKey = "walk:" + kind;
-      expect(store.enqueueNotification({
-        dedupeKey, kind, link, subject: "Check invoices", body: "", pushClass: "attention",
-        source: onTask ? { taskRef } : { project: repo }
-      }, now), kind).toBe(true);
+      const fact = { dedupeKey, link, subject: "Check invoices", body: "", pushClass: "attention" as const };
+      expect(store.enqueueNotification(onTask ? { ...fact, kind, source: { taskRef } } : { ...fact, kind: kind as AlertKind, source: { project: repo } },
+        now), kind).toBe(true);
       const saved = store.listNotifications().at(-1)!;
       expect(saved.dedupeKey).toBe(dedupeKey);
       expect(store.accountCanAccess(name, saved.project) && store.pingAllowed(saved, name), kind).toBe(true);

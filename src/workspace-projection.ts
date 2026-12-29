@@ -687,7 +687,8 @@ function workStatusWordsOf(facts: WorkFacts, resultDisplay?: DisplayStatus): Wor
   const result = facts.state === "done" ? resultDisplay ?? resultStatusOf(facts.result, facts.publication) : null;
   const running = facts.liveRunId !== null || (dispatch?.condition === "running" && !REVIEW_TOKENS.has(dispatch.code));
   const question = (facts.state === "queued" || facts.state === "running" || facts.state === "done") ? facts.openDecision ?? null : null;
-  const held = (facts.heldFindings ?? 0) > 0 && facts.state !== "cancelled" && result?.token !== "reviewing";
+  // A build at work is Running: a finding held for a person asks again once it ends.
+  const held = (facts.heldFindings ?? 0) > 0 && facts.state !== "cancelled" && result?.token !== "reviewing" && !(running && result === null);
   const needs = (dispatch !== null && !REVIEW_TOKENS.has(dispatch.code) && needsPerson(dispatch)) || question !== null || held;
   const views: WorkView[] = ["all"];
   if (needs) views.push("needs-you");

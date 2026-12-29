@@ -82,6 +82,7 @@
 		AAUI00010000000000000001 /* SmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00010000000000000001 /* SmokeUITests.swift */; };
 		AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E10000000000000001 /* DebugSoftPasskey.swift */; };
 		AA0000E20000000000000001 /* DebugTerminalBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E20000000000000001 /* DebugTerminalBench.swift */; };
+		AA0000E30000000000000001 /* DebugScrollBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E30000000000000001 /* DebugScrollBench.swift */; };
 		AAUI000020000000000000001 /* MacConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000020000000000000001 /* MacConsole.swift */; };
 		AAUI000030000000000000001 /* JourneySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000030000000000000001 /* JourneySupport.swift */; };
 		AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000040000000000000001 /* CompanionJourneyUITests.swift */; };
@@ -209,6 +210,7 @@
 		BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ToolrollCompanionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000E10000000000000001 /* DebugSoftPasskey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSoftPasskey.swift; sourceTree = "<group>"; };
 		BB0000E20000000000000001 /* DebugTerminalBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugTerminalBench.swift; sourceTree = "<group>"; };
+		BB0000E30000000000000001 /* DebugScrollBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugScrollBench.swift; sourceTree = "<group>"; };
 		BBUI000020000000000000001 /* MacConsole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConsole.swift; sourceTree = "<group>"; };
 		BBUI000030000000000000001 /* JourneySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneySupport.swift; sourceTree = "<group>"; };
 		BBUI000040000000000000001 /* CompanionJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionJourneyUITests.swift; sourceTree = "<group>"; };
@@ -303,6 +305,7 @@
 				BB00000F0000000000000001 /* PasskeyManager.swift */,
 				BB0000E10000000000000001 /* DebugSoftPasskey.swift */,
 				BB0000E20000000000000001 /* DebugTerminalBench.swift */,
+				BB0000E30000000000000001 /* DebugScrollBench.swift */,
 				BB0000350000000000000001 /* ChatCardView.swift */,
 				BB0000340000000000000001 /* ChatMessageRow.swift */,
 				BB0000330000000000000001 /* ChatComposer.swift */,
@@ -597,6 +600,7 @@
 				AA00000F0000000000000001 /* PasskeyManager.swift in Sources */,
 				AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */,
 				AA0000E20000000000000001 /* DebugTerminalBench.swift in Sources */,
+				AA0000E30000000000000001 /* DebugScrollBench.swift in Sources */,
 				AA0000350000000000000001 /* ChatCardView.swift in Sources */,
 				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,

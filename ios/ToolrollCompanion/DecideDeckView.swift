@@ -158,6 +158,7 @@ struct DecideDeckView: View {
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .phoneTitle("Swipe to decide")
+        .scrollPauseGate(appState.scrollGate, surface: "decide-deck")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let onDismiss, notePrompt == nil {
@@ -175,11 +176,13 @@ struct DecideDeckView: View {
             }
         }
         .task(id: "\(appState.refreshTick)#\(appState.isDemoMode)") {
-            await appState.loadDecideDeck()
+            await appState.loadDecideDeck(quiet: deckLoad.value != nil)
         }
-        .onChange(of: appState.liveWorkTick) { _, _ in
-            guard appState.canAutoRefresh else { return }
-            Task { await appState.loadDecideDeck(quiet: true) }
+        .background {
+            LiveWorkTickObserver(app: appState) {
+                guard appState.canAutoRefresh else { return }
+                Task { await appState.loadDecideDeck(quiet: true) }
+            }
         }
         .onDisappear {
             undoTask?.cancel()

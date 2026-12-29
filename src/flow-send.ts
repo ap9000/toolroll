@@ -162,7 +162,7 @@ function keep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: Fl
 }
 
 /** One notice to the person, and its screenshots after it. Never as anyone's own act: they asked for it in the flow. */
-function enqueue(store: Store, flow: FlowRow, card: FlowCardRow, person: string, content: FlowSendContent, notice: { key: string; kind: string; subject: string; body: string; attention: boolean }, now: Date): void {
+function enqueue(store: Store, flow: FlowRow, card: FlowCardRow, person: string, content: FlowSendContent, notice: { key: string; kind: "flow-card" | "flow-decision"; subject: string; body: string; attention: boolean }, now: Date): void {
   if (!store.accountCanAccess(person, flow.repo)) return;
   withActor(null, () => {
     store.enqueueNotification({ dedupeKey: notice.key, kind: notice.kind, recipient: person, ...(notice.attention ? { pushClass: "attention" as const } : {}),

@@ -10,9 +10,11 @@ the older format.
 ### New
 
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
-- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
-- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
-  GPT-6.3 Astra offers Persistent when Codex lists it.
+- **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
+  Current viewers show a plain message without running the app.
+- **Result evidence.** Result, diff and decision reads now include check outcomes, screenshots and a short diff.
+- **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
+  Remote requests omit folders and process details.
 
 ### Changed
 
@@ -20,11 +22,40 @@ the older format.
   End a session in Settings → Phone on your Mac.
 - **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
   If the build finished first, open the result and send it back with your answer.
+- **Waiting has its own group.** Threads and the Mac sidebar no longer count tasks that are only waiting as Running.
 
 ### Fixed
 
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
+- **Open alerts directly.** Alert taps wait for iPhone or Mac to unlock and connect. On the web, sign in
+  to continue to the alert’s destination.
+- **Alert taps expire.** On iPhone and Mac, only the latest tap waits, for up to 30 seconds. Going elsewhere cancels it.
+- **Running stays Running.** A review finding that needs you no longer hides a running build. It asks after.
+- **The right words on iPhone.** Decisions other than a plan say what they are, such as Open finding, not Approve plan.
+- **Builds without screenshots.** On Windows and other systems where Toolroll cannot safely read screenshots,
+  prepared builds still run their checks. The result explains how to include the missing images.
+- **Build updates in Lead.** After a retry, Lead gets one update for the saved result.
+  A stopped build no longer reports success.
+
+## 0.9.263 — 2026-12-28
+
+Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead that recovers from tool errors.
+
+### New
+
+- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
+
+### Fixed
+
+- **Smoother iPhone scrolling.** Progress can wait while you scroll. Replies, decisions and failures appear right away.
+  Task results open at the top, and reopened tasks show saved content right away.
+- **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
+- **Task names on the live shelf.** On iPhone and Mac, one running task shows its name, with its project and step.
+- **The live shelf follows your theme.** On iPhone and Mac, it now matches the message box below it.
+- **One row per task in Lead chat.** On iPhone, a reply about one task no longer lists it twice.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
 - **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,

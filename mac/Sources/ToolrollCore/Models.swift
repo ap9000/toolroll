@@ -497,6 +497,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
     public var needs: [WorkNeedGroup] = []
     public var next: String? = nil
     public var limits: [ProviderLimit]? = nil
+    public var alerts: [Int]?
     public var alertBadge: Int? = nil
     public var forYou: ForYou? = nil
 
@@ -508,7 +509,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
         case rows
         case room
         case spend
-        case groups, needs, next, limits, forYou, alertBadge
+        case groups, needs, next, limits, forYou, alertBadge, alerts
     }
 
     public init(
@@ -547,6 +548,7 @@ public struct WorkRowsResponse: Codable, Sendable, Equatable {
         needs = (try? c.decodeIfPresent([WorkNeedGroup].self, forKey: .needs)) ?? []
         next = try? c.decodeIfPresent(String.self, forKey: .next)
         limits = try? c.decodeIfPresent([ProviderLimit].self, forKey: .limits)
+        alerts = try? c.decodeIfPresent([Int].self, forKey: .alerts)
         alertBadge = try c.decodeIfPresent(Int.self, forKey: .alertBadge)
         forYou = try? c.decodeIfPresent(ForYou.self, forKey: .forYou)
     }
@@ -2369,6 +2371,7 @@ extension WorkRowsResponse {
         copy.next = next
         copy.limits = limits
         copy.alertBadge = alertBadge
+        copy.alerts = alerts
         copy.forYou = forYou
         return copy
     }

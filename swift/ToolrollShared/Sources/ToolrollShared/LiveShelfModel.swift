@@ -109,6 +109,13 @@ public struct LiveShelfModel: Equatable, Sendable {
                 : first.activeIndex.map { first.steps[$0].text } ?? first.activity
         }
 
+        // A project with one thread leads with that thread's name: nothing else in the list says it.
+        public var heading: String { lanes.count == 1 ? lanes[0].title : name }
+        public var subheading: String {
+            guard lanes.count == 1 else { return detail }
+            return detail == heading ? name : "\(name) · \(detail)"
+        }
+
         public func lane(_ id: String?) -> Lane {
             lanes.first { $0.id == id } ?? lanes[0]
         }

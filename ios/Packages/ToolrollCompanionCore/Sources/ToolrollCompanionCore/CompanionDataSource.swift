@@ -1,3 +1,4 @@
+import struct ToolrollShared.AlertTarget
 import struct ToolrollShared.TaskRecovery
 import Foundation
 import struct ToolrollShared.WorkflowList
@@ -21,6 +22,7 @@ public protocol CompanionDataSource: Sendable {
     func setListItem(_ item: String, state: ListState, key: String) async throws
     func fileTask(_ task: String, stamp: String, operation: TaskFiling, key: String) async throws
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
+    func alertTarget(_ id: Int) async throws -> AlertTarget?
     /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
     /// The same rows for one project (`project`: a `task.projects` id; nil: every project).
@@ -295,6 +297,8 @@ public protocol CompanionDataSource: Sendable {
 
 /// A source that predates them (a test double, an older Mac's shape) says so.
 public extension CompanionDataSource {
+    func alertTarget(_ id: Int) async throws -> AlertTarget? { nil }
+
     func whatsNew(before: String?) async throws -> WhatsNew {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Release notes are available on GitHub.")
     }
@@ -561,6 +565,11 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     static func taskIdParams(id: String) -> some Encodable & Sendable {
         TaskIdParams(id: id)
+    }
+
+    public func alertTarget(_ id: Int) async throws -> AlertTarget? {
+        let target: AlertTarget = try await client.call("work.rows", params: ["alert": String(id)])
+        return target.id == id ? target : nil
     }
 
     public func workRows(view: WorkView, cursor: String?) async throws -> WorkRows {
@@ -1371,6 +1380,11 @@ enum SavedReads {
 
 /// The built-in demo workspace: fixed fixtures in the Engine API shapes, a simulated live watch.
 public struct DemoCompanionSource: CompanionDataSource {
+    public func alertTarget(_ id: Int) async throws -> AlertTarget? {
+        let read = CompanionDemoFlow.read
+        return id == 7 ? AlertTarget(id: id, place: .workflow, flow: read.flow.id, card: read.card.id) : nil
+    }
+
     let sampleLead = DemoLeadChoices()
     /// Simulated latency, so loading states are real in the demo too.
     private let latency: Duration
