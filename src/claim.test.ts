@@ -1921,6 +1921,25 @@ describe("service-stop hand-back and person stop fence across builder, planner, 
     expect(store.activeHolds(ref, later(60 * 60_000)).map(hold => hold.reason)).toEqual(["tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own"]);
   });
 
+  test("a build its computer stopped is held for a person at once, with no retry queued", () => {
+    store.createTask({ id: "t-blocked", title: "build" }, T0);
+    placeAll(store, "t-blocked");
+    const ref = store.refFor("built-in", "t-blocked").id;
+    approveScopeFor(store, "t-blocked");
+    expect(acquireIfReady(store, ref, "runner-a", { token: tok("runner-a"), now: T0, newLeaseId: ids("lease-blocked") }).ok).toBe(true);
+    const runId = store.startRun({ taskRef: ref, leaseId: "lease-blocked", runner: "runner-a", branch: "toolroll/t-blocked/1", worktree: "/pool/t-blocked", now: T0, ...presented(store, ref, "builder") });
+    disposeBuildOutcome(
+      { store, policy: "tick", leaseId: "lease-blocked", runId, taskId: "t-blocked", taskRef: ref, runner: "runner-a", repo: "/repo", branch: "toolroll/t-blocked/1", origin: "ours", provider: "gemini", model: "gemini-2.5-pro", worktreePath: "/pool/t-blocked", clock: () => later(1_000) },
+      { ok: false, reason: "environment-blocked", message: "The rates service refused every connection. Nothing was changed." },
+    );
+    expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "environment-blocked", handoff: "The rates service refused every connection. Nothing was changed." });
+    expect(store.activeHolds(ref, later(60 * 60_000)).map(hold => hold.reason)).toEqual(["environment-blocked — something on this computer or in the project's setup stopped it; it isn't retried on its own"]);
+    // What leaves Toolroll is in its own words; what the agent wrote stays on the task.
+    const sent = store.handle.prepare("SELECT subject, body FROM notification WHERE kind = 'attempts-exhausted' AND source_run = ?").all(runId);
+    expect(sent).toHaveLength(1);
+    expect(JSON.stringify(sent)).not.toContain("rates service");
+  });
+
   test("scout service-stop through disposeBuildOutcome hands back with no strike, no hold, and no run_stop", () => {
     store.createTask({ id: "t-scout", title: "research", deliverable: "report" }, T0);
     placeAll(store, "t-scout");

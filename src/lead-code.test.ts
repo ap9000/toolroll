@@ -705,22 +705,28 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     const warm = await callCode("list_files", { repo: "r1" });
     expect(warm.ok).toBe(true);
 
-    // How long this loop was at work, not how late a timer came: the whole computer can pause for longer than that.
-    let ticks = 0;
-    const interval = setInterval(() => { ticks++; }, 10);
-    const started = performance.now(), before = nodePerformance.eventLoopUtilization();
-    let res: LeadToolResult;
-    try {
-      res = await callCode("search_code", { repo: "r1", text: "VERSION" });
-    } finally {
-      clearInterval(interval);
-    }
-    const elapsed = performance.now() - started, busy = nodePerformance.eventLoopUtilization(before).active;
+    // How long this loop was at work, not how late a timer came: the whole computer can pause for longer than that. A
+    // computer that takes the processor away only ever adds to it, and a search that blocks the loop does so every time:
+    // the least of three searches is the loop's own work.
+    let least = Infinity;
+    for (let search = 0; search < 3 && least > 100; search++) {
+      let ticks = 0;
+      const interval = setInterval(() => { ticks++; }, 10);
+      const started = performance.now(), before = nodePerformance.eventLoopUtilization();
+      let res: LeadToolResult;
+      try {
+        res = await callCode("search_code", { repo: "r1", text: "VERSION" });
+      } finally {
+        clearInterval(interval);
+      }
+      const elapsed = performance.now() - started;
+      least = Math.min(least, nodePerformance.eventLoopUtilization(before).active);
 
-    expect(res.ok).toBe(true);
-    expect(elapsed).toBeGreaterThanOrEqual(1_400);
-    expect(ticks).toBeGreaterThanOrEqual(40);
-    expect(busy).toBeLessThanOrEqual(100);
+      expect(res.ok).toBe(true);
+      expect(elapsed).toBeGreaterThanOrEqual(1_400);
+      expect(ticks).toBeGreaterThanOrEqual(40);
+    }
+    expect(least).toBeLessThanOrEqual(100);
   }, 15_000);
 
   test("caps concurrent worker threads at 2, serves extras in FIFO order, and counts timeouts from when each read starts", async () => {

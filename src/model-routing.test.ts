@@ -24,10 +24,10 @@ const T0 = new Date("2026-12-01T12:00:00Z");
 
 describe("4-Bucket Quota-Aware Model Routing", () => {
   test("maps buckets to exact provider-family models across Claude, Codex, Gemini, and OpenRouter", () => {
-    expect(modelForBucket("claude", "low")).toBe("claude-haiku-4-5");
-    expect(modelForBucket("claude", "medium")).toBe("claude-sonnet-4-6");
-    expect(modelForBucket("claude", "high")).toBe("claude-sonnet-4-6");
-    expect(modelForBucket("claude", "premium")).toBe("claude-opus-4-6");
+    expect(modelForBucket("claude", "low")).toBe("claude-haiku-5-5");
+    expect(modelForBucket("claude", "medium")).toBe("claude-sonnet-5-6");
+    expect(modelForBucket("claude", "high")).toBe("claude-sonnet-5-6");
+    expect(modelForBucket("claude", "premium")).toBe("claude-opus-5-6");
 
     expect(modelForBucket("codex", "low")).toBe("gpt-5.4-mini");
     expect(modelForBucket("codex", "medium")).toBe("gpt-5.4");
@@ -39,7 +39,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
     expect(modelForBucket("gemini", "high")).toBe("gemini-2.5-pro");
     expect(modelForBucket("gemini", "premium")).toBe("gemini-2.5-pro");
 
-    expect(modelForBucket("openrouter-api", "low", "anthropic/claude-opus-4-6")).toBe("anthropic/claude-haiku-4-5");
+    expect(modelForBucket("openrouter-api", "low", "anthropic/claude-opus-4-6")).toBe("anthropic/claude-haiku-5.5");
   });
 
   test("steps non-Lead workers down one bucket when remaining quota falls below 20% floor", () => {
@@ -55,10 +55,10 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
       headroom: { provider: "claude", remainingPercent: 50, bindingWindow: "5-hour" },
     });
     expect(healthy.bucket).toBe("medium");
-    expect(healthy.model).toBe("claude-sonnet-4-6");
+    expect(healthy.model).toBe("claude-sonnet-5-6");
     expect(healthy.steppedDown).toBe(false);
 
-    // Below 20% headroom (14% remaining): medium -> low (claude-haiku-4-5)
+    // Below 20% headroom (14% remaining): medium -> low (claude-haiku-5-5)
     const steppedMedium = routeModel({
       taskKind: "simple-fix",
       provider: "claude",
@@ -66,7 +66,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
     });
     expect(steppedMedium.requestedBucket).toBe("medium");
     expect(steppedMedium.bucket).toBe("low");
-    expect(steppedMedium.model).toBe("claude-haiku-4-5");
+    expect(steppedMedium.model).toBe("claude-haiku-5-5");
     expect(steppedMedium.steppedDown).toBe(true);
     expect(steppedMedium.routingReason).toContain("Stepped down from medium to low");
     expect(steppedMedium.routingReason).toContain("14%");
@@ -92,7 +92,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
     expect(steppedHigh.bucket).toBe("medium");
     expect(steppedHigh.steppedDown).toBe(true);
 
-    // Below 20% headroom: premium deep-build worker -> high (claude-sonnet-4-6)
+    // Below 20% headroom: premium deep-build worker -> high (claude-sonnet-5-6)
     const steppedDeep = routeModel({
       taskKind: "deep-build",
       provider: "claude",
@@ -101,7 +101,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
     });
     expect(steppedDeep.requestedBucket).toBe("premium");
     expect(steppedDeep.bucket).toBe("high");
-    expect(steppedDeep.model).toBe("claude-sonnet-4-6");
+    expect(steppedDeep.model).toBe("claude-sonnet-5-6");
     expect(steppedDeep.steppedDown).toBe(true);
   });
 
@@ -114,7 +114,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
       headroom: { provider: "claude", remainingPercent: 8, bindingWindow: "5-hour" },
     });
     expect(lead.bucket).toBe("premium");
-    expect(lead.model).toBe("claude-opus-4-6");
+    expect(lead.model).toBe("claude-opus-5-6");
     expect(lead.steppedDown).toBe(false);
     expect(lead.routingReason).toContain("Protected Lead");
 
@@ -174,7 +174,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
       });
       expect(workerDecision.steppedDown).toBe(true);
       expect(workerDecision.bucket).toBe("low");
-      expect(workerDecision.model).toBe("claude-haiku-4-5");
+      expect(workerDecision.model).toBe("claude-haiku-5-5");
 
       // Once window resets, remaining headroom returns to 100% and no step-down occurs
       const afterReset = new Date(T0.getTime() + 3 * 3_600_000);
@@ -185,7 +185,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
       });
       expect(resetDecision.steppedDown).toBe(false);
       expect(resetDecision.bucket).toBe("medium");
-      expect(resetDecision.model).toBe("claude-sonnet-4-6");
+      expect(resetDecision.model).toBe("claude-sonnet-5-6");
     });
 
     test("Gemini routes use its own windows without borrowing Antigravity partner quotas", () => {
@@ -228,7 +228,7 @@ describe("4-Bucket Quota-Aware Model Routing", () => {
             {
               phase: "build",
               provider: "claude",
-              model: "claude-sonnet-4-6",
+              model: "claude-sonnet-5-6",
               tier: "routine",
               chosen,
               problem: null,

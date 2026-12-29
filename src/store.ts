@@ -199,7 +199,7 @@ import { headWithin, withoutLeadTokenEnv } from "./names.js";
 export { databasePath } from "./names.js";
 import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
-import { cutOff, endedInterrupted, wasInterrupted } from "./run-ending.js";
+import { cutOff, endedInterrupted, leftItsWork, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
 import { cardShowsScope, cardTermsDigest, shownTermsDigest } from "./chat-terms.js";
 import { CLEAR_LAUNCH_HOLD_SQL, markedRunningSql, moveTask } from "./task-moves.js";
@@ -5690,8 +5690,15 @@ export class Store {
    * Open rows cover a runner that vanished before takeover settlement;
    * interrupted rows and their explicit recovery children preserve lineage. */
   latestRecoverableRunInWorktree(path: string): number | null {
-    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'usage-exhausted') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
+    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'environment-blocked', 'usage-exhausted') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
     return row === undefined ? null : Number(row.id);
+  }
+
+  /** Whether an earlier attempt of this task finished exactly this commit on this branch, and this computer kept it from
+   * repairing its failed quick check. However the attempts since then ended, the commit is still that one's work. */
+  keptResultAwaitsRepair(taskRef: number, branch: string, head: string, before: number): boolean {
+    return this.getOne(`SELECT 1 FROM run AS built WHERE built.task_ref = ? AND built.outcome = 'built' AND built.id < ? AND built.role = 'builder' AND built.branch = ? AND built.head_revision = ?
+      AND EXISTS (SELECT 1 FROM run AS repair WHERE repair.parent_run = built.id AND repair.role = 'repair' AND repair.reason = 'environment-blocked') LIMIT 1`, taskRef, before, branch, head) !== undefined;
   }
 
   getWorktree(path: string): WorktreeRow | null { return this.mapOne("SELECT * FROM worktree WHERE path = ?", readWorktree, path); }
@@ -9743,7 +9750,7 @@ export class Store {
    * recovered-draft admission's `recoveredFrom`:
    * the interrupted attempt whose draft a fresh run inherits is THIS
    * task's own builder or repair turn, left in this very worktree on this
-   * branch, either ended as `failed` for `interrupted` (or `no-handoff`) or still open under
+   * branch, either ended as `failed` for `interrupted` (or leaving its work, run-ending.ts leftItsWork) or still open under
    * a lease nobody holds any more. A planner, scout, or reviewer; a
    * parked, built, or otherwise failed run; a foreign workspace; or an
    * attempt still being built under a live claim is no grant — the words
@@ -9755,7 +9762,7 @@ export class Store {
     if (parent.worktree !== run.worktree || parent.branch !== run.branch) return `run #${parent.id} left its draft in ${parent.worktree ?? "no worktree"} on ${parent.branch ?? "no branch"}, not ${run.worktree} on ${run.branch}`;
     // An attempt that stopped before its handoff (run 2085) left its work in
     // place for exactly this: the retry inherits it, like an interrupted one's.
-    const interrupted = parent.outcome === null || cutOff(parent) || (parent.outcome === "failed" && parent.reason === "no-handoff");
+    const interrupted = parent.outcome === null || cutOff(parent) || leftItsWork(parent);
     if (!interrupted) return `run #${parent.id} ended as ${parent.outcome}${parent.reason === null ? "" : ` (${parent.reason})`} — only an interrupted attempt's draft is recovered`;
     if (parent.outcome === null && this.liveClaimByLease(parent.leaseId, now) !== null) return `run #${parent.id} is still being built under lease ${parent.leaseId} — nothing recovers a live attempt's draft`;
     // THE RESUME GRANT (v52): an operator-stopped attempt's draft is
@@ -10903,6 +10910,13 @@ export class Store {
             -- A put-away task's (v145) plan change is never applied; rejecting it still is.
             AND (? = 'rejected' OR NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = plan_revision.task_ref))`, outcome, now.toISOString(), resolvedBy, id, outcome);
     return Number(changes) > 0;
+  }
+
+  /** How many times builds changed the plan by themselves since a person or a planner last set it. */
+  automaticPlanRevisions(taskRef: number): number {
+    const row = this.getOne(`SELECT count(*) AS n FROM plan_revision p WHERE task_ref = ? AND status = 'applied' AND kind = 'builder-proposal' AND resolved_by IS NULL
+      AND revision > coalesce((SELECT max(revision) FROM plan_revision WHERE task_ref = p.task_ref AND status = 'applied' AND (kind != 'builder-proposal' OR resolved_by IS NOT NULL)), 0)`, taskRef);
+    return Number(row?.["n"] ?? 0);
   }
 
   /** Stamp the exact plan revision and authority snapshot a run's brief was

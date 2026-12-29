@@ -8,6 +8,7 @@
  */
 
 import { z } from "zod";
+import { withoutKeys } from "../secret-shapes.js";
 import { toModelSchema } from "./contract.js";
 
 export const HARNESS_PROBLEM_KINDS = [
@@ -80,9 +81,10 @@ export function stripUntrustedHarnessMarkup(raw: string): string {
 function cleanField(raw: unknown, max: number): string | null {
   if (typeof raw !== "string") return null;
   if (DISGUISED_OR_CONTROL.test(raw)) return null;
-  const collapsed = stripUntrustedHarnessMarkup(raw);
-  if (collapsed === "") return null;
-  return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max - 1)}…`;
+  // Looked for in the whole text, as written and as cleaned: once shortened, part of a key no longer looks like one.
+  const safe = withoutKeys(stripUntrustedHarnessMarkup(withoutKeys(raw)));
+  if (safe === "") return null;
+  return safe.length <= max ? safe : `${safe.slice(0, max - 1)}…`;
 }
 
 function normalizeKind(raw: unknown): HarnessProblemKind | null {

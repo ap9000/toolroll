@@ -19,6 +19,10 @@ the older format.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
   drag at the end of a chat.
 - **Paused tasks.** They keep their label on the web and no longer count as live.
+- **Badly written answers.** A question, a stop or a review an agent words badly still reaches you.
+- **Stopped reviews.** Stopping a review stops it: nothing it found is added, and nothing is sent back.
+- **Kept results.** A repair that stops because of a problem on the computer keeps the result it already had.
+- **Screenshots as proof.** They count only when the build's own agent took them for that result.
 
 ## 0.9.261 — 2026-12-28
 

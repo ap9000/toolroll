@@ -41,6 +41,18 @@ describe.each(files)("$name an agent wrote", ({ parse, payload, needs }) => {
   });
 });
 
+/** How much longer `work` takes on eight times as much: about 8 when it grows with its text, 64 when it looks through
+ * all of it for every part. A busy computer moves a measured time by some, never by the 3 between either and 24. */
+const growth = (work: (size: number) => () => void, size: number): number => {
+  const [small, large] = [work(size / 8), work(size)], least = [Infinity, Infinity];
+  for (let round = 0; round < 3; round++) for (const [at, run] of [small!, large!].entries()) {
+    const from = performance.now();
+    run();
+    least[at] = Math.min(least[at]!, performance.now() - from);
+  }
+  return least[1]! / least[0]!;
+};
+
 describe("keys in what an agent wrote", () => {
   // Built here, so no key-shaped text sits in the source.
   const aws = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
@@ -292,12 +304,10 @@ describe("keys in what an agent wrote", () => {
   test("a text packed with keys takes time only as it grows", () => {
     const line = "postgres://app:hunter22x9@db.internal/app\n", escaped = `${aws.slice(0, 9)}\\u200b${aws.slice(9)}`;
     const packed = (lines: number) => { const text = line.repeat(lines) + escaped; return { text, apart: [...text.matchAll(/app:hunter22x9@/g)].map(one => ({ start: one.index, end: one.index + one[0].length, shown: "[hidden]@" })) }; };
-    const small = packed(8_000), large = packed(16_000);
-    for (const read of [(one: typeof small) => keyPlaces(one.text), (one: typeof small) => keyPlaces(one.text, { apart: one.apart })]) {
-      const fastest = (one: typeof small) => Math.min(...[0, 1, 2].map(() => { const from = performance.now(); read(one); return performance.now() - from; }));
+    const large = packed(16_000);
+    for (const read of [(one: typeof large) => keyPlaces(one.text), (one: typeof large) => keyPlaces(one.text, { apart: one.apart })]) {
       expect(without(large.text, read(large))).not.toMatch(/hunter22x9|u200b/);
-      // Twice the text is about twice the time. Looking through every place for every line made it four times.
-      expect(fastest(large) / fastest(small)).toBeLessThan(3);
+      expect(growth(lines => { const one = packed(lines); return () => { read(one); }; }, 16_000)).toBeLessThan(24);
     }
   });
 
@@ -322,8 +332,7 @@ describe("keys in what an agent wrote", () => {
   });
 
   test("the scan by line takes time only as a line grows", () => {
-    const fastest = (line: string) => Math.min(...[0, 1, 2].map(() => { const from = performance.now(); scanForSecrets(line); return performance.now() - from; }));
-    expect(fastest("a-".repeat(32_000)) / fastest("a-".repeat(16_000))).toBeLessThan(3);
+    expect(growth(pairs => { const line = "a-".repeat(pairs); return () => { scanForSecrets(line); }; }, 32_000)).toBeLessThan(24);
   });
 
   test("what a dropped name says is a secret is hidden wherever a proof repeats it", () => {
@@ -399,19 +408,19 @@ describe("keys in what an agent wrote", () => {
   });
 
   test("many long runs beside many changed files take time only as they grow", () => {
-    const fastest = (n: number) => {
+    const keeping = (n: number) => {
       const paths = new Set(Array.from({ length: n }, (_, at) => `src/${"aB3x".repeat(12)}${at}.ts`)), said = Array.from({ length: n }, (_, at) => `Zz9${"kQ7".repeat(14)}${at}`);
-      return Math.min(...[0, 1, 2].map(() => { const from = performance.now(); proofKeeper({ held: { beside: true, named: said } }, paths)(said); return performance.now() - from; }));
+      return () => { proofKeeper({ held: { beside: true, named: said } }, paths)(said); };
     };
-    expect(fastest(2_400) / fastest(1_200)).toBeLessThan(3);
+    expect(growth(keeping, 2_400)).toBeLessThan(24);
   });
 
   test("a long name that keeps starting like many named secrets takes time only as it grows", () => {
-    const fastest = (n: number) => {
+    const keeping = (n: number) => {
       const named = Array.from({ length: n / 100 }, (_, at) => `${"a-".repeat(20)}${"b".repeat(60)}-${at}`), said = "a-".repeat(n / 2);
-      return Math.min(...[0, 1, 2].map(() => { const from = performance.now(); proofKeeper({ held: { beside: true, named } }, new Set())(said); return performance.now() - from; }));
+      return () => { proofKeeper({ held: { beside: true, named } }, new Set())(said); };
     };
-    expect(fastest(80_000) / fastest(40_000)).toBeLessThan(3);
+    expect(growth(keeping, 80_000)).toBeLessThan(24);
   });
 
   test("a key in a part no reader knows still takes its other half with it", () => {

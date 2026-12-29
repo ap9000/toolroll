@@ -24,7 +24,7 @@ import * as hosts from "./run-host.js";
 import * as stores from "./store.js";
 import * as checkouts from "./worktree.js";
 import { wholeChangeBaseOf } from "./task-base.js";
-import { OK, T0, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
+import { OK, T0, attemptFile, doneFrom, makeFixture, promptOf } from "../test/build-checkout.js";
 import { childHosts } from "../test/child-host.js";
 import { presented } from "../test/route-fixture.js";
 
@@ -303,7 +303,7 @@ describe("a worker dies after taking the build's handoff", () => {
       const head = sh("rev-parse", "HEAD");
       await recover(store, args);
       const { run: next } = await again("completed", async argv => {
-        writeFileSync(join(wt, /STANDING-ORDERS-PROOF-[0-9a-f]{16}\.json/.exec(promptOf(argv))![0]), JSON.stringify({ version: 1, criteria: "Every line.", first: key, second: half }, null, 2));
+        writeFileSync(join(wt, attemptFile(promptOf(argv), "PROOF")!), JSON.stringify({ version: 1, criteria: "Every line.", first: key, second: half }, null, 2));
       });
       expect(next).toMatchObject({ outcome: "built", headRevision: head });
       const proof = store.artifactsFor(next.id).find(one => one.kind === "proof")!, saved = readVerifiedArtifact(evidence, proof);
