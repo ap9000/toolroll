@@ -94,6 +94,7 @@ final class ToolrollWindowCoordinator: NSObject, NSWindowDelegate {
 
 final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static weak var activeStore: WorkbenchStore?
+    @MainActor private var agentsShortcut: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
@@ -101,11 +102,22 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
             #if !UPDATE_TRIAL
             NSApp.activate(ignoringOtherApps: true)
             #endif
+            agentsShortcut = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+                      event.charactersIgnoringModifiers?.lowercased() == "l", NSApp.modalWindow == nil,
+                      event.window?.sheetParent == nil, let store = Self.activeStore else { return event }
+                if !event.isARepeat { store.toggleAgents() }
+                return nil
+            }
             AutoUpdater.shared.start(SparkleDriver.forThisCopy())
             #if UPDATE_TRIAL
             UpdateTrial.begin()
             #endif
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let agentsShortcut { NSEvent.removeMonitor(agentsShortcut) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -122,7 +134,7 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             guard let store = Self.activeStore,
-                  !store.activeProfile.isDemo,
+                  store.canManageBackgroundService,
                   !store.runningChatThreadIds.isEmpty,
                   !store.directChatBackgroundOn
             else {
@@ -142,8 +154,12 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
             switch choice {
             case .alertFirstButtonReturn:
                 Task { @MainActor in
-                    _ = await store.setBackgroundServiceEnabled(true)
-                    sender.reply(toApplicationShouldTerminate: true)
+                    let result = await store.setBackgroundServiceEnabled(true)
+                    if !result.ok {
+                        store.notice = WorkbenchNotice(kind: .refusal, message: result.message)
+                        AutoUpdater.shared.cancelledQuit()
+                    }
+                    sender.reply(toApplicationShouldTerminate: result.ok)
                 }
                 return .terminateLater
             case .alertSecondButtonReturn:
@@ -251,7 +267,7 @@ struct ToolrollMacApp: App {
                 .disabled(store.client == nil || !store.sseConnected || store.activeProfile.isDemo)
             }
             CommandGroup(after: .newItem) {
-                Button("New Conversation") {
+                Button("New Lead conversation") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                     store.isSetupOpen = false
                     Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
@@ -336,7 +352,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.control, .shift])
 
-                Button("New Thread") {
+                Button("New work") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                     store.isSetupOpen = false
                     store.openNewWorkCanvas()
@@ -374,7 +390,7 @@ struct ToolrollMacApp: App {
                     .keyboardShortcut(store.shortcut(.library))
                 Button("Chat") { store.isSetupOpen = false; store.openLeadCanvas() }
                     .keyboardShortcut(store.shortcut(.chat))
-                Button("Agents") { store.isSetupOpen = false; store.openLiveFleet() }
+                Button("Agents", action: store.toggleAgents)
                     .keyboardShortcut(store.shortcut(.agents))
                 SettingsLink { Text("Settings…") }
                     .keyboardShortcut(store.shortcut(.settings))
@@ -408,11 +424,11 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("\\", modifiers: [.command])
 
-                Button("Balanced 2-Pane Layout") {
+                Button("Two columns") {
                     store.setLayoutPreset(sidebar: true, inspector: false)
                 }
 
-                Button("Full 3-Pane Multiplexer") {
+                Button("Three columns") {
                     store.setLayoutPreset(sidebar: true, inspector: true)
                 }
 
@@ -477,15 +493,6 @@ struct ToolrollMacApp: App {
                 Button("Toggle Artifact Window") {
                     store.toggleInspector(tab: .artifact)
                 }
-
-                Button("Live Fleet Grid") {
-                    if store.workspaceMode == .fleet {
-                        store.workspaceMode = .workbench
-                    } else {
-                        store.openLiveFleet()
-                    }
-                }
-                .keyboardShortcut("l", modifiers: [.command, .shift])
 
                 Button("Toggle Lead Thread") {
                     store.toggleInspector(tab: .lead)
@@ -569,7 +576,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
-                Button("Pair Phone for Push Alerts…") {
+                Button("Connect a chat app…") {
                     store.showPhonePairing()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])

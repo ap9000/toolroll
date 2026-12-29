@@ -388,7 +388,7 @@ public struct MainWorkbenchView: View {
         switch store.workspaceMode {
         case .roadmap: return store.roadmapController.board?.board.name ?? "Roadmap"
         case .decide: return "Swipe to decide"
-        case .fleet: return "Live Fleet"
+        case .fleet: return "Agents"
         case .canvas: return "Canvas"
         case .automations: return "Automations"
         case .archive: return "Archive"
