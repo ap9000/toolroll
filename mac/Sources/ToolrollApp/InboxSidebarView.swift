@@ -401,7 +401,7 @@ public struct InboxSidebarView: View {
             store.toggleAgents()
         }
         .accessibilityLabel(active > 0 ? "Agents, \(active) active" : "Agents")
-        .help("Agents (⇧⌘L)")
+        .help(store.agentsHelp)
         navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
             store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }

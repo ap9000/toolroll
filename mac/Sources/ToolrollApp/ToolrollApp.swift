@@ -94,6 +94,7 @@ final class ToolrollWindowCoordinator: NSObject, NSWindowDelegate {
 
 final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static weak var activeStore: WorkbenchStore?
+    @MainActor private var agentsShortcut: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
@@ -101,11 +102,22 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
             #if !UPDATE_TRIAL
             NSApp.activate(ignoringOtherApps: true)
             #endif
+            agentsShortcut = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == [.command, .shift],
+                      event.charactersIgnoringModifiers?.lowercased() == "l", NSApp.modalWindow == nil,
+                      event.window?.sheetParent == nil, let store = Self.activeStore else { return event }
+                if !event.isARepeat { store.toggleAgents() }
+                return nil
+            }
             AutoUpdater.shared.start(SparkleDriver.forThisCopy())
             #if UPDATE_TRIAL
             UpdateTrial.begin()
             #endif
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if let agentsShortcut { NSEvent.removeMonitor(agentsShortcut) }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -122,7 +134,7 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         MainActor.assumeIsolated {
             guard let store = Self.activeStore,
-                  !store.activeProfile.isDemo,
+                  store.canManageBackgroundService,
                   !store.runningChatThreadIds.isEmpty,
                   !store.directChatBackgroundOn
             else {
@@ -142,8 +154,12 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
             switch choice {
             case .alertFirstButtonReturn:
                 Task { @MainActor in
-                    _ = await store.setBackgroundServiceEnabled(true)
-                    sender.reply(toApplicationShouldTerminate: true)
+                    let result = await store.setBackgroundServiceEnabled(true)
+                    if !result.ok {
+                        store.notice = WorkbenchNotice(kind: .refusal, message: result.message)
+                        AutoUpdater.shared.cancelledQuit()
+                    }
+                    sender.reply(toApplicationShouldTerminate: result.ok)
                 }
                 return .terminateLater
             case .alertSecondButtonReturn:
@@ -216,11 +232,6 @@ struct ToolrollMacApp: App {
             MainWorkbenchView(store: store)
                 .frame(minWidth: 740, minHeight: 580)
                 .modifier(WindowOpenerRegistrar())
-                .background {
-                    Button("Agents", action: store.toggleAgents)
-                        .keyboardShortcut("l", modifiers: [.command, .shift])
-                        .hidden()
-                }
                 .task(id: "\(store.client.map(ObjectIdentifier.init).debugDescription) \(store.sseConnected)") {
                     let version = try? await store.client?.serviceVersion()
                     if !Task.isCancelled { AutoUpdater.shared.connected(to: version) }

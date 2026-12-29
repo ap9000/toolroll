@@ -67,7 +67,7 @@ struct PhonePairSheet: View {
                     .font(.headline)
                 Spacer()
                 if pairedChannelsCount > 0 {
-                    StatusChip(tone: .finished, label: "\(pairedChannelsCount) paired")
+                    StatusChip(tone: .finished, label: "\(pairedChannelsCount) connected")
                 }
                 Button("Done") {
                     pairPollTask?.cancel()
@@ -147,7 +147,7 @@ struct PhonePairSheet: View {
                 if paired {
                     StatusGlyph(tone: .finished)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Paired")
+                        .accessibilityLabel("Connected")
                 }
             }
             .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
@@ -215,7 +215,7 @@ struct PhonePairSheet: View {
                 number: "2",
                 title: "Connect your account",
                 done: status.isPaired,
-                doneSummary: "Your phone is paired — taps approve as \(store.activeProfile.account)"
+                doneSummary: "Connected. Approvals use the account \(store.activeProfile.account)"
             ) {
                 if !status.botConnected {
                     Text("Connect your \(selectedChannel.title) bot in Step 1 first.")
@@ -239,7 +239,7 @@ struct PhonePairSheet: View {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(ToolrollPalette.success)
-                        Text("Ready to use on your phone")
+                        Text("Ready to use")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
                         Spacer()
@@ -250,12 +250,12 @@ struct PhonePairSheet: View {
 
                     HairlineDivider()
 
-                    DisclosureGroup("Unpair this phone") {
+                    DisclosureGroup("Disconnect this account") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Unpairing revokes existing approval buttons from this chat immediately.")
+                            Text("Disconnecting immediately disables existing approval buttons in this chat.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
-                            passwordEntryRow(buttonTitle: "Unpair \(selectedChannel.title)", action: unpairCurrentChannel)
+                            passwordEntryRow(buttonTitle: "Disconnect \(selectedChannel.title)", action: unpairCurrentChannel)
                         }
                         .padding(.top, 6)
                     }
@@ -602,7 +602,7 @@ struct PhonePairSheet: View {
                 pairPollTask?.cancel()
                 pairPollTask = nil
                 feedbackIsError = false
-                feedbackMessage = "\(channel.title) paired! \(channel.testPromptHint)"
+                feedbackMessage = "\(channel.title) connected. \(channel.testPromptHint)"
             }
         }
     }
@@ -735,7 +735,7 @@ struct PhonePairSheet: View {
             channelStatuses[selectedChannel] = status
             pairPollTask?.cancel()
             feedbackIsError = false
-            feedbackMessage = "Unpaired \(selectedChannel.title)."
+            feedbackMessage = "Disconnected \(selectedChannel.title)."
         } catch {
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
