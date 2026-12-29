@@ -129,7 +129,8 @@ struct LiveFleetTests {
               {"k":"child","s":1,"desc":"Inspect auth tests","at":"2026-12-01T10:00:00Z"},
               {"k":"step","s":1,"id":"st-1","kind":"read","target":"src/auth.test.ts"},
               {"k":"done","s":1,"id":"st-1","ok":true,"out":["All passed"]},
-              {"k":"child","s":2,"via":1,"desc":"Nested helper","at":"2026-12-01T10:01:00Z"}
+              {"k":"child","s":2,"via":1,"desc":"Nested helper","at":"2026-12-01T10:01:00Z"},
+              {"k":"step","s":2,"id":"st-2","kind":"plan","once":true}
             ]
           }
         }
@@ -140,7 +141,7 @@ struct LiveFleetTests {
         #expect(res.live == true)
         #expect(res.cursor == "next-9")
         #expect(res.restarted == false)
-        #expect(res.records.count == 4)
+        #expect(res.records.count == 5)
 
         let req = try #require(server.requests.first)
         #expect(req.path == "/agents/live/run/77")
@@ -149,13 +150,16 @@ struct LiveFleetTests {
         #expect(items["file"] == "sub")
         #expect(items["cursor"] == "cur+1/2=abc")
 
-        let groups = LiveSubagentGroup.build(from: res.records, isLive: true)
+        let groups = LiveSubagentGroup.build(from: res.records, isLive: true).helpers
         #expect(groups.count == 2)
         #expect(groups[0].title == "Inspect auth tests")
         #expect(groups[0].via == nil)
         #expect(groups[0].latestLine == "read: src/auth.test.ts")
         #expect(groups[1].title == "Nested helper")
         #expect(groups[1].via == 1)
+        let row = try #require(groups[1].rows.first)
+        #expect(row.status == nil)
+        #expect(row.id == res.records.last?.id)
     }
 
     @Test("DiffResponse decodes live worktree flag and fetchLiveRunDiff hits live endpoint")

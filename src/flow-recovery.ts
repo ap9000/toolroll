@@ -9,6 +9,7 @@
  *
  * Nothing here holds the database while something outside runs, and every time comes from the caller's clock.
  */
+import { FAILED_TRY_SUFFIX } from "./helper-question.js";
 import { STOPPED_LIMIT } from "./flow-hold.js";
 import { flowDefinitionOf } from "./flow-engine.js";
 import { notifyPeople } from "./flow-people.js";
@@ -30,7 +31,7 @@ export const TRIES = 3;
 /** What a run keeps between tries, in its own words: how many times in a row Toolroll stopped in the middle of it, and
  * how many tries failed. `attempts` tells neither: it counts every start, those after a question too. */
 export const stopsOf = (run: FlowStepRunRow | null): number => run?.result?.startsWith(STOPPED) !== true ? 0 : Number(/It stopped (\d+) times/.exec(run.result)?.[1] ?? 1);
-export const failedTries = (run: FlowStepRunRow | null): number => Number(/ \(Try (\d) of \d didn't work\.\)$/.exec(run?.result ?? "")?.[1] ?? 0);
+export const failedTries = (run: FlowStepRunRow | null): number => Number(FAILED_TRY_SUFFIX.exec(run?.result ?? "")?.[1] ?? 0);
 export const withTries = (said: string, failed: number): string => failed === 0 ? said : `${said} (Try ${failed} of ${TRIES} didn't work.)`;
 const stoppedWords = (times: number, failed: number): string => withTries(times === 1 ? STOPPED : `${STOPPED} It stopped ${times} times in a row in this step.`, failed);
 

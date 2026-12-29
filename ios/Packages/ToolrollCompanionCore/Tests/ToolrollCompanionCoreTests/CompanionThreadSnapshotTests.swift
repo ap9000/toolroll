@@ -69,6 +69,9 @@ func threadSnapshotRoundTripAndIsolation() throws {
     )
     snapshot.updateDirectTail(from: liveDirect, at: now)
 
+    let persisted = snapshot.persisted()
+    #expect(persisted.directThreads == snapshot.sanitized().directThreads)
+    #expect(persisted.leadTails.isEmpty && persisted.directTails.isEmpty)
     try store.save(snapshot)
 
     // Pairing isolation: wrong machineId or deviceId returns nil.

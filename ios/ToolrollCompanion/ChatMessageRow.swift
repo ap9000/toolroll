@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import ToolrollCompanionCore
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.LeadTaskMention
 import struct ToolrollShared.LeadWorkCall
 import enum ToolrollShared.LeadWorkPart
 import enum ToolrollShared.RelativeTime
@@ -14,12 +15,16 @@ struct ChatMessageRow: View, Equatable {
     let item: ChatTimelineItem
     let leadName: String
     let onOpenTask: (String) -> Void
+    var onOpenMention: ((LeadTaskMention, Bool) -> Void)?
+    var visibleUpdates: Binding<Set<Int>>?
     var onDestination: (PhoneChatDestination?) -> Void = { _ in }
     var chatLink: URL?
     var consoleURL: String?
     private func taskLink(_ task: String) -> URL? { CompanionHandoff.taskURL(consoleUrl: consoleURL, taskId: task) }
     let onRetry: (String) -> Void
-    var canRetry = false
+    // Only rows with an action should observe changes in the model's action availability.
+    var lead: LeadChatModel? = nil
+    private var canRetry: Bool { lead?.canRetry == true }
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
     /// Takes back a message the lead has not read yet.
@@ -27,7 +32,10 @@ struct ChatMessageRow: View, Equatable {
     let loader: ChatAttachmentLoader
     var onOpenDiff: ((String) -> Void)? = nil
     var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
-    var canActOnCards = false
+    private var canActOnCards: Bool {
+        guard let lead else { return false }
+        return lead.canActOnCards && !lead.thread.isPast
+    }
     var actingCards: Set<Int> = []
     var onDirect: ((String) -> Void)?
     var threads: [DirectChatSummary] = []
@@ -40,7 +48,10 @@ struct ChatMessageRow: View, Equatable {
     var approvalAsksPasskey = true
     // When the person's message this reply answers was sent: "Worked 1 s" is the time between the two.
     var askedAt: String? = nil
-    var canAnswer = false
+    private func canAnswer(_ ask: ChatAsk) -> Bool {
+        guard let lead else { return false }
+        return lead.canSendNow && !lead.thread.isPast && !lead.answered(ask)
+    }
     var onAnswer: (ChatAsk, String) -> Void = { _, _ in }
     /// Namespace prefix for `ChatMarkdownCache` keys so distinct threads don't collide on numeric message ids.
     var cacheScope = ""
@@ -53,17 +64,17 @@ struct ChatMessageRow: View, Equatable {
 
     // Don't fold a reply out from under someone already reading it.
     @State private var seenHere = false
+    @State private var expandedHere = false
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.item == rhs.item
             && lhs.leadName == rhs.leadName
             && lhs.chatLink == rhs.chatLink
             && lhs.consoleURL == rhs.consoleURL
-            && lhs.canRetry == rhs.canRetry
+            && lhs.lead === rhs.lead
             && (lhs.onRemoveWaiting != nil) == (rhs.onRemoveWaiting != nil)
             && lhs.loader === rhs.loader
             && (lhs.onOpenDiff != nil) == (rhs.onOpenDiff != nil)
-            && lhs.canActOnCards == rhs.canActOnCards
             && lhs.actingCards == rhs.actingCards
             && (lhs.onDirect != nil) == (rhs.onDirect != nil)
             && lhs.threads == rhs.threads
@@ -72,7 +83,6 @@ struct ChatMessageRow: View, Equatable {
             && lhs.cardOutcomes == rhs.cardOutcomes
             && lhs.approvalAsksPasskey == rhs.approvalAsksPasskey
             && lhs.askedAt == rhs.askedAt
-            && lhs.canAnswer == rhs.canAnswer
             && lhs.cacheScope == rhs.cacheScope
             && lhs.streaming == rhs.streaming
             && lhs.liveRowFollows == rhs.liveRowFollows
@@ -92,11 +102,18 @@ struct ChatMessageRow: View, Equatable {
             .contextMenu { textMenu(message.text) }
             .fullScreenCover(isPresented: $selecting) { SelectTextViewer(text: plainText) }
         } else if case .message(let message) = item, message.earlierUpdate == true, !seenHere {
-            DisclosureGroup("Earlier updates") { content }
+            DisclosureGroup("Earlier updates", isExpanded: $expandedHere) { content }
+                .onChange(of: expandedHere) { _, expanded in
+                    if expanded { visibleUpdates?.wrappedValue.insert(message.id) }
+                    else { visibleUpdates?.wrappedValue.remove(message.id) }
+                }
                 .font(.callout)
         } else {
             content.onAppear {
-                if case .message(let message) = item, message.automatic == true { seenHere = true }
+                if case .message(let message) = item, message.automatic == true {
+                    seenHere = true
+                    visibleUpdates?.wrappedValue.insert(message.id)
+                }
             }
         }
     }
@@ -231,15 +248,17 @@ struct ChatMessageRow: View, Equatable {
         if !message.attachments.isEmpty {
             ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
         }
-        ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
+        ForEach(message.visibleCards.filter { $0.taskMention == nil }) { card in
             proposal(card)
         }
-        let shortcuts = message.taskShortcuts
+        let shortcuts = message.taskShortcuts.compactMap(\.taskMention)
         if !shortcuts.isEmpty {
-            ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
+            ChatTaskList(cards: shortcuts, taskLink: taskLink) { item, active in
+                if let onOpenMention { onOpenMention(item, active) } else { onOpenTask(item.task) }
+            }
         }
         if let ask = message.ask {
-            ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer) { onAnswer(ask, $0) }
+            ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer(ask)) { onAnswer(ask, $0) }
         }
     }
 
@@ -510,6 +529,7 @@ struct ReplyText: View {
         let streaming: Bool
     }
 
+    @State private var inline: StreamingText?
     @State private var loaded: (key: ChatMarkdownCache.Key, text: String, blocks: [ChatMarkdownCache.ParsedBlock])?
 
     init(
@@ -551,7 +571,14 @@ struct ReplyText: View {
         .transaction { $0.animation = nil }
         .discardingLinks()
         .task(id: parseTaskID) {
-            guard let key = cacheKey, !streaming, !text.isEmpty else { return }
+            guard !text.isEmpty else { return }
+            if streaming {
+                guard inline?.source != text else { return }
+                let result = await StreamingParser.shared.inline(text)
+                if !Task.isCancelled { inline = result }
+                return
+            }
+            guard let key = cacheKey else { return }
             if initialBlocks != nil || (loaded?.key == key && loaded?.text == text) { return }
             let state = Self.signposter.beginInterval("MarkdownParse")
             let parsed = await cache.parseAndCache(key: key, text: text)
@@ -562,7 +589,7 @@ struct ReplyText: View {
     }
 
     private var parseTaskID: ParseTaskID {
-        ParseTaskID(key: streaming ? nil : cacheKey, text: streaming ? "" : text, streaming: streaming)
+        ParseTaskID(key: streaming ? nil : cacheKey, text: text, streaming: streaming)
     }
 
     private var resolvedBlocks: [ChatMarkdownCache.ParsedBlock]? {
@@ -571,10 +598,8 @@ struct ReplyText: View {
         return initialBlocks
     }
 
-    // While words stream in, bold, italics and code read as they will once settled (inline only: cheap per update; links
-    // never tappable). Unclosed marks stay as typed until their pair arrives.
     private var plainText: some View {
-        Text(streaming ? CompanionText.inlineMarkdown(text) : AttributedString(text))
+        Text(streaming ? inline?.display(text) ?? AttributedString(text) : AttributedString(text))
             .font(font)
             .foregroundStyle(ToolrollTheme.ink)
             .fixedSize(horizontal: false, vertical: true)
@@ -885,23 +910,63 @@ private struct WorkGroup: View {
     }
 }
 
-/// Words while they are written, drawn like the saved ones so the swap moves nothing. Each version is parsed off the main
-/// thread; the last one stays until the next is ready.
+// A burst can supersede queued parses. Only the current one needs to run.
+private actor StreamingParser {
+    static let shared = StreamingParser()
+
+    func inline(_ source: String) -> StreamingText? {
+        guard !Task.isCancelled else { return nil }
+        return StreamingText(source: source, parsed: CompanionText.inlineMarkdown(source))
+    }
+
+    func blocks(_ source: String) -> [ChatMarkdownCache.ParsedBlock]? {
+        guard !Task.isCancelled else { return nil }
+        return ChatMarkdownCache.parseBlocks(source)
+    }
+}
+
+struct StreamingText: Sendable {
+    let source: String
+    let parsed: AttributedString
+
+    func display(_ next: String) -> AttributedString {
+        guard next.utf8.starts(with: source.utf8) else { return AttributedString(next) }
+        guard next.utf8.count != source.utf8.count else { return parsed }
+        var result = parsed
+        result.append(AttributedString(String(decoding: next.utf8.dropFirst(source.utf8.count), as: UTF8.self)))
+        return result
+    }
+}
+
 private struct LiveProse: View {
     let text: String
-    @State private var blocks: [ChatMarkdownCache.ParsedBlock]?
+    @State private var loaded: (source: String, blocks: [ChatMarkdownCache.ParsedBlock])?
+
+    // Keep finished paragraphs in place, but never display an older reply while waiting for formatting.
+    private var visible: [ChatMarkdownCache.ParsedBlock] {
+        guard let loaded, text.utf8.starts(with: loaded.source.utf8) else {
+            return [.prose(AttributedString(text))]
+        }
+        guard text.utf8.count != loaded.source.utf8.count else { return loaded.blocks }
+        var blocks = loaded.blocks
+        let suffix = String(decoding: text.utf8.dropFirst(loaded.source.utf8.count), as: UTF8.self)
+        if case .prose(var last)? = blocks.last {
+            last.append(AttributedString(suffix))
+            blocks[blocks.count - 1] = .prose(last)
+        } else {
+            blocks.append(.prose(AttributedString(suffix)))
+        }
+        return blocks
+    }
 
     var body: some View {
-        Group {
-            if let blocks { ReplyBlocks(blocks: blocks, spacedParagraphs: true) }
-            else { ReplyText(text: text, streaming: true) }
-        }
-        .transaction { $0.animation = nil }
-        .discardingLinks()
-        .task(id: text) {
-            let parsed = await Task.detached(priority: .userInitiated) { [text] in ChatMarkdownCache.parseBlocks(text) }.value
-            if !Task.isCancelled { blocks = parsed }
-        }
+        ReplyBlocks(blocks: visible, spacedParagraphs: true)
+            .transaction { $0.animation = nil }
+            .discardingLinks()
+            .task(id: text) {
+                guard let blocks = await StreamingParser.shared.blocks(text), !Task.isCancelled else { return }
+                loaded = (text, blocks)
+            }
     }
 }
 

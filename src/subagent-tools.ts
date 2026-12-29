@@ -16,6 +16,7 @@
  * so a limit holds in code, not only in the soul file's words. Every call,
  * made or not, is a receipt on the card and on the subagent's page.
  */
+import { approvalWords, callWords, hiddenText, HIDDEN_QUESTION, SHORTER_INPUT } from "./helper-question.js";
 import { writeOrWait } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
@@ -25,6 +26,8 @@ import { toolRefusal } from "./policy.js";
 import { callProjectTool, listProjectToolActions, projectToolsOf, readToolSecrets, toolServerFor, type ProjectTool, type ToolServerStore, type ToolSpec } from "./project-tools.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import type { Store, SubagentCallRow, SubagentGrantRow, SubagentRow, ToolActionInfo, ToolRule } from "./store.js";
+
+export { callWords };
 
 /** Lists what a tool offers; injectable so tests never start a server. */
 export type ToolLister = (spec: ToolSpec, values: Record<string, string>) => Promise<{ ok: true; actions: ToolActionInfo[] } | { ok: false; problem: string }>;
@@ -70,7 +73,7 @@ export function ruleFor(grant: Pick<SubagentGrantRow, "actions" | "rules">, acti
 export const MAY_HAVE_ACTED = "Nobody can tell whether it went through.";
 
 /** Whether this call got no answer, so it may have gone through all the same. */
-export const mayHaveGone = (call: Pick<SubagentCallRow, "state" | "result">): boolean => call.state === "failed" && call.result?.endsWith(MAY_HAVE_ACTED) === true;
+export const mayHaveGone = (call: Pick<SubagentCallRow, "state" | "result">): boolean => call.state === "failed" && (call.result === HIDDEN_QUESTION || call.result?.endsWith(MAY_HAVE_ACTED) === true);
 
 /** Whether one of a project's tools says itself that this action only reads (`readOnlyHint`): by its last test, or by a
  * listing a subagent was given when the test doesn't know the action. A rule that lets a subagent use it freely doesn't
@@ -121,13 +124,6 @@ export function inputProblem(action: Pick<ToolActionInfo, "input">, input: Recor
     if (!fits) return `${name} should be ${type === "integer" ? "a whole number" : `a ${type}`}.`;
   }
   return null;
-}
-
-/** A call in a few words: "shop → refund_order · order 1044 · amount 400". */
-export function callWords(tool: string, action: string, input: Record<string, unknown>, cap = 300): string {
-  const parts = Object.entries(input).map(([key, value]) => `${key} ${typeof value === "string" ? value.replace(/\s+/g, " ") : JSON.stringify(value)}`);
-  const line = `${tool} → ${action}${parts.length === 0 ? "" : ` · ${parts.join(" · ")}`}`;
-  return line.length <= cap ? line : `${line.slice(0, cap - 1)}…`;
 }
 
 /** An action as a turn is offered it. */
@@ -274,6 +270,12 @@ export async function makeCall(store: Store, call: SubagentCallRow, repo: string
     if (store.moveSubagentCall(call.id, from, { state, result }, now) && call.undoOf !== null && state !== "done" && !mayHaveGone({ state, result })) store.clearSubagentCallUndone(call.undoOf, now);
     return store.subagentCall(call.id)!;
   });
+  // A masked receipt must never become a different call with empty arguments.
+  if (hiddenText(call.why) || callWords(call.tool, call.action, call.input) === HIDDEN_QUESTION)
+    return end(["approved", "running"], "refused", HIDDEN_QUESTION);
+  // A queued approval from an older version may have shown only the start of the input.
+  if (call.rule === "ask" && approvalWords(call.tool, call.action, call.input) === null)
+    return end(["approved"], "refused", SHORTER_INPUT);
   // Its rules are read again at the moment of the call: a tool taken away, or an action set to never, since it was approved stops it.
   // (A person's own undo (v97) needs the tool still granted, not the subagent's rule for that action.)
   const grant = store.subagentGrant(call.subagent, call.tool);
@@ -298,7 +300,8 @@ export async function makeCall(store: Store, call: SubagentCallRow, repo: string
   } catch (error) {
     answer = { ok: false as const, problem: error instanceof Error ? error.message : "It couldn't be reached." };
   }
-  const text = answer.ok ? blank(scrubSecrets(answer.text, values)).trim()
+  const output = answer.ok ? scrubSecrets(answer.text, values) : answer.problem;
+  const text = hiddenText(output) ? HIDDEN_QUESTION : answer.ok ? blank(output).trim()
     : answer.unanswered === true ? `${answer.problem} ${MAY_HAVE_ACTED}` : answer.problem;
   const kept = text.length <= RESULT_CHARS ? text : `${text.slice(0, RESULT_CHARS - 1)}…`;
   // The call was made: how it ended is worth waiting out a busy database for.

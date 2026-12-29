@@ -5,14 +5,14 @@
 import { listenLocal } from "../test/test-world.js";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { lingeringRun, settleLeftoverRecords } from "./update-primitives.js";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
-import { bannedWordsIn, CODE_NEED, NEEDS, WAITS, hasInternalWords, needSentence, processNeedOf, type NeedKey, type WaitKey } from "./needs-you.js";
+import { bannedWordsIn, CODE_NEED, NEEDS, WAITS, hasInternalWords, leadNeedWords, needSentence, processNeedOf, type NeedKey, type WaitKey } from "./needs-you.js";
 import { stageOfCode, taskStatusOf } from "./task-status.js";
 import { assignmentActionHref, assignmentPresentationOf } from "./assignment-presentation.js";
 import { browserWorkActionHref } from "./browser-crew.js";
@@ -48,7 +48,23 @@ function hrefsFor(code: string): { assignment: string | null; index: string | nu
 
 describe("every reason", () => {
   test("each Needs you reason has one plain sentence and an action that leads somewhere", () => {
+    const routes = JSON.parse(readFileSync(new URL("../test/fixtures/lead-needs.json", import.meta.url), "utf8")) as Record<string, string[]>;
+    expect(Object.keys(routes).sort()).toEqual([...NEED_KEYS].sort());
+    expect(leadNeedWords("sign-in", "Sign in", { canCheckAgents: false })).toMatchObject({ action: "", destination: "waiting" });
     for (const key of NEED_KEYS) {
+      const original = needSentence(key, null);
+      const mac = leadNeedWords(key, original), phone = leadNeedWords(key, original, { canCheckAgents: true });
+      expect([mac.destination, phone.destination], key).toEqual(routes[key]);
+      for (const words of [mac, phone]) {
+        if (words.destination === "waiting") {
+          expect(words.action, key).toBe("");
+          expect(words.sentence, key).not.toBe(original);
+          expect(words.sentence, key).toMatch(/^[A-Z].+[.]$/);
+          expect(bannedWordsIn(words.sentence), key).toEqual([]);
+        } else {
+          expect(words.action, key).toBe(words === phone && key === "sign-in" ? "Check again" : NEEDS[key].action.label);
+        }
+      }
       for (const context of [{}, { build: 2175 }, { build: 2175, provider: "Claude" }]) {
         const status = taskStatusOf({ stage: "needs-you", need: key, needContext: context });
         expect(status.headline, key).toBe("Needs you");

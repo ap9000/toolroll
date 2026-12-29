@@ -24,7 +24,7 @@ final class NewTaskModel {
     var details = ""
     var planFirst = true
     let workflows = TaskWorkflowSelection()
-    var preset: WorkflowPresetSummary? { link == nil ? workflows.preset : nil }
+    var preset: WorkflowPresetSummary? { link == nil && workflows.ready(project) ? workflows.preset : nil }
     var linkText = ""
     private(set) var link: LinkPreview?
     private(set) var readingLink = false
@@ -36,17 +36,50 @@ final class NewTaskModel {
 
     var titleCount: Int { title.trimmingCharacters(in: .whitespacesAndNewlines).count }
     var canFile: Bool {
-        guard !filing, !readingLink, project != nil, phase == .ready else { return false }
+        guard verified, !filing, !readingLink, phase == .ready,
+              let project, projects.contains(where: { $0.id == project }) else { return false }
         if link != nil { return true }
         return workflows.ready(project) && titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
     }
 
     /// The Mac (pairing) this form was opened for: its projects, link reads and the filing go there only.
-    @ObservationIgnored private var scope: String?
+    let scope: String?
+    private(set) var verified = false
+    private(set) var refreshFailure: String?
+
+    init(scope: String?, cached: [WorkProject], selected: String?) {
+        self.scope = scope
+        projects = cached
+        project = selected ?? cached.first?.id
+        // A cached menu lets someone write immediately. Only a current task.projects response permits filing.
+        if !cached.isEmpty { phase = .ready }
+    }
+
+    func apply(_ answer: WorkProjects) {
+        let firstLoad = projects.isEmpty && project == nil && !verified
+        projects = answer.projects
+        guard answer.canCreate else {
+            verified = false
+            phase = .unavailable(answer.problem ?? "You can't start tasks here.")
+            return
+        }
+        if !projects.contains(where: { $0.id == project }) {
+            // Never redirect words entered for a removed project to the first remaining one.
+            project = firstLoad ? projects.first?.id : nil
+        }
+        verified = true
+        refreshFailure = nil
+        phase = .ready
+    }
 
     func load(app: CompanionAppState) async {
-        if scope == nil { scope = app.chatScope }
-        let scope = scope
+        guard !filing else { return }
+        guard let scope, scope == app.chatScope else {
+            phase = .unavailable(loadFailureMessage(CompanionMacRoutingError.notActive))
+            return
+        }
+        verified = false
+        refreshFailure = nil
         if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
             if app.supportsUpdates {
                 phase = .updateRequired
@@ -57,36 +90,44 @@ final class NewTaskModel {
         }
         do {
             let answer = try await app.chatFetch(scope: scope) { try await $0.workProjects() }
-            projects = answer.projects
-            if project == nil || !answer.projects.contains(where: { $0.id == project }) { project = answer.projects.first?.id }
+            guard !Task.isCancelled, scope == app.chatScope else { return }
+            apply(answer)
             #if DEBUG
             if app.isDemoMode, let screen = app.debugScreen,
                let index = ["skill:new-task", "skill:several", "skill:missing"].firstIndex(of: screen), projects.indices.contains(index) {
                 project = projects[index].id
             }
             #endif
-            phase = answer.canCreate ? .ready : .unavailable(answer.problem ?? "You can't start tasks here.")
         } catch {
-            phase = .unavailable(loadFailureMessage(error))
+            guard !Task.isCancelled, scope == app.chatScope else { return }
+            if phase == .ready {
+                refreshFailure = loadFailureMessage(error)
+            } else {
+                phase = .unavailable(loadFailureMessage(error))
+            }
         }
     }
 
     func loadPresets(app: CompanionAppState) async {
-        guard let project, scope == app.chatScope else { return }
+        guard verified, scope == app.chatScope, let project else { return }
         await workflows.load(app.taskSource(projects), project: project)
+        guard !Task.isCancelled, project == self.project, scope == app.chatScope else { return }
         if pending == nil && workflows.ready(project) { problem = nil }
     }
 
     func readLink(app: CompanionAppState) async {
         let url = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let project, !url.isEmpty, !readingLink, !filing else { return }
+        guard scope == app.chatScope, verified, phase == .ready, let project, !url.isEmpty, !readingLink, !filing else { return }
         readingLink = true
         linkProblem = nil
         defer { readingLink = false }
         do {
             let scope = scope
-            link = try await app.chatFetch(scope: scope) { try await $0.readLink(project: project, url: url) }
+            let preview = try await app.chatFetch(scope: scope) { try await $0.readLink(project: project, url: url) }
+            guard scope == app.chatScope, self.project == project else { return }
+            link = preview
         } catch {
+            guard !Task.isCancelled, scope == app.chatScope, self.project == project else { return }
             linkProblem = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
         }
     }
@@ -98,7 +139,7 @@ final class NewTaskModel {
 
     /// Files it; the new task's id on success.
     func file(app: CompanionAppState) async -> TaskCreateResult? {
-        guard canFile, let project else { return nil }
+        guard scope == app.chatScope, canFile, let project else { return nil }
         let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let more = details.trimmingCharacters(in: .whitespacesAndNewlines)
         var request = TaskCreateRequest(
@@ -120,6 +161,7 @@ final class NewTaskModel {
             let sent = request
             let scope = scope
             let made = try await app.chatFetch(scope: scope) { try await $0.createTask(sent) }
+            guard scope == app.chatScope else { return nil }
             pending = nil
             return made
         } catch {
@@ -153,10 +195,12 @@ struct NewTaskView: View {
         self.onFiled = onFiled
         self.onPromptFiled = onPromptFiled
         let words = HomeTaskPrompt(prompt)
-        let model = NewTaskModel()
+        let supported = appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) != false
+        let model = NewTaskModel(scope: appState.chatScope,
+                                 cached: supported ? appState.workProjectChoices : [],
+                                 selected: appState.workProject?.id)
         model.title = words.title
         model.details = words.details
-        model.project = appState.workProject?.id
         _model = State(initialValue: model)
     }
 
@@ -208,6 +252,7 @@ struct NewTaskView: View {
         .themedSheetBackground()
         .presentationDetents([.large])
         .interactiveDismissDisabled(model.filing)
+        .onChange(of: appState.chatScope) { _, scope in if model.scope != scope { dismiss() } }
         .tint(ToolrollTheme.ink)
         .task {
             await model.load(app: appState)
@@ -222,7 +267,7 @@ struct NewTaskView: View {
         .sensoryFeedback(.success, trigger: filedCount)
         .onAppear(perform: applyDebugFill)
         .sheet(item: $customizing, onDismiss: { Task { await model.loadPresets(app: appState) } }) { preset in
-            PhoneWorkflowSheet(app: appState, project: model.project, workflowID: preset.workflow ?? preset.templateId, onMac: nil)
+            PhoneWorkflowSheet(app: appState, project: model.project, workflowID: preset.workflow ?? preset.templateId)
         }
     }
 
@@ -260,6 +305,10 @@ struct NewTaskView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 projectPicker
+                if let failure = model.refreshFailure {
+                    Text(failure).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                    Button("Try again") { Task { await model.load(app: appState) } }
+                }
                 if let link = model.link {
                     linkCard(link)
                 } else {
@@ -270,6 +319,13 @@ struct NewTaskView: View {
                         TaskWorkflowField(model.workflows, project: project, source: appState.taskSource(model.projects),
                                           customize: canCustomize ? { customizing = $0 } : nil)
                     }
+                    TextField("Details (optional)", text: $model.details, axis: .vertical)
+                        .lineLimit(1...10)
+                        .font(DesignTokens.typeCallout)
+                        .focused($focus, equals: .details)
+                        .padding(DesignTokens.spaceMd)
+                        .card()
+                        .accessibilityLabel("Details, optional")
                     if model.preset == nil && model.workflows.ready(model.project) { planToggle }
                     linkEntry
                 }
@@ -296,9 +352,14 @@ struct NewTaskView: View {
             .disabled(model.filing || model.readingLink)
         }
         .scrollDismissesKeyboard(.interactively)
-        .task(id: model.project) { await model.loadPresets(app: appState) }
+        .task(id: model.verified ? model.project : nil) { [verified = model.verified, project = model.project] in
+            guard verified, project == model.project else { return }
+            #if DEBUG
+            if ProcessInfo.processInfo.arguments.contains("--new-task-file") { return }
+            #endif
+            await model.loadPresets(app: appState)
+        }
         .task {
-            try? await Task.sleep(for: .milliseconds(350))
             if model.title.isEmpty, model.link == nil { focus = .title }
         }
     }
@@ -326,7 +387,7 @@ struct NewTaskView: View {
                 .frame(minHeight: 44)
             }
             .accessibilityLabel("Project, \(model.projects.first { $0.id == model.project }?.name ?? "none")")
-            .onChange(of: model.project) { _, _ in model.clearLink() }
+            .onChange(of: model.project) { model.clearLink() }
         }
         .padding(.horizontal, 16)
         .card()
@@ -342,14 +403,6 @@ struct NewTaskView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 13)
                     .accessibilityLabel("What should change")
-                Divider().padding(.leading, 16)
-                TextField("Details (optional)", text: $model.details, axis: .vertical)
-                    .lineLimit(3...10)
-                    .font(.callout)
-                    .focused($focus, equals: .details)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 13)
-                    .accessibilityLabel("Details, optional")
             }
             .card()
             if model.titleCount > WorkLimits.titleChars - 40 {
@@ -399,7 +452,7 @@ struct NewTaskView: View {
                         if model.readingLink { ProgressView() } else { Text("Read") }
                     }
                     .buttonStyle(PillButtonStyle())
-                    .disabled(model.linkText.trimmingCharacters(in: .whitespaces).isEmpty || model.readingLink)
+                    .disabled(!model.verified || model.linkText.trimmingCharacters(in: .whitespaces).isEmpty || model.readingLink)
                 }
                 if let problem = model.linkProblem {
                     Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)

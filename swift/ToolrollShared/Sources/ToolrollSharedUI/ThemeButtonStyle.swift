@@ -26,8 +26,8 @@ public struct ButtonTheme: Sendable, Equatable {
              "buttons.style" where Style(rawValue: value) != nil:
             values[key] = value
         default:
-            guard key.wholeMatch(of: /(?:(?:light|dark)\.)?button\.(?:primary|secondary|stop)\.(?:fill|text)/) != nil,
-                  value.wholeMatch(of: /#[0-9a-fA-F]{6}/) != nil else { return }
+            guard key.wholeMatch(of: #/(?:(?:light|dark)\.)?button\.(?:primary|secondary|stop)\.(?:fill|text)/#) != nil,
+                  value.wholeMatch(of: #/#[0-9a-fA-F]{6}/#) != nil else { return }
             if key.hasPrefix("button.") {
                 values["light." + key] = value
                 values["dark." + key] = value
@@ -116,24 +116,7 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
         let pair = theme.pair(configuration.role == .destructive ? .stop : role,
                               accent: env.toolrollButtonAccent, cell: colors.surfaceCell, in: env)
         let shape = theme.outline
-        let label = configuration.label
-            .lineLimit(nil)
-            .multilineTextAlignment(.center)
-            .fixedSize(horizontal: false, vertical: true)
-            #if os(iOS)
-            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-            .padding(.horizontal, 12)
-            .frame(minWidth: 44, maxWidth: expand && !(role == .secondary && env.inlineCardActions) ? .infinity : nil, minHeight: compact ? 44 : 52)
-            #else
-            .font(.system(size: compact ? 11.5 : 12.5, weight: role == .primary ? .semibold : .medium))
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 4.5 : 6)
-            #endif
-            .opacity(busy ? 0 : 1)
-            .overlay { if busy { ProgressView().controlSize(.small).tint(pair.text) } }
-            .foregroundStyle(plain ? DesignTokens.textPrimary : pair.text)
-            .contentShape(shape)
-            .accessibilityValue(busy ? "In progress" : "")
+        let label = face(configuration.label, text: pair.text, theme: theme, inline: env.inlineCardActions)
         if #available(iOS 26, macOS 26, *), theme.style == .glass, env.isEnabled, !env.accessibilityReduceTransparency, !plain {
             // The colors already say "destructive": passing the role too would repaint the glass system red under them.
             Button(action: configuration.trigger) { label }
@@ -148,13 +131,38 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
             .opacity(env.isEnabled || busy ? 1 : 0.48)
         }
     }
+
+    func face(_ content: some View, text: Color, theme: ButtonTheme, inline: Bool) -> some View {
+        content
+            .lineLimit(nil)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            #if os(iOS)
+            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
+            .padding(.horizontal, 12)
+            .frame(minWidth: 44, maxWidth: expand && !(role == .secondary && inline) ? .infinity : nil, minHeight: compact ? 44 : 52)
+            #else
+            .font(.system(size: compact ? 11.5 : 12.5, weight: role == .primary ? .semibold : .medium))
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, compact ? 4.5 : 6)
+            #endif
+            .opacity(busy ? 0 : 1)
+            .overlay { if busy { ProgressView().controlSize(.small).tint(text) } }
+            .foregroundStyle(plain ? DesignTokens.textPrimary : text)
+            .contentShape(theme.outline)
+            .accessibilityValue(busy ? "In progress" : "")
+    }
 }
 
 private struct PressFeedback: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.toolrollScrolling) private var scrolling
     @State private var hovered = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.72 : hovered ? 0.91 : 1)
+        let opacity = configuration.isPressed ? 0.72 : hovered ? 0.91 : 1
+        return configuration.label
+            .opacity(opacity)
+            .animation(reduced || scrolling ? nil : .easeOut(duration: DesignTokens.motionFast), value: opacity)
             .onHover { hovered = $0 }
     }
 }

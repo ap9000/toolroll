@@ -973,6 +973,10 @@ public struct PlanStopped: Codable, Sendable, Equatable {
 }
 
 public struct StepCardsResponse: Codable, Sendable, Equatable {
+    public var liveControls: LiveControls? {
+        liveRun.map { LiveControls(run: $0, steer: steer, changes: liveProgress?.changes) }
+    }
+
     public private(set) var opening: String?
     public let version: Int
     public private(set) var fileOverlap: String?
@@ -980,6 +984,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let task: StepTaskSummary
     public let headline: String?
     public let liveRun: Int?
+    public let liveProgress: StepLiveProgress?
+    public let steer: StepSteer?
     public let latestRun: Int?
     public let models: [TaskStepModel]?
     public let scopeDigest: String?
@@ -1001,6 +1007,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case opening
         case recovery, version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
+        case liveProgress, steer
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -1013,6 +1020,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         task: StepTaskSummary,
         headline: String? = nil,
         liveRun: Int? = nil,
+        liveProgress: StepLiveProgress? = nil,
+        steer: StepSteer? = nil,
         latestRun: Int? = nil,
         models: [TaskStepModel]? = nil,
         scopeDigest: String? = nil,
@@ -1034,6 +1043,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         self.task = task
         self.headline = headline
         self.liveRun = liveRun
+        self.liveProgress = liveProgress
+        self.steer = steer
         self.latestRun = latestRun
         self.models = models
         self.scopeDigest = scopeDigest
@@ -1061,6 +1072,8 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         task = try c.decode(StepTaskSummary.self, forKey: .task)
         headline = try c.decodeIfPresent(String.self, forKey: .headline)
         fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
+        liveProgress = try c.decodeIfPresent(StepLiveProgress.self, forKey: .liveProgress)
+        steer = try c.decodeIfPresent(StepSteer.self, forKey: .steer)
         liveRun = (try? c.decodeIfPresent(Int.self, forKey: .liveRun))
             ?? (try? alt.decodeIfPresent(Int.self, forKey: .liveRun))
         latestRun = (try? c.decodeIfPresent(Int.self, forKey: .latestRun))
@@ -1124,6 +1137,7 @@ public extension WorkRow {
     func checkSummary(steps: StepCardsResponse?) -> (tone: TaskStatusTone, label: String) {
         let card = steps?.cards.first { $0.key == "checks" }
         if check == .failed || steps?.check == .failed || (card?.state == "stuck" && card?.mark == "stuck") {
+            if let card, card.state == "stuck", card.sentence.contains(" failed · ") { return (.failed, card.sentence) }
             return (.failed, "Checks failed")
         }
         switch check ?? steps?.check {
@@ -1456,26 +1470,37 @@ public struct ResultDiffFileResponse: Codable, Sendable, Equatable {
     public let path: String
     public let hunks: [DiffHunk]
 
+    public private(set) var lineCount: Int?
+    public private(set) var linesTruncated = false
+    public private(set) var meta: [String] = []
+
     public init(path: String, hunks: [DiffHunk] = []) {
         self.path = path
         self.hunks = hunks
     }
 
     private struct NestedFile: Decodable {
+        let lineCount: Int?
+        let meta: [String]?
         let path: String
         let hunks: [DiffHunk]
     }
 
     enum CodingKeys: String, CodingKey {
-        case path, hunks, file
+        case path, hunks, file, lineCount, linesTruncated, meta
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        linesTruncated = try c.decodeIfPresent(Bool.self, forKey: .linesTruncated) ?? false
         if let nested = try? c.decode(NestedFile.self, forKey: .file) {
+            lineCount = nested.lineCount
+            meta = nested.meta ?? []
             path = nested.path
             hunks = nested.hunks
         } else {
+            lineCount = try c.decodeIfPresent(Int.self, forKey: .lineCount)
+            meta = try c.decodeIfPresent([String].self, forKey: .meta) ?? []
             path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
             hunks = try c.decodeIfPresent([DiffHunk].self, forKey: .hunks) ?? []
         }
@@ -1483,6 +1508,9 @@ public struct ResultDiffFileResponse: Codable, Sendable, Equatable {
 
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(lineCount, forKey: .lineCount)
+        if linesTruncated { try c.encode(true, forKey: .linesTruncated) }
+        if !meta.isEmpty { try c.encode(meta, forKey: .meta) }
         try c.encode(path, forKey: .path)
         try c.encode(hunks, forKey: .hunks)
     }
@@ -1512,6 +1540,8 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public let workflow: Bool?
     public let id: Int
     public let taskHeadline: String?
+    public let taskCurrent: String?
+    public let taskNeed: LeadTaskNeed?
     public let kind: String
     public let label: String
     public let state: String
@@ -1535,11 +1565,13 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         note: String? = nil,
         primary: LeadCardPrimary? = nil,
         dismissable: Bool = false,
-        links: [LeadChatLink] = [], taskHeadline: String? = nil, workflow: Bool? = nil
+        links: [LeadChatLink] = [], taskHeadline: String? = nil, taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, workflow: Bool? = nil
     ) {
         self.workflow = workflow
         self.id = id
         self.taskHeadline = taskHeadline
+        self.taskCurrent = taskCurrent
+        self.taskNeed = taskNeed
         self.kind = kind
         self.label = label
         self.state = state
@@ -1558,6 +1590,8 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         id = try c.decode(Int.self, forKey: .id)
         workflow = try? c.decodeIfPresent(Bool.self, forKey: .workflow)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
+        taskCurrent = try? c.decodeIfPresent(String.self, forKey: .taskCurrent)
+        taskNeed = try? c.decodeIfPresent(LeadTaskNeed.self, forKey: .taskNeed)
         kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "card"
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "pending"
@@ -2135,6 +2169,7 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
     public let stepId: String?
     public let kind: String?
     public let target: String?
+    public let once: Bool?
     public let ok: Bool?
     public let out: [String]
     public let desc: String?
@@ -2143,7 +2178,7 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
     public let parent: String?
 
     enum CodingKeys: String, CodingKey {
-        case k, at, detail, kind, target, ok, out, desc, via, parent
+        case k, at, detail, kind, target, once, ok, out, desc, via, parent
         case textLines = "t"
         case stepId = "id"
         case subIndex = "s"
@@ -2157,6 +2192,7 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
         stepId: String? = nil,
         kind: String? = nil,
         target: String? = nil,
+        once: Bool? = nil,
         ok: Bool? = nil,
         out: [String] = [],
         desc: String? = nil,
@@ -2171,6 +2207,7 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
         self.stepId = stepId
         self.kind = kind
         self.target = target
+        self.once = once
         self.ok = ok
         self.out = out
         self.desc = desc
@@ -2188,6 +2225,7 @@ public struct LiveAgentRecord: Codable, Sendable, Equatable, Identifiable {
         stepId = try c.decodeIfPresent(String.self, forKey: .stepId)
         kind = try c.decodeIfPresent(String.self, forKey: .kind)
         target = try c.decodeIfPresent(String.self, forKey: .target)
+        once = try c.decodeIfPresent(Bool.self, forKey: .once)
         ok = try c.decodeIfPresent(Bool.self, forKey: .ok)
         out = (try? c.decodeIfPresent([String].self, forKey: .out)) ?? []
         desc = try c.decodeIfPresent(String.self, forKey: .desc)
@@ -2408,6 +2446,9 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     public let endedAt: String?
     public let why: String?
     public let quietSince: String?
+    public private(set) var pause: Bool?
+    public private(set) var canSteer: Bool?
+    public private(set) var stopRun: Int?
     public let local: Bool?
     public let parentRun: Int?
     public let taskHref: String?
@@ -2465,7 +2506,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case seen, rootId, activeStepAt, runId, id, taskId, title, project, role, provider, agent, model, modelChange, state
         case now, current, plan, subagentCount, changedFiles, insertions, deletions
-        case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
+        case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref, pause, canSteer, stopRun
     }
 
     public init(
@@ -2558,6 +2599,9 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         let rawStuck = try c.decodeIfPresent(String.self, forKey: .stuckWhy)
         why = rawWhy ?? rawStuck
         quietSince = try c.decodeIfPresent(String.self, forKey: .quietSince)
+        pause = try c.decodeIfPresent(Bool.self, forKey: .pause)
+        canSteer = try c.decodeIfPresent(Bool.self, forKey: .canSteer)
+        stopRun = try c.decodeIfPresent(Int.self, forKey: .stopRun)
         local = try c.decodeIfPresent(Bool.self, forKey: .local)
         parentRun = try c.decodeIfPresent(Int.self, forKey: .parentRun)
         taskHref = try c.decodeIfPresent(String.self, forKey: .taskHref)
@@ -2590,6 +2634,9 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(endedAt, forKey: .endedAt)
         try c.encodeIfPresent(why, forKey: .why)
         try c.encodeIfPresent(quietSince, forKey: .quietSince)
+        try c.encodeIfPresent(pause, forKey: .pause)
+        try c.encodeIfPresent(canSteer, forKey: .canSteer)
+        try c.encodeIfPresent(stopRun, forKey: .stopRun)
         try c.encodeIfPresent(local, forKey: .local)
         try c.encodeIfPresent(parentRun, forKey: .parentRun)
         try c.encodeIfPresent(taskHref, forKey: .taskHref)

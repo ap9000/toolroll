@@ -86,7 +86,8 @@ public enum CommandPaletteEngine {
         selectedRoadmapItemId: String? = nil,
         roadmapCanEdit: Bool = true,
         decideDeckEnabled: Bool = false,
-        decideDeckCount: Int = 0
+        decideDeckCount: Int = 0,
+        showSessionInfo: Bool = false
     ) -> [PaletteItem] {
         var items: [PaletteItem] = []
 
@@ -199,6 +200,12 @@ public enum CommandPaletteEngine {
             action: .switchInspectorTab("lead"),
             priority: 60
         ))
+        if showSessionInfo {
+            items.append(PaletteItem(
+                id: "inspector-session", title: "Show session info", subtitle: "", group: .view,
+                shortcutHint: "⌥⌘I", action: .switchInspectorTab("session"), priority: 60
+            ))
+        }
         items.append(PaletteItem(
             id: "toggle-inspector",
             title: "Show or hide inspector",

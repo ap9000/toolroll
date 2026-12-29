@@ -96,26 +96,49 @@ public struct SyntaxToken: Equatable, Sendable {
 }
 
 public struct SyntaxHighlighter: Sendable {
+    private struct Rules: Sendable {
+        let lineComments: [[UInt16]]
+        let block: ([UInt16], [UInt16])?
+        let quotes: Set<UInt16>
+        let keywords: Set<String>
+
+        init(_ language: SyntaxLanguage) {
+            lineComments = language.lineComments.map { Array($0.utf16) }
+            block = language.blockComment.map { (Array($0.open.utf16), Array($0.close.utf16)) }
+            quotes = Set(language.quotes.compactMap { $0.utf16.first })
+            keywords = language.keywords
+        }
+    }
+
+    private static let rulesByLanguage = Dictionary(uniqueKeysWithValues: SyntaxLanguage.allCases.map { ($0, Rules($0)) })
+    private let rules: Rules
     public let language: SyntaxLanguage
     public private(set) var inBlockComment = false
 
     public init(language: SyntaxLanguage) {
         self.language = language
+        rules = Self.rulesByLanguage[language] ?? Rules(language)
     }
 
     public static let maxLineLength = 1_000
 
+    mutating func advanceCommentState(_ line: String) {
+        guard let first = rules.block?.0.first, inBlockComment || line.utf16.contains(first) else { return }
+        _ = scan(line, emit: false)
+    }
+
     public mutating func tokens(_ line: String) -> [SyntaxToken] {
+        scan(line, emit: true)
+    }
+
+    private mutating func scan(_ line: String, emit: Bool) -> [SyntaxToken] {
         guard language != .plain, language != .markdown || line.contains("<!--") || inBlockComment else { return [] }
         let chars = Array(line.utf16)
         guard chars.count <= Self.maxLineLength else { return [] }
         var out: [SyntaxToken] = []
         var i = 0
         let n = chars.count
-        let lineComments = language.lineComments.map { Array($0.utf16) }
-        let block = language.blockComment.map { (Array($0.open.utf16), Array($0.close.utf16)) }
-        let quotes = Set(language.quotes.compactMap { $0.utf16.first })
-        let keywords = language.keywords
+        let block = rules.block
 
         func starts(_ pattern: [UInt16], at index: Int) -> Bool {
             guard index + pattern.count <= n else { return false }
@@ -133,7 +156,7 @@ public struct SyntaxHighlighter: Sendable {
                 j += close.count
                 inBlockComment = false
             }
-            out.append(SyntaxToken(start: 0, length: j, kind: .comment))
+            if emit { out.append(SyntaxToken(start: 0, length: j, kind: .comment)) }
             i = j
         }
         while i < n {
@@ -142,19 +165,19 @@ public struct SyntaxHighlighter: Sendable {
                 var j = i + open.count
                 while j < n, !starts(close, at: j) { j += 1 }
                 if j < n { j += close.count } else { inBlockComment = true }
-                out.append(SyntaxToken(start: i, length: j - i, kind: .comment))
+                if emit { out.append(SyntaxToken(start: i, length: j - i, kind: .comment)) }
                 i = j
                 continue
             }
-            if lineComments.contains(where: { starts($0, at: i) }) {
+            if rules.lineComments.contains(where: { starts($0, at: i) }) {
                 if language == .shell || language == .yaml || language == .toml || language == .python || language == .ruby, c == 35, i > 0, chars[i - 1] != 32, chars[i - 1] != 9 {
                     i += 1
                     continue
                 }
-                out.append(SyntaxToken(start: i, length: n - i, kind: .comment))
+                if emit { out.append(SyntaxToken(start: i, length: n - i, kind: .comment)) }
                 break
             }
-            if quotes.contains(c) {
+            if rules.quotes.contains(c) {
                 var j = i + 1
                 while j < n {
                     if chars[j] == 92 { j += 2; continue }
@@ -162,22 +185,23 @@ public struct SyntaxHighlighter: Sendable {
                     j += 1
                 }
                 j = min(j, n)
-                out.append(SyntaxToken(start: i, length: j - i, kind: .string))
+                if emit { out.append(SyntaxToken(start: i, length: j - i, kind: .string)) }
                 i = j
                 continue
             }
             if isDigit(c), i == 0 || !isIdent(chars[i - 1]) {
                 var j = i + 1
                 while j < n, isIdent(chars[j]) || chars[j] == 46 { j += 1 }
-                out.append(SyntaxToken(start: i, length: j - i, kind: .number))
+                if emit { out.append(SyntaxToken(start: i, length: j - i, kind: .number)) }
                 i = j
                 continue
             }
             if isIdentStart(c) {
                 var j = i + 1
                 while j < n, isIdent(chars[j]) || (language == .ruby && chars[j] == 63) { j += 1 }
-                let word = String(utf16CodeUnits: Array(chars[i..<j]), count: j - i)
-                if keywords.contains(word) {
+                guard emit else { i = j; continue }
+                let word = String(decoding: chars[i..<j], as: UTF16.self)
+                if rules.keywords.contains(word) {
                     out.append(SyntaxToken(start: i, length: j - i, kind: .keyword))
                 } else if language != .shell, language != .sql, let first = word.unicodeScalars.first, CharacterSet.uppercaseLetters.contains(first), word.count > 1,
                           word.contains(where: { $0.isLowercase }) {

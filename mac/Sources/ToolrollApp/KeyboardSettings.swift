@@ -37,7 +37,6 @@ extension WorkbenchStore {
 
 struct KeyboardSettings: View {
     let store: WorkbenchStore
-    @AppStorage(TerminalOptionAsMeta.preferenceKey) private var optionAsMeta = TerminalOptionAsMeta.preferred
     @State private var query = ""
     @State private var problem: String?
 
@@ -54,31 +53,57 @@ struct KeyboardSettings: View {
         }
     }
 
-    private static let paneShortcuts: [(title: String, shortcut: String)] = [
-        ("Split Right", "⌘D"),
-        ("Split Down", "⇧⌘D"),
-        ("Zoom Pane", "⌥⌘Z"),
-        ("Close Pane", "⇧⌘W"),
-        ("Focus Next Pane", "⌥⌘]"),
-        ("Focus Previous Pane", "⌥⌘["),
-        ("Move Pane Forward", "⌃⌥⌘]"),
-        ("Move Pane Backward", "⌃⌥⌘["),
+    private static let coreShortcuts: [(title: String, shortcut: String)] = [
+        ("Command palette", "⌘K"),
+        ("Activity", "⌘."),
+        ("Primary action", "⌘↵"),
+        ("Settings", "⌘,"),
+        ("Roadmap board or list", "V"),
+        ("Roadmap comment", "⇧C"),
+        ("Roadmap due date", "⇧D"),
     ]
 
-    private var matchingPaneShortcuts: [(title: String, shortcut: String)] {
-        Self.paneShortcuts.filter { matches("\($0.title) \($0.shortcut)") }
-    }
+    private static let paneShortcuts: [(title: String, shortcut: String)] = [
+        ("Split right", "⌘D"),
+        ("Split down", "⇧⌘D"),
+        ("Zoom pane", "⌥⌘Z"),
+        ("Close pane", "⇧⌘W"),
+        ("Focus next pane", "⌥⌘]"),
+        ("Focus previous pane", "⌥⌘["),
+        ("Move pane forward", "⌃⌥⌘]"),
+        ("Move pane backward", "⌃⌥⌘["),
+    ]
+
+    private static let terminalShortcuts: [(title: String, shortcut: String)] = [
+        ("Toggle split terminal", "⌥⌘T"),
+        ("Find", "⌘F"),
+        ("Find next", "⌘G"),
+        ("Find previous", "⇧⌘G"),
+        ("Previous prompt", "⌘↑"),
+        ("Next prompt", "⌘↓"),
+        ("Increase font size", "⌘+"),
+        ("Decrease font size", "⌘-"),
+        ("Reset font size", "⌘0"),
+        ("Clear screen", "⌃⌘K"),
+    ]
 
     var body: some View {
-        let terminal = matches("Terminal Option as Meta Alt Left Right")
+        let core = Self.coreShortcuts.filter { matches("\($0.title) \($0.shortcut)") }
+        let panes = Self.paneShortcuts.filter { matches("Terminal pane \($0.title) \($0.shortcut)") }
+        let terminal = Self.terminalShortcuts.filter { matches("Terminal \($0.title) \($0.shortcut)") }
+        let settings = matches("Terminal settings Option key Option as Meta Alt Left Right")
         let overlay = matches("Floating card and Lead overlay \(CardOverlayController.shared.settings.shortcut.displayLabel)")
         let voice = matches("Voice dictation Right ⌥ Option")
         WorkspaceForm {
-            TextField("Search", text: $query, prompt: Text("Action or shortcut"))
-            if let problem {
-                Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
+            Section {
+                TextField("Search", text: $query, prompt: Text("Action or shortcut"))
+                if let problem {
+                    Label(problem, systemImage: "exclamationmark.circle")
+                        .foregroundStyle(ToolrollPalette.danger)
+                }
             }
-            if commands.isEmpty && matchingPaneShortcuts.isEmpty && !terminal && !overlay && !voice {
+            if commands.isEmpty && core.isEmpty && panes.isEmpty && terminal.isEmpty
+                && !settings && !overlay && !voice {
                 ContentUnavailableView.search(text: query)
             }
             if !commands.isEmpty {
@@ -96,20 +121,27 @@ struct KeyboardSettings: View {
                     }
                 }
             }
-            if !matchingPaneShortcuts.isEmpty {
-                Section("Pane") {
-                    ForEach(matchingPaneShortcuts, id: \.title) { item in
+            if !core.isEmpty {
+                Section("Built-in") {
+                    ForEach(core, id: \.title) { item in
                         LabeledContent(item.title, value: item.shortcut)
                     }
                 }
             }
-            if terminal {
+            if !panes.isEmpty {
+                Section("Pane") {
+                    ForEach(panes, id: \.title) { item in
+                        LabeledContent(item.title, value: item.shortcut)
+                    }
+                }
+            }
+            if settings || !terminal.isEmpty {
                 Section("Terminal") {
-                    Picker("Option as Meta", selection: $optionAsMeta) {
-                        Text("Left Option").tag(TerminalOptionAsMeta.left)
-                        Text("Right Option").tag(TerminalOptionAsMeta.right)
-                        Text("Both Option keys").tag(TerminalOptionAsMeta.both)
-                        Text("Off").tag(TerminalOptionAsMeta.off)
+                    ForEach(terminal, id: \.title) { item in
+                        LabeledContent(item.title, value: item.shortcut)
+                    }
+                    if settings {
+                        Button("Terminal settings…") { store.showSettings(.terminal) }
                     }
                 }
             }

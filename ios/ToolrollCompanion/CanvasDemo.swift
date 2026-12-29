@@ -42,9 +42,16 @@ actor DemoCanvasPinStore {
         return CanvasPinActionResult(pin: pin, task: task)
     }
 
+    func deleteDraft(_ id: String, receipt: String) throws {
+        let suffix = receipt.replacingOccurrences(of: "-", with: "").lowercased()
+        guard id == "r-\(suffix.prefix(10))", draftIds.remove(id) != nil else { throw CancellationError() }
+        items.removeAll { $0.id == id }
+    }
+
     func fileTask(pinId: String) -> CanvasPinActionResult {
         guard let idx = items.firstIndex(where: { $0.id == pinId }) else { return CanvasPinActionResult(pin: nil) }
         let old = items[idx]
+        guard old.kind != .options else { return CanvasPinActionResult(pin: old) }
         draftIds.remove(old.id)
         let task = old.task ?? CanvasPinTask(id: "t-auth-refresh", title: String(old.body.prefix(60)), status: "queued")
         let updated = CanvasPin(id: old.id, screen: old.screen, variant: old.variant, kind: old.kind, status: .filed,
@@ -109,6 +116,18 @@ private actor DemoPage {
         var sample = CanvasPageDetail(project: payments, page: page, canEdit: true, options: [], returns: [])
         sample.draftScope = owner
         notes[payments.id + ":" + page.slug] = sample
+        for (slug, title, genre, body) in [
+            ("checkout", "Checkout review", "deck", "## The receipt\nRound once at checkout.\n\n### Presenter notes\nShow a half-cent discount.\n\n## Next step\nCompare the receipt with the charge."),
+            ("tax", "Tax calculations", "spec", "Apply discounts before calculating tax."),
+            ("returns", "Returns", "note", "Refund the price shown on the original receipt.")
+        ] {
+            let page = CanvasPageDetail.Page(slug: slug, path: "docs/pages/\(slug).md",
+                frontmatter: .init(title: title, genre: genre, status: "draft"), digest: UUID().uuidString, body: body)
+            var item = CanvasPageDetail(project: project, page: page, canEdit: true, options: [],
+                returns: [.init(kind: "task", id: task, href: "/t/" + task, title: "Make the refresh cookie strict", visible: true)])
+            item.draftScope = owner
+            notes[project.id + ":" + slug] = item
+        }
     }
 
     func list(_ place: CanvasPagePlace?, other: Bool = false) -> CanvasPageList {
@@ -117,8 +136,10 @@ private actor DemoPage {
                                     updatedAt: updated, path: "docs/pages/discounts.md", digest: digest, threadIds: [thread], taskIds: [task],
                                     chosenOption: selection, options: options, preview: "A half cent can change the total.")
         var rows = !other && (place == nil || place == .thread(thread) || place == .task(task)) ? [row] : []
-        if place == nil {
-            rows += notes.values.filter { $0.project == target }.map { value in
+        if place == nil || place == .task(task) {
+            rows += notes.values.filter { value in
+                value.project == target && (place == nil || value.returns.contains { $0.kind == "task" && $0.id == task })
+            }.sorted { $0.page.slug < $1.page.slug }.map { value in
                 CanvasPageSummary(slug: value.page.slug, title: value.page.frontmatter.title, genre: value.page.frontmatter.genre, status: "draft",
                                   updatedAt: value.page.frontmatter.updatedAt ?? updated, path: value.page.path, digest: value.page.digest, threadIds: [], taskIds: [],
                                   options: [], preview: String(value.page.body.prefix(100)))
@@ -152,7 +173,7 @@ private actor DemoPage {
         page.frontmatter.updatedAt = updated
         var value = CanvasPageDetail(project: project, page: page, canEdit: true, options: options, returns: [
             .init(kind: "thread", id: thread, href: "/direct-chats/" + thread, title: "Check the discount helper", visible: true),
-            .init(kind: "task", id: task, href: "/t/" + task, title: "Refresh auth tokens", visible: true)
+            .init(kind: "task", id: task, href: "/t/" + task, title: "Make the refresh cookie strict", visible: true)
         ], base: head ? base : nil)
         value.draftScope = owner
         return value
@@ -177,7 +198,7 @@ private actor DemoPage {
             var page = CanvasPageDetail.Page(slug: edit.slug, path: "docs/pages/\(edit.slug).md",
                 frontmatter: .init(title: edit.title, genre: genre, status: "draft"), digest: UUID().uuidString, body: edit.body)
             page.frontmatter.updatedAt = Date().ISO8601Format()
-            var value = CanvasPageDetail(project: target, page: page, canEdit: true, options: [], returns: [])
+            var value = CanvasPageDetail(project: target, page: page, canEdit: true, options: [], returns: notes[key]?.returns ?? [])
             value.draftScope = owner
             notes[key] = value
         }
@@ -229,7 +250,7 @@ struct DemoCanvasSource: CanvasDataSource {
             RecentPages.Project(id: list.project.id, name: list.project.name, chat: canvas.id, draftScope: list.draftScope)
         }
         let rows = lists.flatMap { list in
-            list.pages.map { ($0.updatedAt, RecentPages.Row(project: list.project.id, slug: $0.slug, title: $0.title)) }
+            list.pages.map { ($0.updatedAt, RecentPages.Row(project: list.project.id, slug: $0.slug, title: $0.title, status: $0.status)) }
         }
         return RecentPages(projects: projects, pages: rows.sorted { $0.0 > $1.0 }.map { $0.1 }, truncated: false)
     }
@@ -372,6 +393,10 @@ struct DemoCanvasSource: CanvasDataSource {
     func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
         try await Task.sleep(for: .milliseconds(140))
         return await pinStore.create(screen: screen, variant: variant, key: key, idempotencyKey: idempotencyKey, kind: kind, body: body, x: x, y: y, createTask: createTask)
+    }
+
+    func deleteDraft(project: String, pin: String, receipt: String) async throws {
+        try await pinStore.deleteDraft(pin, receipt: receipt)
     }
 
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult {

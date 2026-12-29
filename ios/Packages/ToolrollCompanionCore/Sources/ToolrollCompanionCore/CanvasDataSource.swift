@@ -55,14 +55,16 @@ public struct RecentPages: Decodable, Sendable {
         }
     }
 
-    public struct Row: Decodable, Sendable, Identifiable {
+    public struct Row: Decodable, Sendable, Identifiable, Equatable {
         public let project, slug, title: String
+        public let status: String?
         public var id: String { project + ":" + slug }
 
-        public init(project: String, slug: String, title: String) {
+        public init(project: String, slug: String, title: String, status: String? = nil) {
             self.project = project
             self.slug = slug
             self.title = title
+            self.status = status
         }
     }
 
@@ -74,6 +76,21 @@ public struct RecentPages: Decodable, Sendable {
         self.projects = projects
         self.pages = pages
         self.truncated = truncated
+    }
+
+    public var availableStatuses: [String] {
+        Set(pages.compactMap(\.status)).sorted()
+    }
+
+    public func filtered(query: String, project: String?, status: String?) -> [Row] {
+        let names = projects.reduce(into: [String: String]()) { $0[$1.id] = $1.name }
+        return pages.filter { row in
+            if let project, row.project != project { return false }
+            if let status, row.status?.lowercased() != status.lowercased() { return false }
+            if query.isEmpty { return true }
+            return row.title.localizedStandardContains(query) ||
+                names[row.project]?.localizedStandardContains(query) == true
+        }
     }
 }
 
@@ -104,6 +121,7 @@ public protocol CanvasDataSource: Sendable {
     func createTaskFromPin(project: String, pin: String) async throws -> CanvasPinActionResult
     /// Marks a pin addressed (done) or reopens it (`canvas.v2`).
     func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult
+    func deleteDraft(project: String, pin: String, receipt: String) async throws
     /// Starts a remote Canvas screen capture on the Mac (`canvas.v2`).
     func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse
     /// Reads the current remote Canvas capture status & project capabilities (`canvas.v2`).
@@ -111,6 +129,10 @@ public protocol CanvasDataSource: Sendable {
 }
 
 public extension CanvasDataSource {
+    func deleteDraft(project: String, pin: String, receipt: String) async throws {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to delete drafts.")
+    }
+
     func pageApp(_ detail: CanvasPageDetail) async throws -> CanvasPageApp { throw CanvasPageSaveFailure.reconnect }
     func undoReplyPage(_ page: LeadPage) async throws { throw CanvasPageSaveFailure.reconnect }
     func replyPages(_ ids: [Int]) async throws -> LeadPageBatch { throw CanvasPageSaveFailure.reconnect }
@@ -291,7 +313,7 @@ public struct LiveCanvasSource: CanvasDataSource {
     }
 
     public func createPin(project: String, screen: String, variant: CanvasVariant, key: String, idempotencyKey: String, kind: CanvasPinKind, body: String, x: Double, y: Double, createTask: Bool) async throws -> CanvasPinActionResult {
-        guard kind == .change || kind == .comment else {
+        guard kind == .change || kind == .comment || (kind == .options && !createTask) else {
             throw CompanionRPCError(code: CompanionRPCError.routeNotAllowed, message: "Request options from Canvas on your Mac.")
         }
         return try await client.call("canvas.pin.create", params: CreatePinParams(
@@ -309,6 +331,16 @@ public struct LiveCanvasSource: CanvasDataSource {
         let project: String
         let target: String
         let surface: String?
+    }
+
+    public func deleteDraft(project: String, pin: String, receipt: String) async throws {
+        struct Result: Decodable, Sendable { let discarded: String }
+        let result: Result = try await client.call("canvas.pin.status", params: [
+            "project": project, "pin": pin, "status": "discard", "idempotencyKey": receipt
+        ])
+        guard result.discarded == pin else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Couldn’t confirm deletion.")
+        }
     }
 
     public func setPinStatus(project: String, pin: String, status: String) async throws -> CanvasPinActionResult {

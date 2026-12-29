@@ -20,6 +20,20 @@ public struct DiffLineKey: Hashable, Codable, Sendable {
     }
 }
 
+public enum DiffDisplayMode: String, CaseIterable, Codable, Sendable, Identifiable {
+    case unified
+    case sideBySide
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .unified: return "Unified"
+        case .sideBySide: return "Side by side"
+        }
+    }
+}
+
 public struct DiffRowLine: Equatable, Sendable, Identifiable {
     public let id: String
     public let kind: DiffLineKind
@@ -42,6 +56,35 @@ public struct DiffRowLine: Equatable, Sendable, Identifiable {
         self.words = words
         self.tokens = tokens
         self.key = key
+    }
+
+    public var primaryLineNumber: Int? {
+        kind == .deletion ? oldLine : (newLine ?? oldLine)
+    }
+
+    public func targetLine(forOldSide old: Bool) -> Int? {
+        switch kind {
+        case .deletion: return old ? oldLine : nil
+        case .addition: return old ? nil : newLine
+        case .context: return old ? oldLine : newLine
+        default: return nil
+        }
+    }
+}
+
+public enum DiffSideBySideRow: Equatable, Sendable, Identifiable {
+    case header(id: String, text: String)
+    case pair(id: String, left: DiffRowLine?, right: DiffRowLine?)
+    case meta(DiffRowLine)
+    case fold(id: String, hidden: Int)
+    case gap(DiffGap)
+
+    public var id: String {
+        switch self {
+        case .header(let id, _), .pair(let id, _, _), .fold(let id, _): return id
+        case .meta(let line): return line.id
+        case .gap(let gap): return gap.id
+        }
     }
 }
 
@@ -86,7 +129,7 @@ public struct HunkRange: Equatable, Sendable {
     public let name: String
 
     public init?(header: String) {
-        guard let match = header.firstMatch(of: /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/),
+        guard let match = header.firstMatch(of: #/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$/#),
               let oldStart = Int(match.1), let newStart = Int(match.3) else { return nil }
         self.oldStart = oldStart
         self.oldCount = match.2.flatMap { Int($0) } ?? 1
@@ -168,7 +211,15 @@ public enum DiffReviewLayout {
                     let hiddenEnd = run.end == hunk.lines.count ? run.end : run.end - foldKeep
                     let hidden = hiddenEnd - i
                     if hidden > 1 {
-                        for skipped in hunk.lines[i..<hiddenEnd] { _ = oldSide.tokens(skipped.text); _ = newSide.tokens(skipped.text) }
+                        for skipped in hunk.lines[i..<hiddenEnd] {
+                            if oldSide.inBlockComment == newSide.inBlockComment {
+                                newSide.advanceCommentState(skipped.text)
+                                oldSide = newSide
+                            } else {
+                                oldSide.advanceCommentState(skipped.text)
+                                newSide.advanceCommentState(skipped.text)
+                            }
+                        }
                         rows.append(.fold(id: "f:\(index):\(run.start)", hidden: hidden))
                         i = hiddenEnd
                         continue
@@ -179,8 +230,13 @@ public enum DiffReviewLayout {
                 case .deletion: tokens = oldSide.tokens(line.text)
                 case .addition: tokens = newSide.tokens(line.text)
                 case .context:
+                    let sameState = oldSide.inBlockComment == newSide.inBlockComment
                     tokens = newSide.tokens(line.text)
-                    _ = oldSide.tokens(line.text)
+                    if sameState {
+                        oldSide = newSide
+                    } else {
+                        oldSide.advanceCommentState(line.text)
+                    }
                 default: tokens = []
                 }
                 rows.append(.line(DiffRowLine(
@@ -208,5 +264,110 @@ public enum DiffReviewLayout {
         let count = min(range.count, EngineAPIConstants.diffContextMax)
         let from = nearEnd ? range.upperBound - count + 1 : range.lowerBound
         return DiffGap(id: id, newRange: range, from: from, count: count, delta: delta)
+    }
+
+    public static func sideBySideRows(from rows: [DiffRow]) -> [DiffSideBySideRow] {
+        var result: [DiffSideBySideRow] = []
+        var i = 0
+        while i < rows.count {
+            switch rows[i] {
+            case .header(let id, let text):
+                result.append(.header(id: id, text: text))
+                i += 1
+            case .fold(let id, let hidden):
+                result.append(.fold(id: id, hidden: hidden))
+                i += 1
+            case .gap(let gap):
+                result.append(.gap(gap))
+                i += 1
+            case .line(let line):
+                if line.kind == .deletion || line.kind == .addition {
+                    var deletions: [DiffRowLine] = []
+                    var additions: [DiffRowLine] = []
+                    while i < rows.count, case .line(let candidate) = rows[i], candidate.kind == .deletion {
+                        deletions.append(candidate)
+                        i += 1
+                    }
+                    while i < rows.count, case .line(let candidate) = rows[i], candidate.kind == .addition {
+                        additions.append(candidate)
+                        i += 1
+                    }
+                    let count = max(deletions.count, additions.count)
+                    for offset in 0..<count {
+                        let left = offset < deletions.count ? deletions[offset] : nil
+                        let right = offset < additions.count ? additions[offset] : nil
+                        let id = "sbs:\(left?.id ?? "_"):\(right?.id ?? "_")"
+                        result.append(.pair(id: id, left: left, right: right))
+                    }
+                } else if line.kind == .context {
+                    result.append(.pair(id: line.id, left: line, right: line))
+                    i += 1
+                } else {
+                    result.append(.meta(line))
+                    i += 1
+                }
+            }
+        }
+        return result
+    }
+
+    public static func matchingRowIDs(in rows: [DiffRow], query: String) -> [String] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        return rows.compactMap { row in
+            guard case .line(let line) = row else { return nil }
+            return line.text.localizedCaseInsensitiveContains(needle) ? line.id : nil
+        }
+    }
+
+    public static func matchingRowIDs(in rows: [DiffSideBySideRow], query: String) -> [String] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else { return [] }
+        return rows.compactMap { row in
+            switch row {
+            case .pair(let id, let left, let right):
+                let leftHit = left?.text.localizedCaseInsensitiveContains(needle) == true
+                let rightHit = right?.text.localizedCaseInsensitiveContains(needle) == true
+                return (leftHit || rightHit) ? id : nil
+            case .meta(let line):
+                return line.text.localizedCaseInsensitiveContains(needle) ? line.id : nil
+            default:
+                return nil
+            }
+        }
+    }
+
+    public static func hunkAnchorIDs(in rows: [DiffRow]) -> [String] {
+        var anchors: [String] = []
+        var inChangeCluster = false
+        for row in rows {
+            switch row {
+            case .line(let line) where line.kind == .addition || line.kind == .deletion:
+                if !inChangeCluster {
+                    anchors.append(line.id)
+                    inChangeCluster = true
+                }
+            default:
+                inChangeCluster = false
+            }
+        }
+        return anchors
+    }
+
+    public static func hunkAnchorIDs(in rows: [DiffSideBySideRow]) -> [String] {
+        var anchors: [String] = []
+        var inChangeCluster = false
+        for row in rows {
+            switch row {
+            case .pair(let id, let left, let right) where left?.kind == .deletion || right?.kind == .addition:
+                if !inChangeCluster {
+                    anchors.append(id)
+                    inChangeCluster = true
+                }
+            default:
+                inChangeCluster = false
+            }
+        }
+        return anchors
     }
 }

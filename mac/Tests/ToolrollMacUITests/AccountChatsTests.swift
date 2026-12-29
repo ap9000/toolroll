@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import ToolrollShared
 @testable import ToolrollApp
 @testable import ToolrollCore
 
@@ -577,5 +578,88 @@ struct AccountChatsTests {
             store.workDraft.finish(attempt, .sent)
         }
         #expect(store.workDraftText.isEmpty && UserDefaults.standard.object(forKey: key("alice", "home")) == nil)
+    }
+
+    @Test("Per-task review comments stay scoped by task and account, and diff path resolution fails closed")
+    func taskCommentsAndSafeDiffPaths() async throws {
+        defer { forget() }
+        let store = launched()
+        await join(store, "alice")
+        let draft = store.chats.reviewDraft(scope: "task-a:7", path: "a.swift", old: true, anchor: 10)
+        draft.wrappedValue = "Keep this guard."
+        #expect(store.chats.reviewDraft(scope: "task-a:7", path: "a.swift", old: false, anchor: 10).wrappedValue.isEmpty)
+        #expect(store.chats.reviewDraft(scope: "task-a:8", path: "a.swift", old: true, anchor: 10).wrappedValue.isEmpty)
+        let noteA = InlineDiffComment(path: "Sources/A.swift", line: 10, text: "Check tax", old: true)
+        let noteB = InlineDiffComment(path: "Sources/B.swift", line: 4, text: "Check shipping")
+        store.chats.queueTaskComment(noteA, for: "task-a")
+        store.chats.queueTaskComment(noteB, for: "task-b")
+        #expect(store.chats.pendingTaskComments(for: "task-a") == [noteA])
+        #expect(store.chats.pendingTaskComments(for: "task-b") == [noteB])
+        store.chats.removeTaskComment(id: noteA.id, for: "task-a")
+        #expect(store.chats.pendingTaskComments(for: "task-a").isEmpty)
+        #expect(store.chats.pendingTaskComments(for: "task-b") == [noteB])
+        await join(store, "sam")
+        #expect(store.chats.pendingTaskComments(for: "task-b").isEmpty)
+        #expect(store.chats.reviewDraft(scope: "task-a:7", path: "a.swift", old: true, anchor: 10).wrappedValue.isEmpty)
+        #expect(draft.wrappedValue == "Keep this guard.")
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tr-diff-" + UUID().uuidString)
+        let outside = FileManager.default.temporaryDirectory.appendingPathComponent("tr-out-" + UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.removeItem(at: outside)
+        }
+        try FileManager.default.createDirectory(at: dir.appendingPathComponent("src"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        let insideFile = dir.appendingPathComponent("src/a.swift")
+        let outsideFile = outside.appendingPathComponent("secret.txt")
+        try Data("let ok = true\n".utf8).write(to: insideFile)
+        try Data("secret\n".utf8).write(to: outsideFile)
+        let escapeLink = dir.appendingPathComponent("src/escape.txt")
+        try FileManager.default.createSymbolicLink(at: escapeLink, withDestinationURL: outsideFile)
+
+        let projects = [ProjectRef(name: "Shop", path: dir.path)]
+        try FileManager.default.createSymbolicLink(at: dir.appendingPathComponent("src/alias"), withDestinationURL: insideFile)
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "src/alias", withinRoot: dir.path) == nil)
+        #expect(MacDiffPathResolver.trustedProjectRoot(projectName: "Shop", recordedProjects: projects + projects) == nil)
+        let resolved = MacDiffPathResolver.resolveFileURL(relativePath: "src/a.swift", projectName: "Shop", recordedProjects: projects, isLocalSession: true, isDemo: false)
+        #expect(resolved?.lastPathComponent == "a.swift")
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "../secret.txt", projectName: "Shop", recordedProjects: projects, isLocalSession: true, isDemo: false) == nil)
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "/etc/hosts", projectName: "Shop", recordedProjects: projects, isLocalSession: true, isDemo: false) == nil)
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "src/escape.txt", projectName: "Shop", recordedProjects: projects, isLocalSession: true, isDemo: false) == nil)
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "src/a.swift", projectName: "Shop", recordedProjects: projects, isLocalSession: false, isDemo: false) == nil)
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "src/a.swift", projectName: "Shop", recordedProjects: projects, isLocalSession: true, isDemo: true) == nil)
+        #expect(MacDiffPathResolver.resolveFileURL(relativePath: "src/a.swift", projectName: "Unknown", recordedProjects: projects, isLocalSession: true, isDemo: false) == nil)
+
+        let deleted = DiffRowLine(id: "d", kind: .deletion, text: "old()", oldLine: 10, newLine: nil, words: [], tokens: [], key: DiffLineKey(path: "src/a.swift", side: "old", line: 10))
+        let shiftedContext = DiffRowLine(id: "c", kind: .context, text: "keep()", oldLine: 11, newLine: 10, words: [], tokens: [], key: DiffLineKey(path: "src/a.swift", side: "new", line: 10))
+        #expect(MacDiffCodeView.isComposerAnchor(for: deleted, selectedRange: 10...10, quoteOld: true))
+        #expect(!MacDiffCodeView.isComposerAnchor(for: shiftedContext, selectedRange: 10...10, quoteOld: true))
+        #expect(MacDiffCodeView.accessibilitySummary(for: deleted) == "Removed line 10: old()")
+        #expect(MacDiffCodeView.accessibilitySummary(for: shiftedContext) == "Line 10: keep()")
+
+        let range = InlineDiffComment(path: "src/a.swift", line: 10, endLine: 11, text: "Keep both.", old: true)
+        let ranged = MacDiffCommentIndex(saved: [], queued: [range])
+        #expect(ranged.queued(for: shiftedContext) == [range])
+        #expect(ranged.queued(for: deleted).isEmpty)
+        let index = MacDiffCommentIndex(saved: [], queued: [noteA], scope: nil, patch: nil)
+        #expect(index.queued(for: deleted).isEmpty)
+        let matchingDeleted = DiffRowLine(id: "d2", kind: .deletion, text: "old()", oldLine: 10, newLine: nil, words: [], tokens: [], key: DiffLineKey(path: "Sources/A.swift", side: "old", line: 10))
+        #expect(index.queued(for: matchingDeleted) == [noteA])
+        #expect(index.queuedCount(for: "Sources/A.swift") == 1)
+
+        await join(store, "alice")
+        store.chats.taskSendBackNotes["task-a"] = "Keep the existing header"
+        store.chats.taskApprovalNotes["task-a"] = "Run tests too"
+        store.chats.taskQuestionNotes["task-a"] = "Prefer option B"
+        store.chats.taskSendBackNotes["task-b"] = "Other task note"
+        #expect(store.chats.taskSendBackNotes["task-a"] == "Keep the existing header")
+        #expect(store.chats.taskApprovalNotes["task-a"] == "Run tests too")
+        #expect(store.chats.taskQuestionNotes["task-a"] == "Prefer option B")
+        #expect(store.chats.taskSendBackNotes["task-b"] == "Other task note")
+        await join(store, "sam")
+        #expect(store.chats.taskSendBackNotes.isEmpty)
+        #expect(store.chats.taskApprovalNotes.isEmpty)
+        #expect(store.chats.taskQuestionNotes.isEmpty)
     }
 }

@@ -1,55 +1,91 @@
 import Foundation
 
 public struct SessionInfoModel: Equatable, Sendable {
-    public struct Fact: Equatable, Sendable {
+    public enum Group: Equatable, Sendable {
+        case timing, agent, usage, access, place
+    }
+
+    public struct Fact: Equatable, Sendable, Identifiable {
+        public enum Kind: Equatable, Sendable {
+            case text, provider, code, elapsed, count(Int), process(Int), missing
+        }
+
+        public let group: Group
         public let label: String
         public let value: String
+        public let kind: Kind
+
+        public init(_ group: Group, _ label: String, _ value: String, _ kind: Kind = .text) {
+            self.group = group
+            self.label = label
+            let unsafe = value.unicodeScalars.contains { $0.properties.generalCategory == .control || $0.properties.isBidiControl }
+            self.value = unsafe ? "Hidden" : value
+            self.kind = unsafe ? .missing : kind
+        }
+
+        public var id: String {
+            if case .process(let pid) = kind { return "pid-\(pid)" }
+            return label
+        }
+
+        public var copyValue: String? {
+            switch kind {
+            case .count(let n), .process(let n): String(n)
+            case .missing: nil
+            default: value
+            }
+        }
     }
 
     public let live: Bool
     public let facts: [Fact]
 
-    public init(_ info: SessionInfo) {
+    public init(_ info: SessionInfo, grouped: Bool = false) {
         live = info.live
         var rows: [Fact] = []
-        func add(_ label: String, _ value: String?) {
+        func add(_ group: Group, _ label: String, _ value: String?, _ kind: Fact.Kind = .text) {
             guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-            rows.append(Fact(label: label, value: value))
+            rows.append(Fact(group, label, value, kind))
         }
 
-        add("Agent", info.provider.map(Self.agent))
-        add("Model", info.model)
-        add("Effort", info.effort?.capitalized)
+        add(.agent, grouped ? "Provider" : "Agent", info.provider.map(Self.agent), .provider)
+        add(.agent, "Model", info.model, .code)
+        add(.agent, "Effort", info.effort?.capitalized)
         if info.requestedEffort != info.effort {
-            add("Requested effort", info.requestedEffort?.capitalized)
+            add(.agent, "Requested effort", info.requestedEffort?.capitalized)
         }
-        add("Started", Self.date(info.startedAt))
-        if !info.live { add(info.threadId == nil ? "Finished" : "Last reply ended", Self.date(info.finishedAt)) }
+        add(.timing, "Started", Self.date(info.startedAt))
+        if !info.live { add(.timing, info.threadId == nil ? "Finished" : "Last reply ended", Self.date(info.finishedAt)) }
         if let ms = info.elapsedMs, ms >= 0 {
             let label = info.latestTurnOnly == true ? "Last turn" : info.threadId == nil ? "Elapsed" : "Time working"
             let duration = Duration.milliseconds(ms).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated))
-            add(label, ms > 0 && ms < 1000 ? "Under a second" : duration)
+            add(.timing, label, ms > 0 && ms < 1000 ? "Under a second" : duration, .elapsed)
         }
 
-        add("Input tokens", info.tokensIn?.formatted())
-        add("Output tokens", info.tokensOut?.formatted())
-        add("Cache reads", info.cacheRead?.formatted())
-        add("Cache writes", info.cacheWrite?.formatted())
+        for (label, count) in [("Input tokens", info.tokensIn), ("Output tokens", info.tokensOut),
+                               ("Cache reads", info.cacheRead), ("Cache writes", info.cacheWrite)] {
+            if let count, count >= 0 { add(.usage, label, count.formatted(), .count(count)) }
+        }
+        if grouped && !rows.contains(where: { $0.group == .usage }) {
+            add(.usage, "Tokens", "Not reported", .missing)
+        }
         let amount = info.costUsd.flatMap(Self.dollars)
         if info.coveredByPlan == true {
-            add("Cost", amount.map { "Covered by plan (\($0) equivalent)" } ?? "Covered by plan")
-        } else {
-            add("Cost", amount)
+            add(.usage, "Cost", amount.map { "Covered by plan (\($0) equivalent)" } ?? "Covered by plan")
+        } else if let amount {
+            add(.usage, "Cost", amount)
+        } else if grouped {
+            add(.usage, "Cost", "Not reported", .missing)
         }
 
-        add("Session ID", info.providerSessionId)
-        add("Project", info.project)
-        add("Folder", info.folder)
-        add("Branch", info.branch)
-        add("Access", info.access)
+        add(.agent, "Session ID", info.providerSessionId, .code)
+        add(.place, "Project", info.project)
+        add(.place, "Folder", info.folder, .code)
+        add(.place, "Branch", info.branch, .code)
+        add(.access, grouped ? "Computer" : "Access", info.access)
         switch info.network {
-        case "open": add("Network", "Unrestricted")
-        case "allowlist": add("Network", "Approved hosts only")
+        case "open": add(.access, "Network", "Unrestricted")
+        case "allowlist": add(.access, "Network", "Approved hosts only")
         default: break
         }
 
@@ -62,9 +98,9 @@ public struct SessionInfoModel: Equatable, Sendable {
                 if let bytes = process.rssBytes {
                     parts.append(bytes.formatted(.byteCount(style: .memory)))
                 }
-                add(process.group ? "Process group" : "Process", parts.joined(separator: " · "))
+                add(.place, process.group ? "Process group" : "Process", parts.joined(separator: " · "), .process(process.pid))
             }
-            if info.moreProcesses == true { add("Processes", "Partial list") }
+            if info.moreProcesses == true { add(.place, "Processes", "Partial list") }
         }
         facts = rows
     }

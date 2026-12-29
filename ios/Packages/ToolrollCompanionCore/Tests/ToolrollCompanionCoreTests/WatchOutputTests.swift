@@ -2,6 +2,15 @@ import Foundation
 import Testing
 @testable import ToolrollCompanionCore
 
+@Test("The activity and terminal keep the author of each live update")
+func liveAuthors() throws {
+    let records = try JSONDecoder().decode([LiveRecord].self, from: repoFixture("live-words.json"))
+    let rows = WatchActivity.rows(records.map { WatchEntry($0) }, live: true)
+    #expect(rows.map(\.latestLine) == ["Reading the tests", "Toolroll · Part 4 of 14", "Reviewer · Checking totals"])
+    let text = String(decoding: WatchOutput(records).replay(after: 0), as: UTF8.self)
+    #expect(text == "Reading the tests\r\nToolroll › Part 4 of 14\r\nReviewer › Part 4 of 14\r\nReviewer › Checking totals\r\n")
+}
+
 @Test("Records cannot inject clipboard, link, query or cursor controls even across record boundaries")
 func watchOutputEscapesControls() throws {
     let attacks = [

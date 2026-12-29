@@ -64,6 +64,9 @@ export function taskFingerprintParts(store: Store, root: string, now: Date, live
       (SELECT coalesce(group_concat(c.task_ref || ':' || c.lease_id || ':' || c.lease_generation), '')
          FROM claim c WHERE c.task_ref IN (SELECT ref FROM family) AND c.released_at IS NULL AND c.expires_at > ?4) AS leases,
       (SELECT count(*) || ':' || coalesce(max(d.id), 0) || ':' || coalesce(sum(d.state = 'answered'), 0) FROM decision d JOIN run r ON r.id = d.run WHERE r.task_ref IN (SELECT ref FROM family)) AS decisions,
+      (SELECT group_concat(json_array(r.id, k.updated_at, a.kind, a.at))
+         FROM run r LEFT JOIN run_check k ON k.run=r.id LEFT JOIN run_activity a ON a.run=r.id
+         WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL AND (r.role='reviewer' OR r.phase='verifying-proof')) AS watching,
       (SELECT coalesce(max(c.id), 0) FROM run_checkpoint c WHERE c.task_ref IN (SELECT ref FROM family)) AS progress,
       (SELECT coalesce(group_concat(r.id || ':' || coalesce(a.kind, '') || ':' || coalesce(a.at, '')), '')
          FROM run r LEFT JOIN run_activity a ON a.run = r.id WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS activity,
@@ -77,7 +80,7 @@ export function taskFingerprintParts(store: Store, root: string, now: Date, live
   if (row === undefined) return null;
   return {
     at: shortHash(Object.values(row)),
-    structural: shortHash([row["tasks"], row["runs"], row["leases"], row["decisions"], row["progress"], row["ledger"]]),
+    structural: shortHash([row["tasks"], row["runs"], row["leases"], row["decisions"], row["progress"], row["watching"], row["ledger"]]),
     now: shortHash([row["activity"], row["board"], row["workers"]]),
   };
 }
@@ -137,14 +140,13 @@ export function liveTaskNowWave(store: Store, root: string, now: Date): LiveTask
   if (machineChecked(store, picked.taskId)) return null;
   const { taskId, run } = picked;
   let plain: RunActivity | null = null;
-  let local: RunActivity | null = null;
   return {
     taskId,
     rootId: root,
     repo,
     runId: run.id,
     activityFor: (localLive: boolean) => {
-      if (localLive) return local ??= runActivityOf(store, run, now, true);
+      if (localLive) return runActivityOf(store, run, now, true);
       return plain ??= runActivityOf(store, run, now, false);
     },
   };

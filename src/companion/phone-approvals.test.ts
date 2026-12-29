@@ -10,6 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { sendFinding, escalateFindingToPerson } from "../findings.js";
+import { liveCommandsShown, savedCommands } from "../live-detail.js";
+import { canvasProjectId } from "../canvas-reads.js";
+import { canvasIdKey } from "./canvas.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { flowFromSteps } from "../flows.js";
@@ -42,6 +45,9 @@ test("every phone method has a policy and unknown routes fail closed", () => {
   for (const [method, params, expected] of [
     ["task.respond", { action: "task-reply" }, "flow.task-reply"],
     ["task.respond", { action: "release-hold" }, "flow.release-hold"],
+    ["task.respond", { action: "check-stop" }, "flow.check-stop"],
+    ["passkey.policy", { action: "commands" }, "policy.commands"],
+    ["models.set.v1", { action: "routing" }, "policy.routing"],
     ["task.scope", {}, "flow.task.scope"], ["finding.close", {}, "flow.finding.close"],
     ["task.archive", { challenge: "bound" }, "flow.task.archive"],
     ["task.archive", {}, "restore"], ["task.restore", {}, "restore"], ["task.delete", {}, "restore"],
@@ -56,7 +62,7 @@ test("every phone method has a policy and unknown routes fail closed", () => {
   ] as const) expect(phoneAct(method, params), method).toBe(expected);
   expect(cardAct("hold", undefined)).toBe("control");
   for (const act of ["release", "exception", "protected", "policy", "policy.fast", "policy.secret",
-    "update.start", "update.cancel", "update.rollback"] as const) expect(PHONE_COVERAGE[act], act).toBe("live");
+    "flow.check-stop", "policy.commands", "policy.routing", "update.start", "update.cancel", "update.rollback"] as const) expect(PHONE_COVERAGE[act], act).toBe("live");
   for (const act of ["ship", "land", "publish"] as const) expect(PHONE_COVERAGE[act], act).toBe("session");
   expect(new Set(Object.keys(cardActs))).toEqual(new Set([...PHONE_SHARED_ACTIONS, ...PHONE_TASK_ACTIONS]));
   expect(cardAct("task_action", "stop_waiting")).toBe("policy");
@@ -305,6 +311,10 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     const doneHold = store.activeHolds(refId, clock())[0]!.id;
     expect(await w.call(phone, "task.unhold", { task: "t-hold", hold: doneHold, idempotencyKey: KEY(5) })).toMatchObject({ released: true });
     expect(store.getTask("t-hold")?.state).toBe("done");
+    store.holdOwned({ taskRef: refId, ownerKind: "operator", ownerId: `project-delete:${refId}`, until: null, reason: "Deleting" }, clock());
+    const lock = store.activeHolds(refId, clock())[0]!;
+    expect(await codeOf(() => w.call(phone, "task.unhold", { task: "t-hold", hold: lock.id, idempotencyKey: KEY(6) }))).toBe("stale_hold");
+    expect(store.activeHolds(refId, clock())).toEqual([lock]);
   });
 
   test("blocker and protected waivers require a live passkey bound to the candidate and note even in a session", async () => {
@@ -386,7 +396,7 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     store.hold(ref, "Waiting", null, clock());
     await enrollAndUnlock(a, phone, key, handle(), { coverage: 1 });
     clockAt += 899_999;
-    const { id: target, digest } = phoneHold(store, ref, repo, clock())!;
+    const { id: target, digest } = phoneHold(store, ref, repo, clock())!.offer;
     const fields = { action: "release-hold", task, target, digest };
     const request = await a.approvalChallenge(phone, { ...fields, verb: "flow" }) as { challenge: string };
     expect(request).toMatchObject({ sessionEligible: true });
@@ -515,6 +525,72 @@ describe("the window's bounds (Codex final #2, #3, #4)", () => {
   });
 });
 
+
+test("only the current owner can show commands, once per signed choice even with an unlocked phone", async () => {
+  const phone = pairPhone("dev-commands"), other = pairPhone("dev-other"), handlers = actions(), key = simulatedPasskey();
+  await enrollAndUnlock(handlers, phone, key, handle());
+  const project = canvasProjectId(repo, canvasIdKey(store));
+  const all = { action: "commands", project: "all", on: true, inherit: false };
+  const one = { ...all, project };
+  const sign = async (terms: typeof all) => {
+    const asked = await handlers.approvalChallenge(phone, { verb: "policy", ...terms }) as { challenge: string };
+    const title = terms.project === "all" ? "All projects" : "app";
+    expect(asked).toMatchObject({ freshApproved: false, binding: { ...terms, title },
+      wording: title + (terms.inherit ? ": use the default and show" : ": show") + " commands and output for new runs" });
+    return { ...terms, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()) };
+  };
+  const submit = (params: Record<string, unknown>, actor = phone) => codeOf(() => handlers.passkeyPolicy(actor, params));
+  expect(await handlers.passkeyStatus(phone)).toMatchObject({ commands: { on: false, projects: [] } });
+  expect(await submit(all)).toBe("passkey_step_up_required");
+  expect(await submit({ ...all, useFreshSession: true })).toBe("invalid_params");
+  expect(await submit({ ...one, project: repo, on: false })).toBe("not_found");
+  expect(await submit({ ...one, on: false })).toBe("ok");
+  const altered = await sign(all);
+  expect(await submit({ ...altered, project })).toBe("passkey_failed");
+  expect.soft(await submit(altered)).toBe("passkey_failed");
+  const signed = await sign(all);
+  expect(await submit(signed, other)).toBe("passkey_failed");
+  expect(await submit(signed, { ...phone, workspaceId: "elsewhere" })).toBe("refused");
+  expect(await submit(signed)).toBe("ok");
+  expect(await handlers.passkeyStatus(phone)).toMatchObject({ commands: { on: true, projects: [{ id: project, name: "app", on: false }] } });
+  expect(liveCommandsShown(store, repo)).toBe(false);
+  const reset = { ...one, inherit: true };
+  expect(await submit({ ...reset, on: false })).toBe("changed");
+  expect(await submit(reset)).toBe("passkey_step_up_required");
+  const stale = await sign(reset);
+  expect(await submit({ ...all, on: false })).toBe("ok");
+  expect(await submit(stale)).toBe("changed");
+  expect(await submit(await sign(all))).toBe("ok");
+  expect.soft(await submit(stale)).toBe("passkey_failed");
+  expect(await submit({ ...await sign(reset), inherit: false })).toBe("passkey_failed");
+  const approved = await sign(reset);
+  expect(await submit(approved)).toBe("ok");
+  expect(savedCommands(store, repo)).toBeNull();
+  expect(liveCommandsShown(store, repo)).toBe(true);
+  expect(await submit({ ...all, on: false })).toBe("ok");
+  expect(await submit(signed)).toBe("passkey_failed");
+  expect(await submit(await sign(all))).toBe("ok");
+  const pending = await sign(all);
+  expect(addApprover(store, "bea", clock(), { name: "alex", token }).ok).toBe(true);
+  expect(liveCommandsShown(store, repo)).toBe(false);
+  const status = await handlers.passkeyStatus(phone) as { commands: { notice: string } };
+  expect(status).toMatchObject({ commands: { on: false, canEnable: false, notice: expect.any(String) } });
+  const operator = pairPhone("dev-operator", "bea");
+  expect(await handlers.passkeyStatus(operator)).toMatchObject({ commands: { on: false, canEnable: false, notice: null } });
+  const dismiss = { action: "commands", dismiss: status.commands.notice };
+  expect(await submit(dismiss, operator)).toBe("changed");
+  expect(await submit(dismiss)).toBe("ok");
+  expect(await submit(dismiss)).toBe("changed");
+  expect(store.setAccountProjects("bea", [repo], "alex", clock()).ok).toBe(true);
+  const bea = pairPhone("dev-bea", "bea");
+  expect(await handlers.passkeyStatus(bea)).not.toHaveProperty("commands");
+  expect(await submit(pending, bea)).toBe("refused");
+  expect(await submit(pending)).toBe("refused");
+  expect(await submit({ ...all, on: false })).toBe("ok");
+  expect(store.revokeAccount("bea", "alex", clock()).ok).toBe(true);
+  expect(await submit(pending)).toBe("passkey_failed");
+  expect(liveCommandsShown(store, repo)).toBe(false);
+});
 
 test("Fast signs its own exact preview, ends the window and restores the phone's saved 8 hours", async () => {
   const { setOwnerMode } = await import("../owner-mode.js");

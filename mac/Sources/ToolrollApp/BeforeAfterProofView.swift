@@ -318,6 +318,7 @@ public struct BeforeAfterProofView: View {
         let result = await Task.detached(priority: .userInitiated) {
             CanvasVisualDiff.compare(before: bCG, after: aCG, maxWidth: 640)
         }.value
+        guard !Task.isCancelled else { return }
         visualDiff = result
     }
 }
@@ -624,9 +625,22 @@ struct TaskBeforeAfterProofLoader: View {
     let compact: Bool
     let onPinNote: (() -> Void)?
 
-    @State private var beforeImage: NSImage? = nil
-    @State private var afterImage: NSImage? = nil
-    @State private var proofTitle: String = ""
+    private struct ProofKey: Equatable {
+        let session: UUID
+        let task: String
+        let shots: [TaskResultScreenshot]
+        let baseline: String?
+        let latest: String?
+        let capture: String?
+    }
+
+    private struct Proof {
+        let before: NSImage
+        let after: NSImage
+        let title: String
+    }
+
+    @State private var resolved: (key: ProofKey, proof: Proof?)?
 
     private var linkedPin: CanvasPin? {
         store.linkedCanvasPins(forTaskId: row.id, projectName: row.project).first
@@ -654,68 +668,61 @@ struct TaskBeforeAfterProofLoader: View {
         return (first, last, label)
     }
 
-    private var loadKey: String {
-        let shotKey = screenshots.map(\.url).joined(separator: "|")
-        let boardKey = "\(linkedArtboard?.baselineImagePath ?? "")|\(linkedArtboard?.latestImagePath ?? "")"
-        return "\(row.id)|\(shotKey)|\(boardKey)"
-    }
-
     var body: some View {
-        VStack(spacing: 0) {
-            if let beforeImage, let afterImage {
-                BeforeAfterProofView(
-                    title: proofTitle.isEmpty ? (row.project ?? "Visual proof") : proofTitle,
-                    beforeImage: beforeImage,
-                    afterImage: afterImage,
-                    compact: compact,
-                    onOpenCanvas: { store.openCanvas(for: row.project) },
-                    onPinNote: onPinNote
-                )
+        let board = linkedArtboard
+        let key = ProofKey(session: store.pageSessionID, task: row.id, shots: screenshots,
+                           baseline: board?.baselineImagePath, latest: board?.latestImagePath, capture: board?.captureKey)
+        let pair = screenshotPair
+        let boardPair = key.baseline != nil && key.latest != nil && key.baseline != key.latest
+        let mixed = (key.baseline ?? key.latest) != nil && !screenshots.isEmpty
+        if pair != nil || boardPair || mixed {
+            Group {
+                if let resolved, resolved.key == key {
+                    if let proof = resolved.proof {
+                        BeforeAfterProofView(
+                            title: proof.title.isEmpty ? (row.project ?? "Visual proof") : proof.title,
+                            beforeImage: proof.before,
+                            afterImage: proof.after,
+                            compact: compact,
+                            onOpenCanvas: { store.openCanvas(for: row.project) },
+                            onPinNote: onPinNote
+                        )
+                    } else {
+                        Text("Couldn’t load the comparison.").foregroundStyle(.secondary)
+                    }
+                } else {
+                    Color.clear.accessibilityHidden(true)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: compact ? 214 : 286, alignment: .topLeading)
+            .task(id: key) {
+                let proof = await resolveImages(board: board)
+                guard !Task.isCancelled, key.session == store.pageSessionID else { return }
+                resolved = (key, proof)
             }
         }
-        .task(id: loadKey) {
-            await resolveImages()
-        }
     }
 
-    private func resolveImages() async {
+    private func resolveImages(board: CanvasArtboard?) async -> Proof? {
         if let pair = screenshotPair {
             async let bData = store.loadTaskEvidenceImage(urlPath: pair.before.url)
             async let aData = store.loadTaskEvidenceImage(urlPath: pair.after.url)
             let (b, a) = await (bData, aData)
+            guard !Task.isCancelled else { return nil }
             if let b, let a, let bImg = NSImage(data: b), let aImg = NSImage(data: a) {
-                beforeImage = bImg
-                afterImage = aImg
-                proofTitle = pair.title
-                return
+                return Proof(before: bImg, after: aImg, title: pair.title)
             }
         }
-
-        if let board = linkedArtboard,
-           let basePath = board.baselineImagePath,
-           let latestPath = board.latestImagePath,
-           basePath != latestPath,
-           let bImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1440),
-           let aImg = CanvasThumbnailCache.shared.image(atPath: latestPath, maxPixelDimension: 1440) {
-            beforeImage = bImg
-            afterImage = aImg
-            proofTitle = board.title ?? board.route
-            return
+        guard let board, let basePath = board.baselineImagePath ?? board.latestImagePath,
+              let before = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1440) else { return nil }
+        if let latest = board.latestImagePath, latest != basePath,
+           let after = CanvasThumbnailCache.shared.image(atPath: latest, maxPixelDimension: 1440) {
+            return Proof(before: before, after: after, title: board.title ?? board.route)
         }
-
-        if let board = linkedArtboard,
-           let basePath = board.baselineImagePath ?? board.latestImagePath,
-           let singleShot = screenshots.first,
-           let bImg = CanvasThumbnailCache.shared.image(atPath: basePath, maxPixelDimension: 1440),
-           let aData = await store.loadTaskEvidenceImage(urlPath: singleShot.url),
-           let aImg = NSImage(data: aData) {
-            beforeImage = bImg
-            afterImage = aImg
-            proofTitle = board.title ?? board.route
-            return
+        if let shot = screenshots.first, let data = await store.loadTaskEvidenceImage(urlPath: shot.url),
+           !Task.isCancelled, let after = NSImage(data: data) {
+            return Proof(before: before, after: after, title: board.title ?? board.route)
         }
-
-        beforeImage = nil
-        afterImage = nil
+        return nil
     }
 }

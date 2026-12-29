@@ -217,7 +217,12 @@ Use the shared `--tr-type-*` scale on web and semantic `DesignTokens.type…` fo
 
 Use a four-point grid with steps of 4, 8, 12, 16, 20, 24 and 32. Give inset groups 16pt side margins on iPhone, 20pt in Mac forms, 16px on web phones and 24px on desktop web. Aim for 28–32pt list rows on Mac and 44pt on iPhone. Touch targets are at least 44pt or 44 CSS pixels. Desktop web buttons are 32px high.
 
-Use the system sheet radius. Groups use 10 on Mac and older iOS, system groups on OS 26. Cards use 12, fields 8 (the current web kit uses 12) and composers 24 on desktop or 28 on phones. Buttons use the native capsule on iOS 26 and 6 on Mac. Separate content with fills. Reserve shadows for floating layers, with an 8px offset, 24px blur and black at 12% in light or 40% in dark.
+Use continuous corners and `DesignTokens.Radius` on Apple platforms. On iPhone and iPad use 8pt for small elements,
+18pt for fields, 20pt for cards and 28pt for composers and shelves. On Mac use 6, 10, 14 and 24pt respectively.
+For a box inside another box, subtract the padding from the outer radius, with the small radius as the minimum.
+System lists, sheets and native buttons keep their system shape.
+
+Separate content with fills. Reserve shadows for floating layers, with an 8px offset, 24px blur and black at 12% in light or 40% in dark.
 
 ## Status glyph vocabulary
 

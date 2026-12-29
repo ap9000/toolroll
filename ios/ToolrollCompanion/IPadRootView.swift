@@ -165,8 +165,7 @@ struct IPadRootView: View {
                 appState: appState,
                 taskId: target.taskId,
                 run: target.run,
-                title: target.title,
-                steer: appState.steps(target.taskId).value?.steer
+                title: target.title
             )
         }
         .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }

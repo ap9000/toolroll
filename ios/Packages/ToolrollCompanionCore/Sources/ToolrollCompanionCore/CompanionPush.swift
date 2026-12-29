@@ -147,3 +147,54 @@ public enum CompanionPushWithdrawal {
         return .needsYou
     }
 }
+
+/// The icon is shared by all sessions. Only one system write may be outstanding, including across a switch.
+@MainActor
+public final class CompanionBadgeWriter {
+    public typealias Completion = @MainActor @Sendable (Bool) -> Void
+    private let write: @MainActor (Int, @escaping Completion) -> Void
+    private var generation: UInt64 = 0
+    private var applied: Int?
+    private var pending: Int?
+    private var writing = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    // A silent notification must finish its badge update before returning control to iOS.
+    public func waitForWrites() async {
+        guard writing else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    public init(write: @escaping @MainActor (Int, @escaping Completion) -> Void) {
+        self.write = write
+    }
+
+    public func reset() {
+        generation &+= 1
+        applied = nil
+        pending = nil
+    }
+
+    public func submit(_ count: Int) {
+        pending = max(0, count)
+        drain()
+    }
+
+    private func drain() {
+        guard !writing, let count = pending else { return }
+        pending = nil
+        guard count != applied else { return }
+        writing = true
+        let started = generation
+        write(count) { [weak self] success in
+            guard let self else { return }
+            self.writing = false
+            if started == self.generation { self.applied = success ? count : nil }
+            self.drain()
+            if !self.writing {
+                for waiter in self.waiting { waiter.resume() }
+                self.waiting.removeAll()
+            }
+        }
+    }
+}

@@ -666,7 +666,7 @@ describe("the pool, against real git", () => {
     expect(existsSync(join(resumed.worktree.path, "partial.ts"))).toBe(true);
   });
 
-  test.each(["no-handoff", "environment-blocked"])("work left by an attempt that ended before handing it in (%s) is saved to evidence and never reset (run 2085)", async reason => {
+  test.each(["no-handoff", "environment-blocked", "auth-expired"])("work left by an attempt that ended before handing it in (%s) is saved to evidence and never reset (run 2085)", async reason => {
     const pool = new WorktreePool(store, { root: join(base, "pool") });
     const evidence = join(base, "evidence");
     store.createTask({ id: "t-handoff", title: "keep unhanded work" }, T0);

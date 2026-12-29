@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 
 import { closeServer, createTestWorld } from "../test/test-world.js";
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { computerAccess } from "../test/approval-terms.js";
+import { computerAccess, stagePlanEdit } from "../test/approval-terms.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -2067,6 +2067,7 @@ describe("the phase route on the console (v47): one projection on the task page,
       csrf: csrfOf(html), sawDigest: store.getScope("payouts")!.digest,
       size: "medium", risky: "yes",
     })).status).toBe(303);
+    stagePlanEdit(store, evidenceRoot, "payouts", T0);
     store.setPlanState(store.refFor("built-in", "payouts").id, "drafted");
     const home = await page(cookie, "/");
     const row = workNeedsRowsOf(workspaceOf(home)).find(one => one.id === "payouts");

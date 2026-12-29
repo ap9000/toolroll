@@ -6,7 +6,9 @@ import { ACP_AGENTS, isAcpProvider } from "../src/acp-agents.js";
 import { adapterFor, type ProviderId } from "../src/provider.js";
 import { saveProviderKey, setAuthMode } from "../src/keys.js";
 import { piCredentialSnapshot, isolatedPiHome } from "../src/pi-build.js";
-import { run, type RunOptions } from "../src/exec.js";
+import { fakePid } from "./fake-pid.js";
+import { createRunHostDir, readRunHostExit, writeRunHostSpec, runHostExitPath, type RunHostAcpSpec, type RunHostExitRecord, type RunHostRecord } from "../src/run-host.js";
+import { run, type ExecResult, type RunOptions } from "../src/exec.js";
 
 export const now = () => new Date("2026-12-08T06:12:10Z");
 export const done = "STANDING-ORDERS-DONE-1234567890abcdef.json";
@@ -33,6 +35,7 @@ const piMessage = { role: "assistant", provider: "anthropic", model: "claude-son
 const piStart = { type: "session", version: 3, id: "s-1", timestamp: now().toISOString(), cwd: "/work" };
 const agy = file(join(import.meta.dirname, "fixtures/chat/agy-1.5.23.ndjson"))
   .replace('"event":"result"', '"event":"result","conversation_id":"conv_abc_1"');
+const shellOutput = [...Array.from({ length: 24 }, (_, i) => "Check " + i), "API_KEY=fixture-private", "Tests passed"].join("\n");
 const command = { type: "command_execution", id: "c", command: "npm test" };
 
 // Only the stream shape is provider-specific. The result file belongs to Toolroll.
@@ -40,11 +43,11 @@ function shellBuild(provider: "gemini" | "pi", planning: boolean) {
   const write = `${output(planning ? planFor(prompt) : { version: 2, status: "completed", conclusion: "Tests passed" })} > ${planning ? plan : done}`;
   return write + "\n" + (provider === "pi" ? output(piStart, { type: "agent_start" },
     { type: "tool_execution_start", toolCallId: "c", toolName: "bash", args: { command: "npm test" } },
-    { type: "tool_execution_end", toolCallId: "c", toolName: "bash", result: { content: [{ type: "text", text: "Tests passed" }] }, isError: false },
+    { type: "tool_execution_end", toolCallId: "c", toolName: "bash", result: { content: [{ type: "text", text: shellOutput }] }, isError: false },
     { type: "message_end", message: piMessage }, { type: "agent_end", messages: [] }, { type: "agent_settled", aborted: false })
     : output({ type: "init", session_id: "s-1", model: models.gemini },
       { type: "tool_use", tool_name: "run_shell_command", tool_id: "c", parameters: { command: "npm test" } },
-      { type: "tool_result", tool_id: "c", status: "success", output: "Tests passed" },
+      { type: "tool_result", tool_id: "c", status: "success", output: shellOutput },
       { type: "message", role: "assistant", content: "Tests passed" },
       { type: "result", status: "success", stats: { input_tokens: 900, output_tokens: 88, total_tokens: 988 } }));
 }
@@ -111,3 +114,42 @@ export function wire(provider: ProviderId) {
   return { root, home, cwd, provider, model, login, adapter, acp, bin, binary, log, env, options, buffered, program, standIn };
 }
 export type Wire = ReturnType<typeof wire>;
+
+export function finishedHost(w: Wire, runId: number, taskRef: number, leaseId: string, at: Date, result: ExecResult) {
+  const hostDir = join(w.root, "state", "host-" + runId);
+  mkdirSync(hostDir, { mode: 0o700 });
+  const record: RunHostRecord = {
+    v: 1, runId, taskRef, leaseId, hostDir, role: "builder", phase: "build", pid: fakePid(runId),
+    specPath: join(hostDir, "spec.json"), specDigest: "d".repeat(64), runtimeDist: w.root,
+    provider: w.provider, model: w.model, taskId: leaseId.slice(leaseId.indexOf("-") + 1), worktree: w.cwd,
+    branch: null, started: "fixture", lastSeq: 0, createdAt: at.toISOString(),
+  };
+  const exit: RunHostExitRecord = {
+    ...result, v: 1, runId, specDigest: record.specDigest, hostPid: record.pid, hostStarted: record.started,
+    lastSeq: 0, sessionId: null, stopped: false, stoppedByPlane: false, error: null, egressCounts: null, finishedAt: at.toISOString(),
+  };
+  writeFileSync(runHostExitPath(hostDir), JSON.stringify(exit), { mode: 0o600 });
+  return { record, context: null };
+}
+
+export async function hostedRefusal(w: Wire, runId: number, taskRef: number, leaseId: string, acp: RunHostAcpSpec) {
+  const hostDir = createRunHostDir(join(w.root, "state"), runId);
+  const { specPath, digest } = writeRunHostSpec({
+    v: 1, runId, runtimeDist: w.root, hostDir, transport: "acp", acp, owner: "contract",
+    file: "/bin/sh", args: [w.standIn(w.program("auth")), ...w.acp!.argv], cwd: w.cwd,
+    env: w.env, envAllowlist: [], secretEnv: [], processGroup: true,
+  });
+  const entry = new URL("../dist/run-host.js", import.meta.url).href;
+  const main = `import { runHostProcess } from ${JSON.stringify(entry)}; process.exit(await runHostProcess(process.argv[1], { gated: false }));`;
+  const host = await run(process.execPath, ["--input-type=module", "-e", main, specPath], w.options({ processGroup: true }));
+  const exit = readRunHostExit(hostDir);
+  if (!exit || exit.hostPid === process.pid || exit.code !== host.code) throw Error("No matching ACP host exit");
+  const record: RunHostRecord = {
+    v: 1, runId, taskRef, leaseId, hostDir, role: "builder", phase: "build", pid: exit.hostPid,
+    specPath, specDigest: digest, runtimeDist: w.root, provider: w.provider, model: w.model,
+    taskId: "auth", worktree: w.cwd, branch: "auth", started: exit.hostStarted ?? "fixture",
+    // This handoff starts after the host has exited and all its process events have been accounted for.
+    lastSeq: exit.lastSeq, createdAt: now().toISOString(),
+  };
+  return { exit, record, context: null };
+}

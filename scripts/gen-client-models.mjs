@@ -97,10 +97,17 @@ function normalizeSchemaShape(s) {
 }
 
 // Canonical type name mappings by JSON Schema path (from `engineJsonSchemas()`).
+const planReadingTypes = (prefix) => Object.fromEntries(Object.entries({
+  "": "PlanReading", ".checks[]": "PlanCheck", ".brief": "PlanBrief",
+  ".brief.gains[]": "PlanBenefit", ".brief.keeps[]": "PlanBenefit", ".brief.checks[]": "PlanCheckName",
+}).map(([suffix, name]) => [prefix + suffix, { rust: name, swift: name }]));
+
 const PATH_TYPE_NAMES = {
   "responses.sessionInfo": { rust: "SessionInfo", swift: "SessionInfo" },
   "responses.sessionInfo.processes[]": { rust: "SessionProcess", swift: "SessionProcess" },
 
+  ...planReadingTypes("responses.stepCards.cards[].terms.reading"),
+  ...planReadingTypes("responses.approvalCard.reading"),
   // LiveSession
   "responses.liveSessionWindow": { rust: "LiveSessionWindow", swift: "LiveSessionWindow" },
   "responses.liveSessionWindow.session": { rust: "SessionRef", swift: "LiveSessionRef", kind: "tagged_union", tag: "kind" },
@@ -153,6 +160,10 @@ const PATH_TYPE_NAMES = {
   "responses.workRows.limits[]": { rust: "ProviderLimit", swift: "ProviderLimit" },
 
   // Step cards
+  "responses.stepCards.question": { rust: "StepDecision", swift: "StepQuestion" },
+  "responses.stepCards.question.options[]": { rust: "StepDecisionOption", swift: "StepQuestion.Option" },
+  "responses.stepCards.steer": { rust: "StepSteer", swift: "StepSteer" },
+  "responses.stepCards.liveProgress": { rust: "StepLiveProgress", swift: "StepLiveProgress" },
   "responses.stepCards": { rust: "StepCards", swift: "StepCards" },
   "responses.stepCards.recovery": { rust: "StepRecovery", swift: "StepRecovery" },
   "responses.stepCards.recovery.choices[]": { rust: "RecoveryChoice", swift: "RecoveryChoice" },
@@ -251,6 +262,7 @@ const PATH_TYPE_NAMES = {
   "responses.leadChat.messages[].work.parts[]": { rust: "LeadWorkPart", swift: "LeadWorkPart", kind: "tagged_union", tag: "kind" },
   "responses.leadChat.messages[].work.parts[]#work.calls[]": { rust: "LeadWorkCall", swift: "LeadWorkCall" },
   "responses.leadChat.messages[].cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
+  "responses.leadChat.messages[].cards[].taskNeed": { rust: "LeadTaskNeed", swift: "LeadTaskNeed" },
   "responses.leadChat.messages[].cards[].card": { rust: "ChatCard", swift: "ChatCard" },
   "responses.leadChat.messages[].cards[].card.activity": { rust: "CardActivity", swift: "CardActivity" },
   "responses.leadChat.messages[].cards[].card.activity.unblock": { rust: "CardUnblock", swift: "CardUnblock" },
@@ -502,6 +514,7 @@ const PATH_TYPE_NAMES = {
   "responses.chatThread.items[]#message.blocks[]#list.items[]": { rust: "RoadmapMarkdownListItem", swift: "RoadmapMarkdownListItem" },
   "responses.chatThread.items[]#message.blocks[]#list.items[].pieces[]": { rust: "RoadmapMarkdownInline", swift: "RoadmapMarkdownInline", kind: "tagged_union", tag: "kind" },
   "responses.chatThread.items[]#message.cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
+  "responses.chatThread.items[]#message.cards[].taskNeed": { rust: "LeadTaskNeed", swift: "LeadTaskNeed" },
   "responses.chatThread.items[]#message.cards[].card": { rust: "ChatCard", swift: "ChatCard" },
   "responses.chatThread.items[]#message.cards[].card.activity": { rust: "CardActivity", swift: "CardActivity" },
   "responses.chatThread.items[]#message.cards[].card.activity.unblock": { rust: "CardUnblock", swift: "CardUnblock" },
@@ -1191,8 +1204,6 @@ const SWIFT_COMPANION_ENRICHMENTS = {
   StepCards: [
     { name: "passkey", swiftType: "StepPasskeyHints", optional: true },
     { name: "finish", swiftType: "StepFinish", optional: true },
-    { name: "question", swiftType: "StepQuestion", optional: true },
-    { name: "steer", swiftType: "StepSteer", optional: true },
   ],
   ResultDiff: [
     { name: "source", swiftType: "String", optional: true },
@@ -1307,7 +1318,7 @@ function generateSwift(contract, schemas, ir) {
     out.push("");
   }
 
-  // Emit companion enrichment supporting types (passkey, finish, question, steer)
+  // Emit companion enrichment supporting types (passkey, finish, question)
   out.push("public struct StepPasskeyHints: Codable, Equatable, Sendable {");
   out.push("    public let protectedWork: Bool?");
   out.push("    public let release: Bool?");
@@ -1463,17 +1474,6 @@ function generateSwift(contract, schemas, ir) {
   out.push("}");
   out.push("");
 
-  out.push("public struct StepSteer: Codable, Equatable, Sendable {");
-  out.push("    public let canSteer: Bool");
-  out.push("    public let reason: String?");
-  out.push("");
-  out.push("    public init(canSteer: Bool, reason: String? = nil) {");
-  out.push("        self.canSteer = canSteer");
-  out.push("        self.reason = reason");
-  out.push("    }");
-  out.push("}");
-  out.push("");
-
   // Emit LiveSessionId + LiveRecord + LiveSessionRef + LiveWindow
   out.push("public enum LiveSessionId: Codable, Equatable, Sendable {");
   out.push("    case run(Int)");
@@ -1604,7 +1604,7 @@ function generateSwift(contract, schemas, ir) {
   }
 
   for (const [name, t] of ir.swiftTypes.entries()) {
-    if (name.includes(".")) continue;
+    if (name.includes(".") || name === "StepQuestion") continue;
 
     if (name === "DiffLine") {
       out.push("public struct DiffLine: Codable, Equatable, Sendable, Identifiable {");

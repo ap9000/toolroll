@@ -21,8 +21,9 @@ import { withActor } from "../actor.js";
 import { approvalTermsOf, APPROVE_IN_BROWSER, NOTHING_TO_APPROVE } from "./engine-api.js";
 import type { ApprovalSummary } from "../approval-summary.js";
 
+let editPlan: ApprovalWorld["editPlan"];
 let world: LocalWorld, terminal: ApprovalWorld["terminal"], sentBack: ApprovalWorld["sentBack"], card: ApprovalWorld["card"];
-beforeEach(async () => { ({ world, terminal, sentBack, card } = await openApprovalWorld()); }, LOCAL_WORLD_SETUP_MS);
+beforeEach(async () => { ({ world, terminal, sentBack, card, editPlan } = await openApprovalWorld()); }, LOCAL_WORLD_SETUP_MS);
 afterEach(async () => { await world.close(); });
 
 const approved = (task: string) => approvalOf(world.store.getScope(task)).approved;
@@ -37,6 +38,10 @@ test("send back, the revision waits, the workbench reads its exact terms and app
   expect(approveCard?.terms?.revision).toMatch(/^This revises build #/);
   const read = await card(session, revision);
   expect(read).toMatchObject({ task: revision, problem: null });
+  expect(read.key).toBe(approveCard!.terms!.key);
+  expect(read.key).toBe(read.digest!.slice(0, 32));
+  expect(read.reading?.checks).toEqual(approveCard!.terms!.reading!.checks);
+  expect(read.reading?.broadFiles).toBe(world.store.getScope(revision)!.touches.length === 0);
   // The terms: the summary's rows (the revision's own sentence first), then the note it was sent back with.
   expect(read.terms[0]).toMatchObject({ label: "Revision", words: approveCard!.terms!.revision });
   expect(read.terms.at(-1)).toEqual({ label: "Sent back", words: "Round the tax to cents. (alex)" });
@@ -94,7 +99,14 @@ test("a stale or changed digest refuses and approves nothing", async () => {
   // Read again: a new digest for the new terms, and that yes stands.
   const again = await card(session, revision);
   expect(again.digest).not.toBe(first.digest);
-  expect((await session.act(`/t/${revision}/approve`, { digest: again.digest!, nonce: again.nonce!, token: "" })).body).toMatchObject({ outcome: "approved" });
+  editPlan(revision);
+  const wrongDocument = await session.act(`/t/${revision}/approve`, { digest: again.digest!, nonce: again.nonce!, token: "" });
+  expect(wrongDocument).toMatchObject({ status: 409, body: { outcome: "refused", words: expect.stringContaining("changed") } });
+  expect(approved(revision)).toBe(false);
+  const current = await card(session, revision);
+  expect(current.digest).not.toBe(again.digest);
+  expect(current.reading?.document).toContain("Check the results twice");
+  expect((await session.act(`/t/${revision}/approve`, { digest: current.digest!, nonce: current.nonce!, token: "" })).body).toMatchObject({ outcome: "approved" });
 });
 
 test("a token is never a person: no card and no yes for an API token, and a lead in the local owner's chain refuses inside the seal", async () => {
@@ -216,13 +228,19 @@ test("GET /t/<task>/approval?stepup=1 returns digest, nonce, and terms for nativ
   expect(approved(revision)).toBe(false);
 
   // Re-read fresh nonce and submit with real password.
-  const stepupCard2 = approvalCardSchema.parse(JSON.parse((await world.send(`/t/${revision}/approval?stepup=1`, "GET", { cookie: fullCookie, "x-toolroll-key": upgraded.key, accept: "application/json" })).body));
-  const okTry = await world.send(
+  const readMac = async () => approvalCardSchema.parse(JSON.parse((await world.send(`/t/${revision}/approval?stepup=1`, "GET", { cookie: fullCookie, "x-toolroll-key": upgraded.key, accept: "application/json" })).body));
+  const approveMac = (shown: typeof stepupCard) => world.send(
     `/t/${revision}/approve`,
     "POST",
     { cookie: fullCookie, origin: world.origin, "x-toolroll-key": upgraded.key, "x-toolroll-act": "in-place", "x-toolroll-client": "terminal", "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
-    new URLSearchParams({ csrf: upgraded.csrf, digest: stepupCard2.digest!, nonce: stepupCard2.nonce!, token: password }).toString(),
+    new URLSearchParams({ csrf: upgraded.csrf, digest: shown.digest!, nonce: shown.nonce!, token: password }).toString(),
   );
+  const old = await readMac();
+  editPlan(revision);
+  expect((await approveMac(old)).status).toBe(409);
+  expect(world.store.handle.prepare("SELECT 1 FROM scope_approval_vote WHERE task_id = ?").all(revision)).toEqual([]);
+  expect(approved(revision)).toBe(false);
+  const okTry = await approveMac(await readMac());
   expect(okTry.status).toBe(200);
   expect(["approved", "vote"]).toContain((JSON.parse(okTry.body) as { outcome: string }).outcome);
 });

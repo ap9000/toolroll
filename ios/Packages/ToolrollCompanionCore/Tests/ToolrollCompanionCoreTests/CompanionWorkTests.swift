@@ -159,7 +159,7 @@ func workRequests() throws {
 @Test("A Mac's terminal key hint reads as the phone's words")
 func phoneCopy() {
     #expect(DiffPhoneCopy.problem("The rest of this file can't be read here. Press w to see it in the browser.")
-        == "The rest of this file can't be read here. Open it on your Mac to see the rest.")
+        == "The rest of this file can't be read here. Open the full result to see the rest.")
     #expect(DiffPhoneCopy.problem("This file was removed by the change.") == "This file was removed by the change.")
 }
 
@@ -238,6 +238,43 @@ private actor ReplayingMac {
 @Test("an unclear answer is tried again with the same key, and the Mac's original outcome comes back")
 @MainActor
 func workActionRetrySameKey() async throws {
+    let submissions = SignedSubmissions()
+    let signed = WebAuthnAssertion(credentialId: "id", clientDataJSON: "data", authenticatorData: "auth", signature: "sig", userHandle: "person")
+    var signatures = 0
+    func submit(_ words: String, lost: Bool) async throws -> String {
+        try await submissions.run(["answer": words], key: "key-\(signatures)") {
+            signatures += 1
+            return ("proof-\(signatures)", signed)
+        } send: { submission in
+            if lost { throw CompanionConnectionError.closed }
+            return submission.key + submission.challenge
+        }
+    }
+    do {
+        _ = try await submit("Keep it", lost: true)
+        Issue.record("The connection should have dropped")
+    } catch CompanionConnectionError.closed {}
+    #expect(try await submit("Change it", lost: false) == "key-1proof-2")
+    #expect(try await submit("Keep it", lost: false) == "key-0proof-1")
+    let proof = ApprovalChallengeResponse(challenge: "answer", rpId: "toolroll.dev", allowCredentials: [], userVerification: "required",
+        verb: "flow", wording: "Answer", expiresAt: "", sessionEligible: true)
+    for alwaysAsk in [false, true] {
+        var sent: [SignedSubmissions.Submission] = []
+        func answer(retrying: Bool) async throws {
+            try await submissions.submit(["answer": "Yes"], allowSession: { !retrying || !alwaysAsk }, challenge: { proof },
+                confirm: { $0.sessionEligible == true ? .session : signed }) { submission in
+                sent.append(submission)
+                if !retrying { throw CompanionConnectionError.closed }
+                if submission.assertion == .session { throw CompanionRPCError(code: ApprovalCopy.stepUpRequired, message: "") }
+            }
+        }
+        await #expect(throws: CompanionConnectionError.closed) { try await answer(retrying: false) }
+        try await answer(retrying: true)
+        #expect(sent.map(\.assertion) == (alwaysAsk ? [.session, signed] : [.session, .session, signed]))
+        #expect(Set(sent.dropLast().map(\.key)).count == 1)
+        #expect(sent.first?.key != sent.last?.key)
+    }
+    #expect(ApprovalCopy.responseFailure(CompanionRPCError(code: "invalid_note", message: "Shorten the reply."))?.message == "Shorten the reply.")
     let mac = ReplayingMac()
     var n = 0
     let keys = ActionKeyLedger<WorkAction> { n += 1; return "key-\(n)" }

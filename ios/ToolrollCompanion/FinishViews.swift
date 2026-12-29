@@ -18,14 +18,10 @@ struct FinishSheetItem: Identifiable {
 
 // MARK: - Dock
 
-/// The task page's finishing step in its dock: one act (Open pull request, Merge, Land, Undo), where it stands, or a
-/// landing commit to bring in on the Mac.
 struct FinishDock: View {
     let offer: FinishOffer
     let enabled: Bool
-    let hasHandoff: Bool
     let onAct: (FinishRequest) -> Void
-    let onOpenOnMac: () -> Void
 
     var body: some View {
         switch offer {
@@ -42,23 +38,10 @@ struct FinishDock: View {
             header(title, detail)
         case .update:
             EmptyView() // FinishUpdateDock draws it
-        case .handoff(let title, let detail, let command):
-            VStack(alignment: .leading, spacing: 10) {
+        case .pullRequest(let title, let detail, let url):
+            VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
                 header(title, detail)
-                if let command {
-                    Text(command)
-                        .font(.footnote.monospaced())
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .textSelection(.enabled)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityLabel("Command: \(command)")
-                }
-                if hasHandoff {
-                    Button { onOpenOnMac() } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
-                        .buttonStyle(OutlineButtonStyle())
-                }
+                if let url { Link("View pull request", destination: url).frame(minHeight: DesignTokens.targetTouch) }
             }
         }
     }
@@ -93,9 +76,8 @@ struct FinishDock: View {
 /// If the reviewed terms change, show them again before asking for confirmation.
 struct FinishSheet: View {
     let appState: CompanionAppState
-    let request: FinishRequest
-    let hasHandoff: Bool
-    let onOpenOnMac: () -> Void
+    @State var request: FinishRequest
+    @State private var alternative: FinishRequest?
 
     private enum Phase: Equatable {
         case loading
@@ -149,6 +131,18 @@ struct FinishSheet: View {
 
     @ViewBuilder
     private func terms(_ terms: FinishTerms) -> some View {
+        if let options = terms.recovery, options.count > 1 {
+            Menu("Other recovery options") {
+                ForEach(["complete", "rollback", "dismiss"], id: \.self) { choice in
+                    if choice != terms.kind, let key = options[choice] {
+                        Button(choice == "complete" ? "Finish landing" : choice == "rollback" ? "Restore branch" : "Clear notice") {
+                            Task { await prepare(recoveryKey: key) }
+                        }
+                    }
+                }
+            }
+            .frame(minHeight: DesignTokens.targetTouch).disabled(appState.actionInFlight)
+        }
         VStack(spacing: 0) {
             ForEach(Array(facts(terms).enumerated()), id: \.offset) { index, fact in
                 if index > 0 { Divider().overlay(ToolrollTheme.hairline) }
@@ -187,15 +181,14 @@ struct FinishSheet: View {
     private func facts(_ terms: FinishTerms) -> [Fact] {
         let short = { (sha: String?) in sha.map { String($0.prefix(7)) } }
         switch terms.kind {
+        case "complete", "rollback", "dismiss":
+            return [Fact(label: "Branch", value: terms.branch ?? "—"), Fact(label: "Reviewed", value: terms.commit ?? "—", mono: true),
+                    Fact(label: "Previous", value: terms.onto ?? "—", mono: true)]
         case "land":
             var facts = [Fact(label: "Lands on", value: terms.branch ?? "—")]
             if let commit = short(terms.commit) { facts.append(Fact(label: "Commit", value: commit, mono: true)) }
             if let onto = short(terms.onto) { facts.append(Fact(label: "On top of", value: onto, mono: true)) }
             facts.append(Fact(label: "Checks", value: terms.checks == "passed" ? "Passed on these exact files" : "No check command"))
-            if terms.handoff == true {
-                facts.append(Fact(label: "Your folder", value: "Has \(terms.branch ?? "the branch") checked out: you bring it in on your Mac"))
-            }
-            facts.append(Fact(label: "Undo", value: "Available from this task after it lands"))
             return facts
         case "undo":
             var facts = [Fact(label: "Branch", value: terms.branch ?? "—")]
@@ -295,6 +288,7 @@ struct FinishSheet: View {
                 Button { Task { await confirm(prepared) } } label: {
                     Text(prepared.challenge.binding?.anyway == true ? "Merge anyway" : navigationTitle)
                 }
+                .accessibilityIdentifier("finish.confirm")
                 .buttonStyle(ThemeButtonStyle(FinishDock.isUndo(request) ? .stop : .primary, busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 if prepared.challenge.sessionEligible != true || appState.alwaysAsk || appState.passkeyStatus?.windowMinutes == 0 {
@@ -306,12 +300,8 @@ struct FinishSheet: View {
             case .failed:
                 CardActionRow {
                     Button("Try again") { Task { await prepare() } }
-                    if hasHandoff {
-                        Button {
-                            dismiss()
-                            onOpenOnMac()
-                        } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
-                        .buttonStyle(ThemeButtonStyle(.secondary))
+                    if let alternative {
+                        Button("Open pull request") { request = alternative; Task { await prepare() } }
                     }
                 }
             }
@@ -338,11 +328,24 @@ struct FinishSheet: View {
         }
     }
 
-    private func prepare() async {
+    private func prepare(recoveryKey: String? = nil) async {
         phase = .loading
+        alternative = nil
         do {
-            phase = .ready(try await appState.prepareFinish(request))
+            let prepared = try await appState.prepareFinish(request, recoveryKey: recoveryKey)
+            guard prepared.terms.handoff != true else {
+                throw ApprovalLocalRefusal("Update Toolroll to land in a checked-out folder.")
+            }
+            phase = .ready(prepared)
         } catch {
+            if case .land(let task, false) = request {
+                let scope = appState.chatScope
+                await appState.loadSteps(task, quiet: true)
+                guard scope == appState.chatScope else { dismiss(); return }
+                let cards = appState.steps(task).value
+                if case .act(_, let next, _, _)? = FinishOffer.from(cards?.finish, task: task, review: cards?.review),
+                   case .openPullRequest = next { alternative = next }
+            }
             phase = .failed(ApprovalCopy.failure(error, verb: request.verb)?.message ?? "Your Mac couldn't read this just now. Try again.")
         }
     }

@@ -365,7 +365,8 @@ describe("v40: a drafted, unapproved repair moves the idle-spend invariant not a
 
     // Approving it is the one act that makes it dispatchable — and ONLY
     // that act; nothing here spent unattended.
-    const approve = await run(["task", "repair", String(sourceRun), "--yes", "--as", "alex", "--token", approverToken, "--json"], at(1));
+    expect(await run(["task", "repair", String(sourceRun), "--json"], at(1))).toBe(EXIT.ok);
+    const approve = await run(["task", "repair", String(sourceRun), "--yes", "--terms", String(payload().terms), "--as", "alex", "--token", approverToken, "--json"], at(1));
     expect(approve).toBe(EXIT.ok);
     expect(spawns).toBe(0);
 

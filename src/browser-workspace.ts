@@ -394,6 +394,7 @@ export type BrowserTaskStatusFallback = {
   } | null;
 };
 export type BrowserTaskApproval =
+  | { key: string; kind: 'plan-unavailable'; leads: boolean; problem: string; retry: { action: string; source: string } | null }
   | { key: string; kind: 'revision-problem'; leads: boolean; problem: string }
   | { key: string; kind: 'unresolved-profile'; leads: boolean; note: string; editHref: string }
   | { key: string; kind: 'consent-closed'; leads: boolean; title: string; why: string; href: string; actionLabel: string }

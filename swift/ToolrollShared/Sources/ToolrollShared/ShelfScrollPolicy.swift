@@ -29,8 +29,8 @@ public struct ShelfScrollViewport: Equatable, Sendable {
 /// (`!old.overflows`, such as a task result page still laying out its body and bottom dock on open)
 /// must stay at their top and never jump to the bottom.
 public enum ShelfScrollResizePolicy {
-    public static func shouldKeepBottom(from old: ShelfScrollViewport, to new: ShelfScrollViewport) -> Bool {
-        old.height > 0
+    public static func shouldKeepBottom(from old: ShelfScrollViewport, to new: ShelfScrollViewport, scrolling: Bool = false) -> Bool {
+        !scrolling && old.height > 0
             && new.height > 0
             && new.height < old.height
             && old.overflows

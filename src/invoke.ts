@@ -445,7 +445,8 @@ export async function invokeAgent(
   if (options.adoptHost !== undefined) {
     const adoptRecord = options.adoptHost.record;
     const adoptInv = options.adoptHost.context?.invoke ?? null;
-    const adoptAuthMode: AuthMode = adoptInv?.authMode === "api-key" ? "api-key" : "subscription";
+    const adoptAuthMode: AuthMode = !isKeyedProvider(spec.provider) ? "agent-login"
+      : adoptInv?.authMode === "api-key" ? "api-key" : "subscription";
     const adoptManagedKeyPresent = adoptInv?.managedKeyPresent === true;
     const adoptCodexLogin = adoptInv?.codexLogin === "subscription" || adoptInv?.codexLogin === "api-key" ? adoptInv.codexLogin : null;
     const adoptPiBilling = adoptInv?.piBilling === "subscription" || adoptInv?.piBilling === "api-key" ? adoptInv.piBilling : null;
@@ -582,7 +583,7 @@ export async function invokeAgent(
     const adoptLimitVersion = !terminalMatchesLimit(spec.provider, adoptAuthMode, adoptEnvelope.structuralTerminal) ? null
       : adoptInv?.providerVersion ?? await reportedVersion(adapter.binary, options.versionProbe);
     const adoptTerminalClass = classifyTerminal({
-      terminal: adoptEnvelope.structuralTerminal,
+      terminal: adoptEnvelope.structuralTerminal, exit: adoptResult,
       run: { provider: spec.provider, authMode: adoptAuthMode, version: adoptLimitVersion },
       earlyExit: adoptQuietEarly ? `${adoptResult.stderr.slice(-4096)}\n${plainLines(adoptResult.stdout).slice(-4096)}` : null,
     });
@@ -1796,7 +1797,7 @@ export async function invokeAgent(
   const limitVersion = !terminalMatchesLimit(spec.provider, authMode, envelope.structuralTerminal) ? null
     : attested !== null ? attested.version : await reportedVersion(adapter.binary, options.versionProbe);
   const terminalClass = classifyTerminal({
-    terminal: envelope.structuralTerminal,
+    terminal: envelope.structuralTerminal, exit: result,
     run: { provider: spec.provider, authMode, version: limitVersion },
     // stderr and plain stdout only: a JSON event line can carry the agent's
     // own command output (codex aggregated_output), never its sign-in.

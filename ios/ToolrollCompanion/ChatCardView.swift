@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.LeadTaskMention
 import ToolrollSharedUI
 
 struct ChatCardView: View {
@@ -127,6 +128,7 @@ struct ChatCardView: View {
 
     private var proposal: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if pending && !card.truncated && stateWord?.tone == .needs { LeadNeedHeading() }
             if let context = card.display?.context {
                 Text(verbatim: context).font(.footnote).foregroundStyle(ToolrollTheme.muted)
             }
@@ -278,44 +280,27 @@ struct ChatCardView: View {
 
 /// The tasks the lead pointed at in one reply, as one list: tap a row to open it here.
 struct ChatTaskList: View {
-    let cards: [PhoneChatCard]
+    let cards: [LeadTaskMention]
     let taskLink: (String) -> URL?
-    let onOpenTask: (String) -> Void
+    let open: (LeadTaskMention, Bool) -> Void
+    @Environment(\.newestLeadTasks) private var newest
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(cards) { card in
-                if let task = card.task {
-                    if card.id != cards.first?.id { Divider().padding(.leading, 14) }
-                    HStack(spacing: 0) {
-                        Button { onOpenTask(task) } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text(verbatim: card.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(ToolrollTheme.ink)
-                                    .multilineTextAlignment(.leading)
-                                Spacer(minLength: 0)
-                                Text(verbatim: card.taskHeadline ?? "Open task")
-                                    .font(.subheadline)
-                                    .foregroundStyle(ToolrollTheme.muted)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .padding(.vertical, 10)
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityHint("Open task")
-                        if let url = taskLink(task) {
-                            CardMenu(label: "More: \(card.label)") { CopyLinkButton(url: url) }
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                }
+        LeadTaskRows(cards, open: open) { item in
+            if let url = taskLink(item.task) {
+                CardMenu(label: "More: \(item.title)") { CopyLinkButton(url: url) }
             }
         }
-        .card(radius: 22)
-        .accessibilityElement(children: .contain)
+        .background {
+            if cards.count > 1 || cards.first?.needsAttention(in: newest) == true {
+                Color.clear.card(radius: DesignTokens.radiusCard)
+            }
+        }
+        .contextMenu {
+            if cards.count == 1, let item = cards.first, let url = taskLink(item.task) {
+                CopyLinkButton(url: url)
+            }
+        }
     }
 }
 

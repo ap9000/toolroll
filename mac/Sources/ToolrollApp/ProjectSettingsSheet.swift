@@ -1,16 +1,46 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.CommandChoice
+import ToolrollSharedUI
 
 public struct ProjectSettingsSheet: View {
     @Bindable var store: WorkbenchStore
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedProjectName: String = ""
-    @State private var isLoading: Bool = false
-    @State private var feedback: (isError: Bool, text: String)? = nil
+    public init(store: WorkbenchStore) {
+        self.store = store
+    }
 
-    @State private var liveViewPassword: String = ""
+    public var body: some View {
+        ProjectSettingsContent(store: store) {
+            store.isProjectSettingsOpen = false
+            dismiss()
+        }
+        .id(store.client.map(ObjectIdentifier.init))
+        .frame(width: 580, height: 570)
+        .workspaceBackground()
+    }
+}
+
+struct ProjectSettingsContent: View {
+    @Bindable var store: WorkbenchStore
+    var onClose: (() -> Void)? = nil
+
+    @State private var selectedProjectName: String = ""
+    @State private var isLoading = false
+    @State private var saving = false
+    @State private var saveTask: Task<Void, Never>?
+    @State private var snapshot: ToolrollClient.ProjectSettingsSnapshot?
+    private enum Refresh { case project, network, concurrency, permissions }
+    @State private var failedRefresh: Refresh?
+    private struct Edits {
+        var command: String?
+        var network: (Bool, Bool, String)?
+        var limit: Int?
+    }
+    @State private var edits: [String: Edits] = [:]
+    @State private var feedback: (isError: Bool, text: String)? = nil
 
     @State private var setupCommand: String = ""
     @State private var setupPassword: String = ""
@@ -25,79 +55,32 @@ public struct ProjectSettingsSheet: View {
     @State private var newDirectionScope: String = "global"
     @State private var newDirectionText: String = ""
     @State private var isSavingDirection: Bool = false
-
-    public init(store: WorkbenchStore) {
-        self.store = store
-    }
+    @State private var directionsLoaded: Bool?
 
     private var activeRepoPath: String? {
         guard !store.activeProfile.isDemo else { return nil }
-        return store.localFolderPath(for: selectedProjectName)
+        return store.projectsRead?.projects.first(where: { $0.name == selectedProjectName })?.path
             ?? store.terminalsResponse?.projects.first(where: {
-                $0.name.caseInsensitiveCompare(selectedProjectName) == .orderedSame
+                $0.name == selectedProjectName
             })?.path
     }
 
-    public var body: some View {
+    var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                Text("Settings").font(.title2.weight(.semibold))
-
-                if !store.allProjects.isEmpty {
-                    Menu {
-                        ForEach(store.allProjects, id: \.self) { proj in
-                            Button {
-                                selectedProjectName = proj
-                                Task { await loadSettings() }
-                            } label: {
-                                HStack {
-                                    Text(proj)
-                                    if proj == selectedProjectName { Image(systemName: "checkmark") }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(selectedProjectName.isEmpty ? "Select project" : selectedProjectName)
-                                .font(.callout.weight(.medium))
-                                .lineLimit(1).truncationMode(.middle).help(selectedProjectName)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                        }
-                        .foregroundStyle(ToolrollPalette.ink)
-                    }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .frame(maxWidth: 360, alignment: .leading)
+            if let onClose {
+                HStack {
+                    Text("Project settings").font(DesignTokens.typeTitle2).accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Button("Done", action: onClose).keyboardShortcut(.cancelAction)
                 }
-
-                Spacer()
-
-                if isLoading {
-                    ProgressView().controlSize(.small)
-                }
-
-                Button {
-                    store.isProjectSettingsOpen = false
-                    dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .frame(width: 22, height: 22)
-                }
-                .buttonStyle(.plain)
+                .padding(DesignTokens.spaceLg)
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 14)
-
-            HairlineDivider()
 
             if let fb = feedback {
                 HStack(spacing: 8) {
                     StatusGlyph(tone: fb.isError ? .failed : .finished)
                     Text(fb.text)
-                        .font(.system(size: 12))
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(fb.isError ? ToolrollPalette.danger : ToolrollPalette.ink)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -105,10 +88,11 @@ public struct ProjectSettingsSheet: View {
                         feedback = nil
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
+                            .font(DesignTokens.typeCaption.weight(.semibold))
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss message")
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 9)
@@ -117,109 +101,145 @@ public struct ProjectSettingsSheet: View {
             }
 
             WorkspaceForm {
-                if store.activeProfile.isDemo {
-                    Text("Connect a workspace to change project settings.").foregroundStyle(.secondary)
+                if store.activeProfile.isDemo || store.client == nil {
+                    Section {
+                        Button("Connect to a workspace…") {
+                            onClose?()
+                            store.showWorkspacePairing()
+                        }
+                    }
                 } else {
-                    if let snap = store.projectSettingsSnapshot, snap.repoPath == activeRepoPath, !isLoading {
-                        if let turbo = snap.turbo {
-                            ProjectTurboSection(store: store, snapshot: snap, settings: turbo) { issue, message in
-                                feedback = (issue, message)
-                                _ = await store.loadProjectSettings(repoPath: snap.repoPath)
+                    Section {
+                        if !store.allProjects.isEmpty {
+                            Picker("Project", selection: $selectedProjectName) {
+                                ForEach(store.allProjects, id: \.self) { name in Text(name).tag(name) }
                             }
+                            .disabled(saving || isLoading)
+                        } else {
+                            Text("No projects yet").foregroundStyle(.secondary)
+                        }
+                        if store.isLocalSession {
+                            Button("Add folder…") { store.pickAndAddLocalFolder() }
+                        } else {
+                            Button("Manage projects in browser…") { store.openInBrowser(path: "/settings/projects") }
+                        }
+                    }
+                    if let failedRefresh, activeRepoPath != nil {
+                        Section("Project settings") {
+                            Text(snapshot == nil ? "Couldn’t load settings for \(selectedProjectName)." : "Couldn’t refresh settings. Retry before making changes.")
+                                .font(DesignTokens.typeCallout)
+                                .foregroundStyle(ToolrollPalette.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button("Retry") { Task { await loadSettings(failedRefresh) } }
+                                .disabled(isLoading)
+                        }
+                    } else if let snap = snapshot, snap.repoPath == activeRepoPath {
+                        if store.projectSettingsSnapshot != snap {
+                            Section {
+                                Text("Project settings changed in another window.")
+                                Button("Reload") { Task { await loadSettings(.permissions) } }
+                                    .disabled(isLoading)
+                            }
+                        } else if let turbo = snap.turbo {
+                            ProjectTurboSection(store: store, snapshot: snap, settings: turbo) { issue, message in
+                                guard snapshot == snap, activeRepoPath == snap.repoPath else { return }
+                                feedback = (issue, message)
+                                await loadSettings(.permissions)
+                            }
+                            .disabled(isLoading)
                             .id(snap.repoPath + "#\(turbo.version)")
                         } else {
-                            Button("Turbo mode in web settings…") {
-                                let query = ToolrollClient.formEncoded([("repo", snap.repoPath)])
-                                store.openInBrowser(path: "/settings/project?\(query)#turbo")
+                            Section("Turbo mode") {
+                                Button("Turbo mode in web settings…") {
+                                    let query = ToolrollClient.formEncoded([("repo", snap.repoPath)])
+                                    store.openInBrowser(path: "/settings/project?\(query)#turbo")
+                                }
+                                .buttonStyle(.link)
                             }
-                            .buttonStyle(.link)
                         }
-                        liveViewSection(snap)
-                        if snap.canEditNetwork { networkSection(snap) }
-                        worktreeSetupSection(snap)
-                        concurrencySection(snap)
-                    } else if isLoading {
-                        ProgressView("Loading settings…").controlSize(.small)
-                    } else {
-                        Text("Select a connected project to manage its settings.").foregroundStyle(.secondary)
+                        if store.projectSettingsSnapshot == snap {
+                            Group {
+                                if let client = store.client {
+                                    LiveCommandSetting(store: store, client: client, project: snap) { choice, password, unlock in
+                                        save(.commands(choice), snap: snap, password: password, unlock: unlock)
+                                    }
+                                    .id(snap.repoPath)
+                                }
+                                if snap.canEditNetwork { networkSection(snap) }
+                                worktreeSetupSection(snap)
+                                concurrencySection(snap)
+                            }
+                            .disabled(isLoading)
+                        }
+                    } else if activeRepoPath != nil {
+                        Section {
+                            ProgressView("Loading settings…").controlSize(.small)
+                        }
+                    } else if !selectedProjectName.isEmpty {
+                        Section("Project settings") {
+                            Text("This project isn’t connected.")
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    standingDirectionsSection
+                    if directionsLoaded == true {
+                        standingDirectionsSection
+                    } else {
+                        Section("Standing directions") {
+                            if directionsLoaded == nil {
+                                ProgressView("Loading directions…")
+                            } else {
+                                Text("Couldn’t load standing directions.").foregroundStyle(ToolrollPalette.danger)
+                                Button("Retry") { directionsLoaded = nil }
+                            }
+                        }
+                    }
                 }
             }
         }
-        .frame(width: 580, height: 570)
-        .background(ToolrollPalette.paper)
-        .onAppear {
-            selectedProjectName = store.projectSettingsTargetName
-                ?? store.selectedRow?.project
-                ?? store.activeProject
-                ?? store.selectedProject
-                ?? store.allProjects.first
-                ?? ""
-            guard !store.activeProfile.isDemo else { return }
+        .disabled(saving)
+        .onChange(of: store.allProjects, initial: true) { _, projects in
+            guard !projects.contains(selectedProjectName) else { return }
+            let candidates = [onClose == nil ? nil : store.projectSettingsTargetName, store.selectedRow?.project,
+                              store.activeProject, store.selectedProject]
+            selectedProjectName = candidates.compactMap { $0 }.first { projects.contains($0) } ?? projects.first ?? ""
+        }
+        .task(id: directionsLoaded == nil) {
+            guard directionsLoaded == nil, !store.activeProfile.isDemo, store.client != nil else { return }
             store.refreshTouchIDState()
-            Task {
-                await loadSettings()
-                await store.loadStandingDirections()
+            let loaded = await store.loadStandingDirections()
+            if !Task.isCancelled { directionsLoaded = loaded }
+        }
+        .task(id: [selectedProjectName, activeRepoPath ?? "", store.pageSessionID.uuidString]) {
+            guard !Task.isCancelled else { return }
+            clearPasswords()
+            if snapshot?.repoPath != activeRepoPath {
+                if let snapshot { edits[snapshot.repoPath] = draft(for: snapshot) }
+                snapshot = nil
+                failedRefresh = nil
+                feedback = nil
             }
+            guard activeRepoPath != nil else { isLoading = false; return }
+            await loadSettings(failedRefresh ?? (snapshot == nil ? .project : .permissions))
+        }
+        .onChange(of: networkHosts) { networkPassword = "" }
+        .onChange(of: networkOpen) { networkPassword = "" }
+        .onChange(of: networkLocalAny) { networkPassword = "" }
+        .onChange(of: setupCommand) { setupPassword = "" }
+        .onChange(of: store.modelsRead.digest) { setupPassword = "" }
+        .onDisappear {
+            saveTask?.cancel()
+            clearPasswords()
         }
     }
 
-    private func liveViewSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        settingsSection(
-            title: "Live shell commands",
-            badge: snap.liveCommandsShown ? "Commands shown" : "Commands hidden",
-            subtitle: snap.liveCommandsShown
-                ? "Shell commands and stdout appear in Agent Activity from the next run."
-                : "Showing commands and output on future runs can expose secrets in logs."
-        ) {
-            if snap.liveCommandsShown {
-                HStack {
-                    Button("Hide Commands") {
-                        Task { [sender = store.sender] in await toggleLiveCommands(snap: snap, show: false, from: sender) }
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    Spacer()
-                }
-            } else {
-                HStack(spacing: 8) {
-                    SecureField("Toolroll password", text: $liveViewPassword)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
-                        .onSubmit {
-                            guard !liveViewPassword.isEmpty else { return }
-                            Task { [sender = store.sender] in await toggleLiveCommands(snap: snap, show: true, from: sender) }
-                        }
-                    ForgotPasswordLink()
-
-                    if store.isTouchIDEnabled {
-                        Button {
-                            Task { [sender = store.sender] in await toggleLiveCommandsWithTouchID(snap: snap, show: true, from: sender) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                Text("Confirm with \(store.touchIDLabel)").fixedSize()
-                            }
-                        }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    }
-
-                    Button("Show Commands") {
-                        Task { [sender = store.sender] in await toggleLiveCommands(snap: snap, show: true, from: sender) }
-                    }
-                    .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
-                    .disabled(liveViewPassword.isEmpty)
-                }
-            }
-        }
+    private func clearPasswords() {
+        setupPassword = ""
+        networkPassword = ""
     }
 
     private func networkSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
         settingsSection(
-            title: "Network & Local Services",
+            title: "Network and local services",
             badge: snap.networkLocalAny ? "Localhost allowed" : "Localhost blocked",
             subtitle: "Idle tasks need fresh approval. Running tasks keep their current network access."
         ) {
@@ -251,7 +271,7 @@ public struct ProjectSettingsSheet: View {
                 .controlSize(.small)
 
                 if !networkOpen {
-                    TextField("Extra hosts, separated by commas or spaces", text: $networkHosts)
+                    TextField("Extra hosts, separated by commas or spaces", text: $networkHosts, axis: .vertical)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11.5))
                         .padding(.horizontal, 9)
@@ -259,100 +279,40 @@ public struct ProjectSettingsSheet: View {
                         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                 }
 
-                HStack(spacing: 8) {
-                    SecureField("Toolroll password", text: $networkPassword)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
-                        .onSubmit {
-                            guard !networkPassword.isEmpty else { return }
-                            Task { [sender = store.sender] in await saveNetwork(snap: snap, from: sender) }
-                        }
-                    ForgotPasswordLink()
-
-                    if store.isTouchIDEnabled {
-                        Button {
-                            Task { [sender = store.sender] in await saveNetworkWithTouchID(snap: snap, from: sender) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                Text("Confirm with \(store.touchIDLabel)").fixedSize()
-                            }
-                        }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-                    }
-
-                    Button("Save Network") {
-                        Task { [sender = store.sender] in await saveNetwork(snap: snap, from: sender) }
-                    }
-                    .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
-                    .disabled(networkPassword.isEmpty)
-                }
+                approvalRow("Save network", password: $networkPassword, action: .network, snapshot: snap)
             }
         }
     }
 
     private func worktreeSetupSection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
         settingsSection(
-            title: "Worktree Setup",
+            title: "Worktree setup",
             badge: nil,
-            subtitle: "Runs once in each new worktree before the agent starts."
+            subtitle: "Runs once in each new worktree before \(store.worktreeSetupModel.provider) (\(store.worktreeSetupModel.model)) starts."
         ) {
             VStack(alignment: .leading, spacing: 8) {
-                TextField("e.g. pnpm install --frozen-lockfile", text: $setupCommand)
+                TextField("Setup command", text: $setupCommand, axis: .vertical)
+                    .accessibilityLabel("Setup command")
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5, design: .monospaced))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
                     .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
 
-                HStack(spacing: 8) {
-                    SecureField("Toolroll password", text: $setupPassword)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
-                        .onSubmit {
-                            guard !setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !setupPassword.isEmpty else { return }
-                            store.act { await saveSetup(snap: snap) }
-                        }
-                    ForgotPasswordLink()
-
-                    if store.isTouchIDEnabled {
-                        Button {
-                            store.act { await saveSetupWithTouchID(snap: snap) }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                Text("Confirm with \(store.touchIDLabel)").fixedSize()
-                            }
-                        }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-                        .disabled(setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-
-                    Button("Approve Setup") {
-                        store.act { await saveSetup(snap: snap) }
-                    }
-                    .buttonStyle(KitButtonStyle(store.isTouchIDEnabled ? .ghost : .primary, compact: true))
-                    .disabled(setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || setupPassword.isEmpty)
-                }
+                approvalRow("Approve setup", password: $setupPassword, action: .setup, snapshot: snap)
             }
         }
     }
 
     private func concurrencySection(_ snap: ToolrollClient.ProjectSettingsSnapshot) -> some View {
-        Section("Parallel Builds") {
+        Section("Parallel builds") {
             if snap.concurrency != nil {
                 HStack {
                     Stepper(value: $concurrency, in: 1...8) {
                         Text("\(concurrency) \(concurrency == 1 ? "build" : "builds") at once")
                     }
                     Button("Save") {
-                        Task { [sender = store.sender] in await saveConcurrency(snap: snap, from: sender) }
+                        save(.concurrency, snap: snap)
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
@@ -390,46 +350,19 @@ public struct ProjectSettingsSheet: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
-                    Menu {
-                        Button {
-                            newDirectionScope = "global"
-                        } label: {
-                            HStack {
-                                Text("Global (all projects)")
-                                if newDirectionScope == "global" { Image(systemName: "checkmark") }
-                            }
-                        }
-                        ForEach(store.allProjects, id: \.self) { proj in
-                            Button {
-                                newDirectionScope = proj
-                            } label: {
-                                HStack {
-                                    Text(proj)
-                                    if newDirectionScope == proj { Image(systemName: "checkmark") }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(newDirectionScope == "global" ? "Global" : newDirectionScope)
-                                .font(.system(size: 11.5, weight: .medium))
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                        }
-                        .foregroundStyle(ToolrollPalette.ink)
+                    Picker("Applies to", selection: $newDirectionScope) {
+                        Text("All projects").tag("global")
+                        ForEach(store.allProjects, id: \.self) { Text($0).tag($0) }
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .padding(.horizontal, 9)
-                    .frame(height: 26)
-                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5))
+                    .labelsHidden()
+                    .accessibilityLabel("Applies to")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .disabled(isSavingDirection)
 
-                    TextField("Add a standing rule (max 500 chars)…", text: $newDirectionText)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
+                    TextField("Add a standing direction…", text: $newDirectionText)
+                        .accessibilityLabel("New standing direction")
+                        .toolrollField()
+                        .font(DesignTokens.typeCallout)
                         .onSubmit {
                             addDirection(from: store.sender)
                         }
@@ -442,12 +375,15 @@ public struct ProjectSettingsSheet: View {
                 }
 
                 if store.standingDirections.isEmpty {
-                    Text("No standing directions yet. Add one above or tell Lead \"Always remember: ...\" in chat.")
-                        .font(.system(size: 11.5))
+                    Text("No standing directions yet.")
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(ToolrollPalette.muted)
                 } else {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(store.standingDirections, id: \.id) { (dir: ToolrollClient.StandingDirectionDTO) in
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(store.standingDirections.enumerated()), id: \.element.id) { index, dir in
+                            if index > 0 {
+                                HairlineDivider()
+                            }
                             standingDirectionRow(dir)
                         }
                     }
@@ -462,23 +398,24 @@ public struct ProjectSettingsSheet: View {
                 get: { dir.enabled },
                 set: { _ in Task { [sender = store.sender] in await toggleDirection(dir, from: sender) } }
             )) {
-                EmptyView()
+                Text(dir.text)
             }
             .toggleStyle(.switch)
             .controlSize(.mini)
             .labelsHidden()
+            .accessibilityLabel(dir.text)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(dir.text)
-                    .font(.system(size: 12))
+                    .font(DesignTokens.typeCallout)
                     .foregroundStyle(dir.enabled ? ToolrollPalette.ink : ToolrollPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 6) {
                     Text(dir.scope == "global" ? "Global" : dir.scope)
-                        .font(.system(size: 10.5, weight: .medium))
+                        .font(DesignTokens.typeCaption.weight(.medium))
                         .foregroundStyle(ToolrollPalette.tint)
                     Text(dir.source == "lead" ? "· Saved by Lead" : "· Saved by you")
-                        .font(.system(size: 10.5))
+                        .font(DesignTokens.typeCaption)
                         .foregroundStyle(ToolrollPalette.muted)
                 }
             }
@@ -489,21 +426,24 @@ public struct ProjectSettingsSheet: View {
                 Task { [sender = store.sender] in await deleteDirection(dir, from: sender) }
             } label: {
                 Image(systemName: "trash")
-                    .font(.system(size: 11))
+                    .font(DesignTokens.typeFootnote)
                     .foregroundStyle(ToolrollPalette.danger)
                     .frame(width: 22, height: 22)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Delete standing direction: \(dir.text)")
             .help("Delete standing direction")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.vertical, 8)
     }
 
     private func addDirection(from sender: Sender) {
         let trimmed = newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
+        guard !isSavingDirection, !trimmed.isEmpty else { return }
+        guard newDirectionScope == "global" || store.allProjects.contains(newDirectionScope) else {
+            feedback = (true, "Choose an available project.")
+            return
+        }
         if trimmed.count > 500 {
             feedback = (true, "Keep each standing direction to 500 characters or fewer.")
             return
@@ -514,7 +454,7 @@ public struct ProjectSettingsSheet: View {
             defer { isSavingDirection = false }
             let res = await store.addStandingDirection(scope: scope, text: trimmed, from: sender)
             feedback = (!res.ok, res.message)
-            if res.ok { newDirectionText = "" }
+            if res.ok && newDirectionText.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed { newDirectionText = "" }
         }
     }
 
@@ -530,99 +470,123 @@ public struct ProjectSettingsSheet: View {
         feedback = (!res.ok, res.message)
     }
 
-    private func loadSettings() async {
-        guard let repoPath = activeRepoPath else { return }
+    private func draft(for snap: ToolrollClient.ProjectSettingsSnapshot) -> Edits {
+        let network = (networkOpen, networkLocalAny, networkHosts)
+        return Edits(
+            command: setupCommand == snap.suggestedSetupCommand ? nil : setupCommand,
+            network: network == (snap.networkOpen, snap.networkLocalAny, snap.networkHosts) ? nil : network,
+            limit: concurrency == snap.concurrency ? nil : concurrency
+        )
+    }
+
+    private func loadSettings(_ refresh: Refresh) async {
+        guard !Task.isCancelled, let repoPath = activeRepoPath else { return }
+        let pressed = store.pressed, session = store.pageSessionID, sender = store.sender
         isLoading = true
-        defer { isLoading = false }
-        if let snap = await store.loadProjectSettings(repoPath: repoPath) {
+        let result = await store.loadProjectSettings(repoPath: repoPath)
+        guard !Task.isCancelled, store.isCurrent(pressed), store.still(sender) != nil, session == store.pageSessionID,
+              activeRepoPath == repoPath else { return }
+        isLoading = false
+        guard let snap = result, snap.repoPath == repoPath else {
+            failedRefresh = refresh
+            return
+        }
+        failedRefresh = nil
+        let pending = snapshot.map { draft(for: $0) } ?? edits.removeValue(forKey: repoPath)
+        if refresh == .project { setupCommand = pending?.command ?? snap.suggestedSetupCommand }
+        if refresh != .network, let network = pending?.network {
+            (networkOpen, networkLocalAny, networkHosts) = network
+        } else {
             networkLocalAny = snap.networkLocalAny
             networkOpen = snap.networkOpen
             networkHosts = snap.networkHosts
-            if let limit = snap.concurrency { concurrency = limit }
-            if setupCommand.isEmpty {
-                setupCommand = snap.suggestedSetupCommand
+        }
+        concurrency = (refresh == .concurrency ? nil : pending?.limit) ?? snap.concurrency ?? 1
+        snapshot = snap
+    }
+
+    private enum Change: Equatable { case commands(CommandChoice), network, setup, concurrency }
+
+    private func approvalRow(_ title: String, password: Binding<String>, action: Change,
+                             snapshot: ToolrollClient.ProjectSettingsSnapshot) -> some View {
+        let missing = action == .setup && setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+            HStack {
+                SecureField("Toolroll password", text: password)
+                    .toolrollField()
+                    .onSubmit {
+                        guard !missing, !password.wrappedValue.isEmpty else { return }
+                        save(action, snap: snapshot, password: password.wrappedValue)
+                    }
+                ForgotPasswordLink()
+            }
+            HStack {
+                Button(title) { save(action, snap: snapshot, password: password.wrappedValue) }
+                    .disabled(password.wrappedValue.isEmpty || missing)
+                if store.isTouchIDEnabled {
+                    Button("\(title) with \(store.touchIDLabel)") {
+                        save(action, snap: snapshot, unlock: title)
+                    }
+                    .disabled(missing)
+                }
             }
         }
     }
 
-    private func toggleLiveCommands(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool, from sender: Sender, passwordOverride: String? = nil) async {
-        let pw = passwordOverride ?? liveViewPassword
-        if passwordOverride == nil { liveViewPassword = "" }
-        isLoading = true
-        defer { isLoading = false }
-        let res = await store.updateProjectLiveCommands(
-            repoPath: snap.repoPath,
-            show: show,
-            nonce: snap.liveViewNonce,
-            password: pw,
-            from: sender
-        )
-        feedback = (res.ok == false, res.message)
-        if res.ok {
-            await loadSettings()
-        }
-    }
-
-    private func toggleLiveCommandsWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot, show: Bool, from sender: Sender) async {
-        guard store.still(sender) != nil, let pw = await store.unlockPasswordWithTouchID(
-            reason: "\(show ? "Show" : "Hide") live shell commands for \(selectedProjectName)"
-        ) else { return }
-        await toggleLiveCommands(snap: snap, show: show, from: sender, passwordOverride: pw)
-    }
-
-    private func saveNetwork(snap: ToolrollClient.ProjectSettingsSnapshot, from sender: Sender, passwordOverride: String? = nil) async {
-        let pw = passwordOverride ?? networkPassword
-        if passwordOverride == nil { networkPassword = "" }
-        isLoading = true
-        defer { isLoading = false }
-        let res = await store.updateProjectNetwork(
-            repoPath: snap.repoPath,
-            open: networkOpen,
-            localAny: networkLocalAny,
-            hosts: networkHosts,
-            password: pw,
-            from: sender
-        )
-        feedback = (res.ok == false, res.message)
-        if res.ok {
-            await loadSettings()
-        }
-    }
-
-    private func saveNetworkWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot, from sender: Sender) async {
-        guard store.still(sender) != nil, let pw = await store.unlockPasswordWithTouchID(
-            reason: "Save network & local services settings for \(selectedProjectName)"
-        ) else { return }
-        await saveNetwork(snap: snap, from: sender, passwordOverride: pw)
-    }
-
-    private func saveSetup(snap: ToolrollClient.ProjectSettingsSnapshot, passwordOverride: String? = nil) async {
-        let pw = passwordOverride ?? setupPassword
-        if passwordOverride == nil { setupPassword = "" }
-        isLoading = true
-        defer { isLoading = false }
-        let ok = await store.approveProjectWorktreeSetup(
-            repoPath: snap.repoPath,
-            command: setupCommand,
-            password: pw
-        )
-        feedback = (!ok, store.notice?.message ?? (ok ? "Saved worktree setup." : "Could not approve setup."))
-    }
-
-    private func saveSetupWithTouchID(snap: ToolrollClient.ProjectSettingsSnapshot) async {
-        guard let pw = await store.unlockPasswordWithTouchID(
-            reason: "Approve worktree setup command for \(selectedProjectName)"
-        ) else { return }
-        await saveSetup(snap: snap, passwordOverride: pw)
-    }
-
-    private func saveConcurrency(snap: ToolrollClient.ProjectSettingsSnapshot, from sender: Sender) async {
-        isLoading = true
-        defer { isLoading = false }
-        let res = await store.updateProjectConcurrency(repoPath: snap.repoPath, concurrency: concurrency, from: sender)
-        feedback = (res.ok == false, res.message)
-        if res.ok {
-            await loadSettings()
+    private func save(_ action: Change, snap: ToolrollClient.ProjectSettingsSnapshot,
+                      password: String = "", unlock: String? = nil) {
+        guard !saving, !isLoading, failedRefresh == nil, snap == snapshot, store.projectSettingsSnapshot == snap,
+              snap.repoPath == activeRepoPath, store.client != nil else { return }
+        let sender = store.sender, pressed = store.pressed, session = store.pageSessionID
+        let hosts = networkHosts, local = networkLocalAny, open = networkOpen
+        let command = setupCommand, limit = concurrency, setupModel = store.worktreeSetupModel
+        let project = selectedProjectName
+        saving = true
+        clearPasswords()
+        saveTask = Task {
+            defer { saving = false; saveTask = nil }
+            guard !Task.isCancelled else { return }
+            var typed = password
+            if let unlock {
+                guard store.isCurrent(pressed), store.still(sender) != nil, session == store.pageSessionID,
+                      let value = await store.unlockPasswordWithTouchID(reason: "\(unlock) for \(project)") else { return }
+                typed = value
+            }
+            guard !Task.isCancelled, store.isCurrent(pressed), store.still(sender) != nil, session == store.pageSessionID,
+                  !isLoading, failedRefresh == nil, activeRepoPath == snap.repoPath, selectedProjectName == project,
+                  snapshot == snap, store.projectSettingsSnapshot == snap,
+                  action != .network || (open, local, hosts) == (networkOpen, networkLocalAny, networkHosts),
+                  action != .setup || (command == setupCommand && store.worktreeSetupModel == setupModel),
+                  action != .concurrency || limit == concurrency else {
+                feedback = (true, "Settings changed. Review them and try again.")
+                return
+            }
+            let result: (ok: Bool, message: String)
+            switch action {
+            case .commands(let choice):
+                let inherit = choice == .useDefault
+                result = await store.updateProjectLiveCommands(
+                    repoPath: snap.repoPath, show: choice.shown(defaultOn: snap.commandDefaultOn), inherit: inherit,
+                    nonce: inherit ? snap.commandResetNonce : snap.liveViewNonce, password: typed, from: sender)
+            case .network:
+                result = await store.updateProjectNetwork(repoPath: snap.repoPath, open: open, localAny: local,
+                                                          hosts: hosts, password: typed, from: sender)
+            case .setup:
+                let reply = await store.approveProjectWorktreeSetup(repoPath: snap.repoPath, command: command,
+                                                                    password: typed, on: pressed)
+                result = (reply.problem == nil, reply.problem ?? "Approved worktree setup.")
+            case .concurrency:
+                result = await store.updateProjectConcurrency(repoPath: snap.repoPath, concurrency: limit, from: sender)
+            }
+            guard !Task.isCancelled, store.isCurrent(pressed), store.still(sender) != nil, session == store.pageSessionID,
+                  activeRepoPath == snap.repoPath, snapshot == snap else { return }
+            feedback = (!result.ok, result.message)
+            switch action {
+            case .commands: await loadSettings(.permissions)
+            case .network: if result.ok { await loadSettings(.network) }
+            case .concurrency: if result.ok { await loadSettings(.concurrency) }
+            case .setup: break
+            }
         }
     }
 }

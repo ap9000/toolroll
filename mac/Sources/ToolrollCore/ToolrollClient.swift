@@ -658,6 +658,27 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: "/t/\(enc)/diff\(query)"), as: ResultDiffFileResponse.self)
     }
 
+    public func fetchDiffContext(
+        taskId: String,
+        fileIndex: Int,
+        runId: Int,
+        from: Int,
+        count: Int
+    ) async throws -> ResultDiffContext {
+        let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+        let clampedFrom = max(1, from)
+        let clampedCount = min(max(1, count), EngineAPIConstants.diffContextMax)
+        var comps = URLComponents()
+        comps.queryItems = [
+            URLQueryItem(name: "run", value: String(runId)),
+            URLQueryItem(name: "file", value: String(fileIndex)),
+            URLQueryItem(name: "from", value: String(clampedFrom)),
+            URLQueryItem(name: "count", value: String(clampedCount)),
+        ]
+        let query = comps.percentEncodedQuery.map { "?\($0)" } ?? ""
+        return try await send(try makeRequest(path: "/t/\(enc)/diff\(query)"), as: ResultDiffContext.self)
+    }
+
     public func fetchPresence() async throws -> PresenceSnapshot {
         try await send(try makeRequest(path: "/api/presence"), as: PresenceSnapshot.self)
     }
@@ -1295,6 +1316,18 @@ public actor ToolrollClient {
         return path
     }
 
+    public func fetchSessionInfo(for target: SessionInfoTarget) async throws -> SessionInfo {
+        guard let path = target.path else { throw ToolrollClientError.refused("Invalid session.") }
+        let info = try await renewingStaleSession {
+            try Task.checkCancellation()
+            return try await send(makeRequest(path: path), as: SessionInfo.self, allowRedirects: false, preserveForbidden: true)
+        }
+        guard target.matches(info),
+              transport.isLocalSession || (info.folder == nil && info.processes == nil && info.moreProcesses == nil)
+        else { throw ToolrollClientError.refused("Unexpected session details.") }
+        return info
+    }
+
     public func fetchLiveRunWindow(runId: Int, file: String = "main", cursor: String? = nil) async throws -> LiveRunWindowResponse {
         let path = Self.liveRunWindowPath(runId: runId, file: file, cursor: cursor)
         return try await send(try makeRequest(path: path), as: LiveRunWindowResponse.self)
@@ -1311,6 +1344,18 @@ public actor ToolrollClient {
     public func fetchLiveRunDiffFile(runId: Int, fileIndex: Int) async throws -> ResultDiffFileResponse {
         let path = "/agents/live/run/\(runId)/diff?file=\(fileIndex)"
         return try await send(try makeRequest(path: path), as: ResultDiffFileResponse.self)
+    }
+
+    public func fetchLiveRunDiffContext(
+        runId: Int,
+        fileIndex: Int,
+        from: Int,
+        count: Int
+    ) async throws -> ResultDiffContext {
+        let clampedFrom = max(1, from)
+        let clampedCount = min(max(1, count), EngineAPIConstants.diffContextMax)
+        let path = "/agents/live/run/\(runId)/diff?file=\(fileIndex)&from=\(clampedFrom)&count=\(clampedCount)"
+        return try await send(try makeRequest(path: path), as: ResultDiffContext.self)
     }
 
     public func fetchAgentsLive(usage: Bool = false) async throws -> LiveFleetResponse {
@@ -1421,6 +1466,9 @@ public actor ToolrollClient {
         public let turbo: TurboSettings?
         public let liveCommandsShown: Bool
         public let liveViewNonce: String?
+        public let commandChoice: CommandChoice?
+        public let commandDefaultOn: Bool
+        public let commandResetNonce: String?
         public let networkOpen: Bool
         public let networkLocalAny: Bool
         public let networkHosts: String
@@ -1435,6 +1483,9 @@ public actor ToolrollClient {
             projectName: String,
             liveCommandsShown: Bool,
             liveViewNonce: String?,
+            commandChoice: CommandChoice? = nil,
+            commandDefaultOn: Bool = false,
+            commandResetNonce: String? = nil,
             networkOpen: Bool,
             networkLocalAny: Bool,
             networkHosts: String,
@@ -1449,6 +1500,9 @@ public actor ToolrollClient {
             self.turbo = turbo
             self.liveCommandsShown = liveCommandsShown
             self.liveViewNonce = liveViewNonce
+            self.commandChoice = commandChoice
+            self.commandDefaultOn = commandDefaultOn
+            self.commandResetNonce = commandResetNonce
             self.networkOpen = networkOpen
             self.networkLocalAny = networkLocalAny
             self.networkHosts = networkHosts
@@ -1792,7 +1846,7 @@ public actor ToolrollClient {
     }
 
     public func fetchProjectSettings(repo: String) async throws -> ProjectSettingsSnapshot {
-        let req = try makeRequest(path: "/settings/project?" + Self.formEncoded([("repo", repo)]), method: "GET", accept: "text/html")
+        let req = try makeRequest(path: "/settings/project?commands=1&" + Self.formEncoded([("repo", repo)]), method: "GET", accept: "text/html")
         let (data, resp) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard status >= 200 && status < 300 else {
@@ -1903,23 +1957,16 @@ public actor ToolrollClient {
     public static func parseProjectSettingsHTML(_ html: String, repo: String, nativeTurbo: Bool = true) -> ProjectSettingsSnapshot {
         let liveCommandsShown = html.contains(#"data-live-view-setting="commands""#)
 
-        // Extract single-use nonce scoped to the live-view form
-        var liveViewNonce: String? = nil
-        if let formRange = html.range(of: #"id="live-view-form""#) {
-            let tail = String(html[formRange.lowerBound...].prefix(2400))
-            let patterns = [
-                #"name="nonce"[^>]*value="([^"]+)""#,
-                #"value="([^"]+)"[^>]*name="nonce""#,
-            ]
-            for pat in patterns {
-                if let re = try? NSRegularExpression(pattern: pat),
-                   let m = re.firstMatch(in: tail, range: NSRange(tail.startIndex..., in: tail)),
-                   m.numberOfRanges > 1,
-                   let r = Range(m.range(at: 1), in: tail) {
-                    liveViewNonce = String(tail[r])
-                    break
-                }
+        let commandChoice = CommandChoice.allCases.first { html.contains("data-command-choice=\"\($0.rawValue)\"") }
+        func commandNonce(_ id: String) -> String? {
+            guard let start = html.range(of: "id=\"\(id)\"")?.upperBound,
+                  let end = html[start...].range(of: "</form>")?.lowerBound else { return nil }
+            let form = html[start..<end]
+            for pattern in [#"name="nonce"[^>]*value="([^"]+)""#, #"value="([^"]+)"[^>]*name="nonce""#] {
+                if let match = try? NSRegularExpression(pattern: pattern).firstMatch(in: html, range: NSRange(form.startIndex..<form.endIndex, in: html)),
+                   let range = Range(match.range(at: 1), in: html) { return String(html[range]) }
             }
+            return nil
         }
 
         let network = html.matches(of: #/<form\b[^>]*\saction="/settings/project/network"[^>]*>([\s\S]*?)</form>/#)
@@ -1946,7 +1993,10 @@ public actor ToolrollClient {
             repoPath: repo,
             projectName: projName,
             liveCommandsShown: liveCommandsShown,
-            liveViewNonce: liveViewNonce,
+            liveViewNonce: commandNonce("live-view-form"),
+            commandChoice: commandChoice,
+            commandDefaultOn: html.contains(#"data-command-default="on""#),
+            commandResetNonce: commandNonce("live-reset-form"),
             networkOpen: open?.contains(#/\schecked\b/#) == true,
             networkLocalAny: local?.contains(#/\schecked\b/#) == true,
             networkHosts: networkHosts,
@@ -1958,15 +2008,42 @@ public actor ToolrollClient {
         )
     }
 
+    public struct CommandDefault: Decodable, Sendable {
+        public let canEnable: Bool?
+        public let notice: String?
+        public let on: Bool
+        public let nonce: String
+    }
+
+    public func commandDefault() async throws -> CommandDefault? {
+        struct Reply: Decodable { let commands: CommandDefault? }
+        do {
+            return try await send(makeRequest(path: "/settings/general?commands=1"), as: Reply.self).commands
+        } catch ToolrollClientError.decoding {
+            return nil
+        }
+    }
+
+    public func dismissCommandNotice(_ notice: String) async throws {
+        _ = try await sendFormAct(path: "/settings/project/live-view", fields: [("repo", ""), ("act", "dismiss"), ("nonce", notice)], defaultDone: "Dismissed.")
+    }
+
+    public func changeCommandDefault(_ previous: CommandDefault, password: String) async throws {
+        var fields = [("repo", ""), ("act", previous.on ? "all-off" : "all-on")]
+        if !previous.on { fields += [("nonce", previous.nonce), ("password", password)] }
+        _ = try await sendFormAct(path: "/settings/project/live-view", fields: fields, defaultDone: "Saved.")
+    }
+
     public func setProjectLiveCommands(
         repo: String,
         show: Bool,
+        inherit: Bool = false,
         nonce: String?,
         password: String
     ) async throws -> String {
         var fields: [(String, String)] = [
             ("repo", repo),
-            ("act", show ? "on" : "off"),
+            ("act", (inherit ? "inherit-" : "") + (show ? "on" : "off")),
         ]
         if show {
             fields.append(("nonce", nonce ?? ""))

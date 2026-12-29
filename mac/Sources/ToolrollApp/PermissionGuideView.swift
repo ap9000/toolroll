@@ -13,7 +13,7 @@ struct PermissionGuideView: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 icon
-                Text("Manage Permissions")
+                Text("Manage permissions")
                     .font(DesignTokens.typeTitle2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
@@ -23,7 +23,13 @@ struct PermissionGuideView: View {
                     if let permission = guide.selected {
                         instructions(permission)
                     } else {
-                        ForEach(guide.permissions) { row($0) }
+                        ForEach(Array(guide.permissions.enumerated()), id: \.element.id) { index, permission in
+                            if index > 0 {
+                                HairlineDivider()
+                                    .padding(.leading, 50)
+                            }
+                            row(permission)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -107,11 +113,13 @@ struct PermissionGuideView: View {
             }
             Spacer(minLength: 0)
             if guide.checking {
-                ProgressView().controlSize(.small)
+                ProgressView()
+                    .controlSize(.small)
+                    .accessibilityLabel("Checking \(permission.rawValue)")
             } else if guide.granted.contains(permission) {
                 granted(permission)
             } else {
-                Button { grant(permission) } label: { Label("Grant…", systemImage: Vocabulary.Marks.permission.sf) }
+                Button("Grant…") { grant(permission) }
                     .accessibilityLabel("Grant \(permission.rawValue)")
                     .fixedSize()
             }
@@ -122,28 +130,49 @@ struct PermissionGuideView: View {
     }
 
     private func granted(_ permission: MacPermission) -> some View {
-        Label("Granted", systemImage: Vocabulary.Marks.passed.sf).fixedSize()
-            .accessibilityLabel("\(permission.rawValue) granted")
-            .help(permission == .network ? "Last local pairing reached the other device." : permission.rawValue)
+        HStack(spacing: 6) {
+            StatusGlyph(.done, animate: false)
+            Text("Granted")
+                .font(DesignTokens.typeCallout)
+                .foregroundStyle(ToolrollPalette.ink)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(permission.rawValue) granted")
+        .help(permission == .network ? "Last local pairing reached the other device." : permission.rawValue)
     }
 
     private func instructions(_ permission: MacPermission) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Label(permission.rawValue, systemImage: permission.symbol).font(DesignTokens.typeHeadline)
+            Label(permission.rawValue, systemImage: permission.symbol)
+                .font(DesignTokens.typeHeadline)
+                .accessibilityAddTraits(.isHeader)
             if guide.serviceChanged {
-                Text("The program running Toolroll changed. Choose Full Disk Access again.")
+                Label("The program running Toolroll changed. Choose Full Disk Access again.", systemImage: "exclamationmark.triangle")
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if guide.granted.contains(permission) {
                 granted(permission)
             } else {
                 if guide.openFailed || guide.notificationError {
-                    Text(guide.openFailed ? "Couldn’t open System Settings. Open it manually or try again." : "Couldn’t request alerts. Try again.")
+                    Label(
+                        guide.openFailed ? "Couldn’t open System Settings. Open it manually or try again." : "Couldn’t request alerts. Try again.",
+                        systemImage: "xmark.circle.fill"
+                    )
+                    .foregroundStyle(ToolrollPalette.danger)
+                    .fixedSize(horizontal: false, vertical: true)
                     Button("Try again") { grant(permission) }
                 }
                 if permission == .disk, let item = guide.dragItem, item != Bundle.main.bundleURL {
                     Text("Other programs run by \(item.lastPathComponent) will also have access to private files.")
-                    Text(item.path).font(.caption.monospaced()).textSelection(.enabled)
+                        .font(DesignTokens.typeCallout.weight(.medium))
+                        .foregroundStyle(ToolrollPalette.cautionText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(item.path).font(DesignTokens.typeMono).textSelection(.enabled)
                 } else if permission == .disk, guide.dragItem != nil {
                     Text("This gives Toolroll access to private files across your Mac.")
+                        .font(DesignTokens.typeCallout)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(Array(guide.steps.enumerated()), id: \.offset) { index, step in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

@@ -293,4 +293,29 @@ describe.skipIf(spawn === null || process.platform === "win32")("live terminals 
     store.revokeApiToken(actTok.id, "alex", T0);
     expect(await closed).toBe(4401);
   });
+
+  test("mouse and Kitty keyboard sequences round-trip over WebSocket and active Kitty mode replays to late viewers", async () => {
+    const cookie = await login();
+    const id = await start(cookie, "claude");
+    const live = await attach(id, cookie);
+    let late: Awaited<ReturnType<typeof attach>> | null = null;
+    try {
+      await until(() => live.controls.some(one => one["t"] === "hello"));
+      live.ws.send(JSON.stringify({ t: "in", d: "\x1b[>1u\x1b[<0;5;4M\x1b[<0;5;4m\x1b[13;2u\x1b[105;5u\x1b[?1u\r" }));
+      await until(() => live.out().includes("\x1b[?1u"));
+      expect(live.out()).toContain("\x1b[<0;5;4M");
+      expect(live.out()).toContain("\x1b[<0;5;4m");
+      expect(live.out()).toContain("\x1b[13;2u");
+      expect(live.out()).toContain("\x1b[105;5u");
+      expect(live.out()).toContain("\x1b[?1u");
+
+      late = await attach(id, cookie);
+      await until(() => late!.controls.some(one => one["t"] === "hello") && late!.out().includes("\x1b[>1u"));
+      expect(late.out()).toContain("\x1b[>1u");
+    } finally {
+      late?.ws.close();
+      live.ws.close();
+      await host.close(id);
+    }
+  });
 });

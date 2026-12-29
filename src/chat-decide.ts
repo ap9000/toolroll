@@ -1,3 +1,4 @@
+import { approvePlan, planApprovalFor, currentDocument, PLAN_UNAVAILABLE } from "./plan-approval.js";
 /** Decisions finish in the chat app. A pushed card about a result, a failed task, a plan waiting for approval or a
  * pull request ready to merge carries buttons that act in place: Accept and finish, Request changes, Retry,
  * Approve & start, Merge. Every act that changes something asks twice ("Accept and finish 'X'? [Yes] [Cancel]"),
@@ -33,7 +34,7 @@ import { pullRequestFollowOf } from "./pull-request-flow.js";
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import type { Scope } from "./scope.js";
-import { APPROVAL_PROOF, RELEASE_PASSKEY_REQUIRED, approvalOf, approvalProofDetail, approve, deployGateScope, quarantinedAuthor, releaseCheckScope } from "./scope.js";
+import { APPROVAL_PROOF, RELEASE_PASSKEY_REQUIRED, approvalOf, approvalProofDetail, deployGateScope, quarantinedAuthor, releaseCheckScope } from "./scope.js";
 import { releaseSheetHref } from "./release-approval.js";
 import { gateWords } from "./approval-policy.js";
 import { releaseCardOf, type ReleaseCard } from "./release-card.js";
@@ -140,17 +141,9 @@ export function planInChat(store: Store, taskId: string, approver: string, now: 
     try { verified = brief !== null && root !== undefined && readVerifiedArtifact(root, brief).ok; } catch { verified = false; }
     if (!verified) return { ok: false, why: "This revision's notes can't be verified here, so you approve it in Toolroll." };
   }
-  // The plan the card shows must be the saved one, verified, as the console's approval reads it.
-  const plan = store.latestPlanArtifact(ref.id);
-  if (plan !== null) {
-    let verified = false;
-    try { verified = root !== undefined && readVerifiedArtifact(root, plan).ok; } catch { verified = false; }
-    if (!verified) return { ok: false, why: "The saved plan can't be verified here, so you approve it in Toolroll." };
-  }
-  // Terms shown whole are part of what the card is bound to, so the digest kept on its buttons covers those words.
-  // The summary the card shows (approval-summary.ts) is bound too: the project's usual settings it names, the rules it says.
-  const summaryKey = approvalSummaryOf(scope, summaryContextOf(store, taskId, scope, now)).key;
-  return { ok: true, modeDigest: mode.digest, source: mode.source, scope, whole, digest: sha(`${scope.digest}:${plan?.sha256 ?? ""}:${summaryKey}${whole ? `:${cardTermsDigest(scopeTermsText(scope))}` : ""}`) };
+  const current = planApprovalFor(store, root, taskId, now);
+  if (!current) return { ok: false, why: PLAN_UNAVAILABLE };
+  return { ok: true, modeDigest: mode.digest, source: mode.source, scope, whole, digest: current.digest };
 }
 
 /** A ready pull request this person's chat may merge now, bound to the exact commit. */
@@ -197,9 +190,9 @@ function wholeTermsText(store: Store, taskId: string, scope: Scope, now: Date): 
   const summary = approvalSummaryOf(scope, summaryContextOf(store, taskId, scope, now));
   return `${scopeTermsText(scope)}\n\n${summaryText(summary, one => one.fields.some(field => field === "goal" || field === "outOfScope" || field === "acceptance"))}`;
 }
-/** A youiyoux card's per-task binding: the words shown whole and the summary shown beside them. */
-const wholeCardDigest = (store: Store, taskId: string, scope: Scope, now: Date): string =>
-  sha(`${shownTermsDigest(scope)}:${approvalSummaryOf(scope, summaryContextOf(store, taskId, scope, now)).key}`);
+/** An outside request also binds the full text the seal checks. */
+const wholeCardDigest = (plan: { scope: Scope; digest: string }): string =>
+  sha(`${shownTermsDigest(plan.scope)}:${plan.digest}`);
 const listedDigest = (list: readonly Listed[]): string => `${REQUESTS_DIGEST}${list.map(one => `${one.taskId}=${one.digest}`).join(",")}`;
 const LISTABLE_ID = /^[A-Za-z0-9._-]{1,64}$/;
 
@@ -277,7 +270,7 @@ function requestsOffer(store: Store, taskId: string, who: VerifiedApprover, now:
     // release repositories), never on part of them.
     if (privateWords(block(item))) { item.why = "its terms name a key or a folder on this computer"; continue; }
     // In order, each whole or not at all: one that doesn't fit beside the ones before it is named instead.
-    item.listed = { taskId: item.taskId, digest: wholeCardDigest(store, item.taskId, plan.scope, now) };
+    item.listed = { taskId: item.taskId, digest: wholeCardDigest(plan) };
     if (!shownWhole(compose(), channel)) { item.listed = null; item.why = TOO_LONG; }
   }
   const shown = items.filter(one => one.listed !== null);
@@ -311,7 +304,8 @@ function requestsNow(store: Store, tokenTask: string, digest: string, who: Verif
     const plan = planInChat(store, one.taskId, who.name, now, channel, root, "requests");
     if (!plan.ok) { skipped.push({ name, why: plan.why }); continue; }
     if (passwordOnlySeal(plan.scope) || deployGateScope(plan.scope)) { skipped.push({ name, why: "it needs your password in Toolroll" }); continue; }
-    if (wholeCardDigest(store, one.taskId, plan.scope, now) !== one.digest) { skipped.push({ name, why: "its terms changed since this card was sent" }); continue; }
+    if (store.approvalGate(one.taskId, who.name, "person", plan.digest).verdict !== "seal") { skipped.push({ name, why: "it needs another approval in Toolroll" }); continue; }
+    if (wholeCardDigest(plan) !== one.digest) { skipped.push({ name, why: "its terms changed since this card was sent" }); continue; }
     // The seal's own check reads the words' digest (store.ts, the outside-request quarantine): the card's binding above
     // covered those words and the summary beside them.
     ready.push({ taskId: one.taskId, name, digest: shownTermsDigest(plan.scope), plan });
@@ -358,15 +352,9 @@ function approveRequests(store: Store, seat: DecideSeat, who: VerifiedApprover, 
  * summary's key (planInChat), so a card whose words no longer hold refuses. */
 export function planCardText(store: Store, taskId: string, scope: Scope, root?: string, _channel?: DecideChannel): string {
   const ref = store.lookupRef(taskId);
-  const artifact = ref === null ? null : store.latestPlanArtifact(ref.id);
-  let milestones: string[] = [];
-  if (artifact !== null && root !== undefined) {
-    try {
-      const read = readVerifiedArtifact(root, artifact);
-      const parsed = read.ok ? parseExecutionPlanDocument(read.content.toString("utf8")) : null;
-      if (parsed?.ok) milestones = parsed.document.milestones;
-    } catch { milestones = []; }
-  }
+  const document = ref && currentDocument(store, root, ref.id).document;
+  const parsed = document ? parseExecutionPlanDocument(document) : null;
+  const milestones = parsed?.ok ? parsed.document.milestones : [];
   const bullets = (items: readonly string[], cap: number): string[] =>
     [...items.slice(0, cap).map(one => `• ${phoneText(one, 120)}`), ...(items.length > cap ? [`• and ${items.length - cap} more`] : [])];
   // The signed goal, whole: a card that collects a yes never shows less of it than is signed.
@@ -1002,7 +990,7 @@ function decideTapUnchecked(store: Store, seat: DecideSeat, input: { token: stri
       // plan.digest matched this button's kept digest above (staleWhy), so these are the words its card showed.
       const words = wholeTermsText(store, row.taskId, plan.scope, now);
       if (plan.whole && (plan.digest !== row.digest || !fitsOneMessage(words, seat.channel) || privateWords(words))) return notDone("this plan changed. Open it in Toolroll.");
-      const approved = approve(store, row.taskId, who.name, now, plan.scope.digest, "", {}, undefined, { modeDigest: plan.modeDigest, shown: plan.whole ? { expect: cardTermsDigest(words), terms: words } : null });
+      const approved = approvePlan(store, input.root, row.taskId, who.name, now, row.digest, "", { chat: { modeDigest: plan.modeDigest, shown: plan.whole ? { expect: cardTermsDigest(words), terms: words } : null } });
       if (!approved.ok && approved.reason === "second-approver") return done(gateWords({ verdict: "vote", have: approved.have, need: 2, already: approved.already }));
       if (!approved.ok) return notDone("the plan couldn't be approved from chat. Open it in Toolroll.");
       store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: row.taskId, runId: null, action: "plan approved in chat", outcome: "approved",

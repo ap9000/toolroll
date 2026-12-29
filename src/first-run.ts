@@ -270,6 +270,11 @@ export function taskRoad(read: Parameters<typeof firstTaskJourney>[0], approved:
     }
     if (step.key !== "checks" || (step.state !== "done" && step.state !== "current")) return step;
     // At Checks now: only a recorded failure, an unreadable check or a running check changes how it reads.
+    if (step.state === "current" && read.stage === "reviewing") {
+      if (facts.checks === "passed") return { ...step, state: "done" };
+      if (facts.checks === "off" || facts.checks === "not-run" || facts.checks == null)
+        return { ...step, state: "skipped", say: facts.checks === "off" ? "Checks at release" : "Checks not run" };
+    }
     if (step.state === "current") return facts.checks === "failed" ? { ...step, state: "stuck", say: "Checks failed" }
       : facts.checks === "unreadable" ? { ...step, state: "stuck", say: "Checks unreadable" }
       : facts.checks === "stale" ? { ...step, state: "stuck", say: CHECKS_OUT_OF_DATE }

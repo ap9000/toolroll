@@ -5,10 +5,11 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { splitResultFile } from "./build-result-file.js";
-import { parseHandoff } from "./decision.js";
+import { readMailbox } from "./evidence.js";
+import { HANDOFF_PAYLOAD_CAP, LIMITS, parseHandoff } from "./decision.js";
 import { heldInFile } from "./structured-json.js";
 import { milestoneSnapshot } from "./milestone-log.js";
-import { milestonesOf, parseProgressSnapshot, type ExecutionPlanDocument } from "./plan.js";
+import { milestonesOf, parseProgressSnapshot, REVISION_LIMITS, type ExecutionPlanDocument } from "./plan.js";
 import { OBSERVATION_MAILBOX } from "./observations.js";
 
 const file = (kind: string) => `STANDING-ORDERS-${kind}-0123456789abcdef.json`;
@@ -65,10 +66,12 @@ describe("each ending goes to the reader that owns it", () => {
 
   test("screenshots, observations and the failing-test report travel with a handoff that stands, and not before", () => {
     const body = { version: 2, status: "no-change", screenshots: [{ path: "evidence/a.png", caption: "The page" }], observations: [{ criterion: "c1" }], failingFirst: { test: "a.test.ts", output: "1 failed" } };
-    hand(body);
-    expect(splitResultFile(places({ observes: true }))).toEqual({ failingFirst: null, setAside: [], refused: null });
-    expect([has("PROOF"), existsSync(join(dir, OBSERVATION_MAILBOX))]).toEqual([false, false]);
-    hand({ ...body, conclusion: "It already does this." });
+    for (const invalid of [body, ...[false, "failed: tests broke", "failed\u202e"].map(outcome => ({ ...body, conclusion: "Done.", outcome }))]) {
+      hand(invalid);
+      expect(splitResultFile(places({ observes: true }))).toEqual({ failingFirst: null, setAside: [], refused: null });
+      expect([has("PROOF"), existsSync(join(dir, OBSERVATION_MAILBOX))]).toEqual([false, false]);
+    }
+    hand({ ...body, conclusion: "It already does this.", outcome: "Already in place.", findingReplies: [null, "Checked the garden."] });
     expect(splitResultFile(places())).toEqual({ failingFirst: body.failingFirst, setAside: [], refused: null });
     expect(read("PROOF")).toEqual({ version: 1, screenshots: body.screenshots });
     expect(existsSync(join(dir, OBSERVATION_MAILBOX))).toBe(false);
@@ -133,21 +136,48 @@ describe("what the agent can put in the way", () => {
     expect(read("PARK")).toEqual(DECISION);
   });
 
-  test("a linked or oversized result file is split into nothing", () => {
+  test("a linked result file is split into nothing", () => {
     const target = join(dir, "real.json");
     writeFileSync(target, JSON.stringify({ version: 2, status: "needs-decision", decision: DECISION }));
     symlinkSync(target, join(dir, file("DONE")));
     splitResultFile(places());
-    rmSync(join(dir, file("DONE")));
-    hand({ version: 2, status: "needs-decision", decision: { ...DECISION, recap: "x".repeat(70_000) } });
-    splitResultFile(places());
     expect(has("PARK")).toBe(false);
+  });
+
+  test.each(["needs-decision", "plan-revision", "completed"])("an oversized %s result names each limit without guessing the ending", status => {
+    hand({ version: 2, status, decision: DECISION, planRevision: {}, conclusion: "Finished.", extra: "x".repeat(70_000) });
+    const read = readMailbox(join(dir, file("DONE")));
+    if (read.ok) throw Error("Accepted an oversized file");
+    expect(read.raw?.length).toBe(LIMITS.payload);
+    expect(read.problem).toContain(`over ${LIMITS.payload} bytes`);
+    expect(read.problem).toContain(`${HANDOFF_PAYLOAD_CAP} bytes for a terminal handoff`);
+    expect(read.problem).toContain(`${REVISION_LIMITS.payload} for plan-revision`);
+    expect(read.problem).toContain(`${LIMITS.payload} for needs-decision`);
+    expect(read.problem).not.toContain('"completed"');
+    splitResultFile(places());
+    expect(has("DONE")).toBe(true);
+    expect(has("PARK")).toBe(false);
+    expect(has("PROPOSAL")).toBe(false);
+  });
+
+  test("smaller files still have the limit for their own ending", () => {
+    hand({ version: 2, status: "plan-revision", planRevision: { plan: "x ".repeat(REVISION_LIMITS.payload / 2) } });
+    splitResultFile(places());
+    expect(readMailbox(join(dir, file("PROPOSAL")), REVISION_LIMITS.payload)).toMatchObject({
+      ok: false, problem: expect.stringContaining(`over ${REVISION_LIMITS.payload} bytes`),
+    });
+    hand({ version: 2, status: "completed", conclusion: "Done.", extra: "x".repeat(HANDOFF_PAYLOAD_CAP) });
+    const terminal = readMailbox(join(dir, file("DONE")));
+    if (!terminal.ok) throw Error("Expected to reach the handoff reader");
+    expect(parseHandoff(terminal.raw.toString("utf8"))).toMatchObject({
+      ok: false, problems: [{ reason: "too-large", message: expect.stringContaining(`over ${HANDOFF_PAYLOAD_CAP} bytes`) }],
+    });
   });
 });
 
 test("a status nobody knows is answered with every status there is", () => {
   const read = parseHandoff(JSON.stringify({ version: 2, status: "done", conclusion: "Finished." }));
-  expect(read.ok ? "" : read.problems[0]!.message).toBe('status must be "completed", "no-change", "failed", "blocked", "needs-decision" or "plan-revision" (got "done")');
+  expect(read.ok ? "" : read.problems[0]!.message).toContain('status must be "completed", "no-change", "failed", "blocked", "needs-decision" or "plan-revision"');
 });
 
 describe("blocked", () => {

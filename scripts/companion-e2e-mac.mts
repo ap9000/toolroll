@@ -65,7 +65,7 @@ const { checkedEnv } = await import("./e2e-kit.mjs");
 const { linkShopTasks } = await import("../ios/scripts/for-you-journey.js");
 const fixtureGit = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
   { cwd: repo, env: checkedEnv(), encoding: "utf8" }).trim();
-fixtureGit("init", "-q");
+fixtureGit("init", "-q", "-b", "main");
 // This empty repository is made here, before starting the server or accepting any input.
 fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "Journey base");
 const terminalCommit = fixtureGit("rev-parse", "HEAD");
@@ -210,7 +210,9 @@ const reviewed = attempt("payout-totals", firstTry.digest, 25);
   store.saveProofVerdict(reviewed.run, "refuted", ["the repository's approved verification command exited 1"], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
   saveScreens(reviewed.run, 10, { "payouts-before": { rows: 8, total: false }, "payouts-after": { rows: 7, total: true }, "payouts-empty": { rows: 0, total: false } });
   const patch = "diff --git a/src/payouts/totals.ts b/src/payouts/totals.ts\n--- a/src/payouts/totals.ts\n+++ b/src/payouts/totals.ts\n@@ -1,3 +1,4 @@\n export function total(payouts) {\n-  return payouts.reduce((sum, one) => sum + one.amount, 0);\n+  const cents = payouts.reduce((sum, one) => sum + Math.round(one.amount * 100), 0);\n+  return cents / 100;\n }\n";
-  storeEvidence(store, evidenceRoot, reviewed.run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", ago(10), { captureStatus: "ok" });
+  const rates = JSON.stringify({ rates: Array.from({ length: 6500 }, (_, i) => 100 + i), currency: "Canadian dollars" });
+  const ratesPatch = "diff --git a/src/payouts/rates.json b/src/payouts/rates.json\n--- /dev/null\n+++ b/src/payouts/rates.json\n@@ -0,0 +1 @@\n+" + rates + "\n";
+  storeEvidence(store, evidenceRoot, reviewed.run, "terminal-diff", "diff.patch", Buffer.from(patch + ratesPatch), "git diff (exit 0)", ago(10), { captureStatus: "ok" });
 }
 // 10. Swipe to decide journey items: routine plan (approve), send-back plan (note), protected plan (passkey gate),
 // and Roadmap Inbox items (normal + security finding).
@@ -255,6 +257,35 @@ if (!addFlowTriggerTo(store, store.getFlow(desk)!, { kind: "schedule", schedule:
 const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo], "personal");
 if (!standing.ok) throw new Error("standing");
 const who: VerifiedApprover = standing.who;
+{
+  const { acceptAndCompleteAsOperator, assignmentOf } = await import("../src/assignment.js");
+  const { recordRunCheckLevel } = await import("../src/check-levels.js");
+  const taskId = "receipt-tax", path = "src/receipt.txt";
+  const { run, lease } = building(taskId, "Include tax on order receipts", 12);
+  fixtureGit("checkout", "-qb", "toolroll/" + taskId);
+  mkdirSync(join(repo, "src"), { recursive: true });
+  writeFileSync(join(repo, path), "Tax included\n");
+  fixtureGit("add", path);
+  fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "Add receipt tax");
+  const head = fixtureGit("rev-parse", "HEAD");
+  const patch = fixtureGit("diff", terminalCommit, head) + "\n";
+  fixtureGit("checkout", "-q", "main");
+  store.recordOutcomeFacts(run, { headRevision: head, handoff: "Receipts now include tax." });
+  store.finishRun(run, { outcome: "built", committed: true, now: ago(8) });
+  release(store, lease, ago(8));
+  store.setTaskState(taskId, "done", ago(8));
+  recordRunCheckLevel(store, { id: run, taskId, repo }, "full", "project", ago(8));
+  storeEvidence(store, evidenceRoot, run, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", ago(8), { captureStatus: "ok" });
+  const stat = { schema: 1, head, base: terminalCommit, filesTruncated: false, fileCount: 1, files: [{ path }] };
+  storeEvidence(store, evidenceRoot, run, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify(stat)), "git diff --numstat", ago(8), { captureStatus: "ok" });
+  storeEvidence(store, evidenceRoot, run, "check-log", "checks.txt", Buffer.from("1 passed\n"), "npm test", ago(8), { captureStatus: "ok" });
+  sealVerificationReceipt(store, evidenceRoot, run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 0 }, ago(8));
+  store.recordRunCheck(run, { status: "passed", exitCode: 0, suites: [] }, ago(8));
+  const receipt = assignmentOf(store, taskId, ago(7), { principal: "operator", repos: [repo] }, evidenceRoot)?.receipt;
+  if (!receipt) throw Error("Missing receipt");
+  const accepted = acceptAndCompleteAsOperator(store, taskId, { runId: run, receiptDigest: receipt.digest, note: null }, who, ago(7), evidenceRoot);
+  if (!accepted.ok) throw Error(accepted.message);
+}
 const session = store.mintLeadSession({ approver: name, approverGeneration: who.generation, credentialKey: "e2e", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "e2e" }, ago(10));
 const thread = store.openLeadThread(name, who, ago(10)).thread.id;
 function cards(text: string, drafts: { kind: LeadProposal["kind"]; payload: Record<string, unknown> }[], at: Date): number[] {

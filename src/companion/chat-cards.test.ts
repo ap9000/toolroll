@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { stagePlanEdit } from "../../test/approval-terms.js";
+import { approvePlan, planApprovalFor } from "../plan-approval.js";
 /**
  * Live cards from a paired iPhone (ADR 0006, Slice 3): what each card's button does on the phone (derived on the Mac),
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
@@ -48,8 +53,9 @@ const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", c
   credentialKey: subscriptionCredentialKey("claude-subscription") });
 const unlockedPhone = (id = "dev-a") => unlockPhone(store, () => T0, pairPhone(id));
 
-function harness(repos = [REPO]) {
+function harness(repos = [REPO], evidenceRoot?: string) {
   return createCompanionChat({
+    ...(evidenceRoot && { evidenceRoot }),
     runtime: { store, clock: () => T0, managedRepos: () => repos, runVisible: run => repos.includes(store.refById(run.taskRef)?.repo ?? ""), visible: repo => repo !== null && repos.includes(repo), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
     queue: { queue: new PersonalQueue(store), kick: () => undefined }, liveTurns, nowMs: () => T0.getTime(), watchPollMs: 60_000,
   });
@@ -284,7 +290,7 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     const chat = harness(), phone = pairPhone("dev-a");
     const archive = action("task_archive", { task: "t-1" });
     propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
-    const digest = store.getScope("t-1")!.digest;
+    const digest = planApprovalFor(store, undefined, "t-1", T0)!.digest;
     const approval = action("scope_approve", { task: "t-1" });
     const rename = action("lead_identity", { name: "Sam", persona: "Keep replies short." });
     const unhold = card("unhold", { task: "t-1", holdId: 1 });
@@ -294,6 +300,20 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(shown.get(rename)).toMatchObject({ state: "pending", canConfirm: true });
     expect(shown.get(unhold)?.canConfirm).toBeUndefined();
     expect(shown.get(unhold)?.act).toBeUndefined();
+
+    const root = mkdtempSync(join(tmpdir(), "lead-plan-"));
+    try {
+      const apply = stagePlanEdit(store, root, "t-1", T0);
+      const saved = card("action", { ...prepareSharedAction(store, who, "scope_approve", { task: "t-1" }, root, T0) });
+      const device = harness([REPO], root);
+      const read = () => cardsOf(device, phone).find(one => one.id === saved)!;
+      const seen = read().act!.digest!;
+      expect(seen).toBe(planApprovalFor(store, root, "t-1", T0)!.digest);
+      apply();
+      expect(read()).toMatchObject({ state: "expired", note: "Superseded — the plan changed." });
+      expect(approvePlan(store, root, "t-1", "alex", T0, seen, token)).toMatchObject({ ok: false, reason: "changed" });
+      expect(store.getScope("t-1")!.approvedDigest).toBeNull();
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   test("phone previews keep decision facts, the exact plan binding and the old card lines", () => {
@@ -311,16 +331,22 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(shown.get(stop)?.display).toMatchObject({ title: "Tidy the footer", stop: true });
     expect(words(stop)).not.toMatch(/t-1|#7/);
     expect(shown.get(stop)?.lines.join(" ")).toContain("t-1 · Run #7");
-    expect(shown.get(approve)?.act?.digest).toBe(store.getScope("t-1")!.digest);
+    expect(shown.get(approve)?.act?.digest).toBe(planApprovalFor(store, undefined, "t-1", T0)!.digest);
     for (const value of ["Keep cents.", "Invoices", "src/footer.ts", "Checks off", "$2.00", process.platform === "win32" ? "Network" : `Access · ${computerAccess}`, "Tools", "Agent"]) expect(words(approve)).toContain(value);
   });
 
   test("a reply in progress holds an approval card's action back, and the card still opens its task on the phone", () => {
     const chat = harness(), phone = pairPhone("dev-a");
-    const resume = action("task_resume", { task: "t-1", run: stopped() });
+    const run = stopped();
+    const resume = action("task_resume", { task: "t-1", run });
+    const result = card("control", { control: "result", task: "t-1", run });
+    const finding = card("control", { control: "findings", task: "t-1" });
     const turn = store.openLeadTurn({ principal: who, approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
     expect(turn.ok && store.startLeadTurn(turn.id, T0).ok).toBe(true);
-    const shown = cardsOf(chat, phone).find(one => one.id === resume);
+    const cards = cardsOf(chat, phone);
+    expect(cards.find(one => one.id === result)).toMatchObject({ taskPath: `/t/t-1?tab=result&run=${run}`, destination: { result: { task: "t-1", run } } });
+    expect(cards.find(one => one.id === finding)).toMatchObject({ taskPath: "/t/t-1#findings" });
+    const shown = cards.find(one => one.id === resume);
     expect(shown?.act).toBeUndefined();
     expect(shown).toMatchObject({ state: "pending", task: "t-1" });
   });

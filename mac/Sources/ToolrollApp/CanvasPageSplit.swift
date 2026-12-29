@@ -20,6 +20,7 @@ struct CanvasPageSplit: ViewModifier {
     @Environment(\.controlActiveState) private var active
 
     func body(content: Content) -> some View {
+        let still = reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion
         let source = CanvasPageSession.Source(scope: scope, client: store.activeProfile.isDemo ? nil : store.client)
         let visible = workflow != nil || ((reply ? pages.source?.client === source.client : pages.source == source) && pages.open)
         GeometryReader { geometry in
@@ -44,12 +45,12 @@ struct CanvasPageSplit: ViewModifier {
                     }
                         .frame(minWidth: paneMinimum, idealWidth: max(paneMinimum, geometry.size.width / 2),
                                maxWidth: .infinity, maxHeight: .infinity)
-                        .matchedGeometryEffect(id: workflow.map { "workflow-\($0.id)" } ?? pages.opener ?? "", in: namespace)
-                        .transition(.opacity)
+                        .matchedGeometryEffect(id: workflow.map { "workflow-\($0.id)" } ?? pages.opener ?? "", in: namespace, properties: still ? [] : .position)
+                        .transition(still ? .identity : .opacity)
                 }
             }
-            .animation(reduceMotion ? (reply ? .easeOut(duration: 0.12) : nil) : .spring(duration: 0.26, bounce: 0), value: pages.presentation)
-            .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(duration: 0.26, bounce: 0), value: workflow?.id)
+            .animation(still ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1), value: pages.presentation)
+            .animation(still ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1), value: workflow?.id)
             .onChange(of: pages.focusComposer) {
                 if full && compact { pages.close(keepMessage: true) }
                 composer.wrappedValue = true
@@ -81,6 +82,7 @@ struct CanvasPageSplit: ViewModifier {
 }
 
 struct CanvasPageCards: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let store: WorkbenchStore
     let pages: CanvasPageSession
     let namespace: Namespace.ID
@@ -153,11 +155,11 @@ struct CanvasPageCards: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            if pages.open && pages.opener == card.slug {
+            if reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion || (pages.open && pages.opener == card.slug) {
                 RoundedRectangle(cornerRadius: DesignTokens.radiusCard).fill(ToolrollPalette.field)
             } else {
                 RoundedRectangle(cornerRadius: DesignTokens.radiusCard).fill(ToolrollPalette.field)
-                    .matchedGeometryEffect(id: card.slug, in: namespace)
+                    .matchedGeometryEffect(id: card.slug, in: namespace, properties: .position)
             }
         }
     }

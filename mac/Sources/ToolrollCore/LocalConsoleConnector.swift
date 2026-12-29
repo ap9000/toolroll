@@ -204,6 +204,12 @@ public enum LocalConsoleConnector {
         return nil
     }
 
+    public static func discoverPasswordProtectedConsoleAsync() async -> LocalConsoleDescriptor? {
+        await Task.detached(priority: .userInitiated) {
+            Self.discoverPasswordProtectedConsole()
+        }.value
+    }
+
     public static func discoverPasswordProtectedConsole() -> LocalConsoleDescriptor? {
         for dbPath in candidateDatabasePaths() {
             guard FileManager.default.fileExists(atPath: dbPath),
@@ -417,9 +423,9 @@ public enum LocalConsoleConnector {
     static func servicePermissions(databasePath: String) -> ServicePermissions? {
         guard ToolrollClient.installPath(databasePath) == databasePath,
               let row = readConsoleInstance(databasePath: databasePath),
-              row.secret.wholeMatch(of: /[a-f0-9]{64}/) != nil,
+              row.secret.wholeMatch(of: #/[a-f0-9]{64}/#) != nil,
               let pid = pid_t(exactly: row.pid), pid > 1,
-              row.socket.wholeMatch(of: /[a-f0-9]{16}\.sock/) != nil else { return nil }
+              row.socket.wholeMatch(of: #/[a-f0-9]{16}\.sock/#) != nil else { return nil }
         let directory = URL(fileURLWithPath: databasePath).deletingLastPathComponent()
         let socket = directory.appendingPathComponent(".toolroll-run").appendingPathComponent(row.socket)
         guard socket.resolvingSymlinksInPath() == socket else { return nil }
@@ -522,17 +528,24 @@ public enum LocalConsoleConnector {
         return true
     }
 
-    private static func readLine(fd: Int32) -> String? {
+    static func readLine(fd: Int32) -> String? {
         var buffer = Data()
-        var byte: UInt8 = 0
+        var chunk = [UInt8](repeating: 0, count: 4096)
         while buffer.count < 4096 {
-            let n = Darwin.read(fd, &byte, 1)
-            if n <= 0 { break }
-            if byte == 0x0A { break }
-            buffer.append(byte)
+            let available = Darwin.recv(fd, &chunk, 4096 - buffer.count, MSG_PEEK)
+            if available < 0 && errno == EINTR { continue }
+            guard available > 0 else { return nil }
+            let end = chunk[..<available].firstIndex(of: 0x0A)
+            let count = Darwin.recv(fd, &chunk, end.map { $0 + 1 } ?? available, 0)
+            if count < 0 && errno == EINTR { continue }
+            guard count > 0 else { return nil }
+            if chunk[count - 1] == 0x0A {
+                buffer.append(contentsOf: chunk[..<(count - 1)])
+                return buffer.isEmpty ? nil : String(data: buffer, encoding: .utf8)
+            }
+            buffer.append(contentsOf: chunk[..<count])
         }
-        guard !buffer.isEmpty else { return nil }
-        return String(data: buffer, encoding: .utf8)
+        return nil
     }
 
     private static func redeemOneTimeCode(

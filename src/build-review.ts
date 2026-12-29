@@ -1,3 +1,7 @@
+import { liveLogContext } from "./live-log-context.js";
+import { liveActivityKind, openLiveLog, type LiveLog } from "./live.js";
+import { safeProgress } from "./live-records.js";
+import { withRunActivity } from "./task-activity.js";
 import { endedInterrupted } from "./run-ending.js";
 import { cleanupTemporaryCheckout, HANDOFF_HOLD } from "./checkout-hold.js";
 import { TEXT_LIMITS } from "./text-limits.js";
@@ -31,9 +35,9 @@ import { TASK_TEXT_LIMITS } from "./task-text.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { CLAUDE_ONE_SHOT_CACHE_ENV } from "./claude-print.js";
-import { briefly, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
+import { briefly, runLiveCommands, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, handBackServiceStoppedReview, nightlyTaskRef, releaseTaskRef, REVIEW_ROOT_ATTEMPTS, type Run, type Store } from "./store.js";
 import type { Runner } from "./builder.js";
 import { missingIndependentReviewerReason, resolvePhaseAgent, selectIndependentFinalReviewer, type IndependentFinalReviewer } from "./agentconfig.js";
 export { selectIndependentFinalReviewer } from "./agentconfig.js";
@@ -54,7 +58,7 @@ import { wholeChangeBaseOf } from "./task-base.js";
 import type { Runner as WorktreeRunner } from "./worktree.js";
 import { hiddenKeyLine, keyBodyReplacement, legacyKeyLine, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { reviewText } from "./review-diff.js";
-import { matchesTerminalDiff, readVerifiedArtifact, storeEvidence } from "./evidence.js";
+import { matchesTerminalDiff, readVerifiedArtifact, storeEvidence, writeEvidenceFile } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
 import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, escalateFindingToPerson, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind, UNCONFIRMED_PREFIX } from "./findings.js";
@@ -64,13 +68,14 @@ import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal, isBugFixFiling } from "./proposal.js";
 import { revisionSourceOf } from "./result-review.js";
 import { sealedReviewContext } from "./review-context.js";
-import { prepareReviewBrokerArgs, startReviewBroker, type ReviewBroker, type ReviewBrokerToolDef } from "./review-broker.js";
+import { prepareReviewBrokerArgs, startReviewBroker, type ReviewBroker, type ReviewBrokerToolDef, type ReviewLimit } from "./review-broker.js";
 import { createRunReviewCheckTool, listReviewChecks } from "./review-checks.js";
 import { diffPathsOf, parseBuildFindings, REVIEW_PATCH_NAME } from "./reviewer.js";
+import { missingAuditFields } from "./decision.js";
 import { parseHandoffArtifact } from "./contracts/handoff.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
 import { FINDINGS_MAX, FINDINGS_VERSION, type BuildFinding, type BuildFindings, type InvariantClass, type ReviewFindingResolution, type ReviewInvariantJudgement } from "./contracts/review-findings.js";
-import { heartbeat as runnerHeartbeat } from "./runner.js";
+import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { TELEGRAM_TOKEN_ENVS } from "./names.js";
 import { CLAUDE_LIMITS, releaseCheckScope } from "./scope.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
@@ -206,13 +211,13 @@ function settle(
   const scopeDigest = runRow?.scopeDigest ?? (taskId === null ? null : store.getScope(taskId)?.digest ?? null);
   if (fields.requestId != null) {
     store.handle.prepare(`UPDATE review_pass
-      SET state = ?, reason = ?, sent_back_as = ?, finished_at = ?,
+      SET state = ?, reason = ?, sent_back_as = COALESCE(?, sent_back_as), finished_at = ?,
           reviewed_head = COALESCE(reviewed_head, ?), scope_digest = COALESCE(scope_digest, ?)
       WHERE request_id = ? AND state = 'pending'`)
       .run(state, fields.reason ?? null, fields.sentBackAs ?? null, finishedAt, head, scopeDigest, fields.requestId);
   } else {
     store.handle.prepare(`UPDATE review_pass
-      SET state = ?, reason = ?, sent_back_as = ?, finished_at = ?,
+      SET state = ?, reason = ?, sent_back_as = COALESCE(?, sent_back_as), finished_at = ?,
           reviewed_head = COALESCE(reviewed_head, ?), scope_digest = COALESCE(scope_digest, ?)
       WHERE source_run = ? AND pass_kind = ? AND state = 'pending'`)
       .run(state, fields.reason ?? null, fields.sentBackAs ?? null, finishedAt, head, scopeDigest, runId, passKind);
@@ -247,7 +252,7 @@ function settle(
       }
     }
   }
-  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = ?, reason = ?, sent_back_as = ?, finished_at = ? WHERE run = ? AND (state = 'pending' OR ? = 'final')")
+  store.handle.prepare("UPDATE build_review SET state = ?, findings_json = ?, reason = ?, sent_back_as = COALESCE(?, sent_back_as), finished_at = ? WHERE run = ? AND (state = 'pending' OR ? = 'final')")
     .run(
       projectedState,
       projectedFindings === undefined ? null : JSON.stringify({ version: FINDINGS_VERSION, findings: projectedFindings } satisfies BuildFindings),
@@ -261,6 +266,7 @@ function settle(
 }
 
 type BuildReviewRetryStatus =
+  | { status: "sent-back" }
   | { status: "retired" }
   | { status: "pending"; passKind: ReviewPassKind }
   | { status: "reviewed"; passKind: ReviewPassKind }
@@ -276,11 +282,13 @@ function spentReviewerAttemptsOf(store: Store, runId: number, passKind: ReviewPa
 
 function buildReviewRetryStatus(store: Store, runId: number): BuildReviewRetryStatus {
   const passes = store.handle.prepare(
-    "SELECT pass_kind, state FROM review_pass WHERE source_run = ? ORDER BY id DESC",
-  ).all(runId) as { pass_kind: string; state: string }[];
+    "SELECT pass_kind, state, sent_back_as FROM review_pass WHERE source_run = ? ORDER BY id DESC",
+  ).all(runId) as { pass_kind: string; state: string; sent_back_as: string | null }[];
   const legacy = store.handle.prepare(
-    "SELECT state FROM build_review WHERE run = ?",
-  ).get(runId) as { state: string } | undefined;
+    "SELECT state, sent_back_as FROM build_review WHERE run = ?",
+  ).get(runId) as { state: string; sent_back_as: string | null } | undefined;
+  // A limited review can still have opened a revision. That send-back already spent its slot.
+  if (legacy?.sent_back_as != null || passes.some(one => one.sent_back_as !== null)) return { status: "sent-back" };
   // A run with neither `review_pass` nor `build_review` never had an automatic review (including retired manual
   // `review_request` rows): keep returning `retired` so those surfaces never offer or admit another attempt.
   if (passes.length === 0 && legacy === undefined) return { status: "retired" };
@@ -352,6 +360,9 @@ export function retryBuildReview(
     }
     if (status.status === "pending") {
       return { ok: false as const, reason: "review-running", message: "An automatic review is already queued or running for this build." };
+    }
+    if (status.status === "sent-back") {
+      return { ok: false as const, reason: "already-reviewed", message: "This build was already sent back for revision." };
     }
     if (status.status === "reviewed") {
       return { ok: false as const, reason: "already-reviewed", message: "This build already has a completed automatic review." };
@@ -1238,13 +1249,8 @@ function readSourceHandoffAudit(store: Store, root: string, sourceRunId: number)
  */
 export function missingRootCauseFindings(isBugFix: boolean, audit: ReviewHandoffAudit | null): BuildFinding[] {
   if (!isBugFix) return [];
-  const missingRootCause = audit === null || audit.rootCause === null || audit.rootCause.trim() === "";
-  const missingSurfaces = audit === null || audit.checkedSurfaces.length === 0;
-  if (!missingRootCause && !missingSurfaces) return [];
-  const missing = [
-    ...(missingRootCause ? ["rootCause"] : []),
-    ...(missingSurfaces ? ["checkedSurfaces"] : []),
-  ];
+  const missing = missingAuditFields(audit);
+  if (missing.length === 0) return [];
   return [{
     severity: "MEDIUM",
     file: "handoff.json",
@@ -1424,7 +1430,7 @@ export function reviewBrief(
 
 type ReviewPartRecord = { id: string; index: number; bytes: number; sha256: string; text: string };
 type SavedReviewInput = { head: string; base: string; skipped: string[]; parts: Omit<ReviewPartRecord, "text">[] };
-type SavedPartResult = { id: string; sha256: string; findings: BuildFinding[]; invariants?: ReviewInvariantJudgement[]; resolutions?: ReviewFindingResolution[] };
+type SavedPartResult = { id: string; sha256: string; limit?: ReviewLimit; findings: BuildFinding[]; invariants?: ReviewInvariantJudgement[]; resolutions?: ReviewFindingResolution[] };
 
 const SEVERITY_ORDER: Readonly<Record<BuildFinding["severity"], number>> = { HIGH: 0, MEDIUM: 1, LOW: 2 };
 
@@ -1448,11 +1454,49 @@ function mergeReviewFindings(all: readonly BuildFinding[]): BuildFinding[] {
 const partIdOf = (index: number): string => `review-part-${String(index + 1).padStart(4, "0")}.patch`;
 const partResultNameOf = (index: number): string => `review-part-result-${String(index + 1).padStart(4, "0")}.json`;
 
+const limitName = (index: number, kind: ReviewLimit) => `review-part-${index + 1}-${kind}-exhausted.json`;
+
+// Save the first refusal while the broker owns the part. An adopting worker cannot recover it from agent prose.
+export function reviewLimitRecorder(store: Store, root: string, run: number, index: number, clock: () => Date) {
+  let observed: ReviewLimit | undefined;
+  let key: string | undefined;
+  let saved = false;
+  return {
+    onLimit: (kind: ReviewLimit) => {
+      if (saved) return;
+      const retry = observed !== undefined;
+      observed ??= kind;
+      const name = limitName(index, observed);
+      const bytes = Buffer.from(JSON.stringify({ part: index + 1, kind: observed }));
+      try {
+        // Reuse a completed write after a database failure. A partial file must never be reused or overwritten.
+        key ??= writeEvidenceFile(root, run, retry ? `${randomBytes(8).toString("hex")}-${name}` : name, bytes);
+        store.saveArtifact({
+          run, kind: "structured-output", key, capture: name, bytesOriginal: bytes.length, bytesStored: bytes.length,
+          truncated: false, sha256: createHash("sha256").update(bytes).digest("hex"),
+        }, clock());
+        saved = true;
+      } catch {
+        // A storage failure cannot turn this part into a clean review.
+      }
+    },
+    result: () => observed ?? partLimit(store, run, index),
+  };
+}
+
+function partLimit(store: Store, run: number, index: number): ReviewLimit | undefined {
+  const reads = limitName(index, "reads");
+  const row = store.handle.prepare("SELECT capture FROM artifact WHERE run = ? AND kind = 'structured-output' AND capture IN (?, ?) LIMIT 1")
+    .get(run, reads, limitName(index, "checks"));
+  return row === undefined ? undefined : row["capture"] === reads ? "reads" : "checks";
+}
+
 type ReviewOutcome =
   | {
       ok: true;
       findings: BuildFinding[];
       hiddenFindings?: BuildFinding[];
+      limitReason?: string;
       resolutions: ReviewFindingResolution[];
       invariants: ReviewInvariantJudgement[];
       requiredInvariants: DerivedReviewInvariant[];
@@ -1770,7 +1814,18 @@ async function runReviewer(store: Store, options: {
   const collected: BuildFinding[] = [];
   const collectedInvariants: ReviewInvariantJudgement[] = [];
   const collectedResolutions: ReviewFindingResolution[] = [];
-  const completedParts: { id: string; sha256: string; findingsCount: number }[] = [];
+  const completedParts: { id: string; sha256: string; findingsCount: number; limit?: ReviewLimit; state: "reviewed" | "not-reviewed" }[] = [];
+  const collect = (part: ReviewPartRecord, result: Pick<SavedPartResult, "findings" | "invariants" | "resolutions">, limit: ReviewLimit | undefined) => {
+    collected.push(...result.findings);
+    for (const judgement of result.invariants ?? []) {
+      if (!limit || judgement.status !== "cannot-tell") collectedInvariants.push(judgement);
+    }
+    if (!limit && result.resolutions) collectedResolutions.push(...result.resolutions);
+    completedParts.push({
+      id: part.id, sha256: part.sha256, findingsCount: result.findings.length,
+      state: limit ? "not-reviewed" : "reviewed", ...(limit ? { limit } : {}),
+    });
+  };
 
   // Both fresh reviews and adopted reviews must prove diff completeness through the same read,
   // truncation, size-limit, brief-budget, and part-count validation before settling as reviewed.
@@ -1879,11 +1934,13 @@ async function runReviewer(store: Store, options: {
   let dedicatedPoolRoot: string | null = null;
   let ignoredBefore: Set<string> | null = null;
   let broker: ReviewBroker | null = null;
+  let log: LiveLog | null = null;
+  let liveCursor: string | null = null;
   let scratch: string | null = null;
   let handedOff = false;
 
   // Keep the worker visibly alive while its reviewer runs.
-  const pulse = setInterval(() => { try { runnerHeartbeat(store, options.runner, options.token, options.clock()); } catch { /* the next pass settles it */ } }, 60_000);
+  const pulse = setInterval(() => { try { runnerHeartbeat(store, options.runner, options.token, options.clock()); } catch { /* the next pass settles it */ } }, RUNNER_HEARTBEAT_MS);
   pulse.unref?.();
 
   try {
@@ -1947,29 +2004,6 @@ async function runReviewer(store: Store, options: {
         }
         ignoredBefore = snap;
       }
-      const reviewCheckTool = createRunReviewCheckTool({
-        store,
-        repo,
-        checkout: dedicatedCheckout,
-        poolRoot: dedicatedPoolRoot!,
-        head: sourceHead,
-        reviewerRunId: options.reviewerRunId,
-        sourceRunId: options.sourceRunId,
-        clock: options.clock,
-        evidenceRoot: options.root,
-      });
-      const extraTools = [
-        reviewCheckTool,
-        ...(options.extraBrokerTools?.({
-          checkout: dedicatedCheckout,
-          head: sourceHead,
-          repo,
-          reviewerRunId: options.reviewerRunId,
-          sourceRunId: options.sourceRunId,
-        }) ?? []),
-      ];
-      broker = await startReviewBroker({ checkout: dedicatedCheckout, head: sourceHead, fullPatch: own.patch, extraTools,
-        ...(sealed === null ? {} : { contextItems: sealed.items }) });
     }
 
     // Incremental vs full-pass continuity (plan-v2 §2.4): SQLite continuity only, never reviewer chat resume.
@@ -2061,8 +2095,8 @@ async function runReviewer(store: Store, options: {
       rangeDiff,
       priorOpenFindings: priorFindings.filter(f => f.state !== "closed"),
       priorClosedFindings: priorFindings.filter(f => f.state === "closed"),
-      hasSealedContext: broker !== null && sealed !== null,
-      hasReviewBroker: broker !== null,
+      hasSealedContext: dedicatedCheckout !== null && sealed !== null,
+      hasReviewBroker: dedicatedCheckout !== null,
       reviewCheckIds: activeReviewChecks.map(one => one.commandId),
       handoffAudit,
       isBugFix,
@@ -2136,6 +2170,9 @@ async function runReviewer(store: Store, options: {
           return fail("incomplete", "incomplete review: saved multipart review input is unavailable or candidate changed");
         }
         const adoptIndex = revCtx?.partIndex ?? 0;
+        if (manifest.parts.length > REVIEW_MAX_PARTS || manifest.parts.some((part, i) => part.index !== i)) {
+          return fail("incomplete", "The saved review parts do not match their order or exceed the part limit.");
+        }
         if (!Number.isSafeInteger(adoptIndex) || adoptIndex < 0 || adoptIndex >= manifest.parts.length || (revCtx?.partTotal !== undefined && revCtx.partTotal !== manifest.parts.length)) {
           return fail("incomplete", "incomplete review: adopted review part index does not match saved parts");
         }
@@ -2155,10 +2192,7 @@ async function runReviewer(store: Store, options: {
             if (parsedSaved.id !== expectedPart.id || parsedSaved.sha256 !== expectedPart.sha256 || !Array.isArray(parsedSaved.findings)) {
               throw new Error(`saved result for part ${i + 1} does not match its diff digest`);
             }
-            collected.push(...parsedSaved.findings);
-            if (Array.isArray(parsedSaved.invariants)) collectedInvariants.push(...parsedSaved.invariants);
-            if (Array.isArray(parsedSaved.resolutions)) collectedResolutions.push(...parsedSaved.resolutions);
-            completedParts.push({ id: expectedPart.id, sha256: expectedPart.sha256, findingsCount: parsedSaved.findings.length });
+            collect(expectedPart, parsedSaved, parsedSaved.limit ?? partLimit(store, options.reviewerRunId, i));
           }
           rawDiff = partRecords.map(part => part.text).join("");
           briefs = partRecords.map((part, i) => reviewBrief(title, scope, part.text, manifest.skipped, standingDirections, limits, {
@@ -2208,7 +2242,7 @@ async function runReviewer(store: Store, options: {
           "review-coverage.json",
           Buffer.from(JSON.stringify({
             expected: partRecords.map(part => `${part.id}:${part.sha256}`),
-            covered: completedParts.map(part => `${part.id}:${part.sha256}`),
+            covered: completedParts.filter(part => !part.limit).map(part => `${part.id}:${part.sha256}`),
             parts: completedParts,
             complete,
             ...(failureReason === undefined ? {} : { failureReason }),
@@ -2230,6 +2264,23 @@ async function runReviewer(store: Store, options: {
     }
     const cwd = dedicatedCheckout ?? scratch!;
     const reviewerRun = store.getRun(options.reviewerRunId);
+    const runId = options.reviewerRunId;
+    const adopting = options.adoptRunHost !== undefined;
+    try {
+      const context = adopting ? { base: cwd, commands: runLiveCommands(store, runId, options.clock()) }
+        : briefly(store, () => liveLogContext(store, runId, reviewerRun?.taskRef ?? 0, cwd, options.clock()), 0);
+      const cursor = (gen: string) => {
+        liveCursor = `review-live:${runId}:${gen}`;
+        return liveCursor;
+      };
+      log = openLiveLog(options.root, runId, { ...context, clock: options.clock, keyState: { inKey: adopting } }, undefined, {
+        adopting, cursor: gen => store.serviceCursor(cursor(gen)),
+        remember: (gen, offset) => briefly(store, () => store.setServiceCursor(cursor(gen), offset, options.clock()), 0),
+      });
+    } catch { /* The transcript is optional even on adoption. */ }
+    const activity = withRunActivity(log, {
+      recordRunActivity: (...args) => briefly(store, () => store.recordRunActivity(...args), 0),
+    }, runId, options.clock);
     const reportedProblemKinds = new Set<HarnessProblemKind>();
     for (let i = startPartIndex; i < partRecords.length; i++) {
       if (i > startPartIndex && options.shouldStop?.() === true) {
@@ -2240,6 +2291,39 @@ async function runReviewer(store: Store, options: {
       const brief = briefs[i]!;
       const adoptingThisPart = i === startPartIndex && options.adoptRunHost !== undefined;
       const partLabel = multipart ? `incomplete review: part ${i + 1} of ${partRecords.length}: ` : "";
+      let lastStep = "Reading";
+      try {
+        briefly(store, () => store.recordRunActivity(runId, "read", options.clock()), 0);
+      } catch { /* optional display */ }
+      if (log) try {
+        log.note?.("Part " + (i + 1) + " of " + partRecords.length);
+        const files = new Set<string>();
+        for (const section of part.text.split(/(?<=\n)(?=diff --git )/)) {
+          const path = diffSectionPath(section.split(/^@@ /m, 1)[0]!);
+          const name = path && safeProgress(basename(path));
+          if (name) files.add(name);
+        }
+        if (!files.size) log.note?.("Reading the changes");
+        const names = [...files];
+        for (let start = 0; start < names.length; start += 5) log.note?.("Reading " + names.slice(start, start + 5).join(", "));
+      } catch { /* A malformed header cannot affect coverage. */ }
+      const limitsForPart = reviewLimitRecorder(store, options.root, options.reviewerRunId, i, options.clock);
+      // An adopted host is collected in place. Its launch already owns this part's broker and allowance.
+      if (!adoptingThisPart && dedicatedCheckout !== null && dedicatedPoolRoot !== null && repo !== undefined) {
+        const { onLimit } = limitsForPart;
+        const checkout = dedicatedCheckout;
+        const context = { checkout, head: sourceHead, repo, reviewerRunId: options.reviewerRunId, sourceRunId: options.sourceRunId };
+        const check = createRunReviewCheckTool({
+          ...context, store, poolRoot: dedicatedPoolRoot, clock: options.clock, evidenceRoot: options.root,
+          part: { index: i, total: partRecords.length }, onLimit,
+        });
+        // New bearer and closures per launch. A late request still belongs to the previous part.
+        broker = await startReviewBroker({
+          checkout, head: sourceHead, fullPatch: own.patch, onLimit,
+          extraTools: [check, ...(options.extraBrokerTools?.(context) ?? [])],
+          ...(sealed === null ? {} : { contextItems: sealed.items }),
+        });
+      }
       const partBrokerTools = broker === null ? null : prepareReviewBrokerArgs(broker, options.provider as ProviderId);
       let invoked: Awaited<ReturnType<typeof invokeAgent>>;
       try {
@@ -2248,6 +2332,13 @@ async function runReviewer(store: Store, options: {
           permissionMode: "plan", skipPermissions: false, resumeSession: null,
           ...(options.effort === undefined ? {} : { effort: options.effort }),
         }, {
+          onStreamEvent(event) {
+            const kind = liveActivityKind(event);
+            const step = kind === "command" ? "Running a check" : kind === "message" ? "Writing findings"
+              : kind === "read" || kind === "search" ? "Reading" : null;
+            if (step && step !== lastStep) { log?.note?.(step); lastStep = step; }
+            activity.observe(event);
+          },
           cwd, idleTimeoutMs: options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS, timeoutMs: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           ...(dedicatedCheckout === null || dedicatedPoolRoot === null || repo === undefined ? {} : {
             reviewLaunch: {
@@ -2311,6 +2402,8 @@ async function runReviewer(store: Store, options: {
         return fail("interrupted", "Review interrupted during recovery");
       } finally {
         if (!handedOff) {
+          broker?.close();
+          broker = null;
           try { partBrokerTools?.cleanup(); } catch { /* best effort */ }
         }
       }
@@ -2324,15 +2417,16 @@ async function runReviewer(store: Store, options: {
       if (result.initFailed) { saveCoverage(false, `${partLabel}the reviewer's provider never started`); return fail("provider-init", `${partLabel}the reviewer's provider never started`); }
       if (result.code !== 0) { saveCoverage(false, `${partLabel}the reviewer exited with code ${result.code}`); return fail("agent", `${partLabel}the reviewer exited with code ${result.code}`); }
       if (result.finalMessage === null) { saveCoverage(false, `${partLabel}the reviewer gave no reply`); return fail("no-reply", `${partLabel}the reviewer gave no reply`); }
-      // Single-part enforces all derived invariants per reply; multipart enforces across the union after all parts finish.
-      const parsed = parseBuildFindings(result.finalMessage, multipart ? {} : { requiredInvariantIds: effectiveRequiredInvariantIds });
+      // A limited part cannot pass. Still read valid findings if the reviewer left some points unanswered.
+      const limited = limitsForPart.result();
+      const parsed = parseBuildFindings(result.finalMessage, multipart || limited ? {} : { requiredInvariantIds: effectiveRequiredInvariantIds });
       if (!parsed.ok) {
         saveCoverage(false, `${partLabel}the reviewer's reply was unusable (${parsed.problem})`);
         return fail("malformed", `${partLabel}the reviewer's reply was unusable (${parsed.problem})`);
       }
-      collected.push(...parsed.findings);
-      if (parsed.invariants !== undefined) collectedInvariants.push(...parsed.invariants);
-      if (parsed.resolutions !== undefined) collectedResolutions.push(...parsed.resolutions);
+      if (lastStep !== "Writing findings") log?.note?.("Writing findings");
+      collect(part, parsed, limited);
+      log?.note?.(`${collected.length} possible problem${collected.length === 1 ? "" : "s"} so far`);
       if (parsed.harnessProblems !== undefined && parsed.harnessProblems.length > 0) {
         for (const hp of parsed.harnessProblems) reportedProblemKinds.add(hp.kind);
         try {
@@ -2348,13 +2442,13 @@ async function runReviewer(store: Store, options: {
           // Advisory reporting must never block or fail review.
         }
       }
-      completedParts.push({ id: part.id, sha256: part.sha256, findingsCount: parsed.findings.length });
       if (multipart) {
         storeEvidence(store, options.root, options.reviewerRunId, "structured-output", partResultNameOf(i),
           Buffer.from(JSON.stringify({
             id: part.id,
             sha256: part.sha256,
             findings: parsed.findings,
+            ...(limited ? { limit: limited } : {}),
             ...(parsed.invariants === undefined ? {} : { invariants: parsed.invariants }),
             ...(parsed.resolutions === undefined ? {} : { resolutions: parsed.resolutions }),
           } satisfies SavedPartResult), "utf8"),
@@ -2397,8 +2491,12 @@ async function runReviewer(store: Store, options: {
           .run(JSON.stringify(recordedInvariants), options.requestId);
       } catch { /* best effort audit persistence */ }
     }
+    const limited = completedParts.flatMap((part, i) => part.limit
+      ? [`Part ${i + 1} of ${partRecords.length} reached Toolroll’s ${part.limit === "reads" ? "reading" : "check"} limit`]
+      : []);
+    const limitReason = limited.join(". ");
     const incomplete = incompleteReview(evaluated, effectiveRequiredInvariants);
-    if (incomplete !== null) {
+    if (!limitReason && incomplete !== null) {
       saveCoverage(false, incomplete);
       return fail("incomplete", incomplete);
     }
@@ -2410,10 +2508,10 @@ async function runReviewer(store: Store, options: {
     const finalFindings = evaluated.synthesizedFindings.length > 0 || missingAuditFindings.length > 0
       ? mergeReviewFindings([...mergedFindings, ...evaluated.synthesizedFindings, ...missingAuditFindings])
       : mergedFindings;
-    saveCoverage(true);
+    saveCoverage(!limitReason, limitReason || undefined);
     try {
       const ref = store.lookupRef(options.taskId);
-      autoResolveHarnessProblemsOnSuccess(store, {
+      if (!limitReason) autoResolveHarnessProblemsOnSuccess(store, {
         project: ref?.repo ?? repo ?? null,
         agentRole: "reviewer",
         currentRunId: options.reviewerRunId,
@@ -2431,11 +2529,12 @@ async function runReviewer(store: Store, options: {
           ...(evaluated.settled.length === 0 ? {} : { invariants: evaluated.settled }),
           policyDigest,
         }), "utf8"),
-        "review-findings.json", options.clock(), { captureStatus: "ok" });
+        "review-findings.json", options.clock(), { captureStatus: limitReason ? "failed" : "ok" });
     } catch { /* best effort */ }
     return {
       ok: true,
       findings: finalFindings,
+      ...(limitReason ? { limitReason } : {}),
       hiddenFindings,
       resolutions: collectedResolutions,
       invariants: evaluated.settled,
@@ -2452,6 +2551,10 @@ async function runReviewer(store: Store, options: {
     }
     return fail("error", `the reviewer failed (${error instanceof Error ? error.message.slice(0, 200) : "unknown error"})`);
   } finally {
+    try {
+      log?.close();
+      if (log && liveCursor && !handedOff) briefly(store, () => store.handle.prepare("DELETE FROM service_cursor WHERE key=?").run(liveCursor), 0);
+    } catch { /* display only */ }
     clearInterval(pulse);
     if (!handedOff) {
       try { broker?.close(); } catch { /* best effort */ }
@@ -2749,6 +2852,7 @@ function settleReviewPass(
     root: string;
     findings: BuildFinding[];
     hiddenFindings: BuildFinding[];
+    limitReason?: string;
     invariants?: readonly ReviewInvariantJudgement[];
     requiredInvariants?: readonly DerivedReviewInvariant[];
     resolutions?: readonly ReviewFindingResolution[];
@@ -2775,7 +2879,7 @@ function settleReviewPass(
   };
   const evaluated = evaluateReviewInvariants(input.requiredInvariants ?? [], input.invariants ?? [], input.findings);
   const words = incompleteReview(evaluated, input.requiredInvariants ?? []);
-  if (words !== null) {
+  if (!input.limitReason && words !== null) {
     return store.transact(() => {
       const over = endedOrStopped();
       if (over !== null) return over;
@@ -2796,14 +2900,16 @@ function settleReviewPass(
     const over = endedOrStopped();
     if (over !== null) return over;
     const at = clock();
-    store.finishRun(reviewerRunId, { outcome: "no-change", reason: "reviewed", now: at });
+    store.finishRun(reviewerRunId, input.limitReason
+      ? { outcome: "failed", reason: "reviewer-incomplete", now: at }
+      : { outcome: "no-change", reason: "reviewed", now: at });
     // Bounded: ONLY primary passes may send back; an independent `final` pass never loops or sends back.
     const sent = passKind === "primary" && input.hiddenFindings.length === 0 && high.length > 0 && mayResend(store, taskId)
       ? sendBack(store, root, sourceRunId, taskId, repo, high, at)
       : null;
     const problem = sent !== null && !sent.ok ? `it could not be sent back (${sent.problem})` : null;
     const sentBackAs = sent?.ok ? sent.id : null;
-    if (sentBackAs === null && high.length === 0 && evaluated.violated.length === 0 && evaluated.unresolved.length === 0) {
+    if (!input.limitReason && sentBackAs === null && high.length === 0 && evaluated.violated.length === 0 && evaluated.unresolved.length === 0) {
       reconcileVerifiedBlockersOnCleanReview(store, {
         taskId,
         sourceRunId,
@@ -2882,14 +2988,15 @@ function settleReviewPass(
         }, at);
       }
     }
-    const settleReason = [unconfirmedWords(evaluated, input.requiredInvariants ?? []), problem, disagreementReason].filter((one): one is string => one !== null).join("; ") || null;
-    settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(settleReason === null ? {} : { reason: settleReason }), passKind, requestId: input.requestId ?? null }, at);
+    const settleReason = [input.limitReason ?? unconfirmedWords(evaluated, input.requiredInvariants ?? []), problem, disagreementReason].filter((one): one is string => one !== null).join("; ") || null;
+    settle(store, sourceRunId, input.limitReason ? "not-reviewed" : "reviewed", { findings, sentBackAs, ...(settleReason === null ? {} : { reason: settleReason }), passKind, requestId: input.requestId ?? null }, at);
     // If primary pass converged cleanly and requires an independent final pass, either queue it on the independent
     // model or record a visible BLOCKED final pass (never silently skip a required final review gate).
     let queuedFinal = false;
     let blockedFinalReason: string | null = null;
     if (
       passKind === "primary"
+      && !input.limitReason
       && sentBackAs === null
       && high.length === 0
       && evaluated.violated.length === 0
@@ -2926,7 +3033,7 @@ function settleReviewPass(
   const followUp = reviewValue(settled.followUp);
   const detail = [counted, reviewValue(settled.problem), followUp && `follow-up ${followUp}`].filter(Boolean).join("; ");
   return settled.sentBackAs === null
-    ? { run: sourceRunId, outcome: "reviewed", detail }
+    ? { run: sourceRunId, outcome: input.limitReason ? "not-reviewed" : "reviewed", detail }
     : { run: sourceRunId, outcome: "sent-back", detail: revision ? `${counted}; sent back as ${revision}` : `${counted}; sent back for revision` };
 }
 
@@ -2974,6 +3081,7 @@ async function runAdmittedReview(
       repo: admitted.repo,
       root: options.root,
       findings: reviewed.findings,
+      ...(reviewed.limitReason ? { limitReason: reviewed.limitReason } : {}),
       hiddenFindings: reviewed.hiddenFindings ?? [],
       invariants: reviewed.invariants,
       requiredInvariants: reviewed.requiredInvariants,
@@ -3065,6 +3173,7 @@ export async function adoptReviewHost(
       repo,
       root: rev.evidenceRoot ?? options.root,
       findings: reviewed.findings,
+      ...(reviewed.limitReason ? { limitReason: reviewed.limitReason } : {}),
       hiddenFindings: reviewed.hiddenFindings ?? [],
       invariants: reviewed.invariants,
       requiredInvariants: reviewed.requiredInvariants,

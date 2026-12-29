@@ -110,10 +110,12 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
                 if !event.isARepeat { store.toggleAgents() }
                 return nil
             }
-            AutoUpdater.shared.start(SparkleDriver.forThisCopy())
-            #if UPDATE_TRIAL
-            UpdateTrial.begin()
-            #endif
+            Task { @MainActor in
+                AutoUpdater.shared.start(await SparkleDriver.forThisCopy())
+                #if UPDATE_TRIAL
+                UpdateTrial.begin()
+                #endif
+            }
         }
     }
 
@@ -228,6 +230,7 @@ struct ToolrollMacApp: App {
     static let mainWindowId = "main"
     @NSApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @State private var store = WorkbenchStore()
+    @StateObject private var terminalFocus = TerminalMenuFocus.shared
 
     private func archiveSelectedTask() {
         let picked = store.bulkSelectedRows
@@ -244,9 +247,12 @@ struct ToolrollMacApp: App {
             MainWorkbenchView(store: store)
                 .frame(minWidth: 740, minHeight: 580)
                 .modifier(WindowOpenerRegistrar())
-                .task(id: "\(store.client.map(ObjectIdentifier.init).debugDescription) \(store.sseConnected)") {
-                    let version = try? await store.client?.serviceVersion()
-                    if !Task.isCancelled { AutoUpdater.shared.connected(to: version) }
+                .task(id: "\(store.sessionConnection) \(store.sseConnected)") {
+                    let connection = store.sessionConnection
+                    let hello = try? await store.client?.engineHello()
+                    guard !Task.isCancelled, store.sessionConnection == connection else { return }
+                    AutoUpdater.shared.connected(to: hello?.toolroll)
+                    if let hello { store.supportsSessionInfo = hello.responses.contains("sessionInfo") }
                 }
                 .onChange(of: store.isSetupOpen, initial: true) { _, _ in
                     if store.takePermissionsIntroduction() {
@@ -315,6 +321,8 @@ struct ToolrollMacApp: App {
                     .keyboardShortcut("z", modifiers: [.command, .option])
                     .disabled(!panesAvailable || !store.paneWorkspace.isSplit)
 
+                    PaneResizeMenu()
+
                     Button("Close Pane") {
                         store.closeFocusedPane()
                     }
@@ -353,11 +361,19 @@ struct ToolrollMacApp: App {
                 }
             }
 
+            CommandMenu("Terminal") {
+                ForEach(TerminalMenuAction.allCases, id: \.self) { action in
+                    Button(action.title) { action.perform() }
+                        .keyboardShortcut(terminalFocus.active ? KeyboardShortcut(action.key) : nil)
+                        .disabled(!terminalFocus.active)
+                }
+            }
+
             CommandMenu("Work") {
                 Button("Show Toolroll Window") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                 }
-                .keyboardShortcut("0", modifiers: [.command])
+                .keyboardShortcut(terminalFocus.active ? nil : KeyboardShortcut("0"))
 
                 Button("Toggle Floating Card Overlay") {
                     CardOverlayController.shared.toggle()
@@ -452,13 +468,7 @@ struct ToolrollMacApp: App {
                     }
                 }
 
-                Button("Toggle Sidebar / Roadmap Layout") {
-                    if store.workspaceMode == .roadmap {
-                        store.roadmapController.performShortcutAction(.toggleLayout)
-                    } else {
-                        store.isSidebarVisible.toggle()
-                    }
-                }
+                Button("Toggle Sidebar") { store.isSidebarVisible.toggle() }
                 .keyboardShortcut(store.shortcut(.sidebar))
 
                 Button("Toggle Inspector") {
@@ -489,12 +499,12 @@ struct ToolrollMacApp: App {
                 Button("Previous Task") {
                     Task { await store.selectAdjacentTask(delta: -1) }
                 }
-                .keyboardShortcut(.upArrow, modifiers: [.command])
+                .keyboardShortcut(terminalFocus.active ? nil : KeyboardShortcut(.upArrow))
 
                 Button("Next Task") {
                     Task { await store.selectAdjacentTask(delta: 1) }
                 }
-                .keyboardShortcut(.downArrow, modifiers: [.command])
+                .keyboardShortcut(terminalFocus.active ? nil : KeyboardShortcut(.downArrow))
 
                 Divider()
 
@@ -510,6 +520,12 @@ struct ToolrollMacApp: App {
                     store.toggleInspector(tab: .lead)
                 }
                 .keyboardShortcut("l", modifiers: [.command])
+
+                Button("Toggle Session Info") {
+                    store.toggleInspector(tab: .session)
+                }
+                .keyboardShortcut("i", modifiers: [.command, .option])
+                .disabled(!store.offersSessionInfo && !(store.isInspectorVisible && store.inspectorTab == .session && store.workspaceMode == .workbench))
 
                 Divider()
 

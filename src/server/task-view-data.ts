@@ -1,4 +1,5 @@
 import { findingCandidate } from "../task-recovery.js";
+import { PLAN_UNAVAILABLE } from "../plan-approval.js";
 /**
  * Pure non-HTML task view data builders extracted from `src/server/render-tasks.ts`
  * and `src/server/render-follow-through.ts`.
@@ -677,7 +678,8 @@ export type TaskViewInput = {
   planBackoff?: { line: string; agentSaid: string[] | null } | null;
   planDocument: string | null;
   planAuto?: boolean;
-  planSha?: string | null;
+  documentHash?: string | null;
+  planUnavailable?: boolean;
   planContract?: PlanContractView | null;
   planCommittee?: CommitteePlanRecord | null;
   planRevisions?: PlanRevisionLedgerView | null;
@@ -908,7 +910,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const displayedPlanDocument = currentRevisionForDisplay !== null && currentRevisionForDisplay.revision > 1 ? currentRevisionForDisplay.document : data.planDocument;
   const displayedPlan = displayedPlanDocument === null ? null : parseExecutionPlanDocument(displayedPlanDocument);
   const planMilestoneCount = displayedPlan !== null && displayedPlan.ok ? displayedPlan.document.milestones.length : null;
-  const planStanding = currentRevisionForDisplay !== null && currentRevisionForDisplay.revision > 1
+  const planStanding = approval.approved && currentRevisionForDisplay !== null && currentRevisionForDisplay.revision > 1
     ? `approved · revision ${currentRevisionForDisplay.revision}`
     : approval.approved ? "approved" : "review before starting";
   const sheetStatesContract = scope !== null && !approval.approved && data.plan === "drafted" && data.dispatch?.action !== "repair-dependency" &&
@@ -920,13 +922,13 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const approvalLeads = data.dispatch?.action === "approve-scope" ||
     (data.assignment?.primaryAction?.code === "approve-scope" && data.assignment.primaryAction.target.taskId === task.id);
   const sheetInput: ApprovalSheetInput | null =
-    scope === null || approval.approved || task.state === "cancelled" || data.plan === "requested" || (data.revision != null && "problem" in data.revision) ||
+    scope === null || data.approvalDigest == null || approval.approved || task.state === "cancelled" || data.plan === "requested" || (data.revision != null && "problem" in data.revision) ||
     scope.profileState === "unresolved" || !consentDoor.open ? null : {
       surface: "task",
       action: `${taskHref(task.id)}/approve`,
       csrf: data.csrf,
       nonce: data.nonce,
-      digest: data.approvalDigest ?? scope.digest,
+      digest: data.approvalDigest,
       summary: data.approvalSummary ?? null,
       decision: data.approvalDecision ?? null,
       freshSince: data.approvalFresh ?? null,
@@ -945,7 +947,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       deliverable: data.deliverable ?? "branch",
       releaseCiRunning: data.releaseCiRunning === true,
       rebuild: data.assignment?.need != null && "key" in data.assignment.need && data.assignment.need.key === "replan" ? data.assignment.need.build : null,
-      editHref: data.csrf !== "" && data.planSha != null && data.planDocument !== null ? "#plan-edit" : "#scope",
+      editHref: data.csrf !== "" && data.documentHash != null && data.planDocument !== null ? "#plan-edit" : "#scope",
       notNowHref: "/",
       sticky: approvalLeads,
       earlier: { active: data.assignment?.earlierActive ?? 0, running: data.assignment?.earlierRunning ?? 0 },
@@ -954,7 +956,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         draft: inlineScopeDraft ? data.scopeDraft ?? null : null,
         problem: inlineScopeDraft ? data.problem : null,
         open: data.editPlan === true,
-        stepsHref: data.planSha != null && data.planDocument !== null ? "#plan-edit" : null,
+        stepsHref: data.documentHash != null && data.planDocument !== null ? "#plan-edit" : null,
       },
     };
   const minutesOf = (run: Run): string | null => {
@@ -1474,8 +1476,8 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const sheetParts = sheetShown === null ? null : approvalSheetPartsData(sheetShown);
   const approvalWaitsHere = !parked && sheetInput !== null && !dependencyChoiceNeeded && data.csrf !== "";
   const planUpdating = data.planDocument === null && data.plan === "requested" && data.revision != null && !("problem" in data.revision) && hasPlanCard;
-  const docEditorData: BrowserPlanDocEditor | null = data.planDocument === null || data.csrf === "" || data.planSha == null || approval.approved
-    ? null : { action: `${taskHref(task.id)}/plan-edit`, sawPlan: data.planSha, document: data.planDocument };
+  const docEditorData: BrowserPlanDocEditor | null = data.planDocument === null || data.csrf === "" || data.documentHash == null || approval.approved
+    ? null : { action: `${taskHref(task.id)}/plan-edit`, sawPlan: data.documentHash, document: data.planDocument };
   const planCardData: NonNullable<BrowserTaskView["plan"]>["card"] =
     data.planDocument === null
       ? data.plan === "requested" && !(data.dispatch?.code === "planner-source" || data.dispatch?.code === "signed-out")
@@ -1507,6 +1509,10 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
       };
   const approvalView: BrowserTaskApproval | null = parked || dependencyChoiceNeeded || scope === null || approval.approved || task.state === "cancelled" || data.plan === "requested"
     ? null
+    : data.planUnavailable
+      ? { key: "plan-unavailable", kind: "plan-unavailable", leads: approvalLeads, problem: PLAN_UNAVAILABLE,
+          retry: data.plan === "drafted" && task.state === "queued" && !data.claimed && !data.coordinator && data.csrf && data.planSource
+            ? { action: `${taskHref(task.id)}/plan`, source: data.planSource } : null }
     : data.revision != null && "problem" in data.revision
       ? { key: `rev-problem:${data.revision.problem}`, kind: "revision-problem", leads: approvalLeads, problem: data.revision.problem }
     : scope.profileState === "unresolved"

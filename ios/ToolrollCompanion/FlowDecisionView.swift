@@ -52,10 +52,8 @@ struct FlowDecisionView: View {
                 if let doneText {
                     DoneToast(text: doneText)
                         .padding(.bottom, 150)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.snappy, value: doneText)
         }
         .themedSheetBackground()
         .presentationDetents([.medium, .large])
@@ -100,7 +98,9 @@ struct FlowDecisionView: View {
 
     @ViewBuilder private var dock: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let problem {
+            if replyTooLong {
+                Text("Shorten your reply to 2,000 characters.").font(.footnote).foregroundStyle(ToolrollTheme.dangerInk)
+            } else if let problem {
                 Text(problem)
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.danger)
@@ -131,8 +131,8 @@ struct FlowDecisionView: View {
             case .reply:
                 replyRow(placeholder: "Your reply")
             case .elsewhere, .none:
-                Label(read.said ?? (read.kind == .none ? "Nothing on this card waits on you now." : "This step needs a separate approval."),
-                      systemImage: read.kind == .none ? "checkmark.circle" : "desktopcomputer")
+                Label(read.said ?? (read.kind == .none ? "Nothing on this card waits on you now." : "This step isn’t supported in this version of Toolroll."),
+                      systemImage: read.kind == .none ? "checkmark.circle" : "info.circle")
                     .font(.subheadline)
                     .foregroundStyle(ToolrollTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -157,6 +157,10 @@ struct FlowDecisionView: View {
             .accessibilityLabel(placeholder)
     }
 
+    private var replyTooLong: Bool {
+        (read.kind == .reply || read.kind == .choose) && FeedbackNote(note).count > 2000
+    }
+
     private func replyRow(placeholder: String) -> some View {
         let feedback = FeedbackNote(note)
         return VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
@@ -168,24 +172,26 @@ struct FlowDecisionView: View {
                     Label("Send", systemImage: "faceid")
                 }
                 .buttonStyle(ThemeButtonStyle(expand: false, busy: sending == .reply(feedback.text)))
-                .disabled(!feedback.canSend)
+                .disabled(!feedback.canSend || replyTooLong)
                 .accessibilityLabel("Send reply")
             }
-            FeedbackCount(feedback)
         }
     }
 
     private func send(_ choice: FlowDecisionChoice) {
+        let scope = appState.chatScope
         problem = nil
         noteFocused = false
         sending = choice
         Task {
             defer { sending = nil }
+            guard appState.chatScope == scope, appState.flowDecision == read else { return }
             let noteForAct: String? = { if case .reply = choice { return nil } else { return note } }()
             switch await appState.decideFlow(read, choice: choice, note: noteForAct) {
             case .done(let said):
                 doneText = said
                 try? await Task.sleep(for: .milliseconds(900))
+                guard !Task.isCancelled, appState.chatScope == scope, appState.flowDecision == read else { return }
                 appState.flowDecision = nil
                 dismiss()
             case .changed:

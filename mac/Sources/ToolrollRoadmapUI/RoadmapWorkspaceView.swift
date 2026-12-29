@@ -8,6 +8,9 @@ public struct RoadmapWorkspaceView: View {
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.toolrollThemedSurfaces) private var themed
     @Environment(\.toolrollSecondary) private var muted
+    @Environment(\.toolrollInterface) private var interfaceStyle
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject public var controller: RoadmapController
     public var onSelectItem: ((String) -> Void)?
     public var onToggleInspector: (() -> Void)?
@@ -15,7 +18,6 @@ public struct RoadmapWorkspaceView: View {
     public var onOpenTask: ((String) -> Void)?
 
     @State private var searchDraft: String = ""
-    @State private var collapsedGroups: Set<String> = []
     @State private var dropTargetGroupId: String?
     @FocusState private var searchFocused: Bool
 
@@ -50,22 +52,29 @@ public struct RoadmapWorkspaceView: View {
             if let status = controller.statusLine {
                 inlineStatusBar(status)
             }
-            if let err = controller.errorBanner {
+            if let err = controller.errorBanner, controller.board != nil {
                 inlineErrorBanner(err)
             }
 
             Divider().overlay(RoadmapColors.line)
 
             ZStack(alignment: .bottom) {
-                if controller.layout == .board {
-                    boardContent
-                } else {
-                    listContent
+                Group {
+                    if controller.board == nil && (controller.isLoading || controller.errorBanner == nil) {
+                        ProgressView("Loading roadmap…")
+                    } else if controller.board == nil || controller.displayGroups.allSatisfy({ $0.totalCount == 0 }) {
+                        emptyState
+                    } else if controller.layout == .board {
+                        boardContent
+                    } else {
+                        listContent
+                    }
                 }
-
-                if !controller.selectedIds.isEmpty && (controller.board?.canEdit ?? false) {
-                    bulkActionBar
-                        .padding(.bottom, 12)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .safeAreaInset(edge: .bottom) {
+                    if !controller.selectedIds.isEmpty && controller.board?.canEdit == true {
+                        bulkActionBar.padding(.bottom, DesignTokens.spaceMd)
+                    }
                 }
 
                 if let peek = controller.peekCard {
@@ -87,12 +96,13 @@ public struct RoadmapWorkspaceView: View {
             )
             .frame(width: 0, height: 0)
         )
-        .onAppear {
+        .task(id: controller.sessionGeneration) {
             searchDraft = controller.query.q ?? ""
-            if controller.board == nil {
-                Task { await controller.reloadBoard(alsoLoadViews: true) }
+            if controller.board == nil && !controller.isLoading {
+                await controller.reloadBoard(alsoLoadViews: true)
             }
         }
+        .onChange(of: controller.query.q) { _, query in searchDraft = query ?? "" }
         .onChange(of: controller.searchFocusToken) { _, _ in
             searchFocused = true
         }
@@ -134,13 +144,8 @@ public struct RoadmapWorkspaceView: View {
         }
         let res = controller.handleKey(input)
         switch res {
-        case .unhandled:
+        case .unhandled, .action(.submit):
             return false
-        case .action(.open):
-            if let id = controller.focusedItemId {
-                onSelectItem?(id)
-            }
-            return true
         default:
             return true
         }
@@ -149,12 +154,13 @@ public struct RoadmapWorkspaceView: View {
     private var headerBar: some View {
         HStack(spacing: 10) {
             Text(controller.board?.board.name ?? "Roadmap")
-                .font(.system(size: 15, weight: .semibold))
+                .font(DesignTokens.typeTitle2)
                 .foregroundStyle(RoadmapColors.ink)
+                .accessibilityAddTraits(.isHeader)
 
             if let total = controller.board?.totalCount {
                 Text("\(total) \(total == 1 ? "item" : "items")")
-                    .font(.system(size: 11.5))
+                    .font(DesignTokens.typeFootnote)
                     .foregroundStyle(muted)
             }
 
@@ -167,7 +173,6 @@ public struct RoadmapWorkspaceView: View {
                         q.sort = controller.query.sort
                         Task {
                             await controller.applyQuery(q, recordFilterHistory: false)
-                            await controller.reloadBoard(alsoLoadViews: true)
                         }
                     }
                 )) {
@@ -176,6 +181,7 @@ public struct RoadmapWorkspaceView: View {
                     }
                 }
                 .labelsHidden()
+                .accessibilityLabel("Board")
                 .frame(maxWidth: 160)
             }
 
@@ -185,18 +191,20 @@ public struct RoadmapWorkspaceView: View {
                 controller.showShortcutsHelp.toggle()
             } label: {
                 Text("?")
-                    .font(.system(size: 11.5, weight: .semibold))
+                    .font(DesignTokens.typeFootnote.weight(.semibold))
             }
             .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
+            .accessibilityLabel("Keyboard shortcuts")
             .help("Keyboard shortcuts (?)")
 
             Button {
                 Task { await controller.reloadBoard(alsoLoadViews: true) }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 11))
+                    .font(DesignTokens.typeFootnote)
             }
             .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
+            .accessibilityLabel("Refresh roadmap")
             .help("Refresh roadmap")
 
             if controller.board?.canEdit ?? false {
@@ -264,6 +272,7 @@ public struct RoadmapWorkspaceView: View {
                             .foregroundStyle(muted)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
                 }
             }
             .padding(.horizontal, 8)
@@ -380,21 +389,15 @@ public struct RoadmapWorkspaceView: View {
 
     private var boardContent: some View {
         let groups = controller.displayGroups
-        return Group {
-            if groups.isEmpty && !controller.isLoading {
-                emptyState
-            } else {
-                ScrollView([.horizontal, .vertical]) {
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(groups) { group in
-                            boardColumn(group)
-                        }
-                    }
-                    .padding(16)
+        return ScrollView([.horizontal, .vertical]) {
+            HStack(alignment: .top, spacing: 12) {
+                ForEach(groups) { group in
+                    boardColumn(group)
                 }
-                .defaultScrollAnchor(.topLeading)
             }
+            .padding(16)
         }
+        .defaultScrollAnchor(.topLeading)
     }
 
     private func boardColumn(_ group: RoadmapDisplayGroup) -> some View {
@@ -429,6 +432,7 @@ public struct RoadmapWorkspaceView: View {
                             .foregroundStyle(muted)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Add item to \(group.name)")
                     .help("Add to \(group.name)")
                 }
             }
@@ -479,54 +483,82 @@ public struct RoadmapWorkspaceView: View {
         }
     }
 
+    private func cardAccessibilityLabel(_ card: RoadmapCard, role: String) -> String {
+        let column = controller.board?.columns.first { $0.id == card.columnId }?.name ?? role
+        var parts = [card.title, card.id, column, roadmapActorText(card.actor)]
+        if card.blockedByCount > 0 { parts.append("Blocked by \(card.blockedByCount)") }
+        parts += card.labels.map { "\($0.k) \($0.v)" }
+        if card.needsYou { parts.append("Needs you") }
+        if let project = card.projectName, !project.isEmpty { parts.append(project) }
+        if card.priority > 0 { parts.append("Priority \(RoadmapController.priorityName(card.priority))") }
+        if let due = card.dueAt {
+            let short = roadmapShortDate(due)
+            if !short.isEmpty { parts.append("Due \(short)") }
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    private func openCard(_ id: String) {
+        Task { [session = controller.sessionGeneration] in
+            guard session == controller.sessionGeneration else { return }
+            await controller.openItem(id)
+            guard session == controller.sessionGeneration, controller.selectedItemId == id else { return }
+            onSelectItem?(id)
+        }
+    }
+
     private func boardCard(_ card: RoadmapCard, fallbackRole: String) -> some View {
         let isSelected = controller.selectedIds.contains(card.id)
         let isFocused = controller.activeTargetItemId == card.id
         let role = controller.board?.columns.first(where: { $0.id == card.columnId })?.role ?? fallbackRole
 
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(card.id)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(muted)
-                Spacer()
-                if card.needsYou {
-                    Text("Needs you").font(.callout.weight(.medium))
-                } else {
-                    Text(roadmapActorText(card.actor))
-                        .font(.system(size: 10.5))
+        return Button {
+            controller.focusedItemId = card.id
+            openCard(card.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Text(card.id)
+                        .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(muted)
-                        .lineLimit(1)
+                    Spacer()
+                    if card.needsYou {
+                        Text("Needs you").font(.callout.weight(.medium))
+                    } else {
+                        Text(roadmapActorText(card.actor))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(muted)
+                            .lineLimit(1)
+                    }
+                }
+
+                HStack(alignment: .top, spacing: 6) {
+                    RoadmapColumnGlyph(role: card.needsYou ? "needs" : role)
+                        .padding(.top, 2)
+                    Text(card.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(RoadmapColors.ink)
+                        .lineLimit(3)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+                }
+
+                cardMetadata(card)
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isSelected ? RoadmapColors.selection : colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(DesignTokens.focus, lineWidth: 2)
                 }
             }
-
-            HStack(alignment: .top, spacing: 6) {
-                RoadmapColumnGlyph(role: card.needsYou ? "needs" : role)
-                    .padding(.top, 2)
-                Text(card.title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(RoadmapColors.ink)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            cardMetadata(card)
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? RoadmapColors.selection : colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(isFocused ? Color.accentColor : .clear, lineWidth: 2)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .onTapGesture {
-            controller.focusedItemId = card.id
-            Task {
-                await controller.openItem(card.id)
-                onSelectItem?(card.id)
-            }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(cardAccessibilityLabel(card, role: role))
+        .accessibilityAddTraits(isSelected || controller.selectedItemId == card.id ? .isSelected : [])
         .draggable(card.id)
         .contextMenu {
             if controller.board?.canEdit ?? false {
@@ -584,79 +616,72 @@ public struct RoadmapWorkspaceView: View {
 
     private var listContent: some View {
         let groups = controller.displayGroups
-        return Group {
-            if groups.isEmpty && !controller.isLoading {
-                emptyState
-            } else {
-                List(groups) { group in
-                    let collapsed = collapsedGroups.contains(group.id)
-                    Section {
-                        if !collapsed {
-                            if group.items.isEmpty {
-                                Text("No items in \(group.name)")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(muted)
-                                    .padding(12)
-                            } else {
-                                ForEach(group.items) { card in
-                                    listRow(card, fallbackRole: group.role ?? "inbox")
-                                }
-                            }
-                            if group.hasMore {
-                                HStack {
-                                    Button(controller.loadingGroupId == group.id ? "Loading…" : "Load more") {
-                                        Task { await controller.loadMore(group: group) }
-                                    }
-                                    .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
-                                    .disabled(controller.loadingGroupId == group.id)
-                                    Spacer()
-                                }
-                                .padding(10)
-                            }
-                        }
-                    } header: {
-                        HStack(spacing: 8) {
-                            Button {
-                                if collapsed { collapsedGroups.remove(group.id) }
-                                else { collapsedGroups.insert(group.id) }
-                            } label: {
-                                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(muted)
-                                    .frame(width: 16)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel(collapsed ? "Expand group" : "Collapse group")
-
-                            if let role = group.role {
-                                RoadmapColumnGlyph(role: role)
-                            }
-                            Text(group.name)
-                                .font(.headline)
-                                .foregroundStyle(RoadmapColors.ink)
-                            Text("\(group.totalCount)")
-                                .font(.system(size: 11))
-                                .foregroundStyle(muted)
-                            Spacer()
-                            if group.isColumn && (controller.board?.canEdit ?? false) {
-                                Button {
-                                    controller.createDefaultColumnId = group.id
-                                    controller.showCreateSheet = true
-                                } label: {
-                                    Image(systemName: "plus")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(muted)
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityLabel("Add item")
-                            }
+        return List(groups) { group in
+            let collapsed = controller.collapsedGroups.contains(group.id)
+            Section {
+                if !collapsed {
+                    if group.items.isEmpty {
+                        Text("No items in \(group.name)")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(muted)
+                            .padding(12)
+                    } else {
+                        ForEach(group.items) { card in
+                            listRow(card, fallbackRole: group.role ?? "inbox")
                         }
                     }
+                    if group.hasMore {
+                        HStack {
+                            Button(controller.loadingGroupId == group.id ? "Loading…" : "Load more") {
+                                Task { await controller.loadMore(group: group) }
+                            }
+                            .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
+                            .disabled(controller.loadingGroupId == group.id)
+                            Spacer()
+                        }
+                        .padding(10)
+                    }
                 }
-                .listStyle(.inset)
-                .scrollContentBackground(themed ? .hidden : .automatic)
+            } header: {
+                HStack(spacing: 8) {
+                    Button {
+                        controller.toggleCollapsedGroup(group.id)
+                    } label: {
+                        Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(muted)
+                            .frame(width: 16)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(collapsed ? "Expand \(group.name)" : "Collapse \(group.name)")
+
+                    if let role = group.role {
+                        RoadmapColumnGlyph(role: role)
+                    }
+                    Text(group.name)
+                        .font(.headline)
+                        .foregroundStyle(RoadmapColors.ink)
+                    Text("\(group.totalCount)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(muted)
+                    Spacer()
+                    if group.isColumn && (controller.board?.canEdit ?? false) {
+                        Button {
+                            controller.createDefaultColumnId = group.id
+                            controller.showCreateSheet = true
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 11))
+                                .foregroundStyle(muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add item to \(group.name)")
+                    }
+                }
             }
         }
+        .listStyle(.inset)
+        .scrollContentBackground(themed ? .hidden : .automatic)
     }
 
     private func listRow(_ card: RoadmapCard, fallbackRole: String) -> some View {
@@ -673,141 +698,188 @@ public struct RoadmapWorkspaceView: View {
                         .foregroundStyle(isSelected ? RoadmapColors.ink : muted)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Select \(card.id)")
+                .accessibilityLabel(isSelected ? "Deselect \(card.title)" : "Select \(card.title)")
             }
 
-            RoadmapPriorityBars(priority: card.priority)
-                .frame(width: 14)
+            Button {
+                controller.focusedItemId = card.id
+                openCard(card.id)
+            } label: {
+                HStack(spacing: 10) {
+                    RoadmapPriorityBars(priority: card.priority)
+                        .frame(width: 14)
 
-            Text(card.id)
-                .font(.system(size: 11))
-                .foregroundStyle(muted)
-                .frame(width: 48, alignment: .leading)
+                    Text(card.id)
+                        .font(.system(size: 11))
+                        .foregroundStyle(muted)
+                        .frame(width: 48, alignment: .leading)
 
-            RoadmapColumnGlyph(role: card.needsYou ? "needs" : role)
+                    RoadmapColumnGlyph(role: card.needsYou ? "needs" : role)
 
-            Text(card.title)
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundStyle(RoadmapColors.ink)
-                .lineLimit(1)
+                    Text(card.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(RoadmapColors.ink)
+                        .lineLimit(2)
+                    .layoutPriority(1)
 
-            Spacer(minLength: 8)
+                    Spacer(minLength: 8)
 
-            if card.needsYou {
-                metadata("Needs you", strong: true)
+                    if card.needsYou {
+                        metadata("Needs you", strong: true)
+                    }
+                    if let proj = card.projectName {
+                        metadata(proj)
+                    }
+                    ForEach(card.labels.prefix(2), id: \.k) { lbl in
+                        metadata("\(lbl.k)=\(lbl.v)")
+                    }
+                    if let due = card.dueAt {
+                        Text(roadmapShortDate(due))
+                            .font(.system(size: 11))
+                            .foregroundStyle(muted)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            if let proj = card.projectName {
-                metadata(proj)
-            }
-            ForEach(card.labels.prefix(2), id: \.k) { lbl in
-                metadata("\(lbl.k)=\(lbl.v)")
-            }
-            if let due = card.dueAt {
-                Text(roadmapShortDate(due))
-                    .font(.system(size: 11))
-                    .foregroundStyle(muted)
-            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(cardAccessibilityLabel(card, role: role))
+            .accessibilityAddTraits(isSelected || controller.selectedItemId == card.id ? .isSelected : [])
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(isFocused ? RoadmapColors.selection : colors.surfaceCell)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            controller.focusedItemId = card.id
-            Task {
-                await controller.openItem(card.id)
-                onSelectItem?(card.id)
+    }
+
+    @ViewBuilder
+    private func floatingChrome<Content: View>(cornerRadius: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        let shadowColor = Color.black.opacity(colorScheme == .dark ? 0.40 : 0.12)
+        if interfaceStyle == .glass && !reduceTransparency {
+            if #available(macOS 26.0, *) {
+                content()
+                    .glassEffect(.regular, in: shape)
+            } else {
+                content()
+                    .background(.regularMaterial, in: shape)
+                    .shadow(color: shadowColor, radius: 24, y: 8)
             }
+        } else {
+            content()
+                .background(colors.surfaceCell, in: shape)
+                .shadow(color: shadowColor, radius: 24, y: 8)
         }
     }
 
     private var bulkActionBar: some View {
-        HStack(spacing: 10) {
-            Text("\(controller.selectedIds.count) selected")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(RoadmapColors.ink)
+        floatingChrome(cornerRadius: DesignTokens.radiusCard) {
+            HStack(spacing: 10) {
+                Text("\(controller.selectedIds.count) selected")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(RoadmapColors.ink)
 
-            Menu("Move") {
-                ForEach(controller.board?.columns ?? [], id: \.id) { col in
-                    Button(col.name) {
-                        Task { _ = await controller.runBulk(columnId: col.id) }
+                Menu("Move") {
+                    ForEach(controller.board?.columns ?? [], id: \.id) { col in
+                        Button(col.name) {
+                            Task { _ = await controller.runBulk(columnId: col.id) }
+                        }
                     }
                 }
-            }
-            .menuStyle(.borderlessButton)
+                .menuStyle(.borderlessButton)
 
-            Menu("Priority") {
-                ForEach([3, 2, 1, 0], id: \.self) { p in
-                    Button(RoadmapController.priorityName(p)) {
-                        Task { _ = await controller.runBulk(priority: p) }
+                Menu("Priority") {
+                    ForEach([3, 2, 1, 0], id: \.self) { p in
+                        Button(RoadmapController.priorityName(p)) {
+                            Task { _ = await controller.runBulk(priority: p) }
+                        }
                     }
                 }
-            }
-            .menuStyle(.borderlessButton)
+                .menuStyle(.borderlessButton)
 
-            Button("Archive") {
-                Task { _ = await controller.runBulk(archive: true) }
-            }
-            .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
+                Button("Archive") {
+                    Task { _ = await controller.runBulk(archive: true) }
+                }
+                .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
 
-            Button("Clear") {
-                controller.selectedIds.removeAll()
+                Button("Clear") {
+                    controller.selectedIds.removeAll()
+                }
+                .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
             }
-            .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(RoadmapColors.ink, lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
     }
 
     private func peekOverlay(_ card: RoadmapCard) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(card.id)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(muted)
-                Spacer()
-                Button {
-                    controller.peekCard = nil
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                }
-                .buttonStyle(.plain)
-            }
-            Text(card.title)
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(RoadmapColors.ink)
-            cardMetadata(card)
-            HStack {
-                Spacer()
-                Button("Open (⏎)") {
-                    Task {
-                        await controller.openItem(card.id)
-                        onSelectItem?(card.id)
+        floatingChrome(cornerRadius: DesignTokens.radiusCard) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(card.id)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(muted)
+                    Spacer()
+                    Button {
+                        controller.peekCard = nil
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close preview")
                 }
-                .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
+                Text(card.title)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(RoadmapColors.ink)
+                cardMetadata(card)
+                HStack {
+                    Spacer()
+                    Button("Open") {
+                        openCard(card.id)
+                    }
+                    .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
+                }
             }
+            .padding(14)
+            .frame(width: 320)
         }
-        .padding(14)
-        .frame(width: 320)
-        .background(colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
     }
 
     private var emptyState: some View {
-        VStack(spacing: 8) {
-            Text("No roadmap items yet")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(RoadmapColors.ink)
-            Text(controller.activeFilterChips.isEmpty
-                 ? "Create an item to plan upcoming work across your projects."
-                 : "Try clearing your filters to see all items.")
-                .font(.system(size: 12))
-                .foregroundStyle(muted)
+        Group {
+            if controller.board == nil, let error = controller.errorBanner {
+                ContentUnavailableView {
+                    Label("Couldn’t load roadmap", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Try again") {
+                        Task { await controller.reloadBoard(alsoLoadViews: true) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else if !controller.activeFilterChips.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching items", systemImage: Vocabulary.Symbols.search)
+                } actions: {
+                    Button("Clear filters") {
+                        Task { await controller.clearAllFilters() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            } else {
+                ContentUnavailableView {
+                    Label("No roadmap items yet", systemImage: "map")
+                } actions: {
+                    if controller.board?.canEdit ?? false {
+                        Button("New item") {
+                            controller.createDefaultColumnId = controller.board?.columns.first?.id ?? "inbox"
+                            controller.showCreateSheet = true
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -862,7 +934,8 @@ struct RoadmapKeyMonitorView: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }
                 let handled = MainActor.assumeIsolated {
-                    Self.dispatch(
+                    guard self.hostView?.isHiddenOrHasHiddenAncestor == false else { return false }
+                    return Self.dispatch(
                         event: event,
                         hostWindow: self.hostView?.window,
                         onKey: self.onKey,
@@ -894,7 +967,7 @@ struct RoadmapKeyMonitorView: NSViewRepresentable {
             onUndo: @MainActor () -> Bool,
             onRedo: @MainActor () -> Bool
         ) -> Bool {
-            guard let hostWindow, hostWindow.windowNumber == event.windowNumber else { return false }
+            guard let hostWindow, hostWindow.windowNumber == event.windowNumber, hostWindow.attachedSheet == nil else { return false }
             if isEditableResponder(hostWindow.firstResponder) {
                 return false
             }

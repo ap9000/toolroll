@@ -18,6 +18,7 @@ import type { WorkAction, WorkSummaryAccess } from './work-summary.js';
 import type { WorkStatus, WorkView } from './workspace-projection.js';
 import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, HIDDEN_TASK, replacedWords, requirementsOf, reviewOutcomeOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
+import { reviewerOffline } from './runner.js';
 import { buildReviewOf, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION } from './review-switch.js';
 import {
   APPROVAL_POLICY_BY_REPO_SQL,
@@ -943,7 +944,11 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     limitWorkReuse();
     return forDisplay(() => resultReadinessFacts(facts, now, options.root, row, checks, memo));
   };
-  const reviewer = (row: Row) => reviewAgentName(facts, String(row['id']), s(row, 'repo'), buildReviewOf(facts, n(row, 'result_id'))?.reviewerRun);
+  const reviewer = (row: Row): NeedContext => {
+    const review = buildReviewOf(facts, n(row, 'result_id'));
+    const reviewOffline = review?.reviewerRun != null && reviewerOffline(facts, facts.getRun(review.reviewerRun), now);
+    return { reviewOffline, reviewer: reviewAgentName(facts, String(row['id']), s(row, 'repo'), review?.reviewerRun), reviewPart: review?.reviewPart };
+  };
   // Project-boundary check for hold-derived parent references (follow-up-parent.ts): matches the admitted CTE's access.
   const canSeeTask = (taskId: string): boolean => {
     if (access.repos === null) return true;
@@ -952,7 +957,7 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
     return ref.repo === null ? (access.principal === 'operator' && access.includeUnplaced === true) : access.repos.includes(ref.repo);
   };
   const items = page.map(row => {
-    const item = itemOf(row, access.principal, probe, leadName, readiness, options.root !== undefined, now, reviewer, canSeeTask);
+    const item = itemOf(row, access.principal, now, probe, leadName, readiness, options.root !== undefined, reviewer, canSeeTask);
     if (item.liveRunId !== null) Object.assign(item, fileOverlapOf(store, item.liveRunId));
     return item;
   });
@@ -1431,8 +1436,8 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
   }
 }
 
-function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (taskId: string) => StopFact | null, leadName?: string,
-  readiness?: (row: Row, checks: ChecksFact | null) => ReadinessFacts, readable = false, now: Date = new Date(), reviewer?: (row: Row) => string | null,
+function itemOf(row: Row, principal: WorkSummaryAccess['principal'], now: Date, probe?: (taskId: string) => StopFact | null, leadName?: string,
+  readiness?: (row: Row, checks: ChecksFact | null) => ReadinessFacts, readable = false, reviewer?: (row: Row) => NeedContext,
   canSeeTask?: (taskId: string) => boolean): WorkIndexItem {
   const code = String(row['code']), id = String(row['id']);
   const custody = code === 'process-needs-attention' || (code === 'result-needs-attention' && n(row, 'custody_unresolved') === 1);
@@ -1489,7 +1494,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
     : code === 'vanished-run' ? { build: n(row, 'unfinished') || null }
     : code === 'earlier-active' ? { task: s(row, 'earlier_id') }
     : code === 'waiting-dependency' ? { task: parentWait !== null ? (parentWaitVisible ? parentWait : null) : s(row, 'dependency_id'), ...(parentWait === null && n(row, 'dependency_until_landed') === 1 ? { untilLanded: true } : {}) }
-    : code === 'reviewing' ? { reviewer: reviewer?.(row) ?? null } : {};
+    : code === 'reviewing' ? (reviewer?.(row) ?? {}) : {};
   if (code === 'signed-out' && n(row, 'no_agent') > 0 && s(row, 'signed_out') === null) {
     label = NO_AGENT_TITLE;
     detail = noAgentWords(agentlessCommand(n(row, 'no_agent') === 2, n(row, 'no_agent') === 3), n(row, 'models_cleared') === 1);

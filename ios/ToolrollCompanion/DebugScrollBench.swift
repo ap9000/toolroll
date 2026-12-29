@@ -3,6 +3,7 @@ import Foundation
 import QuartzCore
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 import UIKit
 
 enum DebugScrollBench {
@@ -203,9 +204,70 @@ struct DebugScrollBenchHost: View {
             await runSingleScreen(target)
             try? await Task.sleep(for: .milliseconds(250))
         }
+        await verifyViewState()
         fflush(stdout)
         try? await Task.sleep(for: .milliseconds(150))
         exit(0)
+    }
+
+    // The package tests can't import the app views. Keep these fixtures outside the timed intervals.
+    @MainActor
+    private func verifyViewState() async {
+        let project = WorkProject(id: "books", name: "Books")
+        let other = WorkProject(id: "music", name: "Music")
+        let model = NewTaskModel(scope: "fixture", cached: [project], selected: project.id)
+        model.title = "Show tax before checkout"
+        precondition(model.phase == .ready && !model.canFile)
+        model.apply(WorkProjects(canCreate: false, problem: nil, projects: [project]))
+        precondition(!model.canFile)
+        model.apply(WorkProjects(canCreate: true, problem: nil, projects: [other]))
+        precondition(model.project == nil && !model.canFile && model.title == "Show tax before checkout")
+        model.apply(WorkProjects(canCreate: true, problem: nil, projects: [other]))
+        precondition(model.project == nil && !model.canFile)
+        model.project = other.id
+        precondition(!model.canFile)
+        await model.workflows.load(.demo([(other.id, other.name)]), project: other.id)
+        precondition(model.canFile)
+
+        var query: String? = "books"
+        await RoadmapSearch.apply("obsolete", wait: { _ in throw CancellationError() }) { query = $0 }
+        precondition(query == "books")
+        await RoadmapSearch.apply("music", wait: { _ in }) { query = $0 }
+        precondition(query == "music")
+        await RoadmapSearch.apply("", wait: { _ in preconditionFailure("Clearing search must be immediate") }) { query = $0 }
+        precondition(query == nil)
+
+        let drafts = TaskDetailDrafts()
+        drafts.showQuestion(7)
+        drafts.answerNote = "Keep the existing link"
+        drafts.showQuestion(7)
+        precondition(drafts.answerNote == "Keep the existing link")
+        drafts.showQuestion(8)
+        precondition(drafts.answerNote.isEmpty)
+
+        let prefix = StreamingText(source: "**Ready**", parsed: AttributedString("Ready"))
+        for (source, expected) in [("**Ready** ✅", "Ready ✅"), ("Stopped", "Stopped"), ("", "")] {
+            precondition(String(prefix.display(source).characters) == expected)
+        }
+
+        let loader = ChatAttachmentLoader()
+        let old = loader.imageBox("photo", variant: .full)
+        old.image = UIImage()
+        loader.remember("photo", data: Data([1]))
+        precondition(old.image == nil)
+        old.image = UIImage()
+        loader.clearMemory()
+        precondition(old.image == nil && loader.cached("photo", variant: .full) == nil)
+        precondition(loader.imageBox("photo", variant: .full) !== old)
+
+        let cache = DiffFileRenderCache()
+        let review = DiffReview(task: "fixture", run: 1, scope: nil, file: nil)
+        for (version, text) in ["café", "cafe\u{301}", "a longer replacement"].enumerated() {
+            let line = DiffRowLine(id: "same", kind: .addition, text: text, oldLine: nil,
+                                   newLine: 1, words: [], tokens: [], key: nil)
+            precondition(String(cache.styled(line).characters).utf8.elementsEqual(text.utf8))
+            precondition(cache.widest(for: [.line(line)], review: review, file: 1, version: version) == text.count)
+        }
     }
 
     @MainActor

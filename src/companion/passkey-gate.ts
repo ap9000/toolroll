@@ -1,3 +1,4 @@
+import { approvalFormDigest, type PlanBinding } from "../approval-fingerprint.js";
 /**
  * Transactional Passkey Verification Gate (ADR 0005).
  *
@@ -71,6 +72,7 @@ export function usesPasskeyLease(proof: PasskeyActionProof): proof is PasskeyLea
 export type ConsumedPasskeyApproval = { readonly __brand: "ConsumedPasskeyApproval" };
 
 type ConsumedApprovalRecord = {
+  readonly binding?: PlanBinding;
   readonly workspaceId: string;
   readonly recoveryGeneration: string;
   readonly accountName: string;
@@ -123,7 +125,9 @@ export function verifyConsumedPasskeyApproval(
   const rec = CONSUMED_APPROVALS.get(witness);
   if (rec === undefined) return false;
   const identity = store.workspaceIdentity();
-  const expectedBinding = canonicalJson({ verb: "approve", taskId: input.taskId, sawDigest: input.digest });
+  // Rebuild the signed fingerprint with the authority's own scope, never a scope supplied by the phone.
+  const sawDigest = rec.binding ? approvalFormDigest(input.digest, rec.binding.documentHash, rec.binding.termsKey) : input.digest;
+  const expectedBinding = canonicalJson({ verb: "approve", taskId: input.taskId, sawDigest });
   if (
     rec.workspaceId !== identity.id ||
     rec.recoveryGeneration !== identity.recoveryGeneration ||
@@ -289,7 +293,7 @@ export function checkPasskeyAction(
 export function consumePasskeyAction(
   store: Store,
   checked: PasskeyChecked,
-  input: { repo: string | null; anyProject?: true; now: Date; startsLease?: { minutes: number } },
+  input: { repo: string | null; anyProject?: true; now: Date; binding?: PlanBinding; startsLease?: { minutes: number } },
 ): PasskeyGateResult {
   if (!CHECKED.has(checked)) return { ok: false, code: "not_verified", message: "That passkey confirmation wasn't verified." };
   CHECKED.delete(checked);
@@ -346,6 +350,7 @@ export function consumePasskeyAction(
   if (checked.verb === "approve") {
     const witness = Object.freeze({} as ConsumedPasskeyApproval);
     CONSUMED_APPROVALS.set(witness, {
+      ...(input.binding && { binding: { ...input.binding } }),
       workspaceId: identity.id,
       recoveryGeneration: identity.recoveryGeneration,
       accountName: checked.accountName,
@@ -485,11 +490,11 @@ export const PHONE_COVERAGE = {
   approve: "routine", accept: "routine", resume: "routine", lead: "routine", answer: "routine",
   unhold: "routine", restore: "routine", direct: "routine", decline: "session", retry: "session", "send-back": "session",
   "flow.task.archive": "session", "flow.task.scope": "session", "flow.finding.close": "session",
-  "flow.task-reply": "session", "flow.release-hold": "session",
+  "flow.task-reply": "session", "flow.release-hold": "session", "flow.check-stop": "live",
   flow: "live", "flow.workflow": "session", "flow.decide": "session", "flow.choose": "session",
   terminal: "live", "terminal.control": "session", "terminal.start-and-control": "session", "terminal.access": "session",
   browser: "session", workflow: "session", "workflow.tap": "routine", control: "session",
-  policy: "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live", "policy.agent-sign-in": "live",
+  policy: "live", "policy.commands": "live", "policy.routing": "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live", "policy.agent-sign-in": "live",
   update: "live", "update.start": "live", "update.cancel": "live", "update.rollback": "live",
   unlock: "live", ship: "session", land: "session", release: "live", publish: "session", protected: "live",
   exception: "live", vote: "live", pair: "live", enroll: "live",

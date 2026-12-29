@@ -87,6 +87,10 @@ struct ArtifactPaneView: View {
 
                     Spacer()
 
+                    if store.openArtifacts.count <= 1 {
+                        openDocumentMenu
+                    }
+
                     Button {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(doc.markdown, forType: .string)
@@ -119,6 +123,7 @@ struct ArtifactPaneView: View {
                         }
                         .buttonStyle(ToolrollIconButtonStyle(size: 22))
                         .help("Reload file from disk")
+                        .accessibilityLabel("Reload file")
 
                         Button {
                             NSWorkspace.shared.open(URL(fileURLWithPath: filePath))
@@ -128,6 +133,7 @@ struct ArtifactPaneView: View {
                         }
                         .buttonStyle(ToolrollIconButtonStyle(size: 22))
                         .help("Open in external editor")
+                        .accessibilityLabel("Open in external editor")
                     }
                 }
                 .padding(.horizontal, 14)
@@ -148,6 +154,36 @@ struct ArtifactPaneView: View {
             }
         }
         .background(ToolrollPalette.paper)
+    }
+
+    private var openDocumentMenu: some View {
+        Menu {
+            let projectDocs = store.discoverProjectMarkdownFiles()
+            if !projectDocs.isEmpty {
+                Section("Project docs") {
+                    ForEach(projectDocs, id: \.path) { docURL in
+                        Button(docURL.lastPathComponent) {
+                            store.openMarkdownArtifact(path: docURL.path)
+                        }
+                    }
+                }
+                Divider()
+            }
+            Button("Open Markdown file…") {
+                store.pickAndOpenMarkdownArtifact()
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.muted)
+                .frame(width: 24, height: 22)
+                .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Open project doc or Markdown file")
+        .accessibilityLabel("Open document")
     }
 
     private var artifactTabStrip: some View {
@@ -184,44 +220,16 @@ struct ArtifactPaneView: View {
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityLabel("Close \(doc.title)")
                             }
                         }
                         .padding(.horizontal, 8)
-                        .background(active ? ToolrollPalette.paper : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(active ? ToolrollPalette.line : Color.clear, lineWidth: 1)
-                        )
+                        .background(active ? ToolrollPalette.paper : Color.clear, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
                     }
                 }
             }
 
-            Menu {
-                let projectDocs = store.discoverProjectMarkdownFiles()
-                if !projectDocs.isEmpty {
-                    Section("Project Docs") {
-                        ForEach(projectDocs, id: \.path) { docURL in
-                            Button(docURL.lastPathComponent) {
-                                store.openMarkdownArtifact(path: docURL.path)
-                            }
-                        }
-                    }
-                    Divider()
-                }
-                Button("Open Markdown File…") {
-                    store.pickAndOpenMarkdownArtifact()
-                }
-            } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .frame(width: 24, height: 22)
-                    .toolrollHoverSurface(cornerRadius: 4)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Open project doc or Markdown artifact")
+            openDocumentMenu
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
@@ -236,10 +244,10 @@ struct ArtifactPaneView: View {
         } actions: {
             let projectDocs = store.discoverProjectMarkdownFiles()
             if projectDocs.isEmpty {
-                Button("Open Markdown File…") { store.pickAndOpenMarkdownArtifact() }
+                Button("Open Markdown file…") { store.pickAndOpenMarkdownArtifact() }
             } else {
-                Menu("Open Document") {
-                    Section("Project Docs") {
+                Menu("Open document") {
+                    Section("Project docs") {
                         ForEach(projectDocs, id: \.path) { docURL in
                             Button(docURL.lastPathComponent) {
                                 store.openMarkdownArtifact(path: docURL.path)
@@ -247,7 +255,7 @@ struct ArtifactPaneView: View {
                         }
                     }
                     Divider()
-                    Button("Open Markdown File…") { store.pickAndOpenMarkdownArtifact() }
+                    Button("Open Markdown file…") { store.pickAndOpenMarkdownArtifact() }
                 }
                 .fixedSize()
             }
@@ -264,8 +272,22 @@ struct NativeMarkdownView: View {
     var renderingImage = false
     var citations: PageCitations?
 
+    @State private var parsed = ParsedMarkdown()
+
+    private final class ParsedMarkdown {
+        private var last: (source: String, page: Bool, interactive: Bool, blocks: [MarkdownBlock])?
+
+        func blocks(for source: String, page: Bool, interactive: Bool) -> [MarkdownBlock] {
+            if let last, last.page == page, last.interactive == interactive,
+               last.source.utf8.elementsEqual(source.utf8) { return last.blocks }
+            let blocks = MarkdownBlockParser.parse(source, page: page, interactive: interactive)
+            last = (source, page, interactive, blocks)
+            return blocks
+        }
+    }
+
     private var blocks: [MarkdownBlock] {
-        MarkdownBlockParser.parse(markdown, page: canvasPage, interactive: !renderingImage)
+        parsed.blocks(for: markdown, page: canvasPage, interactive: !renderingImage)
     }
 
     var body: some View {

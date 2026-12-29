@@ -3,16 +3,19 @@ import ToolrollCompanionCore
 import UserNotifications
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
+import enum ToolrollShared.CommandChoice
 
 enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
     case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
     case terminals = "Terminals"
+    case commands = "Live output"
     case whatsNew = "What's new"
     case appearance = "Appearance", demo = "Demo", security = "Security & Details", about = "About"
 
     var tile: (symbol: String, tint: Color) {
         switch self {
+        case .commands: ("terminal", .gray)
         case .general: (Vocabulary.Symbols.general, .gray)
         case .agents: (Vocabulary.Symbols.agents, .purple)
         case .lead: (Vocabulary.Symbols.lead, .blue)
@@ -70,6 +73,7 @@ struct SettingsView: View {
     @State private var policyProblem: String?
     @State private var savingFast = false
     @State private var fastProblem: String?
+    @State private var commandProblem: String?
 
     private var paired: Bool { appState.pairedRecord != nil && !appState.isDemoMode }
     private var updates: Bool { paired && (appState.supportsUpdates || appState.lastUpdateStatus != nil) }
@@ -92,7 +96,7 @@ struct SettingsView: View {
         case .notifications: alerts
         case .appearance: appearance.model.value.palette.name
         case .about: version
-        case .demo, .security, .whatsNew, .terminals: nil
+        case .demo, .security, .whatsNew, .terminals, .commands: nil
         }
     }
 
@@ -160,12 +164,26 @@ struct SettingsView: View {
                     .toolbar { Button("Done") { dismiss() } }
             } else if let link = initialLink ?? initialPage.map({ SettingsLink($0) }) {
                 destination(link)
+                    .task { if link.page == .commands { await appState.refreshPasskeyStatus() } }
                     .toolbar { closeButton }
             } else { settingsHome }
         }
         .themedSheetBackground()
         .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
+        .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
+        #if DEBUG
+        .overlay(alignment: .bottom) {
+            if let answer = appState.commandFixtureAnswer {
+                HStack {
+                    Button("Cancel") { answer(.failure(CancellationError())) }
+                    Button("Refuse") { answer(.failure(CompanionRPCError(code: "changed", message: "The default changed. Choose again."))) }
+                    Button("Confirm") { answer(.success(())) }
+                }.buttonStyle(.bordered).padding().background(.regularMaterial)
+            }
+        }
+        .onDisappear { appState.commandFixtureAnswer?(.failure(CancellationError())) }
+        #endif
     }
 
     private var settingsHome: some View {
@@ -178,11 +196,16 @@ struct SettingsView: View {
                                 row(SettingsLink(page))
                                     .listRowBackground(ToolrollTheme.surface)
                             }
+                            if pages.contains(.agents) { commandRows }
                         }
                     }
                 } else {
                     let results = matches
-                    if results.isEmpty {
+                    let words = CommandChoice.title + " live output"
+                    let showCommands = (appState.passkeyStatus?.commands != nil || commandProblem != nil) &&
+                        search.split(whereSeparator: \.isWhitespace).allSatisfy { words.localizedStandardContains(String($0)) }
+                    if showCommands { commandRows }
+                    if results.isEmpty && !showCommands {
                         ContentUnavailableView.search(text: search)
                             .listRowBackground(Color.clear)
                     } else {
@@ -324,6 +347,9 @@ struct SettingsView: View {
                 Form {
                     Group {
                         switch link.page {
+                        case .commands:
+                            if appState.passkeyStatus?.commands != nil || commandProblem != nil { commandRows }
+                            else { ContentUnavailableView("Command settings unavailable", systemImage: "terminal") }
                         case .general: general
                         case .projects: projects
                         case .macs: macs
@@ -378,10 +404,75 @@ struct SettingsView: View {
         }
     }
 
+    @ViewBuilder private var commandRows: some View {
+        if let settings = appState.passkeyStatus?.commands {
+            Group {
+                VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                    Toggle(CommandChoice.title, isOn: Binding(get: { settings.on }, set: { on in
+                        saveCommands(.init(project: "all", on: on, inherit: false), title: "All projects")
+                    }))
+                    .accessibilityIdentifier("settings.commands")
+                    .disabled(!settings.on && settings.canEnable == false)
+                    if settings.canEnable != false || settings.notice == nil {
+                        Text(settings.canEnable == false ? CommandChoice.shared : CommandChoice.defaultWarning)
+                            .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if let notice = settings.notice {
+                        Text(CommandChoice.stopped).font(DesignTokens.typeFootnote)
+                        Button("Dismiss") {
+                            Task { commandProblem = await appState.dismissCommandNotice(notice) }
+                        }.buttonStyle(.borderless)
+                    }
+                }
+                ForEach(settings.projects) { project in
+                    commandPicker(project.id, project.name, settings)
+                }
+            }
+            .disabled(appState.actionInFlight)
+            .listRowBackground(ToolrollTheme.surface)
+        }
+        if let commandProblem { Text(commandProblem).font(DesignTokens.typeFootnote) }
+    }
+
+    private func commandPicker(_ id: String, _ name: String, _ settings: CommandSettings) -> some View {
+        let choice = settings.projects.first { $0.id == id }.map { $0.on ? CommandChoice.on : .off } ?? .useDefault
+        return Picker(selection: Binding(get: { choice }, set: { next in
+            saveCommands(.init(project: id, on: next.shown(defaultOn: settings.on), inherit: next == .useDefault), title: name)
+        })) {
+            ForEach(CommandChoice.allCases, id: \.self) { Text($0.label(defaultOn: settings.on)).tag($0) }
+        } label: {
+            Text(name).fixedSize(horizontal: false, vertical: true)
+        }
+        .pickerStyle(.menu)
+        .frame(minHeight: DesignTokens.targetTouch)
+        .accessibilityLabel("Show commands for \(name)")
+        .accessibilityIdentifier("settings.commands." + id)
+    }
+
+    private func saveCommands(_ change: CommandChange, title: String) {
+        commandProblem = nil
+        Task { [pairing = appState.chatScope] in
+            let problem = await appState.changeCommands(change, title: title, pairing: pairing)
+            guard pairing == appState.chatScope else { return }
+            commandProblem = problem
+        }
+    }
+
     @ViewBuilder private var projects: some View {
+        if let commandProblem { Text(commandProblem).font(DesignTokens.typeFootnote) }
         if let models {
             if models.projects.isEmpty {
                 ContentUnavailableView("No projects", systemImage: Vocabulary.Symbols.folder, description: Text("Add a project on your Mac."))
+            }
+            if let settings = appState.passkeyStatus?.commands, settings.canEnable != false, !models.projects.isEmpty {
+                DisclosureGroup(CommandChoice.title) {
+                    Text(CommandChoice.warning).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                    ForEach(models.projects) { commandPicker($0.id, $0.name, settings) }
+                }.disabled(appState.actionInFlight)
+            }
+            if models.canChange && !models.projects.isEmpty {
+                NavigationLink("Build rules") { RoutingSettings(appState: appState).id(appState.chatScope) }
             }
             ForEach(models.projects) { project in
                 NavigationLink(project.name) {
@@ -711,6 +802,108 @@ struct SettingsView: View {
                 .textSelection(.enabled)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct RoutingSettings: View {
+    let appState: CompanionAppState
+    var initialProject: String?
+    @State private var loadedPairing: String?
+    @State private var settings: AgentSettings?
+    @State private var project = ""
+    @State private var busy = false
+    @State private var needsUpdate = false
+    @State private var problem: String?
+
+    var body: some View {
+        Form {
+            if needsUpdate || !appState.supportsModels {
+                checkUpdates
+            } else if let settings, loadedPairing == appState.chatScope {
+                Picker("Project", selection: $project) {
+                    ForEach(settings.projects) { Text($0.name).tag($0.id) }
+                }
+                .disabled(busy || appState.actionInFlight)
+                if settings.project == project && !busy {
+                    if let routing = settings.routing {
+                        ForEach(routing.changes) { change in
+                            Section {
+                                Text(verbatim: change.terms)
+                                Button("Turn on with passkey") {
+                                    let pairing = loadedPairing
+                                    Task { await enable(ModelChange(settings: settings, rule: change), pairing: pairing) }
+                                }
+                                .disabled(appState.actionInFlight || !appState.canRunActions)
+                            }
+                        }
+                        ForEach(Array(routing.status.enumerated()), id: \.offset) { _, status in Text(verbatim: status) }
+                        if routing.changes.isEmpty && routing.status.isEmpty { Text("No build rules for this project.") }
+                    } else if !settings.canChange {
+                        Text("Only an operator can change build rules.")
+                    } else {
+                        checkUpdates
+                    }
+                }
+            }
+            if busy { ProgressView() }
+            if let problem {
+                Text(verbatim: problem).foregroundStyle(ToolrollTheme.dangerInk)
+                Button("Reload") { Task { await load() } }
+            }
+        }
+        .navigationTitle("Build rules")
+        .task(id: project) { await load() }
+    }
+
+    @ViewBuilder private var checkUpdates: some View {
+        if let mac = appState.activeMacID {
+            NavigationLink("Check for updates") {
+                UpdateSheet(appState: appState, targetMacID: mac, embedded: true)
+            }
+        }
+    }
+
+    private func load() async {
+        guard appState.supportsModels else { return }
+        let scope = appState.chatScope
+        busy = true
+        problem = nil
+        defer { if !Task.isCancelled { busy = false } }
+        do {
+            let page = try await appState.agentSettings(project: project.isEmpty ? initialProject ?? "all" : project, check: false)
+            guard !Task.isCancelled, scope == appState.chatScope else { return }
+            needsUpdate = false
+            loadedPairing = scope
+            settings = page
+            if project.isEmpty {
+                if let selected = initialProject ?? page.projects.first?.id { project = selected }
+                else { problem = "No projects are available." }
+            }
+        } catch {
+            guard !Task.isCancelled, scope == appState.chatScope else { return }
+            if (error as? CompanionRPCError)?.code == "route_not_allowed" { needsUpdate = true }
+            else { problem = "Couldn’t load build rules." }
+        }
+    }
+
+    private func enable(_ change: ModelChange, pairing: String?) async {
+        guard !busy, pairing == appState.chatScope, change.project == project else { return }
+        busy = true
+        problem = nil
+        defer { busy = false }
+        do {
+            let (reviewed, challenge) = try await appState.prepareModel(change, pairing: pairing)
+            let updated = try await appState.setModel(reviewed, challenge: challenge, pairing: pairing)
+            guard pairing == appState.chatScope, updated.project == project else { return }
+            settings = updated
+        } catch {
+            guard pairing == appState.chatScope, change.project == project else { return }
+            if let rpc = error as? CompanionRPCError, rpc.code == "stale" {
+                problem = "This rule changed. Reload before trying again."
+            } else if let failure = ApprovalCopy.responseFailure(error) {
+                problem = failure.message
+            }
+        }
     }
 }
 

@@ -4,6 +4,7 @@ import type { PairedDevicePrincipal } from "../companion/daemon.js";
 import type { CommandDescription } from "../contracts/commands.js";
 import type { CommandTarget } from "../contracts/command-catalog.js";
 import { deviceActors, type DeviceRuntime } from "../engine-service.js";
+import { recoveryKey } from "../plan-approval.js";
 import { planStoppedFor } from "../engine-reads.js";
 import { localChecksRefusal } from "../local-checks.js";
 import { landingOf, publishesThroughPullRequests } from "../local-landing.js";
@@ -142,7 +143,7 @@ export function taskTargets(runtime: ServerRuntime, who: Who, row: WorkIndexItem
   if (row.assignmentState === "complete" && repo && !publishesThroughPullRequests(store, repo) &&
       !row.completion?.landed && (landingOf(store, rootId)?.undone ?? true)) offer("task.land", page + "#land");
   if (releaseTaskOf(store, task)) {
-    const card = releaseApprovalCard(store, task);
+    const card = releaseApprovalCard(store, task, { evidenceRoot, now });
     if (card.ok) {
       const href = releaseSheetHref(task);
       offer("release.review", href);
@@ -175,7 +176,7 @@ export function taskTargets(runtime: ServerRuntime, who: Who, row: WorkIndexItem
   }).showHold) offer("task.hold", options);
   offer("task.cancel", page + "#cancel-task");
   if (!approved && row.state === "queued" && !store.currentLiveLease(ref.id, now)) {
-    if ((ref.plan === null || planStoppedFor(store, task)) && planSourceOf(store, task) &&
+    if ((ref.plan === null || planStoppedFor(store, task) || recoveryKey(store, evidenceRoot, task)) && planSourceOf(store, task) &&
         (!local || (ref.planProvider === null && ref.planModel === null && localWorkEligible(store, who.name, task, { act: "plan" }).ok))) offer("task.plan", page + "#scope");
     if (scope && ref.plan !== "requested" && commands.has("task.approve")) {
       const view = runtime.taskViewData(task, who, null, { mintNonce: false, approvalOnly: true });

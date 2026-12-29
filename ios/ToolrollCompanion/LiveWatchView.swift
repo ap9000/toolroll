@@ -1,19 +1,56 @@
 import SwiftUI
 import ToolrollCompanionCore
-import class ToolrollShared.ScrollPauseGate
 import ToolrollSharedUI
 
-/// One watch supplies Activity and read-only Output. Changes loads the same run’s diff.
-/// - `Activity`: paired command/output blocks (including expandable `done.out` lines), expandable inline Helpers (`file=sub`),
-///   deduplicated timestamps, and sticky footer controls (`Pause`/`Resume`, `Stop`, `Steer`).
-/// - `Changes`: live in-progress worktree file diffs (`run.diff`) opening into the existing `DiffFileView`.
-/// Closing the sheet ends the stream (CANCEL), which stops watching only; the agent keeps running.
 struct LiveWatchView: View {
+    @Environment(\.dismiss) private var dismiss
     let appState: CompanionAppState
     let taskId: String
     let run: Int
     let title: String
-    var steer: StepSteer? = nil
+    enum Phase: Equatable {
+        case connecting
+        case watching
+        case finished
+        case failed(String)
+    }
+
+    private struct Identity: Hashable {
+        let pairing: String?
+        let task: String
+        let run: Int
+    }
+
+    var body: some View {
+        LiveWatchSession(appState: appState, taskId: taskId, run: run, title: title)
+            .id(Identity(pairing: appState.chatScope, task: taskId, run: run))
+            .onChange(of: appState.chatScope) { _, _ in dismiss() }
+    }
+}
+
+// A run owns its feed, scroll position and controls, even if the sheet stays presented.
+private struct LiveWatchSession: View {
+    let appState: CompanionAppState
+    let taskId: String
+    let run: Int
+    let title: String
+    private var current: StepCards? {
+        guard let cards = appState.steps(taskId).value, cards.liveRun == run else { return nil }
+        return cards
+    }
+    private var steer: StepSteer? { current?.steer }
+    private var capabilities: LiveControls {
+        if let current {
+            return LiveControls(run: run, steer: current.steer, changes: current.liveProgress?.changes)
+        }
+        return LiveControls(run: run, pause: tile?.pause, canSteer: tile?.canSteer, stopRun: tile?.stopRun)
+    }
+    private var segments: [Segment] {
+        var result: [Segment] = [.activity]
+        if streamBuffer.output.offset > 0 { result.append(.output) }
+        if capabilities.changes && waitingForWorker == nil { result.append(.changes) }
+        return result
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -21,15 +58,18 @@ struct LiveWatchView: View {
     @Environment(\.toolrollAppearance) private var appearance
 
     @State private var segment: Segment = .activity
-    @State private var feedBuilder = LiveWatchFeedBuilder()
-    @State private var output = WatchOutput()
-    @State private var helperBuilder = LiveWatchHelperBuilder()
-    @State private var streamBuffer = LiveWatchStreamBuffer()
-    @State private var helperVisibility: [Int: Bool] = [:]
-    @State private var phase: Phase = .connecting
+    @State private var streamBuffer = LiveWatchStreamBuffer(announce: LiveWatchSession.announce)
+    @State private var phase: LiveWatchView.Phase = .connecting
+    @State private var helperCache = WatchCache<WatchEntry, HelperShelf>(HelperShelf.init(entries:live:))
+    @State private var helperSelection = HelperShelf.Selection.folded
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var heightClass
     @State private var watchGeneration = 0
-    @State private var atBottom = true
-    @State private var hasUnseen = false
+    @State private var scrollFollow = ChatScrollFollowModel()
+    @State private var scrollThrottler = ChatScrollThrottler()
+    @State private var scrollActivity = ScrollActivityFlag()
+    @GestureState private var dragging = false
+    private var userScrolling: Bool { scrollActivity.isScrolling || dragging }
     @State private var wasBackgrounded = false
     @State private var steerDraft = ""
     @State private var steerFeedback: (text: String, isError: Bool)?
@@ -37,7 +77,7 @@ struct LiveWatchView: View {
     @State private var pauseInFlight = false
     @State private var isPaused = false
     @State private var controlFeedback: (text: String, isError: Bool)?
-    @State private var showStopConfirm = false
+    @State private var stopTarget: Int?
     @State private var stopInFlight = false
     @State private var stopRequested = false
 
@@ -56,40 +96,33 @@ struct LiveWatchView: View {
         }
     }
 
-    typealias Entry = LiveWatchEntry
-
-    enum Phase: Equatable {
-        case connecting
-        case watching
-        case finished
-        case failed(String)
-    }
-
-    private static let keep = LiveWatchFeedBuilder.defaultKeep
-
     private var liveDiff: Loadable<LiveRunDiff> {
         appState.liveRunDiff(run)
     }
 
-    private var currentRunTile: LiveFleetTile? {
+    private var waitingForWorker: String? {
+        appState.steps(taskId).value?.cards?.first { $0.key == .review && $0.mark == .wait && $0.runs.contains(run) }?.sentence
+    }
+    private var live: Bool { phase == .watching && tile?.endedAt == nil && waitingForWorker == nil }
+    private var moving: Bool { live && !isPaused && tile?.isPaused != true && !appState.isOffline }
+    private var blocks: [LiveWatchDisplayBlock] { streamBuffer.feed.displayBlocks(live: live) }
+    private var helpers: HelperShelf { helperCache.value(streamBuffer.helperEntries, live: live) }
+
+    private var tile: LiveFleetTile? {
         guard let tile = appState.runBox(run).tile,
               CompanionObservedStore.tileMatchesTask(tile, taskId: taskId) else { return nil }
         return tile
     }
 
-    /// Incrementally built command/output blocks with deduplicated minute stamps.
-    private var blocks: [DisplayBlock] {
-        feedBuilder.blocks
+    private var newestActivity: String {
+        if let tile, tile.isQuietOrOffline || tile.state == "needs-you", let warning = tile.watchLine { return warning }
+        let line = streamBuffer.feed.latestActivity(live: live)
+        let helper = helpers.latestActivity
+        if (helper?.latestAt ?? "") > (line?.latestAt ?? ""), let helper { return helper.latestLine }
+        return line?.latestLine ?? helper?.latestLine ?? current?.liveProgress?.title ?? tile?.watchLine ?? "Working"
     }
 
-    /// Incrementally grouped `file=sub` helper streams for inline Helpers disclosure rows.
-    private var helperGroups: [HelperGroup] {
-        helperBuilder.groups
-    }
-
-    private var activeHelperCount: Int {
-        helperBuilder.activeCount
-    }
+    private var compact: Bool { appState.shelfKeyboardUp || heightClass == .compact }
 
     var body: some View {
         let _ = {
@@ -98,30 +131,41 @@ struct LiveWatchView: View {
             #endif
         }()
         NavigationStack {
-            VStack(spacing: 0) {
-                streamSubheader
-                segmentPicker
-                switch segment {
-                case .activity:
-                    activityContent
-                case .output:
-                    TerminalOutputView(output: output, phase: phase) {
-                        segment = .activity
+            GeometryReader { pane in
+                let hasNotice = steerFeedback != nil || controlFeedback != nil || (!capabilities.canSteer && !steerDraft.isEmpty)
+                let short = pane.size.height < (typeSize.isAccessibilitySize ? (hasNotice ? 470 : 370) : 270)
+                let inline = short || (compact && (!typeSize.isAccessibilitySize || pane.size.width >= 480))
+                VStack(spacing: 0) {
+                    if !short || !shouldShowControlBar || segment == .output || phase != .watching { streamSubheader }
+                    if segments.count > 1 && (pane.size.height >= 200 || !shouldShowControlBar || segment == .output) { segmentPicker }
+                    VStack(spacing: 0) {
+                        switch segment {
+                        case .activity: activityContent
+                        case .output:
+                            TerminalOutputView(output: streamBuffer.output, phase: phase) { segment = .activity }.id(streamBuffer.output.id)
+                        case .changes: changesContent
+                        }
+                        if segment != .output {
+                            HelperShelfView(helpers, selection: $helperSelection, compact: appState.shelfKeyboardUp,
+                                            dismissInput: { dismissKeyboard() })
+                                .padding(.horizontal, 14)
+                        }
                     }
-                    .id(output.id)
-                case .changes:
-                    changesContent
+                    .liveShelfBounds()
+                    .clipped()
+                    if segment != .output, shouldShowControlBar {
+                        liveControlBar(inline: inline, short: short)
+                            .layoutPriority(2)
+                    }
                 }
+                .frame(width: pane.size.width, height: pane.size.height)
             }
             .scrollDismissesKeyboard(.interactively)
-            .composerBar(surface: ToolrollTheme.terminalBg) {
-                if segment != .output, shouldShowControlBar { liveControlBar }
-            }
             .background(ToolrollTheme.terminalBg.ignoresSafeArea())
             .navigationTitle(segment == .output ? "Read-only output" : "Live output")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: DiffRoute.self) { route in
-                DiffFileView(appState: appState, route: route)
+                DiffFileView(appState: appState, route: route, closeWatch: { dismiss() })
             }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -131,22 +175,42 @@ struct LiveWatchView: View {
                         .foregroundStyle(ToolrollTheme.terminalInk)
                 }
             }
-            .confirmationDialog("Stop run #\(run)?", isPresented: $showStopConfirm, titleVisibility: .visible) {
+            .confirmationDialog("Stop run #\(stopTarget ?? run)?", isPresented: Binding(
+                get: { stopTarget != nil }, set: { if !$0 { stopTarget = nil } }
+            ), titleVisibility: .visible, presenting: stopTarget) { target in
                 Button("Stop run", role: .destructive) {
-                    Task { await requestStop() }
+                    Task { await requestStop(target) }
                 }
                 Button("Cancel", role: .cancel) {}
-            } message: {
+            } message: { _ in
                 Text("Stops when the agent confirms. Its work is kept, and other tasks keep running.")
             }
-            .task(id: watchGeneration) {
-                isPaused = appState.liveTile(for: taskId)?.isPaused == true
-                // A current Mac carries the helpers' log on the same watch, leaving room for the Lead tab's.
-                if appState.supportsCombinedWatch { await watchAll() } else { await watch() }
+            .onChange(of: segments) { _, available in
+                if !available.contains(segment) { segment = .activity }
             }
-            .task(id: "sub-\(watchGeneration)") {
-                guard !appState.supportsCombinedWatch else { return }
-                await watchSubagents()
+            .task(id: run) {
+                while !Task.isCancelled && phase != .finished && !appState.usesDemoData {
+                    try? await Task.sleep(for: appState.fallbackPoll(legacy: 15))
+                    guard !Task.isCancelled, phase != .finished else { return }
+                    let steps = appState.steps(taskId)
+                    if steps.isLoading { continue }
+                    guard steps.value == nil || current != nil else { return }
+                    await appState.loadSteps(taskId, quiet: true)
+                }
+            }
+            .task(id: "\(appState.currentScrollScope)#\(watchGeneration)") {
+                guard !Task.isCancelled else { return }
+                streamBuffer.start(run: run, gate: appState.scrollGate, scope: appState.currentScrollScope)
+                streamBuffer.setDragging(dragging)
+                if case .steps = helperSelection { helperSelection = .list }
+                isPaused = tile?.isPaused == true
+                if appState.supportsCombinedWatch {
+                    await watch(combined: true)
+                } else {
+                    async let helpers: Void = watchSubagents()
+                    await watch(combined: false)
+                    await helpers
+                }
             }
             .task(id: "\(segment.rawValue)#\(watchGeneration)") {
                 if segment == .changes {
@@ -156,6 +220,7 @@ struct LiveWatchView: View {
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
                 case .background:
+                    scrollThrottler.reset()
                     wasBackgrounded = true
                 case .active:
                     if wasBackgrounded, phase != .finished { watchGeneration += 1 }
@@ -167,11 +232,9 @@ struct LiveWatchView: View {
             .onChange(of: appState.refreshTick) { _, _ in
                 if phase != .watching, phase != .finished { watchGeneration += 1 }
             }
-            .onAppear { streamBuffer.active = true }
             .onDisappear {
-                streamBuffer.active = false
-                streamBuffer.queue.clear()
-                appState.scrollGate.dropDeferred(key: "live-watch:\(run)")
+                streamBuffer.stop()
+                scrollThrottler.reset()
             }
             .discardingLinks()
         }
@@ -179,13 +242,17 @@ struct LiveWatchView: View {
         .preferredColorScheme(appearance.model.value.colorScheme)
     }
 
+    private var canControl: Bool {
+        live && (capabilities.pause || (appState.supportsWorkV2 && capabilities.stopRun != nil && !stopRequested))
+    }
+
     private var shouldShowControlBar: Bool {
-        phase == .watching || isPaused || stopRequested || controlFeedback != nil || steerFeedback != nil || !steerDraft.isEmpty
+        canControl || (live && appState.supportsWorkV2 && capabilities.canSteer) || controlFeedback != nil || steerFeedback != nil || !steerDraft.isEmpty
     }
 
     private var segmentPicker: some View {
         Picker("Run view", selection: $segment) {
-            ForEach(Segment.allCases) { item in
+            ForEach(segments) { item in
                 if item == .changes, let count = liveDiff.value?.files.count, count > 0 {
                     Text("Changes (\(count))").tag(item)
                 } else {
@@ -201,17 +268,40 @@ struct LiveWatchView: View {
 
     // MARK: - Activity Segment
 
+    private func followOutput(_ proxy: ScrollViewProxy) {
+        scrollThrottler.request(throttled: phase == .watching) {
+            guard scenePhase == .active, scrollFollow.followingBottom, !userScrolling, segment == .activity else { return }
+            proxy.scrollTo("end", anchor: .bottom)
+        }
+    }
+
     private var activityContent: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
+        let blocks = blocks
+        return ScrollViewReader { proxy in
+            ShelfThreadScroll(proxy) {
                 LazyVStack(alignment: .leading, spacing: 10) {
-                    if let tile = currentRunTile, let steps = tile.planSteps {
-                        PlanProgress(steps, agent: ThreadCard.agentName(tile.provider), asking: tile.state == "needs-you",
-                                     paused: tile.isPaused || appState.isOffline)
-                            .padding(.horizontal, 14).padding(.vertical, 4).card()
+                    if blocks.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            if phase == .finished {
+                                Text("No activity was recorded for this run.")
+                            } else if case .failed(let message) = phase {
+                                Text(verbatim: message)
+                            } else if phase == .watching || current?.liveProgress != nil || tile?.watchLine != nil {
+                                Text(verbatim: current?.liveProgress?.title ?? tile?.watchLine ?? helpers.latestActivity?.latestLine ?? "Waiting for activity…")
+                                    .font(.headline)
+                                if let start = RelativeTime.date(current?.liveProgress == nil ? tile?.startedAt : current?.liveProgress?.startedAt) {
+                                    Text("Started at \(start, style: .time)")
+                                }
+                            }
+                        }
+                        .foregroundStyle(ToolrollTheme.terminalInk)
                     }
-                    if !helperGroups.isEmpty {
-                        helpersSection
+                    if current?.cards?.contains(where: { $0.key == .review && $0.state == .current }) != true,
+                       let tile, let steps = tile.planSteps {
+                        PlanProgress(steps, agent: ThreadCard.agentName(tile.provider), asking: live && tile.state == "needs-you",
+                                     paused: !moving)
+                            .padding(14)
+                            .background(ToolrollTheme.subtleFill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
                     }
                     ForEach(blocks) { block in
                         switch block {
@@ -221,82 +311,77 @@ struct LiveWatchView: View {
                                 .foregroundStyle(ToolrollTheme.terminalMuted)
                                 .padding(.top, 4)
                         case .command(let cmd):
-                            TerminalCommandCard(block: cmd)
+                            TerminalCommandCard(block: cmd, moving: moving, live: live)
                                 .equatable()
                         case .note(let note):
                             TerminalNoteRow(note: note)
                                 .equatable()
                         }
                     }
-                    Color.clear.frame(height: 1)
-                        .id("end")
-                        .onAppear {
-                            atBottom = true
-                            hasUnseen = false
-                        }
-                        .onDisappear { atBottom = false }
+                    if let cards = current, cards.cards?.contains(where: { $0.key == .checks && $0.state == .current }) == true,
+                       let detail = cards.liveProgress?.detail, !detail.isEmpty {
+                        Text(verbatim: detail).foregroundStyle(ToolrollTheme.terminalInk)
+                    }
+                    Color.clear.frame(height: 1).id("end")
                 }
                 .padding(16)
+                .modifier(ChatScrollContentProbe(coordinateSpaceName: "liveWatchScroll"))
             }
+            .modifier(EndAnchor(following: scrollFollow.followingBottom && !dragging, activity: scrollActivity))
+            .modifier(BottomTracker(
+                follow: Bindable(scrollFollow).state,
+                userScrolling: { userScrolling },
+                shelfResizing: { false },
+                coordinateSpaceName: "liveWatchScroll",
+                onResize: { proxy.scrollTo("end", anchor: .bottom) },
+                onCatchUp: { followOutput(proxy) }
+            ))
+            .modifier(UserScrollTracker(scrollActivity: scrollActivity, dragging: $dragging) {
+                scrollThrottler.cancel()
+            })
             .scrollPauseGate(appState.scrollGate, surface: "live:\(run)")
             .background(ToolrollTheme.terminalBg)
-            .onChange(of: feedBuilder.lastEntryId) { _, _ in
-                if atBottom {
-                    withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
-                } else {
-                    hasUnseen = true
+            .onChange(of: dragging) { _, scrolling in
+                if scrolling { scrollThrottler.cancel() }
+                streamBuffer.setDragging(scrolling)
+            }
+            .onDisappear {
+                streamBuffer.setDragging(false)
+                scrollThrottler.reset()
+            }
+            .onChange(of: streamBuffer.feed.lastEntryId) { _, _ in
+                guard scrollFollow.state.noteReplyUpdate(userScrolling: userScrolling) else {
+                    scrollThrottler.cancel()
+                    return
                 }
+                followOutput(proxy)
             }
             .overlay(alignment: .bottom) {
-                if hasUnseen && !atBottom {
-                    Button {
-                        hasUnseen = false
-                        withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
-                    } label: {
-                        Label("Jump to latest", systemImage: "arrow.down")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(appearance.onTint)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 38)
-                            .background(appearance.tint, in: Capsule())
+                let showJump = scrollFollow.showsJumpButton
+                Group {
+                    if showJump {
+                        Button {
+                            streamBuffer.flush()
+                            scrollFollow.state.jumpToBottom()
+                            scrollThrottler.reset()
+                            withAnimation(ToolrollMotion.page(reduceMotion: reduceMotion || userScrolling)) {
+                                proxy.scrollTo("end", anchor: .bottom)
+                            }
+                        } label: {
+                            Label("Jump to latest", systemImage: "arrow.down")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(appearance.onTint)
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: DesignTokens.targetTouch)
+                                .background(appearance.tint, in: Capsule())
+                        }
+                        .padding(.bottom, 12)
+                        .transition(.opacity)
                     }
-                    .padding(.bottom, 12)
-                    .transition(.opacity)
                 }
+                .animation(ToolrollMotion.fast(reduceMotion: reduceMotion || userScrolling), value: showJump)
             }
         }
-    }
-
-    // MARK: - Expandable Inline Helpers (`file=sub`)
-
-    private var helpersSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "person.2")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(appearance.tintText)
-                    .accessibilityHidden(true)
-                Text(activeHelperCount > 0 ? "Helpers · \(activeHelperCount) active" : "Helpers · \(helperGroups.count)")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(ToolrollTheme.terminalInk)
-                Spacer(minLength: 0)
-            }
-            ForEach(helperGroups) { helper in
-                HelperDisclosureRow(
-                    helper: helper,
-                    isExpanded: Binding(
-                        get: { helperVisibility[helper.stream] ?? helper.isActive },
-                        set: { helperVisibility[helper.stream] = $0 }
-                    )
-                )
-            }
-        }
-        .padding(12)
-        .background(ToolrollTheme.terminalSurface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(appearance.tint.opacity(0.28), lineWidth: 1)
-        )
     }
 
     // MARK: - Changes Segment (`run.diff` → `DiffFileView`)
@@ -305,7 +390,8 @@ struct LiveWatchView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 10) {
                 if let diff = liveDiff.value {
-                    HStack(spacing: 8) {
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
                         HStack(spacing: 5) {
                             Image(systemName: diff.live ? "circle.dotted" : "lock")
                                 .foregroundStyle(diff.live ? ToolrollTheme.terminalBlue : ToolrollTheme.terminalGreen)
@@ -325,25 +411,24 @@ struct LiveWatchView: View {
                                 .font(.caption.monospacedDigit().weight(.semibold))
                                 .foregroundStyle(ToolrollTheme.terminalRed)
                         }
-                        Spacer(minLength: 4)
+                        if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                         Button {
                             Task { await appState.loadLiveRunDiff(runId: run, taskId: taskId) }
                         } label: {
                             Image(systemName: "arrow.clockwise")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(ToolrollTheme.terminalInk)
-                                .frame(width: 28, height: 28)
+                                .frame(width: 44, height: 44)
                         }
                         .accessibilityLabel("Refresh live diff")
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(ToolrollTheme.terminalSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1)
-                    )
+                    .background(ToolrollTheme.subtleFill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
 
+                    if diff.patchTruncated || diff.totals?.filesTruncated == true {
+                        FullDiffButton(app: appState, task: nil, run: run, file: nil)
+                    }
                     if let problem = diff.problem, !problem.isEmpty {
                         Text(DiffPhoneCopy.problem(problem))
                             .font(.subheadline)
@@ -358,10 +443,6 @@ struct LiveWatchView: View {
                             Text("No file edits yet")
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(ToolrollTheme.terminalInk)
-                            Text("In-progress edits appear here as the agent modifies files in its worktree.")
-                                .font(.caption)
-                                .foregroundStyle(ToolrollTheme.terminalMuted)
-                                .multilineTextAlignment(.center)
                         }
                         .frame(maxWidth: .infinity)
                         .padding(24)
@@ -464,86 +545,95 @@ struct LiveWatchView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(ToolrollTheme.terminalSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(ToolrollTheme.subtleFill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
     }
 
     // MARK: - Sticky Footer (`Pause`/`Resume` + `Stop` + `Steer`)
 
-    private var liveControlBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Divider().overlay(ToolrollTheme.terminalBorder)
-            if let feedback = steerFeedback ?? controlFeedback {
-                HStack(spacing: 6) {
-                    Image(systemName: feedback.isError ? "exclamationmark.circle" : "checkmark.circle.fill")
-                        .font(.caption)
-                    Text(feedback.text)
-                        .font(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
+    private func liveControlBar(inline: Bool, short: Bool) -> some View {
+        VStack(alignment: .leading, spacing: short ? 2 : 8) {
+            let feedback = steerFeedback ?? controlFeedback
+            let explain = !capabilities.canSteer && !steerDraft.isEmpty
+            if feedback != nil || explain {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let feedback {
+                            Label(feedback.text, systemImage: feedback.isError ? "exclamationmark.circle" : "checkmark.circle.fill")
+                                .foregroundStyle(feedback.isError ? ToolrollTheme.terminalRed : ToolrollTheme.terminalGreen)
+                        }
+                        if explain {
+                            Text(steer?.reason ?? "This attempt doesn't take steering notes while running.")
+                                .foregroundStyle(ToolrollTheme.terminalMuted)
+                        }
+                    }
+                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .foregroundStyle(feedback.isError ? ToolrollTheme.terminalRed : ToolrollTheme.terminalGreen)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(maxHeight: short ? 32 : 64).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
-                .padding(.top, 2)
             }
+            let layout = inline ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 8))
+            layout { controls(inline: inline) }
+                .padding(.horizontal, 14)
+                .dynamicTypeSize(...(short ? DynamicTypeSize.xLarge : .accessibility5))
+                .layoutPriority(1)
+        }
+        .padding(.vertical, compact ? 2 : 8)
+        .background(ToolrollTheme.terminalSurface)
+    }
 
-            // Quick lifecycle controls: Pause/Resume alongside Stop.
-            if phase == .watching || isPaused {
-                CardActionRow {
+    @ViewBuilder private func controls(inline: Bool) -> some View {
+        if canControl {
+            HStack(spacing: 8) {
+                if capabilities.pause {
                     Button { Task { await togglePause() } } label: {
                         Label(isPaused ? "Resume" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
                     }
-                    .buttonStyle(ThemeButtonStyle(busy: pauseInFlight))
+                    .buttonStyle(ThemeButtonStyle(expand: !inline, busy: pauseInFlight))
                     .disabled(pauseInFlight || !appState.canRunActions)
-
-                    if appState.supportsWorkV2 && !stopRequested {
-                        Button { showStopConfirm = true } label: { Label("Stop", systemImage: "stop.fill") }
-                            .buttonStyle(ThemeButtonStyle(.stop, busy: stopInFlight))
-                            .disabled(stopInFlight || !appState.canRunActions)
-                    }
                 }
-                .padding(.horizontal, 14)
-                .padding(.top, controlFeedback == nil && steerFeedback == nil ? 6 : 0)
+
+                if appState.supportsWorkV2 && capabilities.stopRun != nil && !stopRequested {
+                    Button { stopTarget = capabilities.stopRun } label: { Label(steer?.stopLabel ?? "Stop", systemImage: "stop.fill") }
+                        .buttonStyle(ThemeButtonStyle(.stop, expand: !inline, busy: stopInFlight))
+                        .disabled(stopInFlight || !appState.canRunActions)
+                }
             }
+            .labelStyle(LiveControlLabel(compact: inline || typeSize.isAccessibilitySize))
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .fixedSize(horizontal: inline, vertical: true)
+        }
 
-            let watching = appState.supportsWorkV2 && phase == .watching
-            if watching || !steerDraft.isEmpty {
-                if steer?.canSteer == false {
-                    Text(steer?.reason ?? "This attempt doesn't take steering notes while running.")
-                        .font(.caption)
-                        .foregroundStyle(ToolrollTheme.terminalMuted)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 10)
+        let watching = appState.supportsWorkV2 && live
+        if watching || !steerDraft.isEmpty {
+            if capabilities.canSteer || !steerDraft.isEmpty {
+                let steerFailed = steerFeedback?.isError == true
+                let sendDisabled = !watching || !capabilities.canSteer || steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions
+                InlineComposer(text: $steerDraft, prompt: "Guide this agent…",
+                               action: steerFailed ? "Retry steering note" : "Send steering note",
+                               busy: steerInFlight, enabled: !sendDisabled, liveWatch: true) {
+                    Task { await sendSteer() }
                 }
-                if steer?.canSteer != false || !steerDraft.isEmpty {
-                    let steerFailed = steerFeedback?.isError == true
-                    let sendDisabled = !watching || steer?.canSteer == false || steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions
-                    InlineComposer(text: $steerDraft, prompt: "Guide this agent…",
-                                   action: steerFailed ? "Retry steering note" : "Send steering note",
-                                   busy: steerInFlight, enabled: !sendDisabled) {
-                        Task { await sendSteer() }
-                    }
-                    .onChange(of: steerDraft) { _, words in
-                        if !words.isEmpty || steerFeedback?.isError == true { steerFeedback = nil }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
+                .onChange(of: steerDraft) { _, words in
+                    if !words.isEmpty || steerFeedback?.isError == true { steerFeedback = nil }
                 }
-            } else {
-                Spacer().frame(height: 6)
             }
         }
-        .background(ToolrollTheme.terminalSurface)
+    }
+
+    private struct LiveControlLabel: LabelStyle {
+        let compact: Bool
+        func makeBody(configuration: Configuration) -> some View {
+            if compact { Label(configuration).labelStyle(.iconOnly) }
+            else { Label(configuration).labelStyle(.titleAndIcon).lineLimit(1) }
+        }
     }
 
     // MARK: - Actions
 
     private func togglePause() async {
-        guard !pauseInFlight else { return }
+        guard capabilities.pause, canControl, appState.canRunActions, !pauseInFlight else { return }
         pauseInFlight = true
         controlFeedback = nil
         steerFeedback = nil
@@ -564,15 +654,17 @@ struct LiveWatchView: View {
     }
 
     private func sendSteer() async {
-        let note = steerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let original = steerDraft
+        let note = original.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !note.isEmpty, !steerInFlight, phase == .watching, appState.supportsWorkV2,
-              steer?.canSteer != false, appState.canRunActions else { return }
+              capabilities.canSteer, appState.canRunActions else { return }
         steerInFlight = true
         controlFeedback = nil
         steerFeedback = nil
         defer { steerInFlight = false }
         do {
             _ = try await appState.steerTask(taskId: taskId, run: run, note: note)
+            guard steerDraft.utf8.elementsEqual(original.utf8) else { return }
             steerDraft = ""
             steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Sent to your Mac", false)
         } catch {
@@ -580,8 +672,8 @@ struct LiveWatchView: View {
         }
     }
 
-    private func requestStop() async {
-        guard !stopInFlight else { return }
+    private func requestStop(_ run: Int) async {
+        guard capabilities.stopRun == run, canControl, appState.canRunActions, !stopInFlight else { return }
         stopInFlight = true
         controlFeedback = nil
         steerFeedback = nil
@@ -599,12 +691,14 @@ struct LiveWatchView: View {
 
     private var streamSubheader: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.terminalInk)
-                .lineLimit(2)
-            if case .watching = phase, let overlap = currentRunTile?.fileOverlap {
-                Text(verbatim: overlap).font(.footnote).foregroundStyle(ToolrollTheme.terminalMuted)
+            if !compact {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.terminalInk)
+                    .lineLimit(typeSize.isAccessibilitySize ? 1 : 2)
+            }
+            if !compact, live, let overlap = tile?.fileOverlap {
+                Text(verbatim: overlap).font(.footnote).foregroundStyle(ToolrollTheme.terminalMuted).lineLimit(2)
             }
             HStack(spacing: 6) {
                 switch phase {
@@ -618,18 +712,22 @@ struct LiveWatchView: View {
                             .foregroundStyle(ToolrollTheme.terminalMuted)
                         Text("Run #\(run) paused")
                             .foregroundStyle(ToolrollTheme.terminalMuted)
-                    } else if let line = currentRunTile?.watchLine {
-                        Text(verbatim: line)
-                            .font(.callout)
+                    } else if !blocks.isEmpty {
+                        Text(verbatim: newestActivity)
+                            .lineLimit(1)
                             .textSelection(.enabled)
-                    } else {
-                        Text("Waiting for the first update")
                     }
                 case .finished:
-                    Label("Run #\(run) finished", systemImage: "stop.circle")
+                    if let waitingForWorker {
+                        Text(verbatim: waitingForWorker).fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Label("Run #\(run) finished", systemImage: "stop.circle")
+                    }
                 case .failed(let message):
-                    Text(message)
-                        .foregroundStyle(ToolrollTheme.terminalRed)
+                    if segment != .activity || !blocks.isEmpty {
+                        Text(verbatim: message).lineLimit(2)
+                            .foregroundStyle(ToolrollTheme.terminalRed)
+                    }
                     Spacer()
                     Button("Retry") { watchGeneration += 1 }
                         .fixedSize()
@@ -642,145 +740,49 @@ struct LiveWatchView: View {
             .foregroundStyle(ToolrollTheme.terminalMuted)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
+        .padding(.vertical, compact ? 2 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToolrollTheme.terminalSurface)
     }
 
     // MARK: - Stream Loops
 
-    private func replaceMain(_ window: [LiveRecord]) {
-        streamBuffer.queue.clearMain()
-        let entries = window.suffix(Self.keep).map { streamBuffer.makeEntry($0) }
-        appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
-            drainBufferedRecords()
-            feedBuilder.replace(with: entries)
-            output = WatchOutput(window)
-        }
-    }
-
-    private func replaceSub(_ window: [LiveRecord]) {
-        streamBuffer.queue.clearSub()
-        let entries = window.suffix(Self.keep).map { streamBuffer.makeEntry($0) }
-        appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
-            drainBufferedRecords()
-            helperBuilder.replace(with: entries)
-        }
-    }
-
-    private func appendMain(_ record: LiveRecord) {
-        streamBuffer.queue.appendMain(record)
-        if LiveWatchFeedBuilder.recordRequiresImmediateFlush(record) {
-            appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
-                drainBufferedRecords()
-            }
-        } else {
-            scheduleBufferedFlush()
-        }
-    }
-
-    private func appendSub(_ record: LiveRecord) {
-        streamBuffer.queue.appendSub(record)
-        if LiveWatchFeedBuilder.recordRequiresImmediateFlush(record) {
-            appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
-                drainBufferedRecords()
-            }
-        } else {
-            scheduleBufferedFlush()
-        }
-    }
-
-    private func scheduleBufferedFlush() {
-        let holdScope = appState.currentScrollScope
-        appState.scrollGate.applyOrDefer(key: "live-watch:\(run)", scope: holdScope) {
-            drainBufferedRecords()
-        }
-    }
-
-    private func drainBufferedRecords() {
-        guard streamBuffer.active else { return }
-        let mainBatch = streamBuffer.queue.takeMainBatch()
-        if mainBatch.dropped > 0 {
-            feedBuilder.noteSkipped(mainBatch.dropped)
-            output.append(LiveRecord(kind: .cut, dropped: mainBatch.dropped))
-        }
-        if !mainBatch.records.isEmpty {
-            let entries = mainBatch.records.map { streamBuffer.makeEntry($0) }
-            feedBuilder.append(contentsOf: entries)
-            for record in mainBatch.records {
-                output.append(record)
-                announce(record)
-            }
-        }
-        let subBatch = streamBuffer.queue.takeSubBatch()
-        for (stream, dropped) in subBatch.droppedByStream.sorted(by: { $0.key < $1.key }) {
-            helperBuilder.noteSkipped(dropped, stream: stream)
-        }
-        if !subBatch.records.isEmpty {
-            let entries = subBatch.records.map { streamBuffer.makeEntry($0) }
-            helperBuilder.append(contentsOf: entries)
-        }
-    }
-
-    private func watch() async {
+    private func watch(combined: Bool) async {
         phase = .connecting
         do {
-            let opened = try await appState.openWatch(run: run, file: .main)
             try Task.checkCancellation()
-            replaceMain(opened.records)
-            phase = .watching
-            for try await record in opened.stream {
+            if combined {
+                let opened = try await appState.openWatchAll(run: run)
                 try Task.checkCancellation()
-                appendMain(record)
-            }
-            if !Task.isCancelled {
-                appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
-                    drainBufferedRecords()
+                streamBuffer.replace(main: opened.main, sub: opened.sub)
+                phase = opened.live && tile?.endedAt == nil ? .watching : .finished
+                for try await tagged in opened.stream {
+                    try Task.checkCancellation()
+                    streamBuffer.append(tagged.record, file: tagged.file)
                 }
-                phase = .finished
-                AccessibilityNotification.Announcement("This run finished").post()
-            }
-        } catch is CancellationError {
-            // Watching stopped; the run continues on the Mac.
-        } catch {
-            guard !Task.isCancelled else { return }
-            if scenePhase != .active || !appState.isActive {
-                phase = .connecting
             } else {
-                phase = .failed(loadFailureMessage(error))
-            }
-        }
-    }
-
-    /// The main log and the helpers' on one watch (`watches.v2`).
-    private func watchAll() async {
-        phase = .connecting
-        do {
-            let opened = try await appState.openWatchAll(run: run)
-            try Task.checkCancellation()
-            replaceMain(opened.main)
-            replaceSub(opened.sub)
-            phase = .watching
-            for try await tagged in opened.stream {
+                let opened = try await appState.openWatch(run: run, file: .main)
                 try Task.checkCancellation()
-                if tagged.file == .sub {
-                    appendSub(tagged.record)
-                } else {
-                    appendMain(tagged.record)
+                streamBuffer.replace(main: opened.records)
+                phase = opened.live && tile?.endedAt == nil ? .watching : .finished
+                for try await record in opened.stream {
+                    try Task.checkCancellation()
+                    streamBuffer.append(record, file: .main)
                 }
             }
-            if !Task.isCancelled {
-                appState.scrollGate.applyImmediately(clearingKey: "live-watch:\(run)") {
-                    drainBufferedRecords()
-                }
-                phase = .finished
-                AccessibilityNotification.Announcement("This run finished").post()
+            try Task.checkCancellation()
+            var announceEnd = false
+            streamBuffer.finish { announceEnd = true }
+            guard phase != .finished else { return }
+            phase = .finished
+            await appState.loadSteps(taskId, quiet: true)
+            if announceEnd, !Task.isCancelled {
+                AccessibilityNotification.Announcement(waitingForWorker ?? "The run finished").post()
             }
-        } catch is CancellationError {
-            // Watching stopped; the run continues on the Mac.
         } catch {
             guard !Task.isCancelled else { return }
-            if scenePhase != .active || !appState.isActive {
+            streamBuffer.flush()
+            if error is CancellationError || scenePhase != .active || !appState.isActive {
                 phase = .connecting
             } else {
                 phase = .failed(loadFailureMessage(error))
@@ -790,19 +792,20 @@ struct LiveWatchView: View {
 
     private func watchSubagents() async {
         do {
+            try Task.checkCancellation()
             let opened = try await appState.openWatch(run: run, file: .sub)
             try Task.checkCancellation()
-            replaceSub(opened.records)
+            streamBuffer.replace(sub: opened.records)
             for try await record in opened.stream {
                 try Task.checkCancellation()
-                appendSub(record)
+                streamBuffer.append(record, file: .sub)
             }
         } catch {
             // Older Macs or runs without subagents silently omit helpers.
         }
     }
 
-    private func announce(_ record: LiveRecord) {
+    private static func announce(_ record: LiveRecord) {
         let words: String?
         switch record.kind {
         case .done where record.ok == false: words = "A step failed"
@@ -816,121 +819,19 @@ struct LiveWatchView: View {
 
 // MARK: - Supporting Models & Subviews
 
-/// Non-observable bounded queue holding incoming watch records while scrolling so zero SwiftUI state
-/// writes occur under a moving finger.
-@MainActor
-private final class LiveWatchStreamBuffer {
-    var active = true
-    private var nextId = 0
-    var queue = LiveWatchPendingBuffer(limit: LiveWatchFeedBuilder.defaultKeep)
-
-    func makeEntry(_ record: LiveRecord) -> LiveWatchEntry {
-        defer { nextId += 1 }
-        return LiveWatchEntry(id: nextId, record: record)
-    }
-}
-
-private typealias HelperGroup = LiveWatchHelperGroup
-private typealias DisplayBlock = LiveWatchDisplayBlock
 private typealias CommandBlock = LiveWatchCommandBlock
-private typealias NoteTone = LiveWatchNoteTone
 private typealias NoteBlock = LiveWatchNoteBlock
 
-/// Expandable inline helper disclosure row (`file=sub`).
-private struct HelperDisclosureRow: View {
-    let helper: HelperGroup
-    @Binding var isExpanded: Bool
-    @Environment(\.toolrollAppearance) private var appearance
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(interactionSpring) { isExpanded.toggle() }
-            } label: {
-                HStack(spacing: 8) {
-                    statusIcon
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(helper.desc)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(ToolrollTheme.terminalInk)
-                            .lineLimit(1)
-                        if let latest = helper.latestLine, !latest.isEmpty, !isExpanded {
-                            Text(latest)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(ToolrollTheme.terminalMuted)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.terminalMuted)
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                VStack(alignment: .leading, spacing: 6) {
-                    if helper.blocks.isEmpty {
-                        Text("Waiting for helper steps…")
-                            .font(.caption)
-                            .foregroundStyle(ToolrollTheme.terminalMuted)
-                    } else {
-                        ForEach(helper.blocks) { block in
-                            switch block {
-                            case .timestamp(_, let label):
-                                Text(label)
-                                    .font(.caption2)
-                                    .foregroundStyle(ToolrollTheme.terminalMuted)
-                            case .command(let cmd):
-                                TerminalCommandCard(block: cmd)
-                                    .equatable()
-                            case .note(let note):
-                                TerminalNoteRow(note: note)
-                                    .equatable()
-                            }
-                        }
-                    }
-                }
-                .padding(.leading, 10)
-                .overlay(alignment: .leading) {
-                    Rectangle()
-                        .fill(appearance.tint.opacity(0.4))
-                        .frame(width: 2)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var statusIcon: some View {
-        switch helper.status {
-        case .running:
-            ProgressView().controlSize(.mini)
-        case .passed:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(ToolrollTheme.terminalGreen)
-        case .failed:
-            Image(systemName: "xmark.circle.fill")
-                .font(.caption)
-                .foregroundStyle(ToolrollTheme.terminalRed)
-        }
-    }
-}
-
-/// Paired terminal block: `$ command` or `edit file` header, expandable `done.out` output lines, and status indicator.
 private struct TerminalCommandCard: View, Equatable {
     let block: CommandBlock
+    let moving: Bool
+    let live: Bool
     @State private var expanded = false
     @Environment(\.toolrollAppearance) private var appearance
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.block == rhs.block
+        lhs.block == rhs.block && lhs.moving == rhs.moving && lhs.live == rhs.live
     }
 
     private static let previewLimit = 4
@@ -950,7 +851,7 @@ private struct TerminalCommandCard: View, Equatable {
                 Text(prefix)
                     .font(.caption.monospaced().weight(.bold))
                     .foregroundStyle(ToolrollTheme.terminalBlue)
-                Text(block.target.isEmpty ? block.kind : block.target)
+                Text(verbatim: block.target.isEmpty ? block.kind : block.target)
                     .font(.caption.monospaced().weight(.medium))
                     .foregroundStyle(ToolrollTheme.terminalInk)
                     .fixedSize(horizontal: false, vertical: true)
@@ -968,39 +869,39 @@ private struct TerminalCommandCard: View, Equatable {
                     }
                     if block.lines.count > Self.previewLimit {
                         Button {
-                            withAnimation(interactionSpring) { expanded.toggle() }
+                            withAnimation(ToolrollMotion.quick(reduceMotion: reduceMotion)) { expanded.toggle() }
                         } label: {
                             Text(expanded ? "Hide output" : "Show \(hiddenCount) more \(hiddenCount == 1 ? "line" : "lines")")
                                 .font(.caption2.weight(.semibold))
                                 .foregroundStyle(appearance.tintText)
-                                .padding(.top, 2)
+                                .frame(minHeight: 44)
                         }
                         .buttonStyle(.plain)
                     }
                 }
             }
         }
-        .padding(11)
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollTheme.terminalSurface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1)
-        )
+        .background(ToolrollTheme.subtleFill, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card, style: .continuous))
     }
 
     private var prefix: String {
         switch block.kind.lowercased() {
         case "command", "shell", "bash": return "$"
-        default: return block.kind
+        default: return block.target.isEmpty ? "" : block.kind
         }
     }
 
     @ViewBuilder
     private var statusBadge: some View {
         switch block.status {
+        case .running where block.once: EmptyView()
+        case .stopped,
+             .running where !live:
+            Image(systemName: "stop.circle").accessibilityLabel("Stopped")
         case .running:
-            ProgressView().controlSize(.mini)
+            if moving { ProgressView().controlSize(.mini) } else { Image(systemName: "pause.circle") }
         case .passed:
             Image(systemName: "checkmark")
                 .font(.caption2.weight(.bold))
@@ -1031,10 +932,15 @@ private struct TerminalNoteRow: View, Equatable {
                     .font(.caption)
                     .foregroundStyle(ToolrollTheme.terminalRed)
             }
-            Text(note.text)
-                .font(.subheadline)
-                .foregroundStyle(color)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 2) {
+                if let author = note.author {
+                    Text(verbatim: author).font(.caption.weight(.semibold))
+                }
+                Text(verbatim: note.text)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .foregroundStyle(color)
         }
         .padding(.horizontal, 2)
         .accessibilityElement(children: .combine)

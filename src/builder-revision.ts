@@ -11,7 +11,36 @@ import { fence } from "./brief-fence.js";
 import { sha256Of, within, type SkillsManifest } from "./skills-manifest.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 
+/** The plan in force is the approved one, or grew from it only through changes builds were allowed to make. */
+function approvedPlanStands(store: Store, taskRef: number, digest: string, pin: string, current: string): boolean {
+  if (pin === `${digest} ${current}`) return true;
+  const changes = store.handle.prepare(`SELECT r.kind, r.parent_hash, a.sha256 FROM plan_revision r JOIN artifact a ON a.id = r.artifact
+    WHERE r.task_ref = ? AND r.status = 'applied' AND r.planning_generation = (SELECT planning_generation FROM task_ref WHERE id = r.task_ref)
+    ORDER BY r.revision DESC LIMIT 100`).all(taskRef);
+  let plan: unknown = current;
+  for (const change of changes) {
+    if (change["kind"] !== "builder-proposal" || change["sha256"] !== plan || change["parent_hash"] === null) return false;
+    plan = change["parent_hash"];
+    if (pin === `${digest} ${plan}`) return true;
+  }
+  return false;
+}
+
 export function builderRevisionContext(store: Store, evidenceRoot: string, taskRef: number, runId: number, includePlan: boolean): { text: string; attachments: SkillsManifest | null } {
+  const task = store.refById(taskRef);
+  const scope = task && store.getScope(task.externalId);
+  if (scope?.approvedAt) {
+    const pin = store.handle.prepare(`SELECT detail FROM action_ledger WHERE task_id = ? AND action = 'plan document approved'
+      AND source = 'work' AND run_id IS NULL AND actor = ? AND at = ? ORDER BY id DESC LIMIT 1`)
+      .get(scope.taskId, scope.approvedBy, scope.approvedAt);
+    if (pin) {
+      const { current, revision } = store.planInForce(taskRef);
+      // The builder stamps the revision it actually loaded before assembling this context.
+      const loaded = store.getRun(runId)?.planRevision ?? null;
+      if (loaded !== (revision?.id ?? null) || includePlan !== !current ||
+          !approvedPlanStands(store, taskRef, scope.digest, String(pin["detail"]), current?.sha256 ?? "none")) throw Error("The approved plan changed or could not be verified. Ask for a new plan.");
+    }
+  }
   const source = store.revisionSourceOf(taskRef);
   if (source === null) return { text: "", attachments: null };
   const run = store.getRun(source.sourceRun);

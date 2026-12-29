@@ -42,10 +42,13 @@ const generationOf = (store: Store): number => store.accountOf("owner")!.generat
 const watchEnds: (() => void)[] = [];
 /** The stand-in account's access fingerprint: a test changes it to narrow the account mid-stream. */
 let accessNow = "projects:a,b";
+/** Whether a run's commands may be shown: a test takes it away mid-stream. */
+let commandsNow = false;
 /** A controllable watch: the test emits and ends it. */
 const controlled: { emit: ((n: number) => void) | null; end: ((reason?: "denied") => void) | null } = { emit: null, end: null };
 const reads: CompanionReadHandlers = {
   accessSignature: () => accessNow,
+  runCommands: () => commandsNow,
   deviceHello: p => ({ version: 1, workspaceId: p.workspaceId, workspaceLabel: "Test Mac", account: p.accountName, deviceId: p.deviceId, toolroll: "test" }),
   workRows: (p, params) => ({ rows: [{ id: "t-1", title: "A task" }], account: p.accountName, params }),
   taskSteps: (_p, params) => { if (params["task"] !== "t-1") throw Object.assign(new Error("No such task."), { code: "not_found" }); return { cards: [] }; },
@@ -290,6 +293,26 @@ describe("what reaches a phone after access changes (review round 2)", () => {
     expect(next?.streamId).toBe(id);
     expect(next?.type).toBe(FrameType.ERROR);
     expect(JSON.parse(next!.payload.toString("utf8"))).toMatchObject({ code: "not_found" });
+  });
+
+  test.each(["plain", "confirmed"])("a %s read waiting on credit is refused once commands may no longer be shown", async kind => {
+    const store = testStore();
+    const service = await startService(store);
+    const s = await connectPhone(await pairPhone(service));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true });
+    commandsNow = true;
+    try {
+      const body = { run: 1, size: "huge" };
+      const id = await s.open("run.window.read", kind === "plain" ? body
+        : { phoneAct: { body: JSON.stringify(body), salt: "s".repeat(32), challenge: "c", assertion: {} } });
+      let chunks = 0;
+      while (chunks < 16) { const f = await s.frame(); expect(f?.type).toBe(FrameType.CHUNK); if (f?.streamId === id) chunks++; }
+      commandsNow = false;
+      await s.credit(id, 4);
+      const next = await s.frame();
+      expect(next).toMatchObject({ streamId: id, type: FrameType.ERROR });
+      expect(JSON.parse(next!.payload.toString("utf8"))).toMatchObject({ code: "not_found" });
+    } finally { commandsNow = false; }
   });
 
   test("a watch that loses access is ended as refused and drops what it buffered; a finished watch drains before END", async () => {

@@ -59,6 +59,27 @@ test("progress preserves outcomes and respects command visibility at write and r
   }
 });
 
+test("every live text kind survives the task, Agents, thread, helper and plain text readers with its author", async () => {
+  const work = await import("./browser/ui/kit/k-work.js");
+  const agents = await import("./browser/views/agents-live-view.js");
+  const { liveSessionWindowSchema } = await import("./contracts/engine-api.js");
+  const records = JSON.parse(readFileSync(new URL("../test/fixtures/live-words.json", import.meta.url), "utf8")) as Extract<LiveRecord, { t: string[] }>[];
+  const kinds = liveSessionWindowSchema.shape.window.options[0].shape.records.element.options.map(one => one.shape.k.value);
+  expect(kinds.sort()).toEqual([...records.map(one => one.k), "open", "start", "step", "done", "cut", "cap", "child", "end", "over", "you"].sort());
+  expect(parseLiveRecords(records.map(serializeLiveRecord).join("\n"))).toEqual(records);
+  const lines = ["Reading the tests", "Toolroll · Part 4 of 14", "Reviewer · Part 4 of 14", "Reviewer · Checking totals"];
+  expect(lines).toHaveLength(records.flatMap(one => one.t).length);
+  const words = (c: ReturnType<typeof work.emptyConversation>) => c.items.flatMap(item => item.kind === "say" ? item.lines : []);
+  expect(projectLiveText(records)).toEqual(lines);
+  expect.soft(words(work.applyWindow(work.emptyConversation("run"), { records }))).toEqual(lines);
+  expect.soft(words(agents.threadConversation(records, true))).toEqual(lines);
+  expect.soft(agents.applyWindow(agents.EMPTY, "main", { records }).main.lines).toEqual(lines);
+  const helpers = [{ k: "child", s: 1 }, ...records.filter(one => one.k !== "progress").map(one => ({ ...one, s: 1 }))];
+  const childLines = lines.filter(line => !line.startsWith("Toolroll"));
+  expect.soft(work.applySubagentWindow(new Map(), { records: helpers }).get(1)?.lines).toEqual(childLines);
+  expect.soft(agents.applyWindow(agents.EMPTY, "sub", { records: helpers }).children.get(1)?.lines).toEqual(childLines);
+});
+
 describe("what reaches the file", () => {
   test("with commands hidden, no command text and no output is ever recorded — only the step and how it ended", () => {
     const r = recorder(false);
@@ -101,6 +122,15 @@ describe("what reaches the file", () => {
     expect(out).toHaveLength(20);
     expect(out.slice(-3)).toEqual([HIDDEN_LINE, HIDDEN_LINE, "done"]);
     expect(out.join("\n")).not.toMatch(/hunter2|abcdefghijklmnop|b3BlbnNz/);
+    r.observe(tool("quoted", "Bash", { command: "make" }));
+    const quotes = '"'.repeat(2047);
+    const escaped = r.observe(result("quoted", quotes + "\n" + quotes));
+    expect.soft(parseLiveRecords(onDisk(escaped))[0]).toMatchObject({ k: "done", ok: true, out: [quotes] });
+    const secret = "ghp_" + "x".repeat(36);
+    r.observe({ type: "tool_use", tool_name: "run_shell_command", tool_id: "shell", parameters: { command: "make" } });
+    const failed = r.observe({ type: "tool_result", tool_id: "shell", status: "error", output: "",
+      error: { message: "Build failed\n" + secret } });
+    expect(parseLiveRecords(onDisk(failed))[0]).toMatchObject({ k: "done", ok: false, out: ["Build failed", HIDDEN_LINE] });
     // The key block on its own, and one never closed.
     const k = recorder(true);
     k.observe(tool("b", "Bash", { command: "cat key" }));
@@ -166,6 +196,21 @@ describe("how a step ends", () => {
     ]);
     expect(records.map(one => one.k)).toEqual(["step", "done"]);
     expect(records[1]).toMatchObject({ id: "s1", ok: false, out: ["1 failed"] });
+    const line = "界".repeat(500);
+    const message = [line, line, line, "API_KEY=fixture-private", "1 failed"].join("\n");
+    const input = { command: "API_KEY=fixture-private npm test" };
+    for (const [start, finish] of [
+      [{ type: "tool_use", tool_name: "run_shell_command", tool_id: "a", parameters: input },
+        { type: "tool_result", tool_id: "a", status: "error", output: "", error: { message } }],
+      [{ type: "tool_execution_start", toolName: "bash", toolCallId: "a", args: input },
+        { type: "tool_execution_end", toolName: "bash", toolCallId: "a", isError: true, result: { content: [{ type: "text", text: message }] } }],
+    ] as const) {
+      const shell = all(recorder(true), [finish, start, start, finish, finish]);
+      expect(shell).toMatchObject([
+        { k: "step", id: "s1", kind: "command", target: HIDDEN_TARGET },
+        { k: "done", id: "s1", ok: false, out: [line, line, HIDDEN_LINE, "1 failed"] },
+      ]);
+    }
     // A subagent's own turn ending or session starting never closes this run's open step.
     const p = recorder(true);
     p.observe(tool("a", "Task", { description: "look around" }));

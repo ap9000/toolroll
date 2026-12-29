@@ -26,6 +26,9 @@ public struct TerminalSurfaceTheme: Sendable, Equatable {
     public let selection: TerminalSurfaceRGB
     public let ansiPalette: [TerminalSurfaceRGB]
     public let fontSize: Double
+    public let isDark: Bool
+    public let glass: Bool
+    public let selectionText: TerminalSurfaceRGB?
 
     public init(
         foreground: TerminalSurfaceRGB,
@@ -33,7 +36,7 @@ public struct TerminalSurfaceTheme: Sendable, Equatable {
         cursor: TerminalSurfaceRGB,
         selection: TerminalSurfaceRGB,
         ansiPalette: [TerminalSurfaceRGB] = [],
-        fontSize: Double = 12
+        fontSize: Double = 12, dark: Bool? = nil, glass: Bool = true, selectionText: TerminalSurfaceRGB? = nil
     ) {
         self.foreground = foreground
         self.background = background
@@ -41,6 +44,9 @@ public struct TerminalSurfaceTheme: Sendable, Equatable {
         self.selection = selection
         self.ansiPalette = ansiPalette
         self.fontSize = fontSize
+        self.glass = glass
+        self.isDark = dark ?? (background.r + background.g + background.b < 1.5)
+        self.selectionText = selectionText
     }
 
     public static let defaultDark = resolvedSystemTheme(dark: true)
@@ -114,6 +120,7 @@ public struct TerminalRenderLine: Sendable, Equatable, Identifiable {
 
 @MainActor
 public protocol TerminalSurfaceProtocol {
+    var terminalStatus: TerminalSurfaceStatus? { get }
     var cols: Int { get }
     var rows: Int { get }
     var reportsCursorPosition: Bool { get }
@@ -146,6 +153,7 @@ public protocol TerminalSurfaceProtocol {
 }
 
 public extension TerminalSurfaceProtocol {
+    var terminalStatus: TerminalSurfaceStatus? { nil }
     var reportsCursorPosition: Bool { true }
     var isAlternateScreen: Bool { false }
     var rendersDirectly: Bool { false }

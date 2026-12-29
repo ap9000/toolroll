@@ -3,6 +3,7 @@ import Carbon.HIToolbox
 import Observation
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 private final class CardOverlayPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -60,6 +61,8 @@ public final class CardOverlayController {
     private var localKeyMonitor: Any?
     private var globalClickMonitor: Any?
     private var observersInstalled: Bool = false
+    private var visibilityGeneration: UInt64 = 0
+    private var pendingRestoreApp: NSRunningApplication?
 
     private init() {
         settings = CardOverlaySettingsStore.load()
@@ -195,7 +198,7 @@ public final class CardOverlayController {
         if front?.bundleIdentifier != Bundle.main.bundleIdentifier {
             previousFrontApp = front
         } else {
-            previousFrontApp = nil
+            previousFrontApp = pendingRestoreApp
         }
 
         openSessionId = UUID()
@@ -203,26 +206,48 @@ public final class CardOverlayController {
 
         let targetPanel = ensurePanel(store: store)
         positionPanelOnPointerScreen()
+        visibilityGeneration &+= 1
+        pendingRestoreApp = nil
         isVisible = true
         installDismissMonitors()
-        targetPanel.alphaValue = 0
+        targetPanel.ignoresMouseEvents = false
+        targetPanel.alphaValue = 1
         targetPanel.makeKeyAndOrderFront(nil)
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0 : 0.14
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            targetPanel.animator().alphaValue = 1
-        }
         Task { await store.refreshAll() }
     }
 
     public func hide(restoreFocus: Bool) {
         guard isVisible else { return }
         isVisible = false
+        visibilityGeneration &+= 1
+        let hideGeneration = visibilityGeneration
         removeDismissMonitors()
-        panel?.orderOut(nil)
-        let targetApp = previousFrontApp
+        panel?.ignoresMouseEvents = true
+        pendingRestoreApp = restoreFocus ? previousFrontApp : nil
         previousFrontApp = nil
-        if restoreFocus, let targetApp, !targetApp.isTerminated, NSApp.isActive {
+        guard let panel, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              !WorkspaceThemeEngine.shared.config.reducedMotion else {
+            panel?.alphaValue = 0
+            finishHide(generation: hideGeneration)
+            return
+        }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = DesignTokens.motionFast
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = 0
+        }, completionHandler: { [weak self] in
+            Task { @MainActor in
+                self?.finishHide(generation: hideGeneration)
+            }
+        })
+    }
+
+    private func finishHide(generation: UInt64) {
+        guard visibilityGeneration == generation else { return }
+        panel?.orderOut(nil)
+        let targetApp = pendingRestoreApp
+        pendingRestoreApp = nil
+        if let targetApp, !targetApp.isTerminated, NSApp.isActive {
             targetApp.activate(options: [])
         }
     }
@@ -237,6 +262,10 @@ public final class CardOverlayController {
 
     public func teardown() {
         hide(restoreFocus: false)
+        visibilityGeneration &+= 1
+        pendingRestoreApp = nil
+        panel?.alphaValue = 0
+        panel?.orderOut(nil)
         unregisterHotKey()
         if let handler = eventHandlerRef {
             RemoveEventHandler(handler)
@@ -263,7 +292,7 @@ public final class CardOverlayController {
         created.isMovableByWindowBackground = false
         created.animationBehavior = .none
 
-        let root = CardOverlayView(store: store, controller: self)
+        let root = CardOverlayRootView(store: store, controller: self)
         let hosting = NSHostingView(rootView: root)
         hosting.wantsLayer = true
         hosting.layer?.backgroundColor = NSColor.clear.cgColor
@@ -370,5 +399,21 @@ public final class CardOverlayController {
         ) { [weak self] _ in
             Task { @MainActor in self?.hide(restoreFocus: false) }
         }
+    }
+}
+
+private struct CardOverlayRootView: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let store: WorkbenchStore
+    let controller: CardOverlayController
+
+    var body: some View {
+        let appearance = WorkspaceThemeEngine.shared.appearance.value
+        CardOverlayView(store: store, controller: controller)
+            .disabled(!controller.isVisible)
+            .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+            .environment(\.toolrollInterface, appearance.style(reduced: reduceTransparency))
+            .tint(appearance.palette.accent(appearance.accentChoice))
+            .workspaceTheme()
     }
 }

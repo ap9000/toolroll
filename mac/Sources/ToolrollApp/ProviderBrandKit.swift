@@ -137,9 +137,12 @@ public struct ToolrollKineticLoader: View {
     public var height: CGFloat = 14
     var color: Color?
     var still = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
 
-    public init(provider: String = "lead", height: CGFloat = 14) {
+    public init(provider: String = "lead", height: CGFloat = 14, still: Bool = false) {
         self.provider = provider
+        self.still = still
         self.height = height
     }
 
@@ -151,7 +154,7 @@ public struct ToolrollKineticLoader: View {
 
     public var body: some View {
         let color = color ?? ProviderBrandGlyph.accentColor(for: provider)
-        if still || WorkspaceThemeEngine.shared.config.reducedMotion {
+        if still || reduceMotion || phase != .active || WorkspaceThemeEngine.shared.config.reducedMotion {
             bars(phase: 0.4, color: color)
         } else {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
@@ -187,51 +190,22 @@ public struct KineticThinkingRow: View {
     public let provider: String
     public let label: String
 
-    public init(provider: String = "lead", label: String = "Thinking…") {
+    private let still: Bool
+
+    public init(provider: String = "lead", label: String = "Thinking…", still: Bool = false) {
         self.provider = provider
+        self.still = still
         self.label = label
     }
 
     public var body: some View {
         HStack(spacing: 8) {
-            ToolrollKineticLoader(provider: provider, height: 13)
+            ToolrollKineticLoader(provider: provider, height: 13, still: still)
                 .frame(width: 20, height: 20)
-            shimmerLabel
-        }
-    }
-
-    @ViewBuilder
-    private var shimmerLabel: some View {
-        if WorkspaceThemeEngine.shared.config.reducedMotion {
             Text(label)
                 .font(.system(size: 12.5, weight: .medium))
                 .tracking(-0.1)
                 .foregroundStyle(ToolrollPalette.muted)
-        } else {
-            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in
-                let cycle = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.0) / 2.0
-                let pos = CGFloat(cycle * 2.4 - 0.7)
-                Text(label)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .tracking(-0.1)
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .overlay {
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: max(0, pos - 0.35)),
-                                .init(color: ToolrollPalette.ink, location: min(1, max(0, pos))),
-                                .init(color: .clear, location: min(1, pos + 0.35)),
-                            ],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        )
-                        .mask(
-                            Text(label)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .tracking(-0.1)
-                        )
-                    }
-            }
         }
     }
 }

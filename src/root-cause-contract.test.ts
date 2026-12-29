@@ -216,7 +216,11 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
     }
   });
 
-  test("missing rootCause or checkedSurfaces on a bug-fix task produces a review finding (never a silent pass), while still running the diff review", async () => {
+  test.each<[{ rootCause?: string; checkedSurfaces?: string[] }, string]>([
+    [{}, "rootCause and checkedSurfaces"],
+    [{ rootCause: "The cart was empty." }, "checkedSurfaces"],
+    [{ checkedSurfaces: ["Cart"] }, "rootCause"],
+  ])("automatic review records the missing audit after checking the diff (%#)", async (audit, missing) => {
     const { store, root, runId } = setupReviewHarness("t-rc-missing", "Fix crash on empty cart", "Prevent crash when cart is empty");
     try {
       storeEvidence(
@@ -225,6 +229,7 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
           result: {
             outcome: "succeeded",
             conclusion: "Fixed crash.",
+            ...audit,
             changes: [{ path: "src/payouts.ts", summary: "Guarded empty cart." }],
             verification: [],
             decisions: [],
@@ -262,10 +267,9 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
       expect(reviewerRan).toBe(1);
       const review = buildReviewOf(store, runId);
       expect(review?.state).toBe("reviewed");
-      // Never a silent pass: missing rootCause and checkedSurfaces produce a recorded review finding.
       const findings = findingsOfTask(store, "t-rc-missing");
       expect(findings).toHaveLength(1);
-      expect(findings[0]!.summary).toMatch(/rootCause.*checkedSurfaces|checkedSurfaces.*rootCause/i);
+      expect(findings[0]!.summary).toContain(`missing required ${missing} in HandoffResult`);
     } finally {
       store.close();
     }
@@ -327,10 +331,29 @@ describe("root-cause-first contract (rm-90 / A28)", () => {
     expect(prompt).toContain("(how: Run test)");
   });
 
-  test("parseHandoff bounds/sanitizes rootCause & checkedSurfaces and enforces requireRootCause when requested", () => {
-    const done = (extra: Record<string, unknown>) => JSON.stringify({ version: 2, status: "completed", conclusion: "Fixed.", ...extra });
-    expect(parseHandoff(done({}), { requireRootCause: true })).toMatchObject({ ok: false, problems: [{ reason: "missing-root-cause" }] });
-    expect(parseHandoff(done({ rootCause: "bad \u202ecause", checkedSurfaces: ["esc \u001b[31m"] }), { requireRootCause: true })).toMatchObject({ ok: false, problems: [{ reason: "missing-root-cause" }] });
+  const done = (extra: Record<string, unknown>) => JSON.stringify({ version: 2, status: "completed", conclusion: "Fixed.", ...extra });
+  test.each([
+    {},
+    { rootCause: null, checkedSurfaces: [] },
+    { rootCause: " ", checkedSurfaces: ["Cart"] },
+    { rootCause: "Missing guard.", checkedSurfaces: [""] },
+    { rootCause: "bad \u202ecause", checkedSurfaces: ["esc \u001b[31m"] },
+  ])("refused only when a successful handoff requires an audit (%#)", audit => {
+    for (const status of ["completed", "no-change"]) {
+      const text = done({ status, ...audit });
+      expect(parseHandoff(text)).toMatchObject({ ok: true });
+      const read = parseHandoff(text, { requireRootCause: true });
+      if (read.ok) throw Error("Accepted an incomplete required audit");
+      expect(read.problems).toMatchObject([{ reason: "missing-root-cause" }]);
+      const sample = read.problems[0]!.message.match(/\{.*\}$/)?.[0] ?? "";
+      expect(parseHandoff(sample, { requireRootCause: true })).toMatchObject({ ok: true, handoff: { status } });
+    }
+    for (const status of ["failed", "blocked"]) {
+      expect(parseHandoff(done({ status, ...audit }), { requireRootCause: true })).toMatchObject({ ok: true });
+    }
+  });
+
+  test("accepted when the required audit fits after trimming", () => {
     const parsed = parseHandoff(done({
       rootCause: "r".repeat(HANDOFF_ITEM_CAP + 40),
       checkedSurfaces: [...Array.from({ length: HANDOFF_LIST_CAP + 3 }, (_, i) => `src/s${i}.ts`), "bidi \u202eattack"],

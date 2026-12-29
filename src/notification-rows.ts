@@ -1,5 +1,6 @@
 /** Saved notifications, read and told apart without a store: the row readers, the lifecycle key and the predicates
- * the store and the chat core (chat-messages.ts) share. A leaf: it imports types only. */
+ * the store and the chat core (chat-messages.ts) share. */
+import { safeNotice } from "./helper-question.js";
 import type { LeadProposal, Notification, NotificationReceipt } from "./store.js";
 
 /** The one task a card is about: a task its confirmation created (a new
@@ -92,8 +93,7 @@ export function readNotification(row: Record<string, unknown>): Notification {
     taskId: row["task_id"] == null ? null : String(row["task_id"]),
     run: row["source_run"] == null ? null : Number(row["source_run"]),
     kind: String(row["kind"]),
-    subject: String(row["subject"]),
-    body: String(row["body"]),
+    ...safeNotice(String(row["kind"]), String(row["subject"]), String(row["body"])),
     createdAt: String(row["created_at"]),
     resolvedAt:
       row["resolved_at"] === null || row["resolved_at"] === undefined

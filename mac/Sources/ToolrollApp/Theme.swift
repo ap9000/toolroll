@@ -77,8 +77,12 @@ public final class WorkspaceThemeEngine {
         apply(listSide: "left")
     }
 
+    var reducedMotion: Bool {
+        config.reducedMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    }
+
     public var snappyAnimation: Animation? {
-        config.reducedMotion ? nil : .snappy(duration: DesignTokens.motionFast)
+        reducedMotion ? nil : .spring(response: DesignTokens.motionFast, dampingFraction: 1)
     }
 
     public var preferredColorScheme: ColorScheme? {
@@ -271,7 +275,7 @@ extension ToolrollSharedUI.StatusGlyph {
     init(tone: TaskStatusTone, bounce: Int = 0, size: CGFloat = 16) {
         self.init(
             tone.workTone,
-            animate: !WorkspaceThemeEngine.shared.config.reducedMotion,
+            animate: !WorkspaceThemeEngine.shared.reducedMotion,
             bounce: bounce,
             size: size
         )
@@ -534,10 +538,12 @@ private struct FloatingInsetSurfaceModifier: ViewModifier {
                 }
             }
             .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(ToolrollPalette.line.opacity(borderOpacity), lineWidth: 0.75)
-            )
-            .shadow(color: Color.black.opacity(shadowOpacity), radius: 6, y: 1.5)
+            .overlay {
+                if kind == .sidebar {
+                    shape.strokeBorder(ToolrollPalette.line.opacity(borderOpacity), lineWidth: 0.75)
+                }
+            }
+            .shadow(color: kind == .sidebar ? Color.black.opacity(shadowOpacity) : .clear, radius: 6, y: 1.5)
     }
 }
 

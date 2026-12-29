@@ -5361,7 +5361,7 @@ await journey("pages", SCRIPTED, "A running release check: a release stopped at 
     cli(["task", "approve", id, "--yes", "--digest", digest, "--terms", shown.approvalTerms, ...auth]);
     const running = await until("the release's check to start", async () => {
       const one = latestBuild(id);
-      return one && !one.finished_at && (rows(`SELECT status FROM run_check WHERE run = ${one.id}`).length === 0) && rows(`SELECT 1 AS hit FROM run_process WHERE run = ${one.id} AND exited_at IS NULL LIMIT 1`).length > 0 ? one : null;
+      return one && !one.finished_at && rows(`SELECT 1 FROM run_check WHERE run = ${one.id} AND status IS NOT NULL`).length === 0 && rows(`SELECT 1 AS hit FROM run_process WHERE run = ${one.id} AND exited_at IS NULL LIMIT 1`).length > 0 ? one : null;
     }, { timeoutMs: 120_000, everyMs: 250 });
     const reads = async on => {
       await on.goto(`${base}/t/${id}`);

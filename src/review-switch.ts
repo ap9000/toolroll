@@ -5,6 +5,7 @@ import { resultRowsOf } from "./sqlite-telemetry.js";
  * surface shows. No schema version bump. Kept free of heavy imports so the
  * status readers can use it without an import cycle. */
 import type { BuildFinding } from "./contracts/review-findings.js";
+import { REVIEW_OFFLINE } from "./needs-you.js";
 import type { Store } from "./store.js";
 
 /** One automatic-review finding: how bad, where, and how it fails (src/contracts/review-findings.ts). */
@@ -31,6 +32,8 @@ export type BuildReviewView = {
   run: number;
   state: "pending" | "reviewed" | "not-reviewed";
   reviewerRun: number | null;
+  reviewPart?: string;
+  offline?: boolean;
   /** Why it was not reviewed, in words. */
   reason: string | null;
   /** HIGH findings; they sent the task back when `sentBackAs` is set. */
@@ -68,6 +71,22 @@ export function reviewFollowUpOf(store: Pick<Store, "handle">, runId: number): s
   return typeof row?.["outcome"] === "string" ? row["outcome"] : null;
 }
 
+// Only the worker saves these inputs and completed parts. Transcript text never advances the count.
+export function reviewPartOf(store: Pick<Store, "handle">, run: number): string | undefined {
+  try {
+    const rows = store.handle.prepare(`SELECT DISTINCT capture FROM artifact WHERE run = ? AND (
+        (kind = 'terminal-diff' AND capture GLOB 'review-part-[0-9][0-9][0-9][0-9].patch') OR
+        (kind = 'structured-output' AND capture GLOB 'review-part-result-[0-9][0-9][0-9][0-9].json')
+      ) LIMIT 40`).all(run);
+    const captures = new Set(rows.map(row => String(row["capture"])));
+    const parts = [...captures].filter(name => name.endsWith(".patch"));
+    const total = parts.length;
+    const done = parts.filter(name => captures.has(name.replace("part-", "part-result-").replace(".patch", ".json"))).length;
+    if (total > 1) return `part ${Math.min(total, done + 1)} of ${total}`;
+  } catch { /* A missing display count never changes review standing. */ }
+  return undefined;
+}
+
 export function buildReviewOf(store: Pick<Store, "handle">, runId: number): BuildReviewView | null {
   let row: Record<string, unknown> | undefined;
   // A deploy reads this with the candidate's code over the INSTALLED runtime's file, before this version's migration
@@ -87,7 +106,9 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
   let followUpFolded = false;
   try { followUpTask = reviewFollowUpOf(store, runId); followUpFolded = followUpTask === null && reviewFollowUpFolded(store, runId); }
   catch (error) { if (!/no such table: action_ledger/.test(String(error))) throw error; }
+  const reviewPart = row["state"] === "pending" && row["reviewer_run"] != null ? reviewPartOf(store, Number(row["reviewer_run"])) : undefined;
   return {
+    ...(reviewPart ? { reviewPart } : {}),
     run: runId,
     state: String(row["state"]) as BuildReviewView["state"],
     reviewerRun: row["reviewer_run"] === null ? null : Number(row["reviewer_run"]),
@@ -106,6 +127,8 @@ export const findingWords = (finding: BuildFinding): string => `${finding.severi
 /** The review's standing in one line, or null while nothing was asked. */
 function buildReviewHeadline(view: BuildReviewView | null): string | null {
   if (view === null) return null;
+  if (view.offline) return REVIEW_OFFLINE;
+  if (view.state === "pending" && view.reviewPart) return `Reviewing, ${view.reviewPart}`;
   if (view.state === "pending") {
     const reviewer = reviewValue(view.reviewer);
     return reviewer ? `Waiting for review by ${reviewer}.` : "Waiting for automatic review.";

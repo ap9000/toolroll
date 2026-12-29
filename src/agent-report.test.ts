@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_REPORT_CAP, handoffReportOf, parseHandoff } from "./decision.js";
+import { findingRepliesIn, HANDOFF_CONCLUSION_CAP, HANDOFF_ITEM_CAP, HANDOFF_LIST_CAP, HANDOFF_PAYLOAD_CAP, HANDOFF_REPORT_CAP, handoffReportOf, parseHandoff } from "./decision.js";
 import { readHandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
 import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
 import { attachFindings, getFinding, sendFinding } from "./findings.js";
@@ -29,6 +29,182 @@ describe("the agent's report in the handoff it writes", () => {
     expect(parseHandoff(wrap(done({ risks: ["Review the migration."] })))).toMatchObject({ ok: true });
     expect(parseHandoff(wrap('{"version":2,"status":"completed","conclusion":""}')).ok).toBe(false);
     expect(parseHandoff("Here is the result: " + done({})).ok).toBe(false);
+  });
+
+  test.each([
+    ["not-json", '{"version":2,', "JSON"],
+    ["not-an-object", "[]", "object"],
+    ["not-an-object", "null", "object"],
+    ["bad-version", done({ version: undefined }), "version"],
+    ["bad-version", done({ version: "2" }), "version"],
+    ["bad-status", done({ status: undefined, outcome: "succeeded" }), "status"],
+    ["bad-status", done({ status: "approved" }), "status"],
+    ["missing-conclusion", done({ conclusion: undefined, outcome: "I fixed it." }), "conclusion"],
+    ["missing-conclusion", done({ conclusion: " \t " }), "conclusion"],
+    ["missing-conclusion", done({ conclusion: ["Done"] }), "conclusion"],
+    ["conclusion-control-characters", done({ conclusion: "Unsafe\u001b[31m" }), "control"],
+    ["conclusion-control-characters", done({ conclusion: "Unsafe\u202e" }), "direction"],
+    ["conclusion-too-long", done({ conclusion: "w".repeat(HANDOFF_CONCLUSION_CAP + 1) }), String(HANDOFF_CONCLUSION_CAP)],
+    ["too-large", done({ ignored: "é".repeat(HANDOFF_PAYLOAD_CAP / 2) }), String(HANDOFF_PAYLOAD_CAP)],
+    ["outcome-mismatch", done({ outcome: "failed" }), "succeeded"],
+    ["outcome-mismatch", done({ status: "no-change", outcome: " failed " }), "succeeded"],
+    ["outcome-mismatch", done({ status: "failed", outcome: "succeeded" }), "failed"],
+    ["outcome-mismatch", done({ status: "blocked", outcome: "SUCCEEDED" }), "failed"],
+  ])("a refusal for %s includes a usable correction (%#)", (reason, input, expected) => {
+    const result = parseHandoff(input);
+    if (result.ok) throw Error("Unexpectedly accepted a broken handoff");
+    expect(result.problems).toMatchObject([{ reason, message: expect.stringContaining(expected) }]);
+    const sample = result.problems[0]!.message.match(/\{.*\}$/)?.[0];
+    expect(parseHandoff(sample ?? "")).toMatchObject({ ok: true });
+    if (reason === "outcome-mismatch") expect(JSON.parse(sample!).status).toBe(JSON.parse(input).status);
+  });
+
+  test.each([
+    ...["completed", "no-change"].flatMap(status => [
+      false, "fail", "failed", "failure", "blocked", "error", "failed.", "failed: tests broke", "BLOCKED — offline",
+      "  Error! No compiler", "failed\u202e", "\u200bfail", "fa\u0000iled", "\u001b[31mfailed", "fai\u2060lure",
+    ].map(outcome => ({ status, outcome }))),
+    ...["failed", "blocked"].flatMap(status => [
+      true, "succeeded", "success", "completed", "no-change", "SUCCEEDED: all done", "Success.", "completed today",
+      "no-change, as expected", "\u202esuccess", "suc\u0007cess", "suc\u200bceeded",
+    ].map(outcome => ({ status, outcome }))),
+  ])("refused when $status conflicts with a verdict (%#)", ({ status, outcome }) => {
+    const result = parseHandoff(done({ status, outcome }));
+    if (result.ok) throw Error("Accepted a contradictory handoff");
+    expect(result.problems).toMatchObject([{ reason: expect.stringMatching(/^outcome-/) }]);
+    const sample = result.problems[0]!.message.match(/\{.*\}$/)?.[0];
+    expect(parseHandoff(sample ?? "")).toMatchObject({ ok: true });
+    expect(JSON.parse(sample!).status).toBe(status);
+  });
+
+  const lists = ["decisions", "assumptions", "notDone", "risks", "changes", "verification", "artifacts", "followUps",
+    "checkedSurfaces", "harnessProblems", "findingReplies", "selfCheck", "rootCause", "outcome"];
+  test.each<[string, Record<string, unknown>, string[]]>([
+    ["null fields", Object.fromEntries(lists.map(field => [field, null])), []],
+    ["blank fields", Object.fromEntries(lists.map(field => [field, "  "])), []],
+    ["empty lists", Object.fromEntries(lists.map(field => [field, []])), []],
+    ["empty self-check", { selfCheck: {} }, []],
+    ["empty nested fields", { selfCheck: { tests: null, notes: "" } }, []],
+    ["normal display caps", { changes: Array(10).fill("Changed"), decisions: Array(6).fill("Decided"), followUps: Array(10).fill("Later") }, []],
+    ["capped setup reports", { harnessProblems: Array.from({ length: 9 }, (_, i) => ({ kind: "other", summary: `Issue ${i}` })) }, []],
+    ["malformed setup report", { harnessProblems: [{ kind: "other", summary: "Offline" }, false] }, ["setup problems"]],
+    ["matching verdict", { outcome: "SUCCEEDED" }, []],
+    ["matching boolean", { outcome: true }, []],
+    ["matching failure", { status: "failed", outcome: false }, []],
+    ["sentence", { outcome: "The featured garden scene is built.", findingReplies: ["I named the garden."] }, []],
+    ["word boundary", { outcome: "Errorless output is ready." }, []],
+    ["later failure word", { outcome: "Tests failed before the fix." }, []],
+    ["later success word", { status: "failed", outcome: "Only one step succeeded." }, []],
+    ["bad report", { risks: 123, decisions: false }, ["decisions", "risks"]],
+    ["bad paths", { artifacts: ["../bad"], changes: [{ path: "/bad", summary: "Bad" }] }, ["changes", "artifacts"]],
+    ["bad log reference", { verification: [{ command: "check", status: "passed", logRef: "../bad" }] }, ["verification"]],
+    ["bad optional object", { selfCheck: { wrong: true } }, ["self-check"]],
+  ])("optional fields are accepted or noted without changing the result (%s)", (_, extra, omitted) => {
+    const parsed = parseHandoff(done(extra));
+    if (!parsed.ok) throw Error("Rejected harmless details");
+    expect(parsed.handoff.omitted).toEqual(omitted);
+    expect(parsed.handoff.followUps).toEqual(Array.isArray(extra["followUps"]) ? extra["followUps"].slice(0, HANDOFF_LIST_CAP) : []);
+  });
+
+  test.each([null, "", undefined])("accepted with an absent log reference (%#)", logRef => {
+    const check = { command: "test", status: "passed" };
+    expect(parseHandoff(done({ verification: [{ ...check, logRef }] }))).toMatchObject({
+      ok: true, handoff: { typedVerification: [{ ...check, logRef: "" }], verification: ["test: passed"], omitted: [] },
+    });
+  });
+
+  test("a valid verdict comes only from the status, even beside other claims", () => {
+    for (const status of ["completed", "no-change", "failed", "blocked"]) {
+      const outcome = status === "failed" || status === "blocked" ? "failed" : "succeeded";
+      for (const extra of [null, 1, {}, "The garden is ready.", outcome]) {
+        const result = parseHandoff(done({
+          version: 1, status, outcome: extra, approved: true, publish: true, head: { sha: "a".repeat(40) },
+          selfCheck: { ran: true, checkStatus: "passed" },
+        }));
+        if (!result.ok) throw Error("Rejected optional information");
+        expect(result.handoff).toMatchObject({ outcome, status: status === "blocked" ? "failed" : status });
+        for (const key of ["approved", "publish", "head", "selfCheck"]) expect(result.handoff).not.toHaveProperty(key);
+      }
+    }
+  });
+
+  test.each([null, "", "  "])("absent optional reply details leave an explicit answer intact (%#)", empty => {
+    const findingReplies = [{ id: 7, reply: "fixed", reason: empty, file: empty, sha: empty }];
+    expect(parseHandoff(done({ findingReplies }))).toMatchObject({
+      ok: true, handoff: { findingReplies: [{ findingId: 7, reply: "fixed" }], omitted: [] },
+    });
+  });
+
+  test.each(["findingId", "id", "finding"])("both readers accept only explicit numbers in %s", key => {
+    for (const id of [7, "7", "#7", " #7 "]) {
+      const reply = { reply: "question", file: "src/names.ts", reason: "Which name?" };
+      const findingReplies = [{ [key]: id, ...reply }];
+      const expected = [{ findingId: 7, ...reply }];
+      expect(parseHandoff(done({ findingReplies }))).toMatchObject({ ok: true, handoff: { findingReplies: expected } });
+      expect(findingRepliesIn(JSON.stringify({ status: "needs-decision", findingReplies }))).toEqual(expected);
+    }
+  });
+
+  test.each([
+    null, {}, { reply: "fixed" }, { id: 7 }, { findingId: 7, reply: "closed" },
+    { id: 7, finding: "#8", reply: "fixed" }, { finding: 7, reply: "fixed", approved: true },
+    { finding: 7, reply: "fixed", file: "../names.ts" }, { id: 7, reply: "fixed", sha: "main" },
+    { id: 7, reply: "fixed", reason: "bad\u202e" }, { id: 7, reply: "fixed", reason: [] },
+    ...[0, -1, 1.5, "#0", "7.0", "7e0", "0x7", "##7", "finding #7", "#7 fixed", "9007199254740992", true].map(id => ({ id, reply: "fixed" })),
+  ])("an unusable reply leaves its finding unanswered and keeps the next reply (%#)", bad => {
+    const other = { findingId: 12, reply: "question", reason: "Which page?" };
+    const input = done({ findingReplies: [bad, other] });
+    expect(findingRepliesIn(input)).toEqual([other]);
+    expect(parseHandoff(input)).toMatchObject({
+      ok: true, handoff: { findingReplies: [other], followUps: [], omitted: ["finding replies"] },
+    });
+  });
+
+  test("no reply is guessed from prose, conflicting answers or an oversized reply list", () => {
+    const words = "Fixed #7 in the main garden.";
+    const fixed = { id: 7, reply: "fixed" };
+    const conflict = [fixed, { findingId: "#7", reply: "question", reason: "Which page?" }];
+    const tooMany = Array.from({ length: 65 }, (_, index) => ({ id: index + 1, reply: "fixed" }));
+    for (const findingReplies of [words, [words]]) {
+      const text = done({ findingReplies });
+      expect(findingRepliesIn(text)).toEqual([]);
+      expect(parseHandoff(text)).toMatchObject({ ok: true, handoff: { findingReplies: [], followUps: [], replyNotes: [words], omitted: [] } });
+    }
+    for (const findingReplies of [conflict, tooMany, fixed]) {
+      const text = done({ findingReplies });
+      expect(findingRepliesIn(text)).toEqual([]);
+      const read = parseHandoff(text);
+      if (!read.ok) throw Error("Refused an optional reply");
+      expect(read.handoff.findingReplies).toEqual([]);
+      expect(read.handoff.followUps).toEqual([]);
+      expect(read.handoff.omitted).toEqual(["finding replies"]);
+    }
+  });
+
+  test("unsafe optional details are left out and noted without quoting their contents", () => {
+    const key = ["AKIA", "Q7ZP2M".repeat(3).slice(0, 16)].join("");
+    const half = "wJ4xQ7z7".repeat(5);
+    const read = parseHandoff(done({
+      outcome: key, findingReplies: [`With ${half}.`, "hidden\u202e", "bad\u0007", { id: 8, reply: "fixed", file: "/private" }],
+      followUps: ["Review logs.", "hidden\u2069"], changes: [{ path: "../outside", summary: "hidden" }, "Updated name."],
+      verification: [{ command: "test", status: "passed", logRef: "-bad" }, "hidden\u202e"],
+      artifacts: ["/private", "../outside", "ok.txt"], rootCause: "hidden\u202e", checkedSurfaces: [null],
+      selfCheck: { tests: [false] }, decisions: "hidden", risks: ["hidden\u202e"], harnessProblems: [[]],
+    }));
+    if (!read.ok) throw Error("Refused optional information");
+    expect(read.handoff).toMatchObject({
+      changes: ["Updated name."], typedChanges: [], typedVerification: [], verification: [], artifacts: ["ok.txt"],
+      findingReplies: [], rootCause: null, checkedSurfaces: [], decisions: [], risks: [], harnessProblems: [],
+      replyNotes: ["With [redacted: long-value]."], followUps: ["Review logs."],
+    });
+    for (const unsafe of ["hidden", "outside", "/private", "-bad", key, half]) expect(JSON.stringify(read)).not.toContain(unsafe);
+    const note = read.handoff.omitted;
+    for (const label of ["changes", "verification", "artifacts", "risks", "self-check"]) expect(note).toContain(label);
+    const crowded = parseHandoff(done({ findingReplies: ["One note.", null], followUps: Array.from({ length: 8 }, (_, n) => String(n)) }));
+    if (!crowded.ok) throw Error("Refused a full list");
+    expect(crowded.handoff.followUps).toEqual(Array.from({ length: HANDOFF_LIST_CAP }, (_, n) => String(n)));
+    expect(crowded.handoff.replyNotes).toEqual(["One note."]);
+    expect(crowded.handoff.omitted).toEqual(["finding replies"]);
   });
 
   test("each list is optional, capped in count and length, one line, and never disguised", () => {
@@ -123,9 +299,10 @@ describe("reading it back and quoting a person", () => {
     const id = run("t-report");
     storeEvidence(store, root, id, "handoff", "handoff.json", handoffBytes(id, {
       decisions: ["Keyed retries by delivery id.", "reads ‮drawkcab"], assumptions: Array.from({ length: 8 }, (_, n) => `Assumption ${n}`),
-      risks: ["y".repeat(900)],
+      risks: ["y".repeat(900)], followUps: ["Review the retry.", "hidden\u202e"],
     }), "composed at completion", T0, { captureStatus: "ok" });
     const view = structuredHandoffView(store.artifactsFor(id), root);
+    expect(view?.followUps).toEqual(["Review the retry."]);
     expect(view?.report.decisions).toEqual(["Keyed retries by delivery id."]);
     expect(view?.report.assumptions).toHaveLength(HANDOFF_REPORT_CAP);
     expect(view?.report.risks[0]!.length).toBeLessThanOrEqual(240);
@@ -186,7 +363,6 @@ describe("reading it back and quoting a person", () => {
   });
 
   test("parseHandoff and parseHandoffResult validate typed HandoffResult, report missing/invalid plainly, and findingReplies never close a finding", () => {
-    // 1. parseHandoff parses typed changes, verification, artifacts, and findingReplies; rejects >2,000-token conclusion, outcome mismatch, and bad replies.
     const typedInput = parseHandoff(done({
       outcome: "succeeded",
       changes: [{ path: "src/payouts.ts", summary: "Enforced upper bound." }],
@@ -202,9 +378,6 @@ describe("reading it back and quoting a person", () => {
       expect(typedInput.handoff.artifacts).toEqual(["terminal-diff.patch", "check.txt"]);
       expect(typedInput.handoff.findingReplies).toEqual([{ findingId: 42, reply: "fixed", sha: "b".repeat(40), reason: "Added limit check." }]);
     }
-    expect(parseHandoff(done({ outcome: "failed" }))).toMatchObject({ ok: false, problems: [expect.objectContaining({ reason: "outcome-mismatch" })] });
-    expect(parseHandoff(done({ conclusion: "w".repeat(HANDOFF_CONCLUSION_CAP + 4) }))).toMatchObject({ ok: false, problems: [expect.objectContaining({ reason: "conclusion-too-long" })] });
-    expect(parseHandoff(done({ findingReplies: [{ findingId: 1, reply: "closed" }] }))).toMatchObject({ ok: false, problems: [expect.objectContaining({ reason: "bad-finding-replies" })] });
 
     // 2. parseHandoffResult reports missing / legacy-untyped / invalid / unreadable plainly — never guesses!
     const runMissing = run("t-missing");

@@ -1,3 +1,5 @@
+import { approvePlan } from "./plan-approval.js";
+import { stagePlanEdit } from "../test/approval-terms.js";
 /**
  * Tests for the "Swipe to decide" deck projection & fail-closed rules (`src/decide-deck.ts`, `GET /engine/decide/deck`).
  *
@@ -399,6 +401,7 @@ describe("Swipe to decide — fail-closed rules", () => {
       propose(s.store, { taskId: "t-plan-gated", goal: "Tighten checkout validation", touches: ["src/checkout.ts"], acceptance: [{ id: "c1", statement: "Validates", how: null, evidence: ["manual-review"] }], now: T0 });
 
       // Web session WITHOUT remembered password & NOT local-owner -> requires password, opens card.
+      const apply = stagePlanEdit(s.store, s.evidenceRoot, "t-plan-gated", T0);
       const webGated = buildDecideDeck({
         store: s.store,
         now: NOW,
@@ -448,6 +451,13 @@ describe("Swipe to decide — fail-closed rules", () => {
       expect(phoneCard.mainChoice?.opensPrompt).toBe("passkey");
       expect(phoneCard.reason).toMatch(/passkey/i);
 
+      expect(phoneCard.mainChoice?.digest).toBe(freshCard.mainChoice?.digest);
+      apply();
+      for (const card of [phoneCard, freshCard]) {
+        const stale = approvePlan(s.store, s.evidenceRoot, "t-plan-gated", "alex", NOW, card.mainChoice!.digest!, "pw-alex-1234");
+        expect(stale).toMatchObject({ ok: false, reason: "changed" });
+        expect(s.store.getScope("t-plan-gated")!.approvedDigest).toBeNull();
+      }
       // Protected work NEVER swipes even with fresh password or unlocked passkey window!
       s.store.setApprovalRules(s.repoA, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", T0);
       const phoneProtected = buildDecideDeck({

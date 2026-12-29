@@ -1,3 +1,4 @@
+import { stagePlanEdit } from "../test/approval-terms.js";
 import { closeServer } from "../test/test-world.js";
 import { serverRequest } from "../test/server-request.js";
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
@@ -622,6 +623,13 @@ describe("shared chat action lifecycle", () => {
   test("editing the scope after review prevents approving a different plan", () => {
     const id = task();
     propose(store, { now, taskId: id, goal: "First scope" });
+    const apply = stagePlanEdit(store, root, id, now);
+    const original = proposal("scope_approve", { task: id });
+    const seen = mintSharedActionReview(store, who, original, root, now);
+    apply();
+    expect(confirmLeadProposal(store, who, original, now, { authority: "full", via: "web", evidenceRoot: root,
+      confirm: true, actionReview: { nonce: seen.nonce, password } })).toMatchObject({ ok: false, reason: "stale" });
+    expect(store.getScope(id)?.approvedDigest).toBeNull();
     const action = proposal("scope_approve", { task: id }),
       review = mintSharedActionReview(store, who, action, root, now);
     propose(store, { now, taskId: id, goal: "Different scope" });

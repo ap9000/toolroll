@@ -1,12 +1,12 @@
 import struct ToolrollShared.TaskRecovery
 import CryptoKit
 import Foundation
-import UserNotifications
 import LocalAuthentication
 import Network
 import Observation
 import struct ToolrollShared.FeedbackNote
 import struct ToolrollShared.LiveShelfModel
+import class ToolrollShared.LeadSettingsCache
 import class ToolrollShared.LiveRead
 import class ToolrollShared.LiveRefreshCoalescer
 import class ToolrollShared.LiveShelfFeed
@@ -97,6 +97,7 @@ final class CompanionAppState {
     @ObservationIgnored private var discardedOnBackground: Set<LiveBurstTarget> = []
     @ObservationIgnored private var needsForegroundRefresh = false
     @ObservationIgnored private var readSequence: UInt64 = 0
+    @ObservationIgnored private var badgeFloor: UInt64 = 0
 
     private func nextReadSequence() -> UInt64 {
         readSequence &+= 1
@@ -305,6 +306,30 @@ final class CompanionAppState {
     var updateSheetMac: String?
     /// The one approval failure that interrupts: the outcome isn't known.
     var outcomeUnknownMessage: String?
+    private var answersByPairing: [String: [AnswerDraftID: String]] = [:]
+
+    func loadAnswers() {
+        guard let scope = chatScope, answersByPairing[scope] == nil, !usesDemoData, let record = pairedRecord else { return }
+        answersByPairing[scope] = try? DiffReviews.shared.writer.answers(machineId: record.machineId, deviceId: record.deviceId)
+    }
+
+    var answerDrafts: [AnswerDraftID: String] {
+        guard let scope = chatScope else { return [:] }
+        return answersByPairing[scope] ?? [:]
+    }
+
+    func saveAnswer(_ text: String, for id: AnswerDraftID, scope: String?, page: String) {
+        guard let scope, scope == chatScope else { return }
+        loadAnswers()
+        var answers = answerDrafts
+        answers[id] = text.isEmpty ? nil : text
+        answersByPairing[scope] = answers
+        guard !usesDemoData, let record = pairedRecord else { return }
+        do {
+            try DiffReviews.shared.writer.saveAnswer(text, for: id, machineId: record.machineId, deviceId: record.deviceId)
+        }
+        catch { setNotice(.init(kind: .failed, text: "Couldn’t save your answer on this phone. Copy it before closing the app."), for: page) }
+    }
     /// Passkey setup and lock feedback, shown in Settings only.
     var passkeyMessage: PasskeyMessage?
     /// What the passkey ceremony running now signs, in the Mac's words (shown above the system sheet).
@@ -427,6 +452,7 @@ final class CompanionAppState {
     @ObservationIgnored private var glanceReadAt: [String: Date] = [:]
     @ObservationIgnored private var noticeClear: [String: Task<Void, Never>] = [:]
     @ObservationIgnored private let snapshots = CompanionSnapshotStore.standard()
+    @ObservationIgnored private var restoringSnapshots: Task<Void, Never>?
     @ObservationIgnored private var snapshotTask: Task<Void, Never>?
     @ObservationIgnored private var snapshotWriteTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Bool, Never>?
@@ -435,12 +461,15 @@ final class CompanionAppState {
         didSet {
             discardedOnBackground.removeAll()
             needsForegroundRefresh = false
+            invalidateAppBadge()
             resetScrollHold()
             archiveVisibility = ArchiveVisibility()
             archiveFailure = nil
             lastPages = nil
+            canvasDrafts = [:]
             liveFleetAgain = []
             shelfFeed.reset()
+            leadSettings.clear()
             directReads.reset()
             shelfNeeds.reset()
             shelfTiles = []
@@ -474,6 +503,7 @@ final class CompanionAppState {
     @ObservationIgnored var debugScreen: String?
     /// DEBUG-only: `--scroll-bench` data source emitting 10 live events/s without touching Keychain or network.
     @ObservationIgnored var debugBenchSource: DebugScrollBenchSource?
+    private(set) var commandFixtureAnswer: ((Result<Void, Error>) -> Void)?
     /// DEBUG-only: a `--debug-state` is on screen; nothing dials, reads come from the demo fixtures, nothing is saved.
     @ObservationIgnored private var debugFrozen = false
     /// DEBUG-only: JSON fields laid over a task's step cards (protected work, an exception), keyed by task.
@@ -521,13 +551,11 @@ final class CompanionAppState {
         if let i = args.firstIndex(of: "--screen"), i + 1 < args.count {
             debugScreen = args[i + 1]
         }
-        #endif
-        #if DEBUG
         if DebugScrollBench.isEnabled {
             startScrollBench()
         } else if args.contains("--demo") {
             enterDemoMode()
-        } else {
+        } else if protectedData.available {
             restoreSavedWorkspace()
         }
         #else
@@ -579,6 +607,7 @@ final class CompanionAppState {
     /// What the Canvas's reads belong to: when it changes (another pairing, removed, refused, demo in or out), the
     /// Canvas drops everything it read and closes (CanvasStore.swift).
     var canvasSession: String { "\(epoch)|\(activeMacID ?? "-")|\(pairedRecord?.deviceId ?? "-")|\(isTerminal)|\(connection == .unpaired)|\(usesDemoData)" }
+    var canvasDrafts: [String: [(pin: CanvasPin, receipt: String)]] = [:]
     @ObservationIgnored var lastPages: (session: String, list: RecentPages)?
     var isPaired: Bool { pairedRecord != nil }
 
@@ -599,9 +628,18 @@ final class CompanionAppState {
         return try await fetch { try await $0.appearance(value, migrate: migrate) }
     }
 
+    private(set) var leadSettingsRevision = 0
+    let leadSettings = LeadSettingsCache<AgentSettings>()
+
+    func leadScope(_ project: String) -> String { (chatScope ?? "") + "\u{0}" + project }
+
     func saveSampleLead(_ change: ModelChange) async throws -> AgentSettings {
         guard isDemoMode, change.role == "lead" else { throw OfflineError() }
-        return try await demoSource.saveSampleLead(change)
+        let saved = try await demoSource.saveSampleLead(change)
+        leadSettings.clear()
+        leadSettings.remember(saved, scope: leadScope(saved.project))
+        leadSettingsRevision += 1
+        return saved
     }
 
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings {
@@ -630,10 +668,13 @@ final class CompanionAppState {
             try await self.changeProof($0, session: session, demo: false)
         }) { assertion in
             guard self.isCurrent(ticket, session), pairing == self.chatScope else { throw CompanionMacRoutingError.notActive }
+            guard self.isActive, !Task.isCancelled else { throw CancellationError() }
             return try await session.source.setModel(change, challenge: challenge.challenge, assertion: assertion)
         }
-        guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
-        if change.role == "lead" { leadChat.leadSettingChanged() }
+        guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        leadSettings.clear()
+        leadSettings.remember(result, scope: leadScope(result.project))
+        if change.role == "lead" { leadSettingsRevision += 1; leadChat.leadSettingChanged() }
         return result
     }
 
@@ -817,6 +858,8 @@ final class CompanionAppState {
 
     func enterDemoMode() {
         SystemRouter.shared.cancelAlert()
+        flushBeforeLeavingMac()
+        DiffReviews.shared.clear()
         cancelPairing()
         cancelRetry()
         epoch += 1
@@ -839,6 +882,7 @@ final class CompanionAppState {
 
     func exitDemoMode() {
         SystemRouter.shared.cancelAlert()
+        DiffReviews.shared.clear()
         epoch += 1
         connectionGeneration &+= 1
         roadmapGuard.resetSession()
@@ -861,16 +905,16 @@ final class CompanionAppState {
         publishSurfaces()
     }
 
-    /// Launch: the one-Mac layout migrates first (automatic and lossless), then the Mac last on screen comes back.
     func protectedDataChanged(_ available: Bool) {
         guard protectedData.changed(to: available, live: !usesDemoData && pairing == .idle) else { return }
         if connection == .unpaired { restoreSavedWorkspace() }
         if lockState == .open && (connection == .connecting || isOffline) { startBackgroundReconnect() }
     }
 
+    /// Launch: the one-Mac layout migrates first (automatic and lossless), then the Mac last on screen comes back.
     private func restoreSavedWorkspace() {
         // Copies of dropped files an earlier build kept in the temporary folder.
-        ChatDrops.sweepLegacyCopies()
+        Task.detached(priority: .utility) { ChatDrops.sweepLegacyCopies() }
         if pairings.migrateIfNeeded() == .unreadableLayout {
             // Saved pairings exist but can't be read: shown as none, and nothing here may replace them.
             connection = .unpaired
@@ -878,23 +922,46 @@ final class CompanionAppState {
             return
         }
         syncMacs()
-        for mac in macs {
-            if let snapshot = snapshots.load(machineId: mac.record.machineId, deviceId: mac.record.deviceId) { macSnapshots[mac.id] = snapshot }
-        }
         guard let mac = pairings.active ?? macs.max(by: { $0.lastUsedAt < $1.lastUsedAt }) else {
             connection = .unpaired
             return
         }
-        activate(mac)
+        activate(mac, launching: true)
         cover()
+        let others = macs.filter { $0.id != mac.id }
+        let store = snapshots
+        restoringSnapshots = Task { [weak self] in
+            for other in others {
+                let record = other.record
+                let loaded = await Task.detached(priority: .utility) {
+                    store.load(machineId: record.machineId, deviceId: record.deviceId)
+                }.value
+                guard let self, !self.isDebugFrozen else { return }
+                guard let loaded, self.activeMacID != other.id,
+                      self.macSnapshots[other.id] == nil, self.macReach[other.id] != .refused,
+                      self.pairings.mac(other.id)?.scope == other.scope,
+                      !store.tombstones.isBuried(other.scope) else { continue }
+                self.macSnapshots[other.id] = loaded
+            }
+            self?.restoringSnapshots = nil
+            self?.publishSurfaces()
+        }
     }
 
     // MARK: Offline snapshot (U11)
 
     /// What this pairing showed last time, under its "Last updated" time.
     private func restoreSnapshot(for record: PairedWorkspaceRecord) {
-        guard let snapshot = snapshots.load(machineId: record.machineId, deviceId: record.deviceId) else { return }
-        if let id = activeMacID { macSnapshots[id] = snapshot }
+        guard !isTerminal else { return }
+        let cached = activeMacID.flatMap { macSnapshots[$0] }
+        let snapshot: CompanionSnapshot?
+        if let cached, cached.machineId == record.machineId, cached.deviceId == record.deviceId {
+            snapshot = cached
+        } else {
+            snapshot = snapshots.load(machineId: record.machineId, deviceId: record.deviceId)
+            if let id = activeMacID { macSnapshots[id] = snapshot }
+        }
+        guard let snapshot else { return }
         liveStore.restore(from: snapshot, demo: false)
         lastWrittenSnapshot = snapshot
         lastUpdated = snapshot.savedAt
@@ -915,11 +982,16 @@ final class CompanionAppState {
             guard !Task.isCancelled, let self, self.epoch == started, self.pairedRecord == record, !self.isDemoMode,
                   !self.isTerminal
             else { return }
+            self.snapshotTask = nil
             self.writeSnapshot(record: record)
         }
     }
 
     private func writeSnapshot(record: PairedWorkspaceRecord, synchronous: Bool = false) {
+        if synchronous {
+            snapshotTask?.cancel()
+            snapshotTask = nil
+        }
         let now = lastUpdated ?? Date()
         let snapshot = liveStore.exportSnapshot(
             machineId: record.machineId,
@@ -932,23 +1004,29 @@ final class CompanionAppState {
         )
         // Skip disk writes and @Observable macSnapshots mutations when snapshot content is unchanged.
         if let previous = lastWrittenSnapshot, Self.sameSnapshotContent(previous, snapshot) {
-            return
+            guard synchronous, snapshotWriteTask != nil else { return }
+        } else {
+            lastWrittenSnapshot = snapshot
+            if let id = activeMacID { macSnapshots[id] = snapshot }
+            publishSurfaces()
         }
-        lastWrittenSnapshot = snapshot
-        if let id = activeMacID { macSnapshots[id] = snapshot }
-        publishSurfaces()
         let store = snapshots
         let rev = store.nextRevision(machineId: record.machineId, deviceId: record.deviceId)
         if synchronous {
             snapshotWriteTask?.cancel()
             snapshotWriteTask = nil
-            _ = try? store.save(snapshot, revision: rev)
+            if (try? store.save(snapshot, revision: rev)) != true { lastWrittenSnapshot = nil }
         } else {
-            let previous = snapshotWriteTask
-            snapshotWriteTask = Task.detached(priority: .utility) {
-                await previous?.value
+            snapshotWriteTask?.cancel()
+            let started = epoch
+            snapshotWriteTask = Task { [weak self] in
                 guard !Task.isCancelled else { return }
-                _ = try? store.save(snapshot, revision: rev)
+                let saved = await Task.detached(priority: .utility) {
+                    (try? store.save(snapshot, revision: rev)) == true
+                }.value
+                guard !Task.isCancelled, let self, self.epoch == started else { return }
+                self.snapshotWriteTask = nil
+                if !saved { self.lastWrittenSnapshot = nil }
             }
         }
     }
@@ -983,10 +1061,13 @@ final class CompanionAppState {
             snapshotWriteTask?.cancel()
             snapshotWriteTask = nil
         }
+        leadChat.retire(scope: mac.scope)
+        CompanionPushCoordinator.shared.forgetActivities(scope: mac.scope)
         snapshots.delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionThreadSnapshotStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionChatBookStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
-        CompanionDiffDraftStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
+        DiffReviews.shared.discard(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
+        answersByPairing[mac.scope] = nil
         CanvasImageCache.standard().delete(scope: mac.scope)
         macSnapshots[mac.id] = nil
         publishSurfaces()
@@ -1066,6 +1147,7 @@ final class CompanionAppState {
     /// wiped). Throws (so nothing is stored and the Mac's pending row expires) when a newer scan took over.
     private func storePairing(_ keys: CompanionPairingKeys, attempt: UInt64) throws {
         guard pairingGate.mayComplete(attempt) else { throw CancellationError() }
+        flushBeforeLeavingMac()
         let (mac, replaced) = try pairings.add(keys)
         SystemRouter.shared.cancelAlert()
         pairingGate.finishing(attempt: attempt)
@@ -1176,6 +1258,8 @@ final class CompanionAppState {
                 return true
             }
         }
+        guard isCurrent(ticket, session), !isDemoMode, !isTerminal else { return false }
+        if let running = connectTask { return await running.value && isCurrent(ticket, session) }
         let task = Task { await performConnect(quiet: quiet, ticket: ticket, session: session) }
         connectTask = task
         let ok = await task.value
@@ -1202,26 +1286,16 @@ final class CompanionAppState {
             scheduleRetry()
             return
         }
-        let keys: [Data]
-        switch pairings.keys(for: session.id) {
-        case .present(let values):
-            keys = values
-        case .missing:
-            forgetMac(session.id, notice: "This \(CompanionDeviceName.current)'s pairing keys are missing — pair again.")
-            return
-        case .partial:
-            becomeTerminal(.damaged)
-            return
-        case .unavailable:
-            connection = .unreachable(hint: .keychainUnavailable)
-            scheduleRetry()
-            return
-        }
         let task = Task<Bool, Never> { [weak self] in
             guard let self else { return false }
             if let glance = session.glance { await glance.value }
             guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
                   !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle else { return false }
+            let outcome = await self.pairings.loadKeys(for: session.id)
+            guard !Task.isCancelled, self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+                  !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle,
+                  self.pairedRecord == record, self.pairings.mac(session.id)?.record == record,
+                  let keys = self.connectionKeys(outcome, for: session) else { return false }
             if await session.client.isConnected {
                 let live = await session.client.liveSession
                 guard let live,
@@ -1245,7 +1319,7 @@ final class CompanionAppState {
                 }
                 return true
             }
-            guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+            guard !Task.isCancelled, self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
                   !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle,
                   self.pairedRecord == record, self.pairings.mac(session.id)?.record == record
             else { return false }
@@ -1257,6 +1331,13 @@ final class CompanionAppState {
             return await withCheckedContinuation { continuation in
                 Task {
                     await self.installConfirmation(session)
+                    guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+                          self.isActive, !self.isDemoMode, !self.isTerminal, self.pairing == .idle,
+                          UIApplication.shared.isProtectedDataAvailable, self.pairedRecord == record,
+                          self.pairings.mac(session.id)?.record == record else {
+                        continuation.resume(returning: false)
+                        return
+                    }
                     await session.client.connectInBackground(
                         record: record,
                         devicePsk: keys[0],
@@ -1332,6 +1413,27 @@ final class CompanionAppState {
         sessions.current(ticket) === session
     }
 
+    // Only interpret a missing or partial set after rechecking the session and protected data.
+    private func connectionKeys(_ outcome: CompanionKeychain.ReadOutcome, for session: MacSession) -> [Data]? {
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            connection = .unreachable(hint: .keychainUnavailable)
+            scheduleRetry()
+            return nil
+        }
+        switch outcome {
+        case .present(let values):
+            return values
+        case .missing:
+            forgetMac(session.id, notice: "This \(CompanionDeviceName.current)'s pairing keys are missing — pair again.")
+        case .partial:
+            becomeTerminal(.damaged)
+        case .unavailable:
+            connection = .unreachable(hint: .keychainUnavailable)
+            scheduleRetry()
+        }
+        return nil
+    }
+
     private func performConnect(quiet: Bool, ticket: MacSessions.Ticket, session: MacSession) async -> Bool {
         guard let record = pairedRecord, isCurrent(ticket, session), let mac = pairings.mac(session.id), mac.record == record else { return false }
         let started = epoch, startedConnect = connectEpoch
@@ -1341,28 +1443,17 @@ final class CompanionAppState {
             scheduleRetry()
             return false
         }
-        let keys: [Data]
-        switch pairings.keys(for: session.id) {
-        case .present(let values):
-            keys = values
-        case .missing:
-            // A restored backup (keys never leave this iPhone) or a wiped keychain: nothing to connect with.
-            forgetMac(session.id, notice: "This \(CompanionDeviceName.current)'s pairing keys are missing — pair again.")
-            return false
-        case .partial:
-            becomeTerminal(.damaged)
-            return false
-        case .unavailable:
-            connection = .unreachable(hint: .keychainUnavailable)
-            scheduleRetry()
-            return false
-        }
+        let keyOutcome = await pairings.loadKeys(for: session.id)
+        await installConfirmation(session)
+        guard !Task.isCancelled, isActive, started == epoch, startedConnect == connectEpoch, !isDemoMode, !isTerminal,
+              pairedRecord == record, isCurrent(ticket, session), pairings.mac(session.id)?.record == record
+        else { return false }
+        guard let keys = connectionKeys(keyOutcome, for: session) else { return false }
         if !quiet, !isConnectedState {
             connection = .connecting
         }
         connectionGeneration &+= 1
         do {
-            await installConfirmation(session)
             let result = try await session.client.connect(record: record, devicePsk: keys[0], phoneNoisePriv: keys[1], deviceRelayPriv: keys[2])
             guard started == epoch, startedConnect == connectEpoch, pairedRecord == record, !isDemoMode, isCurrent(ticket, session) else {
                 // Another Mac is on screen now: this one isn't kept connected (nor read) behind it.
@@ -1447,8 +1538,9 @@ final class CompanionAppState {
         if let id = activeMacID, let mac = pairings.mac(id) {
             if case .refused = state { macReach[id] = .refused }
             dropData(for: mac)
+        } else {
+            leadChat.forget()
         }
-        leadChat.forget()
         DiffReviews.shared.clear()
         ResultImages.shared.clear()
         liveStore.reset()
@@ -1554,13 +1646,18 @@ final class CompanionAppState {
 
     func handleForeground() async {
         let wasActive = isActive
+        let life = lifecycle
         isActive = true
         // Back within the grace: the socket is still open, so the checks below find it alive.
         cancelPendingDisconnect()
         if !wasActive {
+            invalidateAppBadge()
             leadChat.foreground()
             leadChat.attachmentLoader.macReachable()
-            if supportsChangeSessions, let session = sessions.active { await activity("foreground", session) }
+            if supportsChangeSessions, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
+                await activity("foreground", session)
+                guard isActive, life == lifecycle, isCurrent(ticket, session) else { return }
+            }
         }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically {
@@ -1571,16 +1668,21 @@ final class CompanionAppState {
         guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal,
               let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
         cancelRetry()
+        func stillHere() -> Bool {
+            life == lifecycle && isActive && !isDemoMode && !isTerminal && pairing == .idle && isCurrent(ticket, session)
+        }
         let clientConnected = await session.client.isConnected
-        guard isActive, !isDemoMode, !isTerminal, pairing == .idle, isCurrent(ticket, session) else { return }
+        guard stillHere() else { return }
         switch CompanionForegroundReconnectDecision.decide(
             clientConnected: clientConnected,
             appReportsConnected: connection == .connected
         ) {
         case .checkAlive:
             await session.client.checkAlive()
+            guard stillHere() else { return }
             // A lock still owed from leaving. Covered: the unlock sends it first.
             if lockState == .open { await payOwedLock() }
+            guard stillHere() else { return }
             if liveEventsTask == nil { restartLiveEvents() }
             if needsForegroundRefresh || !discardedOnBackground.isEmpty {
                 let dropped = discardedOnBackground
@@ -1626,29 +1728,29 @@ final class CompanionAppState {
         stopLiveEvents()
         lifecycle += 1
         leadChat.background()
+        DiffReviews.shared.flush()
         cancelRetry()
         if let record = pairedRecord, !isDemoMode, !isTerminal, !isDebugFrozen {
             writeSnapshot(record: record, synchronous: true)
         }
         guard !isDemoMode, pairing == .idle else { return }
+        // Foreground can start another connect while the Mac is acknowledging the lock.
+        connectEpoch += 1
+        connectTask = nil
+        let life = lifecycle
         if supportsChangeSessions, let session = sessions.active {
             cover()
             let task = UIApplication.shared.beginBackgroundTask(withName: "Pause phone session")
             await activity("background", session)
             if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
-        } else { await lockOnLeave() }
-        guard !isActive else { return }
-        // A connect still in flight belongs to the old epoch: retire it, so foreground starts a fresh one instead of
-        // joining it. Once the socket closes, reads in flight fail with `closed` and keep their last good state (see
-        // failurePhase).
-        connectEpoch += 1
-        connectTask = nil
+        } else {
+            await lockOnLeave()
+        }
+        guard !isActive, life == lifecycle else { return }
         disconnectAfterGrace()
     }
 
-    /// Leaving: close every Mac's socket after `AppLockPolicy.backgroundDisconnectGrace` (the Mac's LEAVE_LOCK_GRACE_MS),
-    /// so a quick app switch reads on without reconnecting. Only the socket waits; the approvals window already ended
-    /// (lockOnLeave). Foreground cancels it; iOS ending the background time closes it at once.
+    /// Keep sockets open briefly so a quick app switch can resume without reconnecting.
     private func disconnectAfterGrace() {
         cancelPendingDisconnect()
         guard !isActive else { return }
@@ -2098,19 +2200,24 @@ final class CompanionAppState {
 
     func decideFlow(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async -> FlowDecisionResult {
         guard !actionInFlight else { return .failed("Another action is still finishing.") }
-        guard canRunActions else { return .failed("Approvals are paused until your Mac is back. Nothing is queued.") }
+        guard canRunActions else { return .failed("You’re offline. Nothing was sent.") }
         // The Mac on screen when the person tapped (the demo's own source in the demo), as plan approvals do.
         let demo = isDemoMode || isDebugFrozen
         let ticket = sessions.ticket()
         let session = demo ? nil : sessions.current(ticket)
         guard demo || session != nil else { return .failed("Your Mac isn't connected right now.") }
         let source: any CompanionDataSource = session?.source ?? demoSource
-        let stillCurrent = { session == nil || self.isCurrent(ticket, session!) }
+        let scope = chatScope
+        let stillCurrent = { self.chatScope == scope && (session.map { self.isCurrent(ticket, $0) } ?? demo) }
         actionInFlight = true
-        defer { actionInFlight = false }
+        let asked = alwaysAsk
+        defer { finishPhoneWrite(session, ticket: ticket, asked: asked) }
         do {
-            let outcome = try await FlowDecisionRunner.run(read, choice: choice, note: note, source: source) { challenge in
-                try await self.changeProof(challenge, session: session, demo: demo)
+            let outcome = try await FlowDecisionRunner.run(read, choice: choice, note: note, source: source,
+                submissions: session?.submissions, allowSession: { !self.alwaysAsk && session?.lockOwed == false },
+                current: { stillCurrent() && self.isActive }) { challenge in
+                guard stillCurrent(), self.isActive, !Task.isCancelled else { throw CancellationError() }
+                return try await self.changeProof(challenge, session: session, demo: demo)
             }
             guard stillCurrent() else { return .failed("Your Mac changed. Nothing was decided here.") }
             switch outcome {
@@ -2118,13 +2225,14 @@ final class CompanionAppState {
                 await loadInbox(.needsYou, quiet: true)
                 return .done(said)
             case .changed(let fresh):
-                flowDecision = fresh
+                if flowDecision == read { flowDecision = fresh }
                 return .changed
             }
         } catch {
             guard stillCurrent() else { return .failed("Your Mac changed. Nothing was decided here.") }
             await loadInbox(.needsYou, quiet: true)
-            if let failure = ApprovalCopy.failure(error, verb: .approve) {
+            guard stillCurrent() else { return .failed("Your Mac changed. Nothing was decided here.") }
+            if let failure = ApprovalCopy.responseFailure(error) {
                 if failure.kind == .outcomeUnknown { outcomeUnknownMessage = failure.message }
                 return .failed(failure.message)
             }
@@ -2138,6 +2246,13 @@ final class CompanionAppState {
         guard changed || lastUpdated == nil else { return }
         lastUpdated = Date()
         scheduleSnapshot()
+    }
+
+    // APNs can change the badge independently of the last successful inbox read.
+    func invalidateAppBadge() {
+        badgeFloor = readSequence
+        scrollGate.dropDeferred(key: "appBadge")
+        CompanionPushCoordinator.shared.badgeWriter.reset()
     }
 
     /// A failure seen while backgrounded is the socket closing on purpose: keep the last good state.
@@ -2250,7 +2365,12 @@ final class CompanionAppState {
                 scrollGate.applyOrDefer(key: "inbox:\(view.rawValue)", scope: holdScope, version: seq, apply)
             }
             if asked.project == nil, let badge = page.alertBadge, isActive, !isDemoMode, !isDebugFrozen {
-                try? await UNUserNotificationCenter.current().setBadgeCount(badge)
+                // Always replace the queued count, even when it returns to the last applied value.
+                scrollGate.applyOrDefer(key: "appBadge", scope: holdScope, version: seq) { [weak self] in
+                    guard let self, seq > self.badgeFloor, self.currentScrollScope == holdScope else { return }
+                    self.badgeFloor = seq
+                    CompanionPushCoordinator.shared.badgeWriter.submit(badge)
+                }
             }
         } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
             // The project went out of view (removed, or this account lost it): back to every project.
@@ -2456,25 +2576,49 @@ final class CompanionAppState {
 
     /// The run's recent records and a live stream after them. Ending the stream stops watching only. Opening it again
     /// (after the app comes back) starts from the run's latest window, so nothing is shown twice.
-    func openWatch(run: Int, file: LiveStreamFile? = nil) async throws -> (records: [LiveRecord], stream: AsyncThrowingStream<LiveRecord, Error>) {
+    func openWatch(run: Int, file: LiveStreamFile? = nil) async throws -> (records: [LiveRecord], live: Bool, stream: AsyncThrowingStream<LiveRecord, Error>) {
         #if DEBUG
         if let benchSource = debugBenchSource {
             let window = try await benchSource.runWindow(run: run, cursor: nil, file: file)
             let stream = try await benchSource.watchRun(run: run, cursor: window.window.cursor, file: file)
-            return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
+            return ((window.window.records ?? []).filter { $0.kind != .other }, window.live, stream)
         }
         #endif
         if isDemoMode || isDebugFrozen {
             let window = try await demoSource.runWindow(run: run, cursor: nil, file: file)
+            #if DEBUG
+            if run == 41, debugPatches["t-live-watch"]?["headline"] as? String == "Reviewing" {
+                let records = Self.reviewLines.map { LiveRecord(kind: .progress, text: [$0]) }
+                return (file == .sub ? [] : records, true, AsyncThrowingStream { _ in })
+            }
+            let options = ProcessInfo.processInfo.arguments
+            if file == .sub && options.contains("--watch-empty") { return ([], false, AsyncThrowingStream { $0.finish() }) }
+            if options.contains("--watch-stopped") {
+                return (window.window.records ?? [], false, AsyncThrowingStream { _ in })
+            }
+            let failed = options.contains("--watch-failed")
+            if failed || options.contains("--watch-finished") {
+                var records = window.window.records ?? []
+                if file == .sub {
+                    records.append(.init(kind: .done, stepId: "sub-2", ok: !failed, stream: 2))
+                    records.append(.init(kind: .end, ok: true, stream: 1))
+                    records.append(.init(kind: .end, ok: !failed, stream: 2))
+                }
+                return (records, false, AsyncThrowingStream { $0.finish() })
+            }
+            #endif
             let stream = try await demoSource.watchRun(run: run, cursor: window.window.cursor, file: file)
-            return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
+            return ((window.window.records ?? []).filter { $0.kind != .other }, window.live, stream)
         }
         // Both steps on one Mac's session: the window's cursor never goes to another Mac.
         guard let ticket = sessions.ticket() else { throw OfflineError() }
         let window = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: file) }
+        if !window.live && window.window.more != true {
+            return ((window.window.records ?? []).filter { $0.kind != .other }, false, AsyncThrowingStream { $0.finish() })
+        }
         let cursor = window.window.cursor
         let stream = try await fetch(ticket) { try await $0.watchRun(run: run, cursor: cursor, file: file) }
-        return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
+        return ((window.window.records ?? []).filter { $0.kind != .other }, window.live, stream)
     }
 
     /// Whether this Mac carries a run's main log and its helpers' on one watch (`watches.v2`).
@@ -2487,22 +2631,27 @@ final class CompanionAppState {
 
     /// The run's recent records from both logs and one live stream after them (`file: "all"`): watching a build takes
     /// one of the Mac's watches, so the Lead tab's chat watch fits beside it.
-    func openWatchAll(run: Int) async throws -> (main: [LiveRecord], sub: [LiveRecord], stream: AsyncThrowingStream<TaggedLiveRecord, Error>) {
+    func openWatchAll(run: Int) async throws -> (main: [LiveRecord], sub: [LiveRecord], live: Bool, stream: AsyncThrowingStream<TaggedLiveRecord, Error>) {
         #if DEBUG
         if let benchSource = debugBenchSource {
             let main = try await benchSource.runWindow(run: run, cursor: nil, file: .main)
             let sub = try? await benchSource.runWindow(run: run, cursor: nil, file: .sub)
             let stream = try await benchSource.watchRunAll(run: run, cursor: main.window.cursor, subCursor: sub?.window.cursor)
-            return ((main.window.records ?? []).filter { $0.kind != .other }, (sub?.window.records ?? []).filter { $0.kind != .other }, stream)
+            return ((main.window.records ?? []).filter { $0.kind != .other }, (sub?.window.records ?? []).filter { $0.kind != .other }, main.live, stream)
         }
         #endif
         guard let ticket = sessions.ticket() else { throw OfflineError() }
         let main = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .main) }
         // A run without helpers (or one on another computer) has no helpers' window: the watch still opens.
         let sub = try? await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .sub) }
+        let records = (main.window.records ?? []).filter { $0.kind != .other }
+        let helpers = (sub?.window.records ?? []).filter { $0.kind != .other }
+        if !main.live && main.window.more != true && sub?.window.more != true {
+            return (records, helpers, false, AsyncThrowingStream { $0.finish() })
+        }
         let mainCursor = main.window.cursor, subCursor = sub?.window.cursor
         let stream = try await fetch(ticket) { try await $0.watchRunAll(run: run, cursor: mainCursor, subCursor: subCursor) }
-        return ((main.window.records ?? []).filter { $0.kind != .other }, (sub?.window.records ?? []).filter { $0.kind != .other }, stream)
+        return (records, helpers, main.live, stream)
     }
 
     // MARK: Live updates (workspace.events)
@@ -3054,8 +3203,12 @@ final class CompanionAppState {
     func syncPushTokens() async {
         guard !isDemoMode, !isDebugFrozen, connection == .connected else { return }
         guard macFeatures?.contains(PushFeature.registerFlag) == true else { return }
-        let requests = CompanionPushCoordinator.shared.pendingRegistrations()
+        guard let ticket = sessions.ticket() else { return }
+        let push = CompanionPushCoordinator.shared
+        let requests = await push.pendingRegistrations()
         for request in requests {
+            guard isCurrent(ticket), !Task.isCancelled else { return }
+            guard push.isCurrent(request) else { continue }
             await sendPushRegistration(request)
         }
     }
@@ -3246,13 +3399,13 @@ final class CompanionAppState {
     }
 
     @discardableResult
-    func perform(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> Bool {
-        await performApprovalResult(intent, shownTerms: shownTerms) != nil
+    func perform(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil, on page: String? = nil) async -> Bool {
+        await performApprovalResult(intent, shownTerms: shownTerms, on: page) != nil
     }
 
-    private func performApprovalResult(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil) async -> ApprovalOutcome? {
+    private func performApprovalResult(_ intent: ApprovalIntent, shownTerms: ApprovalTerms? = nil, on page: String? = nil) async -> ApprovalOutcome? {
         guard !actionInFlight else { return nil }
-        let task = intent.task
+        let task = page ?? intent.task
         setNotice(nil, for: task)
         outcomeUnknownMessage = nil
         guard canRunActions else {
@@ -3448,8 +3601,17 @@ final class CompanionAppState {
             return (ok, ok ? "Answered: \(choice.label)." : (taskNotices[taskId]?.text ?? "Couldn't save your answer."))
 
         case "unhold-task":
-            guard let taskId = choice.taskId else { return (false, "Missing task id.") }
-            let ok = await unholdTask(taskId: taskId, holdId: choice.holdId)
+            guard let taskId = choice.taskId, let hold = choice.holdId, let owner = actOwner(),
+                  let cards = try? await owner.source.taskSteps(task: taskId), owns(owner.ticket, owner.session)
+            else { return (false, "Couldn’t check this hold. Try again.") }
+            guard cards.scopedHolds == true else {
+                openUpdateRoute(.updates)
+                return (false, "Check for updates before releasing this hold.")
+            }
+            guard cards.task.id == taskId, cards.scopedRelease?.id == hold, cards.held?.id == hold else {
+                return (false, "This hold changed. Review the task again.")
+            }
+            let ok = await unholdTask(taskId: taskId, holdId: hold)
             if ok { await loadDecideDeck(quiet: true) }
             return (ok, ok ? "Hold released." : (taskNotices[taskId]?.text ?? "Couldn't release the hold."))
 
@@ -3842,19 +4004,39 @@ final class CompanionAppState {
     func isCurrent(_ ticket: MacSessions.Ticket?) -> Bool { sessions.current(ticket) != nil }
 
     func respond(_ response: TaskResponse, on page: String) async -> Bool {
-        guard !actionInFlight, canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket),
-              steps(page).value?.task.id == response.task, !usesDemoData else { return false }
+        guard !actionInFlight, steps(page).value?.task.id == response.task else { return false }
+        guard !usesDemoData else {
+            setNotice(.init(kind: .failed, text: "This is a demo. Nothing was sent."), for: page)
+            return false
+        }
+        guard canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket) else {
+            setNotice(.init(kind: .failed, text: "You’re offline. Nothing was sent."), for: page)
+            return false
+        }
         actionInFlight = true
         let asked = alwaysAsk
         defer { finishPhoneWrite(session, ticket: ticket, asked: asked) }
         clearNotice(for: page)
+        outcomeUnknownMessage = nil
         do {
-            let request = try await session.source.taskChallenge(response)
-            guard isCurrent(ticket, session) else { return false }
-            guard response.matches(request) else { throw ApprovalLocalRefusal("The task changed. Review it again.") }
-            let key = UUID().uuidString.lowercased()
-            try await submitTaskProof(request, session: session, ticket: ticket) { assertion in
-                try await session.source.respond(response, challenge: request.challenge, assertion: assertion, key: key)
+            try await session.submissions.submit(response, allowSession: { !self.alwaysAsk && !session.lockOwed }, challenge: {
+                let request = try await session.source.taskChallenge(response)
+                guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+                guard response.matches(request) else { throw ApprovalLocalRefusal("The task changed. Review it again.") }
+                return request
+            }, confirm: { challenge in
+                guard self.isCurrent(ticket, session), self.isActive, !Task.isCancelled else { throw CancellationError() }
+                return try await self.changeProof(challenge, session: session, demo: false)
+            }) { signed in
+                guard isCurrent(ticket, session), isActive, !Task.isCancelled else { throw CancellationError() }
+                do {
+                    try await fetch(ticket) { _ in
+                        try await session.source.respond(response, challenge: signed.challenge, assertion: signed.assertion, key: signed.key)
+                    }
+                } catch is OfflineError {
+                    // The first send may have committed before reconnect failed.
+                    throw CompanionConnectionError.closed
+                }
             }
             guard isCurrent(ticket, session) else { return false }
             await refreshAfterAction(page)
@@ -3863,8 +4045,9 @@ final class CompanionAppState {
             guard isCurrent(ticket, session) else { return false }
             await refreshAfterAction(page)
             guard isCurrent(ticket, session) else { return false }
-            if let failure = ApprovalCopy.failure(error, verb: .approve) {
-                setNotice(.init(kind: .failed, text: failure.message), for: page)
+            if let failure = ApprovalCopy.responseFailure(error) {
+                if failure.kind == .outcomeUnknown { outcomeUnknownMessage = failure.message }
+                else { setNotice(.init(kind: .failed, text: failure.message), for: page) }
             }
             return false
         }
@@ -3880,8 +4063,8 @@ final class CompanionAppState {
     }
 
     @discardableResult
-    func unholdTask(taskId: String, holdId: Int?) async -> Bool {
-        await runWorkControl(task: taskId, action: .unhold(task: taskId, hold: holdId), confirmMessage: "Hold released. Back in queue.") { source, key in
+    func unholdTask(taskId: String, holdId: Int?, on page: String? = nil) async -> Bool {
+        await runWorkControl(task: page ?? taskId, action: .unhold(task: taskId, hold: holdId), confirmMessage: "Hold released. Back in queue.") { source, key in
             _ = try await source.unholdTask(TaskUnholdRequest(task: taskId, hold: holdId, idempotencyKey: key))
         }
     }
@@ -3914,18 +4097,18 @@ final class CompanionAppState {
     }
 
     @discardableResult
-    func requeueTask(taskId: String, run: Int?, digest: String?, note: String?) async -> Bool {
+    func requeueTask(taskId: String, run: Int?, digest: String?, note: String?, on page: String? = nil) async -> Bool {
         let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
         let clean = (trimmed?.isEmpty == false) ? trimmed : nil
-        return await runWorkControl(task: taskId, action: .requeue(task: taskId, run: run, digest: digest, note: clean),
+        return await runWorkControl(task: page ?? taskId, action: .requeue(task: taskId, run: run, digest: digest, note: clean),
                                     confirmMessage: clean == nil ? "Retrying build." : "Retrying build with your note.") { source, key in
             _ = try await source.requeueTask(TaskRequeueRequest(task: taskId, run: run, digest: digest, note: clean, idempotencyKey: key))
         }
     }
 
     @discardableResult
-    func planTaskAgain(taskId: String, incident: Int) async -> Bool {
-        await runWorkControl(task: taskId, action: .plan(task: taskId, incident: incident), confirmMessage: "Planning again.") { source, key in
+    func planTaskAgain(taskId: String, incident: Int, on page: String? = nil) async -> Bool {
+        await runWorkControl(task: page ?? taskId, action: .plan(task: taskId, incident: incident), confirmMessage: "Planning again.") { source, key in
             _ = try await source.planTaskAgain(TaskPlanAgainRequest(task: taskId, incident: incident, idempotencyKey: key))
         }
     }
@@ -4061,7 +4244,7 @@ final class CompanionAppState {
     }
 
     @discardableResult
-    func declineDecision(taskId: String, cards: StepCards, note: String?, onOpenOnMac: () -> Void) async -> Bool {
+    func declineDecision(taskId: String, cards: StepCards, note: String?) async -> Bool {
         let feedback = FeedbackNote(note ?? "")
         let cleanNote = feedback.optionalText
         if let run = cards.liveRun {
@@ -4270,14 +4453,17 @@ final class CompanionAppState {
 
     /// Step one of a finishing act: a live challenge for what the person tapped, with the terms the Mac read for it.
     /// Nothing is signed or sent beyond the read.
-    func prepareFinish(_ request: FinishRequest) async throws -> PreparedFinish {
+    func prepareFinish(_ request: FinishRequest, recoveryKey: String? = nil) async throws -> PreparedFinish {
         guard canRunActions else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
         let demo = isDemoMode || isDebugFrozen
         let ticket = sessions.ticket()
         let session = demo ? nil : sessions.current(ticket)
         guard demo || session != nil else { throw ApprovalLocalRefusal("Your Mac is offline. Nothing is queued.") }
         let source: any CompanionDataSource = session?.source ?? demoSource
-        let prepared = try PreparedFinish.make(request, challenge: try await source.finishChallenge(request))
+        let challenge: ApprovalChallengeResponse
+        if let recoveryKey { challenge = try await source.recoveryChallenge(task: request.task, key: recoveryKey) }
+        else { challenge = try await source.finishChallenge(request) }
+        let prepared = try PreparedFinish.make(request, challenge: challenge, recoveryKey: recoveryKey)
         guard demo || isCurrent(ticket, session!) else { throw ApprovalLocalRefusal(CompanionMacRoutingError.notActive.message) }
         // Kept with the Mac that issued the challenge: confirmable only there.
         preparedFinishes.append(MacAddressed(prepared, mac: session?.id ?? "demo"))
@@ -4362,6 +4548,18 @@ final class CompanionAppState {
     private func confirmWithPasskey(_ challenge: ApprovalChallengeResponse, demo: Bool) async throws -> WebAuthnAssertion {
         signingWording = challenge.wording
         defer { signingWording = nil }
+        #if DEBUG
+        if demo && challenge.binding?.action == "commands" {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                commandFixtureAnswer = { [weak self] answer in
+                    guard let self, self.commandFixtureAnswer != nil else { return }
+                    self.commandFixtureAnswer = nil
+                    continuation.resume(with: answer)
+                }
+            }
+            return WebAuthnAssertion(credentialId: "demo", clientDataJSON: "demo", authenticatorData: "demo", signature: "demo", userHandle: "demo")
+        }
+        #endif
         if demo {
             try await Task.sleep(for: .milliseconds(700))
             return WebAuthnAssertion(credentialId: "ZGVtbw", clientDataJSON: "ZGVtbw", authenticatorData: "ZGVtbw", signature: "ZGVtbw", userHandle: "ZGVtbw")
@@ -4715,7 +4913,7 @@ final class CompanionAppState {
     /// Puts one Mac on screen: a new session generation (every ticket taken before is stale), its record and last
     /// snapshot, and a fresh state for everything else. Nothing of the previous Mac stays (caches, notices, prepared
     /// acts, comments, the Lead tab's book), and work started under it never publishes.
-    private func activate(_ mac: PairedMac) {
+    private func activate(_ mac: PairedMac, launching: Bool = false) {
         liveTerminals.clear()
         epoch += 1
         connectionGeneration &+= 1
@@ -4751,8 +4949,21 @@ final class CompanionAppState {
         localNetworkDenied = false
         connection = macReach[mac.id] == .refused ? .refused(reason: "device_revoked") : .connecting
         restoreSnapshot(for: mac.record)
-        leadChat.macChanged()
-        publishSurfaces()
+        if !launching {
+            leadChat.macChanged()
+            publishSurfaces()
+        }
+    }
+
+    private func flushBeforeLeavingMac() {
+        guard let record = pairedRecord, !usesDemoData, !isTerminal else { return }
+        scrollGate.dropDeferred(key: "appBadge")
+        scrollGate.releaseAllSurfacesAndFlush()
+        leadChat.flushBeforeLeaving()
+        DiffReviews.shared.flush()
+        if snapshotTask != nil || snapshotWriteTask != nil {
+            writeSnapshot(record: record, synchronous: true)
+        }
     }
 
     /// The Mac on screen is being left for another: its approvals window is locked over its own session (owed until it
@@ -4779,6 +4990,7 @@ final class CompanionAppState {
             return
         }
         guard let mac = pairings.mac(id) else { return }
+        flushBeforeLeavingMac()
         leaveActiveMac()
         activate(mac)
         startBackgroundReconnect()
@@ -4829,7 +5041,6 @@ final class CompanionAppState {
         if let session = sessions.retire(mac.id) {
             Task { await session.client.disconnect() }
         }
-        leadChat.retire(scope: mac.scope)
         preparedFinishes.removeAll { $0.mac == mac.id }
         preparedCards.removeAll { $0.mac == mac.id }
         glanceReadAt[mac.id] = nil
@@ -4843,12 +5054,19 @@ final class CompanionAppState {
     /// screen (its connection belongs to `reconnect`), never a retired one.
     private func connectQuietly(_ session: MacSession, mac: PairedMac) async -> Bool {
         guard sessions.active !== session, !session.retired, UIApplication.shared.isProtectedDataAvailable, !isDebugFrozen else { return false }
-        if await session.client.isConnected { return true }
-        guard case .present(let keys) = pairings.keys(for: mac.id) else { return false }
+        let connected = await session.client.isConnected
+        guard !Task.isCancelled, sessions.active !== session, !session.retired,
+              pairings.mac(mac.id)?.record == mac.record else { return false }
+        if connected { return true }
+        let keyOutcome = await pairings.loadKeys(for: mac.id)
+        await installConfirmation(session)
+        guard !Task.isCancelled, UIApplication.shared.isProtectedDataAvailable,
+              sessions.active !== session, !session.retired, pairings.mac(mac.id)?.record == mac.record,
+              case .present(let keys) = keyOutcome else { return false }
         do {
-            await installConfirmation(session)
             let result = try await session.client.connect(record: mac.record, devicePsk: keys[0], phoneNoisePriv: keys[1], deviceRelayPriv: keys[2])
-            guard !session.retired, pairings.mac(mac.id) != nil else { return false }
+            guard !session.retired, sessions.active !== session, pairings.mac(mac.id)?.record == mac.record,
+                  CompanionMacPin(record: result.record) == session.pin else { return false }
             pairings.updateRecord(mac.id, result.record)
             if let label = result.hello.workspaceLabel, !label.isEmpty { pairings.setLabel(mac.id, label) }
             syncMacs()
@@ -4857,10 +5075,14 @@ final class CompanionAppState {
         } catch {
             guard !session.retired, let current = pairings.mac(mac.id) else { return false }
             switch CompanionConnectionPolicy.verdict(for: error) {
-            case .refused:
+            case .refused(let reason):
                 // That Mac removed this iPhone: nothing of its work stays here (its slot stays until removed).
-                macReach[mac.id] = .refused
-                dropData(for: current)
+                if sessions.active === session, !isDemoMode {
+                    becomeTerminal(.refused(reason: reason))
+                } else {
+                    macReach[mac.id] = .refused
+                    dropData(for: current)
+                }
             case .damaged, .unreachable:
                 macReach[mac.id] = .unreachable
             case .superseded:
@@ -4896,6 +5118,8 @@ final class CompanionAppState {
             async let needs = session.source.workRows(view: .needsYou, cursor: nil)
             async let running = session.source.workRows(view: .running, cursor: nil)
             let (n, r) = try await (needs, running)
+            // A glance only replaces two lists. Keep the pairing's other lists and opened tasks.
+            await restoringSnapshots?.value
             guard !session.retired, let current = pairings.mac(mac.id), macReach[mac.id] != .refused else { return }
             var snapshot = macSnapshots[mac.id]
             if snapshot?.machineId != current.record.machineId || snapshot?.deviceId != current.record.deviceId {
@@ -4921,9 +5145,13 @@ final class CompanionAppState {
                 Task.detached(priority: .utility) { _ = try? store.save(snapshot, revision: rev) }
             }
         } catch {
-            if case .refused = CompanionConnectionPolicy.verdict(for: error), !session.retired, let current = pairings.mac(mac.id) {
-                macReach[mac.id] = .refused
-                dropData(for: current)
+            if case .refused(let reason) = CompanionConnectionPolicy.verdict(for: error), !session.retired, let current = pairings.mac(mac.id) {
+                if sessions.active === session, !isDemoMode {
+                    becomeTerminal(.refused(reason: reason))
+                } else {
+                    macReach[mac.id] = .refused
+                    dropData(for: current)
+                }
             }
         }
         if sessions.active !== session { await session.client.disconnect() }
@@ -4980,6 +5208,9 @@ final class CompanionAppState {
               let decoded = try? JSONDecoder().decode(StepCards.self, from: patched) else { return steps }
         return decoded
     }
+
+    private static let reviewLines = ["Part 3 of 14", "Reading Account.swift", "Running a check", "Writing findings",
+                                      "2 possible problems so far", "Part 4 of 14", "Reading Settings.swift, Session.swift"]
 
     private func applyOneDebugState(_ state: String) {
         let record = PairedWorkspaceRecord(
@@ -5073,6 +5304,26 @@ final class CompanionAppState {
             default:
                 taskNotices[task] = TaskNotice(kind: .failed, text: "Your Mac couldn't verify that passkey. Try again, or add a new passkey in Settings.")
             }
+        case "reviewing":
+            let task = "t-live-watch"
+            if let steps = try? CompanionDemoFixtures.steps(task: task), let data = try? JSONEncoder().encode(steps),
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], var cards = object["cards"] as? [[String: Any]],
+               var review = cards.first(where: { $0["key"] as? String == "build" }) {
+                let start = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(-480))
+                for i in cards.indices where ["build", "checks"].contains(cards[i]["key"] as? String ?? "") {
+                    cards[i]["state"] = "done"
+                    cards[i]["mark"] = "done"
+                    cards[i]["runs"] = [Int]()
+                    cards[i]["sentence"] = cards[i]["key"] as? String == "checks" ? "Quick check passed · 42 s" : "Built the changes"
+                }
+                review.merge(["key": "review", "label": "Review", "sentence": "Reviewing, part 4 of 14",
+                              "startedAt": start, "latestStartedAt": start, "agent": ["provider": "codex"]]) { _, new in new }
+                cards.insert(review, at: cards.firstIndex { $0["key"] as? String == "ready" } ?? cards.count)
+                debugPatches[task] = ["headline": "Reviewing", "cards": cards,
+                    "steer": ["canSteer": false, "pause": false, "stopRun": 41, "stopLabel": "Stop"] as [String: Any],
+                    "liveProgress": ["title": "Reviewing · part 4 of 14", "detail": Self.reviewLines.last ?? "",
+                                     "startedAt": start, "changes": false] as [String: Any]]
+            }
         case "failed-check" where parts.count >= 2:
             // failed-check:<task> — the demo result with a failing check, its Checks step saying so too.
             debugFailedChecks.insert(parts[1])
@@ -5081,6 +5332,10 @@ final class CompanionAppState {
                 for index in cards.indices where cards[index]["key"] as? String == "checks" { cards[index]["sentence"] = "1 of 42 checks failed" }
                 debugPatches[parts[1], default: [:]]["cards"] = cards
             }
+        case "commands-on", "commands-off":
+            let on = state == "commands-on"
+            let commands = CommandSettings(on: on, projects: on ? [.init(id: "shop", name: "Storefront and checkout", on: false)] : [])
+            passkeyStatus = PasskeyStatus(registered: true, count: 1, enrollmentOpen: false, rpId: "toolroll.dev", commands: commands)
         case "live-question", "closed-question":
             let closed = state == "closed-question"
             let task = closed ? "t-frame-limits" : "t-live-watch"
@@ -5088,6 +5343,11 @@ final class CompanionAppState {
                 "text": closed ? "Should large replies use the same limit for each account?" : "Keep the lock or re-enable recall?"]
             if closed { ask["closed"] = "The build ended without an answer." }
             debugPatches[task, default: [:]]["agentQuestion"] = ask
+        case "checked-out":
+            debugPatches[CompanionDemoFixtures.doneTask] = ["landing": NSNull(), "finish": [
+                "step": "land", "canAct": true, "branch": "main", "canLand": false,
+                "kept": ["branch": "main", "commit": "3f2a1c9d8e7b6a5f4e3d2c1b0a9f8e7d6c5b4a39"]
+            ] as [String: Any]]
         case "slow-pictures":
             slowPictures = true
         case "review-running":
@@ -5108,8 +5368,11 @@ final class CompanionAppState {
             let recovery: [String: Any] = ["kind": "finding", "task": task, "finding": id, "round": 2, "run": 38,
                 "head": "1276aaf", "digest": "fixture", "summary": (rows[0]["summary"] as? String ?? "") + "\n\n" + reply]
             debugPatches[task] = ["resultAsk": ask, "recovery": recovery, "findings": rows, "earlier": gone ? [id] : []]
+        case "unsent-answer" where isDemoMode:
+            let key = AnswerDraftID(task: "t-frame-limits", run: 38, kind: .live, id: 7, digest: "fixture")
+            answersByPairing["demo"] = [key: "Use the same limit for every account, including shared accounts."]
         case "held-task":
-            debugPatches["t-auth-refresh"] = ["cards": [], "releasable": ["id": 4, "reason": "Paused until the cookie settings are confirmed.", "digest": "fixture"] as [String: Any]]
+            debugPatches["t-auth-refresh"] = ["cards": [], "scopedHolds": true, "releasable": ["id": 4, "reason": "Paused until the cookie settings are confirmed.", "digest": "fixture"] as [String: Any]]
         case "blocked-task":
             debugPatches["t-auth-refresh"] = ["recovery": [
                 "kind": "route", "task": "t-auth-refresh", "digest": "fixture",
@@ -5519,6 +5782,84 @@ extension CompanionAppState {
         }
     }
 
+    func dismissCommandNotice(_ notice: String) async -> String? {
+        guard passkeyStatus?.commands?.notice == notice else { return nil }
+        guard !usesDemoData, !actionInFlight, let ticket = sessions.ticket(),
+              let session = sessions.current(ticket) else { return "Reconnect and try again." }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        try? await session.source.dismissCommandNotice(notice)
+        guard isCurrent(ticket, session) else { return nil }
+        await refreshPasskeyStatus()
+        guard isCurrent(ticket, session), passkeyStatus?.commands?.notice == notice else { return nil }
+        return "Couldn’t dismiss the notice. Try again."
+    }
+
+    func changeCommands(_ change: CommandChange, title: String, pairing: String?) async -> String? {
+        let demo = isDebugFrozen && isDemoMode
+        let ticket = sessions.ticket()
+        let session = usesDemoData ? nil : sessions.current(ticket)
+        guard !actionInFlight, pairing != nil, pairing == chatScope, let settings = passkeyStatus?.commands,
+              settings.canEnable != false || (!change.on && change.project == "all"),
+              demo || (canRunActions && session != nil) else {
+            return "Reconnect to change this setting."
+        }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        func current() -> Bool {
+            pairing == chatScope && (demo ? isDemoMode && isDebugFrozen : session.map { isCurrent(ticket, $0) } == true)
+        }
+        do {
+            var challenge: String?
+            var assertion: WebAuthnAssertion?
+            if change.on {
+                guard passkeyStatus?.registered == true else { return "Set up a passkey in Approvals and safety." }
+                let ask: ApprovalChallengeResponse
+                if let session { ask = try await session.source.commandChallenge(change) }
+                else {
+                    #if DEBUG
+                    ask = ApprovalChallengeResponse(challenge: "demo", rpId: "fixture", allowCredentials: [], userVerification: "required",
+                        verb: "policy", wording: change.wording(title), expiresAt: "demo", binding: ChallengeBinding(verb: "policy",
+                            project: change.project, title: title, on: true, action: "commands", inherit: change.inherit))
+                    #else
+                    return nil
+                    #endif
+                }
+                guard current(), change.matches(ask, title: title) else {
+                    throw ApprovalLocalRefusal("Settings changed. Choose again.")
+                }
+                challenge = ask.challenge
+                assertion = try await confirmWithPasskey(ask, demo: demo)
+            }
+            guard current(), isActive, !Task.isCancelled else { return nil }
+            if let session {
+                try await session.source.saveCommands(change, challenge: challenge, assertion: assertion)
+                let status = try await session.source.passkeyStatus()
+                guard current() else { return nil }
+                passkeyStatus = status
+            }
+            #if DEBUG
+            if demo {
+                var projects = settings.projects.filter { $0.id != change.project }
+                if change.project != "all" && !change.inherit { projects.append(.init(id: change.project, name: title, on: change.on)) }
+                passkeyStatus = PasskeyStatus(registered: true, count: 1, enrollmentOpen: false, rpId: "fixture",
+                    commands: .init(on: change.project == "all" ? change.on : settings.on, projects: projects))
+            }
+            #endif
+            guard let updated = passkeyStatus?.commands else { return "This setting is no longer available." }
+            let saved = updated.projects.first { $0.id == change.project }?.on
+            let matches = change.project == "all" ? updated.on == change.on : saved == (change.inherit ? nil : change.on)
+            return matches ? nil : "Settings changed. Choose again."
+        } catch {
+            guard current(), !(error is CancellationError) else { return nil }
+            await refreshPasskeyStatus()
+            guard current() else { return nil }
+            if error is CompanionConnectionError { return "Reconnect and check the setting." }
+            if let rpc = error as? CompanionRPCError, rpc.code == ApprovalCopy.notFound { return "Project unavailable." }
+            return ApprovalCopy.failure(error, verb: .approve)?.message ?? "Couldn’t save the change. Try again."
+        }
+    }
+
     func changeFast(on: Bool, digest: String) async -> String? {
         guard !isDemoMode, !isDebugFrozen, canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket) else {
             return "Reconnect to your Mac to change Fast."
@@ -5773,6 +6114,12 @@ extension CompanionAppState {
             await loadInbox(view, quiet: true)
             guard scope == canvasSession else { return }
         }
+    }
+
+    func phoneURL(_ path: String) -> URL? {
+        guard let url = listURL(path), url.scheme == "https", let host = url.host?.lowercased(),
+              !host.hasPrefix("127."), !["localhost", "::1", "[::1]"].contains(host) else { return nil }
+        return url
     }
 
     func listURL(_ path: String) -> URL? {

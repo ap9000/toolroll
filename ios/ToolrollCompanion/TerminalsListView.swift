@@ -106,7 +106,7 @@ struct TerminalsListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
-        .phoneTitle("Terminals")
+        .phoneTitle("Terminals", opensMenu: store.projects.count >= 2)
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: store.showsMacSubtitle ? store.macName : nil))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))

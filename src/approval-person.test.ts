@@ -34,7 +34,7 @@ import { parseAcceptanceCriteria } from "./scope.js";
 import { planInChat } from "./chat-decide.js";
 import { taskWaitSnapshot } from "./lead-status.js";
 import { deploymentCandidate } from "../scripts/deploy-candidate.mjs";
-import { termsArgs } from "../test/approval-terms.js";
+import { stagePlanEdit, termsArgs } from "../test/approval-terms.js";
 
 const NOW = new Date("2026-10-24T12:00:00.000Z");
 const REPO = "/repo/approval-person";
@@ -331,6 +331,22 @@ describe("protected work counts only people", () => {
       expect(await run(["task", "approve", id, "--yes", "--digest", digest, ...termsArgs(db, id), "--as", "alex", "--token", passwords["alex"]!, "--json"])).toBe(EXIT.ok);
       expect(store.handle.prepare("SELECT proof FROM scope_approval_vote WHERE task_id = ? AND approver = 'alex'").get(id)).toEqual({ proof: "password-now" });
     }
+    const protectedDigest = filed("v-edited");
+    const apply = stagePlanEdit(store, join(dir, "evidence"), "v-edited", NOW);
+    const oldTerms = termsArgs(db, "v-edited");
+    const vote = (by: string, terms = termsArgs(db, "v-edited")) => run(["task", "approve", "v-edited", "--yes", "--digest", protectedDigest, ...terms, "--as", by, "--token", passwords[by]!, "--json"]);
+    expect(await vote("alex")).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ reason: "second-approver" });
+    apply();
+    expect(store.sealScopeApproval("v-edited", "sam", NOW)).toBe(false);
+    expect(store.sealScopeApproval("v-edited", "sam", NOW, {}, undefined, undefined, undefined, oldTerms[1])).toBe(false);
+    expect(await vote("sam", oldTerms)).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ reason: "changed" });
+    expect(store.approvalVotes("v-edited").map(row => row.approver)).toEqual(["alex"]);
+    expect(await vote("sam")).toBe(EXIT.refused);
+    expect(payload()).toMatchObject({ reason: "second-approver" });
+    expect(store.getScope("v-edited")!.approvedAt).toBeNull();
+    expect(await vote("alex")).toBe(EXIT.ok);
     // A vote recorded with its proof counts: alex then sam, both by password, seals.
     const digest = filed("v-people");
     expect(await run(["task", "approve", "v-people", "--yes", "--digest", digest, ...termsArgs(db, "v-people"), "--as", "alex", "--token", passwords["alex"]!, "--json"])).toBe(EXIT.refused);

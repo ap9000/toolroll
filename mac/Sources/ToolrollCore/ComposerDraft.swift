@@ -33,9 +33,9 @@ public struct ComposerDraft: Sendable {
             ((earlier ?? []) + [text]).filter { !$0.isEmpty && $0 != shown }.map { Step(text: $0, heldKey: held || SecretText.mayHoldKey($0)) }
         }
 
-        static func read(_ key: String) -> Saved? {
+        static func read(_ key: String, now: Date) -> Saved? {
             guard let data = UserDefaults.standard.data(forKey: key) else { return nil }
-            if let kept = try? JSONDecoder().decode(Saved.self, from: data), Date().timeIntervalSince(kept.saved) < 7 * 86400 { return kept }
+            if let kept = try? JSONDecoder().decode(Saved.self, from: data), now.timeIntervalSince(kept.saved) < 7 * 86400 { return kept }
             UserDefaults.standard.removeObject(forKey: key)
             return nil
         }
@@ -43,10 +43,16 @@ public struct ComposerDraft: Sendable {
 
     public static let savedPrefix = "toolroll.draft."
 
-    public static func deleteOld(and gone: String? = nil) {
+    public static func deleteOld(and gone: String? = nil, now: Date = Date()) {
         for key in UserDefaults.standard.dictionaryRepresentation().keys where key.hasPrefix(savedPrefix) {
-            if let gone, key.hasPrefix(gone) { UserDefaults.standard.removeObject(forKey: key) } else { _ = Saved.read(key) }
+            if let gone, key.hasPrefix(gone) { UserDefaults.standard.removeObject(forKey: key) } else { _ = Saved.read(key, now: now) }
         }
+    }
+
+    private enum EditCluster: Sendable {
+        case none
+        case insertWord
+        case deleteChars
     }
 
     private struct Step {
@@ -54,6 +60,7 @@ public struct ComposerDraft: Sendable {
         var heldKey: Bool
         var attachments: [ComposerAttachment] = []
     }
+    private static let coalesceWindow: TimeInterval = 1.5
     private var undo: [Step] = []
     private var redo: [Step] = []
     private var earlier: [Step] = []
@@ -62,19 +69,26 @@ public struct ComposerDraft: Sendable {
     private var waiting = false
     public private(set) var shared: String?
     private var sharedHeld = false
-    private var typed = Date()
+    private var typed: Date
+    private var editCluster: EditCluster = .none
     private var moving = false
     private var stepping = false
+    private var writingProgrammatically = false
+    private let now: @Sendable () -> Date
     public private(set) var heldKey = false
     public private(set) var version = UUID()
 
     public var text: String {
         didSet {
             if text != oldValue {
-                typed = Date()
+                let current = now()
+                let elapsed = current.timeIntervalSince(typed)
+                typed = current
                 if !stepping {
-                    undo.append(Step(text: oldValue, heldKey: heldKey))
+                    recordUndoStep(from: oldValue, to: text, elapsed: elapsed)
                     redo.removeAll()
+                } else {
+                    editCluster = .none
                 }
                 if text.isEmpty { heldKey = false } else if !heldKey, SecretText.mayHoldKey(text) { hold() }
                 edited()
@@ -83,9 +97,26 @@ public struct ComposerDraft: Sendable {
         }
     }
 
+    private mutating func recordUndoStep(from oldValue: String, to newValue: String, elapsed: TimeInterval) {
+        let continues = elapsed >= 0 && elapsed < Self.coalesceWindow && !undo.isEmpty
+        let canGroup = !writingProgrammatically && !heldKey
+        let previous = editCluster
+        editCluster = .none
+        if canGroup, let added = newValue.last, newValue.dropLast() == oldValue {
+            if !added.isWhitespace { editCluster = .insertWord }
+            if continues && previous == .insertWord { return }
+        } else if canGroup, let removed = oldValue.last, !removed.isWhitespace, oldValue.dropLast() == newValue {
+            editCluster = .deleteChars
+            if continues && previous == .deleteChars { return }
+        }
+        undo.append(Step(text: oldValue, heldKey: heldKey))
+    }
+
     public mutating func write(_ next: String, held: Bool) {
         if held { heldKey = true }
+        writingProgrammatically = true
         text = next
+        writingProgrammatically = false
         if held { hold() }
     }
 
@@ -114,6 +145,7 @@ public struct ComposerDraft: Sendable {
         text = rest
         undo = []
         redo = []
+        editCluster = .none
         persistHistory()
     }
 
@@ -126,8 +158,9 @@ public struct ComposerDraft: Sendable {
         guard historyKey != key, !isSending, !isQueued, retry == nil else { return }
         let switching = historyKey != nil
         historyKey = key
-        let saved = Saved.read(key) ?? Saved(saved: Date())
+        let saved = Saved.read(key, now: now()) ?? Saved(saved: now())
         let held = saved.held
+        editCluster = .none
         guard switching || (text.isEmpty && attachments.isEmpty) else {
             if moving {
                 earlier = saved.steps(besides: text)
@@ -151,7 +184,7 @@ public struct ComposerDraft: Sendable {
     }
 
     public func moved() -> ComposerDraft {
-        var next = ComposerDraft(text: text, attachments: attachments)
+        var next = ComposerDraft(text: text, attachments: attachments, now: now)
         (next.heldKey, next.undo, next.redo, next.earlier) = (heldKey, undo, redo, earlier)
         (next.historyKey, next.waiting, next.moving, next.typed) = (historyKey, waiting, !waiting, typed)
         return next
@@ -159,7 +192,7 @@ public struct ComposerDraft: Sendable {
 
     public mutating func wait(for key: String) {
         (historyKey, waiting) = (key, true)
-        earlier = Saved.read(key)?.steps(besides: text) ?? []
+        earlier = Saved.read(key, now: now())?.steps(besides: text) ?? []
         if !text.isEmpty { persistHistory() }
     }
 
@@ -205,12 +238,13 @@ public struct ComposerDraft: Sendable {
 
     public mutating func stepHistory(redo forward: Bool) {
         guard !isSending, !isQueued else { return }
-        let now = Step(text: text, heldKey: heldKey)
+        editCluster = .none
+        let current = Step(text: text, heldKey: heldKey)
         if forward, let next = redo.popLast() {
-            undo.append(now)
+            undo.append(current)
             step(to: next)
         } else if !forward, let previous = undo.popLast() {
-            redo.append(now)
+            redo.append(current)
             step(to: previous)
         }
     }
@@ -223,9 +257,11 @@ public struct ComposerDraft: Sendable {
     private var sending: Submission?
     private(set) var retry: Submission?
 
-    public init(text: String = "", attachments: [ComposerAttachment] = []) {
+    public init(text: String = "", attachments: [ComposerAttachment] = [], now: @escaping @Sendable () -> Date = { Date() }) {
         self.text = text
         self.attachments = attachments
+        self.now = now
+        self.typed = now()
         heldKey = SecretText.mayHoldKey(text)
     }
 
@@ -322,6 +358,7 @@ public struct ComposerDraft: Sendable {
             attachments = []
             undo = []
             redo = []
+            editCluster = .none
             if waiting {
                 persistHistory()
             } else if let last = earlier.popLast() {

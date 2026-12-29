@@ -23,4 +23,13 @@ struct PermissionPanelTests {
         let small = CGRect(x: 0, y: 0, width: 900, height: 410)
         #expect(small.contains(PermissionPlacement.beside(small, in: small)))
     }
+
+    @MainActor
+    @Test("Switching between Computer Use and full Manage Permissions recreates the panel instead of reusing the wrong rows")
+    func panelModeRecreation() {
+        #expect(PermissionPanel.shouldRecreatePanel(currentComputerUse: true, requestedComputerUse: false))
+        #expect(PermissionPanel.shouldRecreatePanel(currentComputerUse: false, requestedComputerUse: true))
+        #expect(PermissionPanel.shouldRecreatePanel(currentComputerUse: true, requestedComputerUse: true))
+        #expect(!PermissionPanel.shouldRecreatePanel(currentComputerUse: false, requestedComputerUse: false))
+    }
 }

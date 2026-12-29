@@ -275,6 +275,16 @@ public final class CompanionPairingStore {
         return CompanionKeychain.classify(mac.keyAccounts.map(secrets.read(account:)))
     }
 
+    /// Reads the slot's three keys off the main actor using the same C1 classification as `keys(for:)`.
+    public func loadKeys(for id: String) async -> CompanionKeychain.ReadOutcome {
+        guard let mac = mac(id) else { return .missing }
+        let accounts = mac.keyAccounts
+        let secrets = self.secrets
+        return await Task.detached(priority: .userInitiated) {
+            CompanionKeychain.classify(accounts.map(secrets.read(account:)))
+        }.value
+    }
+
     // MARK: Migration
 
     @discardableResult
@@ -356,6 +366,7 @@ public final class CompanionPairingStore {
     }
 
     public func setActive(_ id: String?, now: Date = Date()) {
+        guard layout.active != id else { return }
         var next = layout
         guard id == nil || next.macs.contains(where: { $0.id == id }) else { return }
         next.active = id

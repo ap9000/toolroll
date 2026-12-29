@@ -10,12 +10,14 @@ struct FlowDecisionSheet: View {
     @State private var note = ""
     @State private var draft = ""
     @State private var sending = false
+    @State private var submitProblem: String?
     @State private var liveSkillSession: SkillStepSession?
     @State private var skillProblem: String?
 
     private var card: FlowDecisionCard { session.card }
 
     var body: some View {
+        let skillSize = card.ask == .none && store.client != nil && !store.activeProfile.isDemo
         Group {
             if let liveSkillSession {
                 SkillThreadWorkspaceView(
@@ -25,39 +27,57 @@ struct FlowDecisionSheet: View {
                     upstreamSummary: card.outputs?.last?.text,
                     session: liveSkillSession,
                     onPerformAction: { action in
-                        guard let client = store.client else {
+                        guard store.flowDecision == session, let client = store.client else {
                             throw ToolrollClientError.refused("Not connected to Toolroll.")
                         }
                         let response = try await client.workflowSkillAct(flow: session.flow.id, card: card.id, action: action)
-                        Task { await store.refreshAll() }
+                        guard isCurrent(client) else {
+                            throw ToolrollClientError.refused(WorkbenchStore.reconnectedWords)
+                        }
+                        store.act { await store.refreshAll() }
                         return response
                     },
                     onRead: {
-                        guard let client = store.client else {
+                        guard store.flowDecision == session, let client = store.client else {
                             throw ToolrollClientError.refused("Not connected to Toolroll.")
                         }
-                        return try await client.workflowSkillRead(flow: session.flow.id, card: card.id).session
+                        let fresh = try await client.workflowSkillRead(flow: session.flow.id, card: card.id).session
+                        guard isCurrent(client) else {
+                            throw ToolrollClientError.refused(WorkbenchStore.reconnectedWords)
+                        }
+                        return fresh
                     },
                     onClose: { dismiss() }
                 )
-                .frame(minWidth: 820, idealWidth: 960, minHeight: 560, idealHeight: 680)
+            } else if skillSize {
+                ScrollView { decisionBody }
             } else {
                 decisionBody
             }
         }
+        .frame(minWidth: skillSize ? 820 : nil, idealWidth: skillSize ? 960 : nil,
+               minHeight: skillSize ? 560 : nil, idealHeight: skillSize ? 680 : nil)
         .task(id: session.id) { await readSkill() }
     }
 
+    private func isCurrent(_ client: ToolrollClient) -> Bool {
+        !Task.isCancelled && store.client === client && store.flowDecision == session
+    }
+
     private func readSkill() async {
-        guard card.ask == .none, let client = store.client, !store.activeProfile.isDemo else { return }
+        guard card.ask == .none, let client = store.client, !store.activeProfile.isDemo, isCurrent(client) else { return }
         skillProblem = nil
         do {
-            liveSkillSession = try await client.workflowSkillRead(flow: session.flow.id, card: card.id).session
+            let fresh = try await client.workflowSkillRead(flow: session.flow.id, card: card.id).session
+            guard isCurrent(client) else { return }
+            liveSkillSession = fresh
         } catch ToolrollClientError.httpStatus(404, _) {
+            guard isCurrent(client) else { return }
             liveSkillSession = nil
         } catch is CancellationError {
             return
         } catch {
+            guard isCurrent(client) else { return }
             skillProblem = "Couldn’t read this step. Check the connection and try again."
         }
     }
@@ -95,13 +115,33 @@ struct FlowDecisionSheet: View {
                     .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
+            if let submitProblem, !submitProblem.isEmpty {
+                HStack(alignment: .top, spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.danger)
+                        .accessibilityHidden(true)
+                    Text(submitProblem)
+                        .font(.system(size: 12))
+                        .foregroundStyle(ToolrollPalette.danger)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .background(ToolrollPalette.danger.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
+            }
             controls
         }
         .padding(22)
         .frame(width: 520)
         .background(ToolrollPalette.ground)
-        .onAppear { draft = card.draft?.text ?? "" }
         .disabled(sending)
+        .interactiveDismissDisabled(sending)
+        .onChange(of: session.id, initial: true) { _, _ in
+            draft = card.draft?.text ?? ""
+            submitProblem = nil
+        }
     }
 
     private var header: some View {
@@ -171,6 +211,12 @@ struct FlowDecisionSheet: View {
             }
             if choose.reply {
                 replyRow(choose)
+            } else {
+                HStack {
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Spacer()
+                }
             }
         case .reply(let choose):
             replyRow(choose)
@@ -234,11 +280,17 @@ struct FlowDecisionSheet: View {
     }
 
     private func send(_ act: @escaping (Sender) async -> Bool) {
+        guard !sending else { return }
         sending = true
+        submitProblem = nil
         Task { [sender = store.sender] in
+            guard store.still(sender) != nil, store.flowDecision == session else { sending = false; return }
             let done = await act(sender)
             sending = false
-            if done { dismiss() }
+            guard !done, store.still(sender) != nil, store.flowDecision == session else { return }
+            submitProblem = store.notice?.kind == .refusal
+                ? store.notice?.message
+                : "Couldn't send that choice. Try again."
         }
     }
 }

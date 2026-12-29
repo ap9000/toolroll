@@ -443,7 +443,7 @@ test("a native form on a page shown in place posts with the browser's key", asyn
   new Function(KEY_FILL_SCRIPT)();
   await open("/");
   let target: string | null = null;
-  for (const path of ["/settings/models", "/settings/tools", "/settings/general", "/settings/approval", "/settings/checks", "/settings"]) {
+  for (const path of ["/settings/models", "/settings/tools", "/settings/general", "/settings/approval", "/settings/checks", "/settings/skills", "/settings"]) {
     const page = await workspaceAt(path);
     const drawn = page.inPlace === true ? drawWorkspace(page, { zone: "UTC", locale: "en-US", width: 1280 }) : null;
     if (drawn !== null && /<form[^>]*method="post"/i.test(htmlString(drawn.markup))) { target = path; break; }

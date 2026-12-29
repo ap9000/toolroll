@@ -416,7 +416,7 @@ export function diagnoseTaskDispatch(
     const reviewFacts = reviewFactsOf(retry, runner => {
       const one = store.getRunner(runner)?.runner;
       return one !== undefined && isAlive(one, now);
-    }, automaticPending, reviewer);
+    }, automaticPending, reviewer, autoReview?.reviewPart);
     // A no-change conclusion owes no proof beyond its handoff and sealed
     // diff (the task page's own "attested floor"); with both on record it
     // is complete, not verification-needed.

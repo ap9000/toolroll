@@ -142,11 +142,18 @@ struct ScreenFocusLightboxView: View {
             }
             .frame(maxWidth: 1320, maxHeight: 840)
             .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-            )
             .padding(24)
+        }
+        .onExitCommand {
+            if isEditingRoute {
+                isEditingRoute = false
+            } else if isEditingCopy {
+                isEditingCopy = false
+            } else if isStylePopoverOpen {
+                isStylePopoverOpen = false
+            } else {
+                onClose()
+            }
         }
         .onAppear {
             routeDraft = board.path
@@ -333,6 +340,7 @@ struct ScreenFocusLightboxView: View {
             }
             .buttonStyle(.plain)
             .help("Remove screen from Canvas")
+            .accessibilityLabel("Remove screen")
 
             Button {
                 onClose()
@@ -341,11 +349,12 @@ struct ScreenFocusLightboxView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                     .frame(width: 26, height: 24)
-                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                    .toolrollHoverSurface(cornerRadius: 6)
             }
             .buttonStyle(.plain)
+            .keyboardShortcut(isEditingRoute || isEditingCopy || isStylePopoverOpen ? nil : .cancelAction)
             .help("Close (Esc)")
+            .accessibilityLabel("Close")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -1122,27 +1131,26 @@ struct ScreenFocusLightboxView: View {
             VStack(alignment: .leading, spacing: 10) {
                 compareGuideStepRow(
                     number: "1",
-                    title: "Compare against a Reference Mockup",
+                    title: "Compare against a reference mockup",
                     detail: "Load a Figma export or paste a screenshot from your clipboard to overlay directly on your running app."
                 )
                 compareGuideStepRow(
                     number: "2",
-                    title: "Lock a Before Baseline",
+                    title: "Lock a before baseline",
                     detail: "Snapshot this screen before an agent runs (or before editing), then come back here after changes to see the diff."
                 )
                 compareGuideStepRow(
                     number: "3",
-                    title: "Preview Live Tweaks",
+                    title: "Preview live tweaks",
                     detail: "Switch to Live mode, tweak styles or copy on any element, then click Compare to inspect Original vs Live Tweaks."
                 )
             }
             .padding(12)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
 
             HStack(spacing: 8) {
                 if board.latestImagePath != nil {
-                    Button("Lock Current as Before") {
+                    Button("Lock current as before") {
                         if store.setArtboardBaselineCheckpoint(boardId: board.id) {
                             recomputeCompareDiff()
                             flashFeedback("Locked current screen as Before baseline")
@@ -1154,13 +1162,13 @@ struct ScreenFocusLightboxView: View {
                     captureAction
                 }
 
-                Button("Load Reference Image…") {
+                Button("Load reference image…") {
                     pickReferenceCompareImage()
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 .help("Pick a PNG/JPG mockup to compare against this screen")
 
-                Button("Paste Screenshot") {
+                Button("Paste screenshot") {
                     pasteReferenceCompareImage()
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -1175,7 +1183,6 @@ struct ScreenFocusLightboxView: View {
         .padding(22)
         .frame(maxWidth: min(560, max(380, width - 32)), alignment: .leading)
         .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
         .frame(width: width, height: height)
         .background(ToolrollPalette.codeBg)
     }
@@ -1187,7 +1194,6 @@ struct ScreenFocusLightboxView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .frame(width: 18, height: 18)
                 .background(ToolrollPalette.paper, in: Circle())
-                .overlay(Circle().strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))

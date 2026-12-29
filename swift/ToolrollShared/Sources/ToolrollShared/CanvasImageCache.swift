@@ -10,6 +10,9 @@ public final class CanvasImageCache: @unchecked Sendable {
     public let directory: URL
     public let limitBytes: Int
     private let lock = NSLock()
+    // Count replacements as extra bytes until the next scan. Overestimating costs a
+    // scan, underestimating could leave this pairing's files over budget.
+    private var remainingBytes: Int?
     private var generation: UInt64 = 0
 
     public init(directory: URL, limitBytes: Int = 96 * 1024 * 1024) {
@@ -56,7 +59,7 @@ public final class CanvasImageCache: @unchecked Sendable {
     @discardableResult
     public func save(_ image: CanvasImageData, scope: String, project: String, kind: Kind, ticket: UInt64) -> Bool {
         guard CanvasImageData.isImage(image.data), image.data.count <= limitBytes / 4 else { return false }
-        let written: Bool = lock.withLock {
+        return lock.withLock {
             guard ticket == generation else { return false }
             do {
                 try FileManager.default.createDirectory(at: folder(scope: scope), withIntermediateDirectories: true)
@@ -69,38 +72,69 @@ public final class CanvasImageCache: @unchecked Sendable {
                 var values = URLResourceValues()
                 values.isExcludedFromBackup = true
                 try? target.setResourceValues(values)
+                if let remainingBytes, remainingBytes >= image.data.count {
+                    self.remainingBytes = remainingBytes - image.data.count
+                } else {
+                    trimLocked()
+                }
                 return true
             } catch {
                 return false
             }
         }
-        if written { trim() }
-        return written
     }
 
     public func trim() {
+        lock.withLock { trimLocked() }
+    }
+
+    private func trimLocked() {
+        remainingBytes = nil
         let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
         guard let top = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
-        let files = top.flatMap { item -> [URL] in
-            guard item.lastPathComponent.hasPrefix("scope-") else { return [item] }
-            return (try? FileManager.default.contentsOfDirectory(at: item, includingPropertiesForKeys: keys)) ?? []
+        var entries: [(url: URL, modified: Date, size: Int)] = []
+        var complete = true
+        var total = 0
+        let attributes = Set(keys)
+        for item in top {
+            let files: [URL]
+            if item.lastPathComponent.hasPrefix("scope-") {
+                guard let contents = try? FileManager.default.contentsOfDirectory(at: item, includingPropertiesForKeys: keys) else {
+                    complete = false
+                    continue
+                }
+                files = contents
+            } else {
+                files = [item]
+            }
+            for file in files where file.lastPathComponent.hasPrefix("img-") {
+                guard let values = try? file.resourceValues(forKeys: attributes), let size = values.fileSize else {
+                    complete = false
+                    continue
+                }
+                total += size
+                entries.append((file, values.contentModificationDate ?? .distantPast, size))
+            }
         }
-        var entries = files.filter { $0.lastPathComponent.hasPrefix("img-") }.compactMap { file -> (URL, Date, Int)? in
-            guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
-            return (file, values.contentModificationDate ?? .distantPast, values.fileSize ?? 0)
+        if total > limitBytes {
+            entries.sort { $0.modified < $1.modified }
+            for entry in entries {
+                guard total > limitBytes else { break }
+                do {
+                    try FileManager.default.removeItem(at: entry.url)
+                    total -= entry.size
+                } catch {
+                    complete = false
+                }
+            }
         }
-        var total = entries.reduce(0) { $0 + $1.2 }
-        guard total > limitBytes else { return }
-        entries.sort { $0.1 < $1.1 }
-        for (file, _, size) in entries where total > limitBytes {
-            try? FileManager.default.removeItem(at: file)
-            total -= size
-        }
+        if complete { remainingBytes = limitBytes - total }
     }
 
     public func delete(scope: String) {
         lock.withLock {
             generation &+= 1
+            remainingBytes = nil
             try? FileManager.default.removeItem(at: folder(scope: scope))
         }
     }
@@ -108,6 +142,7 @@ public final class CanvasImageCache: @unchecked Sendable {
     public func deleteAll() {
         lock.withLock {
             generation &+= 1
+            remainingBytes = nil
             try? FileManager.default.removeItem(at: directory)
         }
     }

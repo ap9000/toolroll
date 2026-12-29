@@ -383,10 +383,13 @@ private struct DebugWorkflowPreviewHost: View {
 #endif
 
 extension View {
-    func phoneTitle(_ title: String) -> some View {
+    /// `opensMenu`: the screen has a `toolbarTitleMenu`. A title of our own is only text to VoiceOver, so it says it can be pressed.
+    func phoneTitle(_ title: String, opensMenu: Bool = false) -> some View {
         navigationTitle(title).toolbar {
             ToolbarItem(placement: .principal) {
-                SessionTitle { _ in Text(title).font(.headline).lineLimit(1) }
+                SessionTitle { _ in
+                    Text(title).font(.headline).lineLimit(1).accessibilityAddTraits(opensMenu ? .isButton : [])
+                }
             }
         }
     }

@@ -7,6 +7,7 @@
  *
  * Imports the store's types only, so the store can build its Telegram methods on it.
  */
+import { stopSharedCommands } from "./live-detail.js";
 import { createHash } from "node:crypto";
 import type { ChatProvider } from "./contracts/chat-tables.js";
 import type { Database, Statement, Store } from "./store.js";
@@ -136,6 +137,7 @@ export class ChatCore {
       this.prepare("UPDATE chat_pair SET consumed = ? WHERE provider = :provider AND approver = ? AND consumed IS NULL").run(now.toISOString(), code.approver);
       this.prepare("INSERT INTO chat_pair (provider, hash, installation, approver, generation, created, created_by, expires) VALUES (:provider, ?, ?, ?, ?, ?, ?, ?)")
         .run(code.hash, code.installation, code.approver, code.generation, now.toISOString(), code.by, new Date(now.getTime() + ttlMs).toISOString());
+      stopSharedCommands(this.store, now);
     });
   }
 
@@ -174,6 +176,7 @@ export class ChatCore {
       this.prepare(`INSERT INTO chat_binding (provider, id, installation, team, app, member, channel, approver, generation, created, created_by, pair_event)
         VALUES (:provider, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(id, attempt.installation, attempt.team, attempt.app, attempt.member, attempt.channel, approver, generation, stamp, approver, attempt.event);
+      stopSharedCommands(this.store, now);
       return { ok: true as const, binding: this.bindingById(id)!, replay: false, first };
     });
   }
@@ -235,6 +238,7 @@ export class ChatCore {
       const cursor = Number(this.db.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM lead_message WHERE thread = ?").get(Number(thread["thread"]))?.["n"] ?? 0);
       this.prepare("INSERT INTO chat_room (provider, id, installation, chat, kind, conversation, binding, bound_by, bound, cursor) VALUES (:provider, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
         .run(this.nextId("chat_room"), args.installation, args.chat, args.kind, args.conversation, args.binding, args.by, stamp, cursor);
+      stopSharedCommands(this.store, now);
       return { ok: true as const, room: this.room(args.installation, args.chat)! };
     }));
   }

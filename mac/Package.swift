@@ -26,6 +26,7 @@ let package = Package(
         .target(
             name: "ToolrollCore",
             dependencies: [
+                .product(name: "GhosttyTheme", package: "libghostty-spm"),
                 .product(name: "GhosttyTerminal", package: "libghostty-spm"),
                 .product(name: "ToolrollSharedUI", package: "ToolrollShared"),
                 .product(name: "AXorcist", package: "AXorcist"),

@@ -26,10 +26,11 @@ import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/
 import { agentQuestion, attemptKeyOf, closeRunQuestions, ingestStatus, recordAgentTurn } from "../agent-board.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
 import { createDecisionServer, phoneActionsOf, phoneReadsOf } from "../serve.js";
-import { archiveTaskFamily, openStore, type Store } from "../store.js";
+import { moveTasksToRoadmap } from "../move-to-roadmap.js";
+import { archiveTaskFamily, openStore, recordStopProofBlocked, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
-import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { budgetedStatJson, parseNumstat, storeEvidence, verifiedBytesForTests } from "../evidence.js";
 import { resultEvidenceOf } from "../engine-reads.js";
 import { assignmentOf } from "../assignment.js";
@@ -198,7 +199,6 @@ describe("the phone's reads, as its account", () => {
     const question = "Keep the lock or re-enable recall?";
     ingestStatus(store, run, attemptKey, { nextOffset: 20, lines: [
       { status: "needs-decision", key: "lock", question },
-      { status: "needs-decision", key: "scope", question: "Include archives?" },
     ] }, T0);
     const read = async () => await reads.taskSteps(principal, { task }, true) as { agentQuestion: { id: number; digest: string } };
     const ask = (await read()).agentQuestion;
@@ -207,6 +207,7 @@ describe("the phone's reads, as its account", () => {
     expect(await refusal(() => sign({ ...params, task: "t-hidden" }))).toMatchObject({ code: "not_found" });
     expect(await refusal(() => sign({ ...params, run: hiddenRun }))).toMatchObject({ code: "changed" });
     expect(await refusal(() => sign({ ...params, note: "-----BEGIN PRIVATE KEY-----" }))).toMatchObject({ code: "secret_in_message" });
+    expect(await refusal(() => sign({ ...params, note: "Keep\u202eit" }))).toMatchObject({ code: "invalid_note" });
     const signed = await sign(params);
     const act = (args: Record<string, unknown>) => actions.taskRespond(principal, args);
     expect(await refusal(() => act({ ...signed, note: "Remove it.", idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "passkey_failed" });
@@ -215,6 +216,10 @@ describe("the phone's reads, as its account", () => {
     expect(await act(signed)).toEqual({ ok: true });
     expect(agentQuestion(store, ask.id)?.closedHow).toBe("answered");
     expect(store.handle.prepare("SELECT note, author FROM task_steer").all()).toEqual([{ note: 'Reply to your question "lock": Keep the lock.', author: "bea" }]);
+    expect(await read()).toMatchObject({ agentQuestion: null, messages: [expect.objectContaining({ receipt: "sent" })] });
+    ingestStatus(store, run, attemptKey, { nextOffset: 40, lines: [
+      { status: "needs-decision", key: "scope", question: "Include archives?" },
+    ] }, T0);
     const next = (await read()).agentQuestion;
     const late = await sign({ ...params, target: next.id, digest: next.digest });
     closeRunQuestions(store, run, T0);
@@ -226,8 +231,26 @@ describe("the phone's reads, as its account", () => {
     store.setTaskState("cancelled", "cancelled", T0);
     expect(await reads.taskSteps(principal, { task: "waiting" }, true)).not.toHaveProperty("recovery");
     const ref = place("t-held", repo);
+    const earlier = place("t-mixed", repo);
+    store.holdOwned({ taskRef: earlier, ownerKind: "backoff", ownerId: `launch:${earlier}`, reason: "Launch stopped.", until: null }, T0);
+    store.hold(earlier, "Pause", null, T0);
+    const operator = store.activeHolds(earlier, T0).find(row => row.ownerKind === "operator")!;
+    expect(await reads.taskSteps(principal, { task: "t-mixed" }, true)).toMatchObject({
+      held: { id: operator.id }, releasable: { id: operator.id, reason: "Pause\nLaunch stopped." },
+    });
+    loadOrCreateCompanionHostKeys(store.handle, T0);
+    for (const [kind, recovery] of [["storage", "storage"], ["quota", "quota"], ["rule-off", "rule"], ["stale", "approval"]]) {
+      const task = "t-blocked-" + kind, taskRef = place(task, repo);
+      store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${kind}:${taskRef}`, reason: "Wait", until: new Date("2100-01-01T00:00:00Z") }, T0);
+      expect(await reads.taskSteps(principal, { task }, true)).toMatchObject({ holdReason: recovery, releasable: null });
+    }
+    expect(await refusal(() => sign({ action: "check-stop", task, target: hiddenRun, digest: "other" })))
+      .toEqual({ code: "changed", message: "This task changed. Review it again." });
     store.hold(ref, "Waiting for confirmation", null, T0);
     const held = await reads.taskSteps(principal, { task: "t-held" }, true) as { releasable: { id: number; digest: string } };
+    expect(held).toMatchObject({ scopedHolds: true });
+    expect(await refusal(() => sign({ action: "check-stop", task: "t-held", target: held.releasable.id, digest: held.releasable.digest })))
+      .toEqual({ code: "changed", message: "This task changed. Review it again." });
     const release = await sign({ action: "release-hold", task: "t-held", target: held.releasable.id, digest: held.releasable.digest });
     store.holdOwned({ taskRef: ref, ownerKind: "backoff", ownerId: `launch:${ref}`, reason: "Launch stopped.", until: null }, T0);
     expect(await refusal(() => act(release))).toMatchObject({ code: "changed" });
@@ -242,6 +265,52 @@ describe("the phone's reads, as its account", () => {
     store.hold(ref, "Wait again", null, T0);
     expect(await refusal(() => act({ ...release, idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "changed" });
     expect(store.activeHolds(ref, T0)).toHaveLength(1);
+    for (const reason of ["project-delete", "timed", "archived", "moved"]) {
+      const task = "t-" + reason, taskRef = place(task, repo);
+      const launch = (until: Date | null) => store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `launch:${taskRef}`, reason: "Launch stopped.", until }, T0);
+      if (reason === "timed") launch(null);
+      else store.hold(taskRef, "Wait", null, T0);
+      const shown = await reads.taskSteps(principal, { task }, true) as typeof held;
+      const request = { action: "release-hold", task, target: shown.releasable.id, digest: shown.releasable.digest };
+      const submission = await sign(request);
+      if (reason === "project-delete") store.holdOwned({ taskRef, ownerKind: "operator", ownerId: `project-delete:${taskRef}`, reason, until: null }, T0);
+      if (reason === "timed") launch(new Date("2100-01-01T00:00:00Z"));
+      if (reason === "archived") expect(archiveTaskFamily(store, task, { by: "bea", byKind: "person", rule: null, reason }, T0).ok).toBe(true);
+      if (reason === "moved") expect(moveTasksToRoadmap(store, { person: "bea", agent: null, role: "approver", createdVia: "console",
+        repos: [repo], includeUnscoped: false, now: T0 }, { taskIds: [task] }).ok).toBe(true);
+      const before = store.activeHolds(taskRef, T0);
+      expect(await reads.taskSteps(principal, { task }, true), reason).toMatchObject({ held: null, releasable: null });
+      const denied = { code: "changed", message: "This task changed. Review it again." };
+      expect(await refusal(() => sign(request)), reason).toEqual(denied);
+      expect(await refusal(() => act(submission)), reason).toEqual(denied);
+      expect(store.activeHolds(taskRef, T0)).toEqual(before);
+      if (reason === "timed") {
+        store.hold(taskRef, "Pause", null, T0);
+        const mixed = await reads.taskSteps(principal, { task }, true) as typeof held;
+        expect(mixed.releasable).toMatchObject({ reason: "Pause" });
+        expect(await act(await sign({ ...request, target: mixed.releasable.id, digest: mixed.releasable.digest }))).toEqual({ ok: true });
+        expect(store.activeHolds(taskRef, T0)).toEqual(before);
+      }
+    }
+  });
+
+  test("checking a stop never treats the person as evidence that a build stopped", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    const actions = phoneActionsOf(server)!;
+    const key = simulatedPasskey(), handle = derivePasskeyUserHandle(principal.workspaceId, "bea");
+    await enrollAndUnlock(actions, principal, key, handle);
+    store.handle.prepare("UPDATE run SET provider_started_at=? WHERE id=?").run(T0.toISOString(), visibleRun);
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    recordStopProofBlocked(store, visibleRun, "cannot check yet", "fixture", T0);
+    const task = "t-mine";
+    const read = await reads.taskSteps(principal, { task }, true) as { recheck: { run: number; digest: string } };
+    expect(read.recheck.run).toBe(visibleRun);
+    const check = { task, action: "check-stop", target: visibleRun, digest: read.recheck.digest };
+    const asked = await actions.approvalChallenge(principal, { verb: "flow", ...check }) as { challenge: string };
+    const params = { ...check, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle), idempotencyKey: crypto.randomUUID() };
+    expect(await actions.taskRespond(principal, params)).toMatchObject({ ok: true });
+    expect(store.stopQuiescenceFact(visibleRun)?.kind).toBe("unknown");
+    expect(await refusal(() => actions.taskRespond(principal, { ...params, idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "passkey_failed" });
   });
 
   test("task receipts require this person's exact answer or verified note on the carrying run", async () => {
@@ -582,16 +651,30 @@ describe("the phone's reads, as its account", () => {
 
   test("a result's diff for the phone: parts, the terms it was read against, and no terminal key hints", async () => {
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
-    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -40,2 +40,2 @@\n-old\n+new\n same\n";
+    const patch = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -40,2 +40,2 @@\n-old\n+new" + "🟢".repeat(30_000) + "end\n same\n";
     storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", T0, { captureStatus: "ok" });
     const list = await reads.taskDiff(principal, { task: "t-mine" }) as { run: number; source: string; current: boolean };
     expect(list).toMatchObject({ run: visibleRun, source: "none", current: true });
     expect(await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 0 })).toMatchObject({ part: 0, parts: 1, continues: false });
     expect(await refusal(() => reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 1 }))).toMatchObject({ code: "not_found" });
     expect(await refusal(() => reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, part: 0, from: 1, count: 5 }))).toMatchObject({ code: "invalid_params" });
+    const params = { task: "t-mine", run: String(visibleRun), file: 0 };
+    let text = "", cursor: string | null = "";
+    do {
+      const page = await reads.taskDiff(principal, { ...params, cursor }) as { text: string; next: string | null };
+      expect(Buffer.byteLength(JSON.stringify(page))).toBeLessThan(192 * 1024);
+      expect(page.text.length).toBeGreaterThan(0);
+      text += page.text;
+      cursor = page.next;
+    } while (cursor !== null && text.length <= patch.length);
+    expect(text).toBe(patch.trimEnd());
+    const all = await reads.taskDiff(principal, { task: params.task, run: params.run, cursor: "" }) as { next: string };
+    expect(await refusal(() => reads.taskDiff(principal, { ...params, cursor: all.next }))).toMatchObject({ code: "invalid_cursor" });
+    expect(await refusal(() => reads.taskDiff(principal, { ...params, cursor: "stale:42" }))).toMatchObject({ code: "invalid_cursor" });
+    expect(await refusal(() => reads.taskDiff(principal, { ...params, task: "t-hidden", cursor: "" }))).toMatchObject({ code: "not_found" });
     // The run's commit can't be read here: the phone is told where to look, never which key to press.
     const context = await reads.taskDiff(principal, { task: "t-mine", run: String(visibleRun), file: 0, from: 1, count: 5 }) as { problem: string | null };
-    expect(context.problem).toMatch(/Open it on your Mac to see the rest\.$/);
+    expect(context.problem).toMatch(/Open the full result to see the rest\.$/);
     expect(context.problem).not.toMatch(/press/i);
   });
 
@@ -623,9 +706,11 @@ describe("the phone's reads, as its account", () => {
     store.setTaskState(task, "done", T0);
     const step = async () => (await reads.taskSteps(principal, { task }, true) as { resultAsk: { act: string } }).resultAsk;
     expect(await step()).toMatchObject({ act: "accept", label: "Accept result" });
+    const findingIds: number[] = [];
     for (const by of ["bea", "alex"]) {
       const sent = sendFinding(store, { taskId: task, source: "person", by, summary: "Check " + by, revision: base, file: "src/unused.ts", line: 1 }, T0);
       if (!sent.ok) throw Error(sent.message);
+      findingIds.push(sent.id);
       expect(escalateFindingToPerson(store, sent.id, by, "Check totals.", T0).ok).toBe(true);
       const one = { ...getFinding(store, sent.id)!, file: "src/total.ts", line: 2 };
       expect(changedReference(store, one, repo, head)).toContain("changed");
@@ -634,10 +719,10 @@ describe("the phone's reads, as its account", () => {
       expect(changedReference(store, one, repo, "d".repeat(40))).toBeUndefined();
     }
     const steps = await reads.taskSteps(principal, { task }, true);
-    expect(steps).toMatchObject({ earlier: [expect.any(Number), expect.any(Number)], review: { run: visibleRun }, recovery: { run: visibleRun, head, digest },
-      resultAsk: { act: "decide", label: "Decide", sentence: expect.stringContaining("decide"), changed: expect.stringContaining("gone") }, 
+    expect(steps).toMatchObject({ earlier: findingIds, review: { run: visibleRun }, recovery: { run: visibleRun, head, digest },
+      resultAsk: { act: "decide", label: "Decide", sentence: expect.stringContaining("decide"), changed: expect.stringContaining("gone") },
       // Bea decides Bea's own. A teammate's is there to read, and asks nothing of Bea.
-      findings: [{ summary: "Check bea", state: "with-person" }, { summary: "Check alex", state: "open" }] });
+      findings: [{ id: findingIds[0], summary: "Check bea", state: "with-person" }, { id: findingIds[1], summary: "Check alex", state: "open" }] });
     storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(git("diff", "-U1", base, head) + "\n"), "git diff (exit 0)", T0, { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, visibleRun, "diff-stat", "stat.json", budgetedStatJson(parseNumstat(execFileSync("git", ["diff", "--numstat", "-z", base, head], { cwd: repo, encoding: "utf8" }), base, head)), "git diff --numstat (exit 0)", T0, { captureStatus: "ok" });
     const files = (await reads.taskDiff(principal, { task: "t-mine" }) as { files: Array<{ file: number; path: string }> }).files;
@@ -689,6 +774,10 @@ describe("the phone's reads, as its account", () => {
     expect(result.checks).toMatchObject({ status: "failed", exitCode: 1, command: "npm test", cut: true });
     expect(result.checks.lines.at(-1)).toEqual({ line: result.checks.failingLine, text: "AssertionError: expected 10.04 to be 10.05" });
     expect(result.checks.lines.length).toBeLessThanOrEqual(30);
+    const cursor = { task: "t-mine", run: String(visibleRun), beforeLine: result.checks.lines[0]!.line, outputArtifact: logId };
+    const page = await reads.taskResult!(principal, cursor) as { lines: { line: number }[] };
+    expect(page.lines.map(row => row.line)).toEqual(Array.from({ length: cursor.beforeLine - 1 }, (_, n) => n + 1));
+    await expect(reads.taskResult!(principal, { ...cursor, outputArtifact: afterId })).rejects.toThrow(/check changed/);
     expect(result.checks.lines.map(one => one.text)).toContain("FAIL src/totals.test.ts > rounds half up");
     // The phone's Swift decoder reads this same answer (CompanionResultEvidenceTests), with its ids fixed.
     const fixture = join(import.meta.dirname, "../../test/fixtures/companion-work-result.json");

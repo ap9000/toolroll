@@ -10,10 +10,17 @@ struct ShownPlan {
 struct ShownResult: Equatable {
     let root: String
     let task: String
+    let title: String
     let run: Int
+    let blockers: [String]
     let receipt: String
     let summary: String
     let session: UInt64
+
+    var confirmationMessage: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "Run \(run)" : "\(trimmed) (run \(run))"
+    }
 }
 
 extension TaskResultResponse {
@@ -55,7 +62,8 @@ extension WorkbenchStore {
               row.group == "review" || row.need?.ask == "review" || row.need?.state == "review"
                 || row.word.localizedCaseInsensitiveContains("ready")
                 || row.word.localizedCaseInsensitiveContains("review") else { return .reviewPlan }
-        guard let shown = shownResult(for: row.id), !shown.summary.isEmpty else { return .reviewResult }
+        guard let shown = shownResult(for: row.id), !shown.summary.isEmpty,
+              shown.blockers.isEmpty else { return .reviewResult }
         return .accept(shown)
     }
 
@@ -63,14 +71,17 @@ extension WorkbenchStore {
         fromCard(task) { await self.answerQuestion(questionId: questionId, optionId: optionId, from: $0) }
     }
 
-    func sendBackFromCard(_ task: String, note: String, onSuccess: @escaping @MainActor () -> Void = {}) -> Task<Void, Never> {
-        let shown = selectedTaskId == task ? stepCards?.review : nil
-        return fromCard(task) { sender in
-            if let shown, self.stepCards?.review?.run != shown.run || self.stepCards?.review?.source != shown.source {
+    func sendBackFromCard(_ task: String, review: TaskReview, note: String,
+                          sent: @escaping @MainActor () -> Void = {}) -> Task<Void, Never> {
+        fromCard(task) { sender in
+            guard let steps = self.stepCards, steps.task.id == task || steps.task.root == task,
+                  steps.review == review else {
                 self.notice = WorkbenchNotice(kind: .refusal, message: "This result changed. Open it before sending feedback.")
                 return
             }
-            if await self.sendBackSelectedResult(note: note, from: sender) { onSuccess() }
+            guard await self.sendBackSelectedResult(note: note, from: sender),
+                  self.still(sender) != nil else { return }
+            sent()
         }
     }
 
@@ -102,8 +113,11 @@ extension WorkbenchStore {
         if let diff = diffResponse {
             guard diff.task == root || diff.task == steps.task.id, diff.run == review.run else { return nil }
         } else if result.deliverable != "report" { return nil }
-        return ShownResult(root: root, task: steps.task.id, run: review.run,
-                           receipt: review.receipt, summary: result.reviewSummary ?? "", session: terminalStore.sessionGeneration)
+        let title = [steps.task.title, selectedRow?.title]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? ""
+        return ShownResult(root: root, task: steps.task.id, title: title, run: review.run,
+                           blockers: review.accept.blockers, receipt: review.receipt, summary: result.reviewSummary ?? "", session: terminalStore.sessionGeneration)
     }
 
     static let resultChangedWords = "The result changed. Review it, then accept."
@@ -115,10 +129,12 @@ extension WorkbenchStore {
             return .finished(words)
         }
         guard shownResult(for: shown.root) == shown else { return refuse(Self.resultChangedWords) }
+        if let blocker = shown.blockers.first { return refuse(blocker) }
+        guard busyLabel == nil else { return refuse("Wait for the current action to finish.") }
         if requireApprovalConfirmation && !confirmed {
             let title = selectedRow?.title ?? shown.root
             let unlocked = await unlockPasswordWithTouchID(reason: "Accept changes for \(title)")
-            guard shownResult(for: shown.root) == shown else { return refuse(Self.resultChangedWords) }
+            guard busyLabel == nil, shownResult(for: shown.root) == shown else { return refuse(Self.resultChangedWords) }
             guard unlocked?.isEmpty == false else { return .confirm }
         }
         guard let client, terminalStore.isCurrent(generation: shown.session, client: client) else {
@@ -128,10 +144,12 @@ extension WorkbenchStore {
         defer { busyLabel = nil }
         do {
             let reply = try await client.acceptResult(taskId: shown.task, runId: shown.run, receipt: shown.receipt)
+            guard self.client === client else { return .finished(Self.reconnectedWords) }
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
             return .finished(nil)
         } catch {
+            guard self.client === client else { return .finished(Self.reconnectedWords) }
             let words = error.localizedDescription
             if words.localizedCaseInsensitiveContains("result changed") {
                 await loadSelectedTaskDetails(taskId: shown.root)
@@ -164,7 +182,7 @@ struct ResultAcceptanceButton: View {
 
     var body: some View {
         Button(label) { submit(shown) }
-        .disabled(submitting || store.busyLabel != nil)
+        .disabled(submitting || store.busyLabel != nil || !shown.blockers.isEmpty)
         .accessibilityIdentifier("task.complete")
         .alert("Accept result?", isPresented: Binding(
             get: { pending != nil }, set: { if !$0 { pending = nil } }
@@ -172,7 +190,7 @@ struct ResultAcceptanceButton: View {
             Button("Accept result") { submit(pressed, confirmed: true) }
             Button("Cancel", role: .cancel) {}
         } message: { pressed in
-            Text("Run \(pressed.run) · \(pressed.task)")
+            Text(pressed.confirmationMessage)
         }
     }
 

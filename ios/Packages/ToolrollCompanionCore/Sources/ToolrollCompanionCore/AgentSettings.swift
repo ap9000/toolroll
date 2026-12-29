@@ -31,6 +31,15 @@ public struct AgentSettings: Decodable, Sendable {
         public let options: [Option]
     }
 
+    public struct Routing: Decodable, Sendable {
+        public struct Change: Identifiable, Decodable, Sendable {
+            public let digest, role, model, terms: String
+            public var id: String { digest }
+        }
+        public let changes: [Change]
+        public let status: [String]
+    }
+    public private(set) var routing: Routing?
     public let version: Int
     public let project, digest: String
     public let projects: [Project]
@@ -92,6 +101,18 @@ public struct RepairChange: Codable, Equatable, Sendable {
 public struct ModelChange: Sendable {
     public let project, digest, role: String
     private let title: String?
+    private let ruleTerms: String?
+
+    public init(settings: AgentSettings, rule: AgentSettings.Routing.Change) {
+        project = settings.project
+        title = settings.scopeLabel
+        digest = rule.digest
+        role = rule.role
+        model = rule.model
+        provider = nil
+        ruleTerms = rule.terms
+        effort = nil
+    }
     public private(set) var repairFollowed: [RepairChange] = []
     public let provider, model: String?
 
@@ -99,6 +120,7 @@ public struct ModelChange: Sendable {
 
     public init(settings: AgentSettings, role: String, provider: String?, model: String?, effort: String? = nil) {
         self.effort = effort
+        ruleTerms = nil
         self.project = settings.project
         self.title = settings.scopeLabel
         self.digest = settings.digest
@@ -119,13 +141,14 @@ public struct ModelChange: Sendable {
     }
 
     func params(challenge: String? = nil, assertion: WebAuthnAssertion? = nil) -> Params {
-        Params(verb: challenge == nil ? "policy" : nil, action: challenge == nil ? "models" : nil,
+        Params(verb: challenge == nil ? "policy" : nil, action: ruleTerms == nil ? (challenge == nil ? "models" : nil) : "routing",
                project: project, digest: digest, role: role, provider: provider, model: model,
-               effort: effort, clear: provider == nil ? true : nil, challenge: challenge, assertion: assertion,
+               effort: effort, clear: provider == nil && ruleTerms == nil ? true : nil, challenge: challenge, assertion: assertion,
                repairFollowed: challenge == nil || repairFollowed.isEmpty ? nil : repairFollowed)
     }
 
     public func reviewing(_ response: ApprovalChallengeResponse) -> Self? {
+        if ruleTerms != nil { return matches(response) ? self : nil }
         guard let rows = response.binding?.repairFollowed, rows.count <= 2,
               Set(rows.map(\.tier)).count == rows.count, role != "lead" || rows.isEmpty else { return nil }
         var reviewed = self
@@ -135,7 +158,8 @@ public struct ModelChange: Sendable {
 
     public func matches(_ response: ApprovalChallengeResponse) -> Bool {
         guard response.verb == "policy", response.userVerification == "required", !response.challenge.isEmpty,
-              let binding = response.binding, binding.verb == "policy", binding.action == "models" else { return false }
+              let binding = response.binding, binding.verb == "policy", binding.action == (ruleTerms == nil ? "models" : "routing"),
+              binding.terms == ruleTerms, response.freshApproved != true else { return false }
         return title != nil && binding.title == title && binding.project == project
             && binding.digest == digest && binding.role == role
             && binding.provider == provider && binding.model == model && binding.effort == effort

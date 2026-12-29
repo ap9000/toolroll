@@ -66,7 +66,7 @@ const CHAT_AND_AUDIT_TABLES: ReadonlySet<string> = new Set([
 const CHAT_WATCH_TABLES: ReadonlySet<string> = new Set([
   ...CHAT_ONLY_TABLES,
   "task", "task:meta", "task_ref", "task_act", "task_scope", "run", "run_check", "hold",
-  "decision",
+  "decision", "task_archive", "proof_verdict", "proof_acceptance", "finding", "finding_answer",
 ]);
 const LIVE_NOW_TABLES: ReadonlySet<string> = new Set([
   "run_activity",
@@ -422,7 +422,6 @@ function readChangedLiveNow(
   if (family.root.repo !== ref.repo || family.versions.some(one => one.repo !== ref.repo)) return { kind: "resync" };
   if (machineChecked(store, ref.externalId)) return { kind: "resync" };
   let plain: RunActivity | null = null;
-  let local: RunActivity | null = null;
   return {
     kind: "task-now",
     backend: ref.backend,
@@ -432,7 +431,7 @@ function readChangedLiveNow(
     rootId: family.root.id,
     runId: run.id,
     activityFor: (localLive: boolean) => {
-      if (localLive) return local ??= runActivityOf(store, run, now, true);
+      if (localLive) return runActivityOf(store, run, now, true);
       return plain ??= runActivityOf(store, run, now, false);
     },
   };
@@ -628,7 +627,7 @@ SELECT
   (SELECT COALESCE(group_concat(id || ':' || state || ':' || steps || ':' || COALESCE(finished_at, '') || ':' || COALESCE(failure_reason, '')), '')
      FROM (${["queued", "running", "answered", "failed"].map(state => `
        SELECT id, state, steps, finished_at, failure_reason FROM mate_turn
-       WHERE approver=?4 AND state='${state}' AND thread=?1`).join(" UNION ALL ")}
+       WHERE approver=?5 AND state='${state}' AND thread=?1`).join(" UNION ALL ")}
        ORDER BY id DESC LIMIT 16)) AS turns,
   (SELECT COALESCE(group_concat(id || ':' || state || ':' || COALESCE(resolved_at, '') || ':' || length(COALESCE(outcome_json, ''))), '')
      FROM (SELECT id, state, resolved_at, outcome_json
@@ -637,11 +636,12 @@ SELECT
   (SELECT COALESCE(MAX(turn), 0) || ':' || COUNT(*) FROM lead_ask WHERE thread = ?1) AS asks,
   (SELECT COALESCE(group_concat(message || ':' || status || ':' || revision || ':' || COALESCE(error, '')), '')
      FROM (SELECT message, status, revision, error
-             FROM lead_queue q WHERE q.approver = ?4 AND q.thread = ?1
+             FROM lead_queue q WHERE q.approver = ?5 AND q.thread = ?1
              ORDER BY ${queueSlot("q")})) AS queue,
   (SELECT COALESCE(group_concat(d.id || ':' || d.state || ':' || COALESCE(d.choice, '') || ':' || COALESCE(d.superseded_reason, '')), '')
      FROM cards p JOIN decision d ON d.id = json_extract(p.payload_json, '$.decision')
-     WHERE p.kind = 'answer') AS decisions,
+     CROSS JOIN run b ON b.id=d.run CROSS JOIN task_ref r ON r.id=b.task_ref
+     WHERE p.kind = 'answer' AND r.repo IN (SELECT value FROM json_each(?4))) AS decisions,
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(refreshed_at), '')
      FROM thread_pin WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS pins,
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(length(text)), 0)
@@ -649,7 +649,7 @@ SELECT
   (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(MAX(COALESCE(dismissed_at, '')), '')
      FROM decision_anchor WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS anchors,
   (SELECT COALESCE(last_read_key || char(31) || last_read_at, '')
-     FROM thread_read WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER) AND account = ?4) AS read_mark`;
+     FROM thread_read WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER) AND account = ?5) AS read_mark`;
 
 export type ThreadChatFingerprints = {
   content: string;
@@ -660,7 +660,7 @@ export type ThreadChatFingerprints = {
 const threadStatements = new WeakMap<Store, { query: Statement; window: ReturnType<typeof prepareReplyWindow> }>();
 
 /** Fast indexed per-thread fingerprint split into content vs per-person read mark (N7). */
-export function threadChatFingerprints(store: Store, threadId: number, approver: string): ThreadChatFingerprints {
+export function threadChatFingerprints(store: Store, threadId: number, approver: string, repos: readonly string[]): ThreadChatFingerprints {
   let statements = threadStatements.get(store);
   if (!statements) {
     statements = {
@@ -670,7 +670,7 @@ export function threadChatFingerprints(store: Store, threadId: number, approver:
     threadStatements.set(store, statements);
   }
   const { messages, cards } = statements.window(threadId);
-  const row = statements.query.get(threadId, messages, cards, approver);
+  const row = statements.query.get(threadId, messages, cards, JSON.stringify(repos), approver);
   const content = `${String(row?.["tasks"] ?? "")}|${String(row?.["msgs"] ?? "")}|${String(row?.["pages"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}|${String(row?.["pins"] ?? "")}|${String(row?.["asides"] ?? "")}|${String(row?.["anchors"] ?? "")}`;
   const readMarkRaw = String(row?.["read_mark"] ?? "");
   const sep = readMarkRaw.indexOf("\u001f");
@@ -681,8 +681,8 @@ export function threadChatFingerprints(store: Store, threadId: number, approver:
 }
 
 /** Fast indexed per-thread fingerprint so a chat write in thread A never projects thread B. */
-export function threadChatFingerprint(store: Store, threadId: number, approver: string): string {
-  return threadChatFingerprints(store, threadId, approver).content;
+export function threadChatFingerprint(store: Store, threadId: number, approver: string, repos: readonly string[] = []): string {
+  return threadChatFingerprints(store, threadId, approver, repos).content;
 }
 
 export type ChatDeltaProjection = {

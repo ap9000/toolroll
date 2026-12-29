@@ -5,7 +5,14 @@ public enum WorkflowProblem: Error {
     case mac, unavailable, hiddenText
 }
 
+public extension EnvironmentValues {
+    @Entry var workflowEditorLabel = "Open full editor"
+}
+
+let restrictedStepsReason = "Steps are read-only because this phone can’t show all their settings."
+
 public struct WorkflowSheet: View {
+    @Environment(\.workflowEditorLabel) private var editorLabel
     public typealias Load = @MainActor (String?, Int) async throws -> WorkflowList
     public typealias Preview = @MainActor (WorkflowInput) async throws -> WorkflowReview
     public typealias Confirm = @MainActor (WorkflowInput, WorkflowReview) async throws -> WorkflowResult
@@ -38,7 +45,7 @@ public struct WorkflowSheet: View {
     private var canChoose: Bool { list?.canAct != false || signIn != nil || signedInHere }
     private let say: WorkflowSay?
     private let adjust: WorkflowAdjusting?
-    private let onMac: (() -> Void)?
+    private let fullEditor: ((String?, String?) -> Void)?
     private let onOpenRun: ((String) -> Void)?
     private let close: (() -> Void)?
     private let dismissDraft: (() -> Void)?
@@ -62,7 +69,7 @@ public struct WorkflowSheet: View {
     @State private var needsMac = false
 
     public init(project: String? = nil, proposal: Int? = nil, offline: Bool = false, load: @escaping Load,
-                preview: @escaping Preview, confirm: @escaping Confirm, onMac: (() -> Void)? = nil,
+                preview: @escaping Preview, confirm: @escaping Confirm, fullEditor: ((String?, String?) -> Void)? = nil,
                 openEdit: Open? = nil, tap: Tap? = nil, session: @escaping @MainActor () -> String = { "" }, save: Save? = nil, say: WorkflowSay? = nil, adjust: WorkflowAdjusting? = nil, workflowID: String? = nil, templatesOnly: Bool = false,
                 signIn: SignIn? = nil, dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil,
                 initialResult: WorkflowResult? = nil, initialChoiceRow: WorkflowList.Row? = nil, close: (() -> Void)? = nil) {
@@ -83,7 +90,7 @@ public struct WorkflowSheet: View {
         self.load = load
         self.preview = preview
         self.confirm = confirm
-        self.onMac = onMac
+        self.fullEditor = fullEditor
         self.dismissDraft = dismissDraft
         _result = State(initialValue: initialResult)
         _choiceRow = State(initialValue: initialChoiceRow)
@@ -97,9 +104,9 @@ public struct WorkflowSheet: View {
         Group {
             #if os(iOS)
             if let quick {
-                WorkflowIntentPage(model: quick, ask: adjust, offline: offline, onMac: openMac, start: startAction, close: leaveEditor) { source, step, done in
+                WorkflowIntentPage(model: quick, ask: quick.source.readOnly == nil ? adjust : nil, offline: offline, openEditor: openEditor, start: startAction, close: leaveEditor) { source, step, done in
                     WorkflowEditor(source: source, offline: offline, reload: openEdit, preview: preview, confirm: confirm, save: save,
-                                   say: say, onMac: openMac, start: nil, initialSelected: step, close: done) { _ in
+                                   say: say, openEditor: openEditor, start: nil, initialSelected: step, close: done) { _ in
                         done()
                         quick.refreshed()
                     }
@@ -135,7 +142,7 @@ public struct WorkflowSheet: View {
         Group {
             if let editor {
                 WorkflowEditor(source: editor, offline: offline, reload: openEdit, preview: preview, confirm: confirm,
-                               save: save, say: say, onMac: openMac, start: startAction, close: leaveEditor) { saved in
+                               save: save, say: say, openEditor: openEditor, start: startAction, close: leaveEditor) { saved in
                     self.editor = nil
                     result = saved
                 }
@@ -145,8 +152,12 @@ public struct WorkflowSheet: View {
         }
     }
 
-    private var openMac: (() -> Void)? {
-        onMac.map { action in { finish(); action() } }
+    private var openEditor: (() -> Void)? {
+        guard let fullEditor else { return nil }
+        let source = quick?.source ?? editor
+        let id = source?.id ?? row?.workflowID ?? workflowID
+        let project = source?.project ?? list?.project ?? initialProject
+        return { fullEditor(id, project) }
     }
 
     private var startAction: (() -> Void)? {
@@ -263,7 +274,11 @@ public struct WorkflowSheet: View {
         } else if needsMac {
             VStack {
                 Text(verbatim: problem ?? "This workflow needs a full review.")
-                if row == nil, let openMac { Button("Open on your Mac", action: openMac).frame(minHeight: 44) }
+                if let row, openEdit != nil, list != nil {
+                    Button("View steps") { Task { await edit(row.workflowID) } }.frame(minHeight: DesignTokens.targetTouch)
+                }
+                if openEditor == nil { Text("The full editor isn’t available on this connection.") }
+                else if row == nil, let openEditor { Button(editorLabel, action: openEditor).frame(minHeight: DesignTokens.targetTouch) }
             }
         } else if let review {
             grouped {
@@ -433,13 +448,13 @@ public struct WorkflowSheet: View {
     }
 
     @ViewBuilder private var primary: some View {
-        if !needsMac || onMac != nil { primaryButton }
+        if !needsMac || fullEditor != nil { primaryButton }
     }
 
     private var primaryButton: some View {
-        let label = needsMac ? "Open on your Mac" : review?.button ?? (row != nil ? "Review" : proposal == nil ? "Try again" : "Review again")
+        let label = needsMac ? editorLabel : review?.button ?? (row != nil ? "Review" : proposal == nil ? "Try again" : "Review again")
         return Button {
-            if needsMac { openMac?() }
+            if needsMac { openEditor?() }
             else if let review, let target {
                 Task {
                     await perform {

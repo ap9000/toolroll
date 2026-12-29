@@ -60,20 +60,33 @@ public struct WorkingLabel: View {
 }
 
 /// Downsample the saved screenshot once, only for the visible result.
-public struct HomeFigure {
+public struct HomeFigure: Sendable {
     let image: CGImage
     let caption: String
 
     public init?(data: Data, caption: String) {
-        let options: [CFString: Any] = [
+        self.init(data: data, caption: caption, cacheImmediately: false)
+    }
+
+    private init?(data: Data, caption: String, cacheImmediately: Bool) {
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: 1080
         ]
+        if cacheImmediately {
+            options[kCGImageSourceShouldCacheImmediately] = true
+        }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
         self.image = image
         self.caption = caption
+    }
+
+    public static func decode(data: Data, caption: String) async -> HomeFigure? {
+        guard !Task.isCancelled else { return nil }
+        let figure = HomeFigure(data: data, caption: caption, cacheImmediately: true)
+        return Task.isCancelled ? nil : figure
     }
 }
 

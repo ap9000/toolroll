@@ -1,3 +1,4 @@
+import { stagePlanEdit } from "./approval-terms.js";
 /**
  * Fixtures shared by the console server suites (src/serve.*.test.ts): the
  * route a fixture presents, the sealed-scope ceremony, and readers for the
@@ -40,10 +41,12 @@ export function revisionIdOf(location: string | null): string {
 /** A sent-back revision is planned first. Fixtures that go on to its approval
  * stand in for the planner's turn with the copied terms kept as they are
  * (the planner's real turn is covered end to end, scripts/app-e2e.mjs). */
-export function plannerKeptTerms(store: Store, taskId: string): void {
+export function plannerKeptTerms(store: Store, taskId: string, root: string) {
   const ref = store.lookupRef(taskId);
   expect(ref?.plan).toBe("requested");
+  const apply = stagePlanEdit(store, root, taskId, T0);
   store.setPlanState(ref!.id, "drafted");
+  return apply;
 }
 
 export function revisionFormOf(html: string): { batch: string; source: string } {

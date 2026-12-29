@@ -58,7 +58,7 @@ import type { ChatTurnProvider, ChatTurnSpec } from "./chat-turn.js";
 import { codexHomeDir } from "../provider-home.js";
 import { PROVIDER_KEY_ENV } from "../keys.js";
 import { applyMainDirtyPatch, assertManagedClonePath, assertTrustedCloneGit, cloneCommitIdentity, cloneIsolatedRepoAsync, cloneSafeNodeModulesAsync, pinnedConfigBackupPath, repairCloneGitBinding, cloneHolds, runTrustedCloneGit, type ApplyMainDirtyPatchResult, type TrustedCloneBinding } from "./git-workspace.js";
-import { geminiChatAllowed, directChatTargetOf } from "./gemini-chat.js";
+import { geminiChatAllowed, geminiToolModel, directChatTargetOf } from "./gemini-chat.js";
 import { rewriteClonePaths } from "./clone-paths.js";
 import { createTimelineBuilder, deriveTimelineFromLog, feedTimelineEvent, finalizeTimelineForClient, markTimelineSubResult, scanLogLines, TimelineCache, type DirectChatTimelineItem, type TimelineBuilder } from "./direct-timeline.js";
 import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultContextWindowFor, defaultModelForProvider, directChatHistoryOf, directChatPostureOf, emptyUsage, isAcpChatProvider, isDirectChatProvider, locateDirectChatBinary, normalizeDirectChatEffort, parseDirectChatLine, parseUsageJson, sanitizeDisplay, sanitizeLine, type DirectChatBackgroundTask, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatProvider, type DirectChatThreadRow, type DirectChatToolStatus, type DirectChatTurnRow, type DirectChatTurnStatus, type DirectChatUsage } from "./providers.js";
@@ -66,6 +66,21 @@ import { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, de
 export { DIRECT_CHAT_PROVIDERS, buildProviderCommand, buildSanitizedChildEnv, defaultModelForProvider, directChatPostureOf, isDirectChatProvider, parseDirectChatLine, rewriteClonePaths, type DirectChatDiffSummary, type DirectChatEffort, type DirectChatNotification, type DirectChatProvider, type DirectChatThreadRow, type DirectChatTimelineItem, type DirectChatTurnRow, type DirectChatTurnStatus };
 
 export type { DirectChatQueuedFollowUp, DirectChatQueuedSwitch } from "./chat-queue.js";
+
+type PreparedAcpTurn = {
+  plan: DirectChatAcpFencePlan;
+  source: DirectChatThreadRow;
+  provider: AcpProviderId;
+  model: string;
+  attestationId: number;
+};
+
+function sameChat(before: DirectChatThreadRow, row: DirectChatThreadRow | null): row is DirectChatThreadRow {
+  return row !== null && !row.isLegacy && row.accountGeneration === before.accountGeneration &&
+    row.repo === before.repo && row.clonePath === before.clonePath && row.gitDir === before.gitDir &&
+    row.provider === before.provider && row.modelId === before.modelId && row.effort === before.effort &&
+    row.providerSessionId === before.providerSessionId;
+}
 
 type DirectAdmission = { stillAllowed?: (phase?: "queued") => boolean; typed?: Typed };
 /** Commands Toolroll answers itself, at once. */
@@ -1162,7 +1177,15 @@ export class DirectChatHost {
         return await this.sendMessage({ ...input, prompt: alreadyHeld ? carry.prompt : `${carry.prompt}\n\n${input.prompt.trim()}`, queueIfRunning: false, carry });
       } finally { this.queue.release(thread.id, carry); }
     }
+    if (thread?.provider === "gemini" && !thread.isLegacy) {
+      const model = geminiToolModel(this.store, thread.repo, thread.modelId, thread.effort);
+      if (model !== null) return this.sendAcpMessage(input, thread, "antigravity", model);
+    }
     if (thread !== null && !thread.isLegacy && isAcpChatProvider(thread.provider)) return this.sendAcpMessage(input, thread, thread.provider);
+    return this.sendCurrentMessage(input, thread);
+  }
+
+  private async sendCurrentMessage(input: DirectMessageInput, thread: DirectChatThreadRow | null): Promise<ReturnType<DirectChatHost["sendMessageNow"]>> {
     if (thread !== null && !thread.isLegacy && this.chatTurnCommand !== null && isChatTurnProvider(thread.provider)) return this.sendOwnedMessage(input, thread, thread.provider);
     if (thread === null || thread.isLegacy || this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
@@ -1235,13 +1258,14 @@ export class DirectChatHost {
    * (sendMessageNow), which owns the fence's network, temp and skills folders from then on. Nothing is left behind by
    * a refusal or a turn that didn't start.
    */
-  private async sendAcpMessage(input: DirectMessageInput, thread: DirectChatThreadRow, provider: AcpProviderId): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
+  private async sendAcpMessage(input: DirectMessageInput, thread: DirectChatThreadRow, provider: AcpProviderId, model = thread.modelId): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
     if (this.turnForRequest(thread.id, input.requestId) !== null) return this.sendMessageNow(input, null, null);
     if (thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
     if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
     const tStart = performance.now();
-    const admitted = admitAcpChat(this.store, provider, thread.modelId);
-    if (!admitted.ok) return { ok: false, status: 409, error: admitted.error };
+    const admitted = admitAcpChat(this.store, provider, model);
+    if (!admitted.ok) return thread.provider === "gemini" ? this.sendCurrentMessage(input, thread)
+      : { ok: false, status: 409, error: admitted.error };
     const tSkills = performance.now();
     const skills = this.prepareTurnSkills(thread.repo, `dc-${randomBytes(6).toString("hex")}`);
     const skillsMs = Math.round(performance.now() - tSkills);
@@ -1249,10 +1273,17 @@ export class DirectChatHost {
     const made = await this.acpFenceFn({ stateRoot: this.stateRoot, repo: thread.repo, clone: thread.clonePath, gitDir: thread.gitDir, skills: skills.manifest, provider });
     const fenceMs = Math.round(performance.now() - tFence);
     const drop = (temp: string) => removeAcpTurnOwned({ temp, skills: skills.dir }, this.stateRoot);
-    if ("problem" in made) { drop(""); return { ok: false, status: 409, error: made.problem }; }
+    if ("problem" in made || (thread.provider === "gemini" && geminiToolModel(this.store, thread.repo, thread.modelId, thread.effort) !== model)) {
+      drop("problem" in made ? "" : made.plan.temp);
+      const row = this.getThreadRecord(input.owner, thread.id);
+      if (thread.provider === "gemini" && sameChat(thread, row) && input.stillAllowed?.() !== false) return this.sendCurrentMessage(input, row);
+      return "problem" in made ? { ok: false, status: 409, error: made.problem } : ACCESS_CHANGED;
+    }
     const timing: HostStartupTiming = { startedAt: tStart, credentialMs: 0, homeMs: 0, skillsMs, fenceMs, toolsMs: 0, parallelMs: 0 };
     try {
-      const started = this.sendMessageNow(input, null, skills, made.plan, null, null, timing);
+      const started = this.sendMessageNow(input, null, skills, {
+        plan: made.plan, source: thread, provider, model, attestationId: admitted.attestation.id,
+      }, null, null, timing);
       if (!started.ok || !started.created) drop(made.plan.temp);
       return started;
     } catch (e) { drop(made.plan.temp); throw e; }
@@ -1336,7 +1367,7 @@ export class DirectChatHost {
       return started;
     } catch (e) { drop(temp); throw e; }
   }
-  private sendMessageNow(input: DirectMessageInput, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null, acpPlan: DirectChatAcpFencePlan | null = null,
+  private sendMessageNow(input: DirectMessageInput, fence: DirectChatTurnFence | null, prebuiltSkills: { dir: string | null; prompt: string; manifest: SkillsManifest | null } | null, prepared: PreparedAcpTurn | null = null,
     /** The turn's id and its project tools, when they were prepared for it first (turnToolsOf). */
     preset: { turnId: string; tools: ToolLaunchArgs | null; credential?: DirectChatCredential | null } | null = null,
     /** A turn run as its own process (sendOwnedMessage): its fence plan (null: none of Toolroll's), its own provider folder,
@@ -1346,17 +1377,30 @@ export class DirectChatHost {
     if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     if (!HEX32.test(input.threadId) || !HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
     const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
-    const thread = this.getThreadRecord(input.owner, input.threadId); if (!thread) return { ok: false, status: 404, error: "Chat thread not found." };
-    if (thread.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history. Start a new chat to continue." };
-    const managed = assertManagedClonePath(this.stateRoot, thread.clonePath); if (!managed.ok) return { ok: false, status: 409, error: managed.error };
-    const dup = this.turnForRequest(thread.id, input.requestId);
+    const saved = this.getThreadRecord(input.owner, input.threadId); if (!saved) return { ok: false, status: 404, error: "Chat thread not found." };
+    if (saved.isLegacy) return { ok: false, status: 409, error: "Imported chats are read-only history. Start a new chat to continue." };
+    const managed = assertManagedClonePath(this.stateRoot, saved.clonePath); if (!managed.ok) return { ok: false, status: 409, error: managed.error };
+    const dup = this.turnForRequest(saved.id, input.requestId);
     if (dup !== null) return { ok: true, turn: dup, created: false };
-    if (this.isTurnRunning(thread.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
-    // An ACP agent runs only through its fence and its check, both proven here, right before it starts.
+    if (this.isTurnRunning(saved.id)) return { ok: false, status: 409, error: "A turn is already running or stopping in this chat." };
+    const moving = prepared?.source.provider === "gemini";
+    const acpPlan = prepared?.plan ?? null;
+    const thread: DirectChatThreadRow = moving ? {
+      ...saved, provider: prepared.provider, modelId: prepared.model, effort: null, providerSessionId: null,
+    } : saved;
     const acp = isAcpChatProvider(thread.provider) ? thread.provider : null;
     if (acp !== null && acpPlan === null) return { ok: false, status: 409, error: "This chat's agent can't start without its sandbox, so nothing was started." };
+    // A model or access change while the fence was being prepared must never run a different agent under it.
+    const current = () => {
+      if (!prepared) return true;
+      const before = prepared.source, row = this.getThreadRecord(input.owner, input.threadId);
+      return sameChat(before, row) && acp === prepared.provider &&
+        (!moving || geminiToolModel(this.store, row.repo, row.modelId, row.effort) === prepared.model);
+    };
+    if (!current()) return { ok: false, status: 409, error: "The chat changed. Check the model and send your message again." };
     const admitted = acp === null ? null : admitAcpChat(this.store, acp, thread.modelId);
     if (admitted !== null && !admitted.ok) return { ok: false, status: 409, error: admitted.error };
+    if (admitted && admitted.attestation.id !== prepared?.attestationId) return ACCESS_CHANGED;
     const binary = acp !== null ? process.execPath : this.locateBinary(thread.provider); if (binary === null) return { ok: false, status: 409, error: thread.provider === "openrouter" ? "OpenRouter chats run through Codex, which isn't installed on this computer." : `${thread.provider} CLI is not installed on this computer.` };
     // OpenRouter: the shared key (openrouter-key.ts: stored, then the environment) and a model with tool use, read now.
     if (thread.provider === "openrouter" && (owned === null || owned.plan === null)) return { ok: false, status: 409, error: "OpenRouter needs protection for Toolroll’s files on this computer. Nothing was started." };
@@ -1418,7 +1462,8 @@ export class DirectChatHost {
     const resumedSession = !replay && directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const tAdmit = performance.now();
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession,
-      ...(input.stillAllowed || input.carry ? { stillAllowed: () => (!input.carry || this.queue.standing(thread.id, input.carry)) && input.stillAllowed?.() !== false } : {}),
+      stillAllowed: () => (!input.carry || this.queue.standing(thread.id, input.carry)) && input.stillAllowed?.() !== false && current()
+        && (!admitted || this.store.acpAttestationFor(admitted.attestation.provider, admitted.attestation.runner)?.id === admitted.attestation.id),
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
       input.secretReply?.onAdmit?.();
       if (input.secretReply?.grant) this.setSecretsLeft(thread.id, this.secretsLeft(thread.id) + 1);
@@ -1450,10 +1495,10 @@ export class DirectChatHost {
       });
     };
     if (!charged.ok) { dropTurnSkills(); emitHostTiming("refused", 0); return { ok: false, status: 409, error: charged.message }; }
-    const args = directChatCapArgs(thread.provider, uncapped, charged.charge?.capMicrousd ?? null);
     let launched: { pid: number; pgid: number; startIdentity: string | null };
     const tSpawn = performance.now();
     try {
+      const args = directChatCapArgs(thread.provider, uncapped, charged.charge?.capMicrousd ?? null);
       if (args === null) throw new Error("this agent can't hold the spending cap this chat needs");
       // Pi reads its sign-in from its own folder as it starts: one changed since this turn was billed doesn't start.
       if (piPin !== null && !directChatPiPinHolds(piPin, thread.modelId)) throw new Error("Pi's sign-in changed while this chat was starting, so it didn't start. Send the message again");
@@ -2189,6 +2234,7 @@ export class DirectChatHost {
       if (advanced) this.onNotify({ threadId: thread.id, turnId: turn.id, event: "turn" });
       return;
     }
+    thread = this.asNow(thread);
     const flushed = this.drainTurnLog(thread, this.reloadTurn(turn.id) ?? turn, true);
     const latest = this.reloadTurn(turn.id) ?? turn;
     // A detached Claude can finish while the console is down. Keep draining bounded chunks
@@ -2319,6 +2365,11 @@ export class DirectChatHost {
       throw error;
     }
   }
+  /** Gemini may have handed the chat to Antigravity since `thread` was read: what follows is in the new one's words. */
+  private asNow(thread: DirectChatThreadRow): DirectChatThreadRow {
+    const row = this.qGet("SELECT * FROM direct_chat_thread WHERE id = ?", thread.id);
+    return row ? this.mapThread(row) : thread;
+  }
   private readTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial: boolean): boolean | "more" {
     if (!existsSync(turn.logPath)) return false;
     let fileSize: number; try { fileSize = statSync(turn.logPath).size; } catch { return false; }
@@ -2326,6 +2377,7 @@ export class DirectChatHost {
     const len = Math.min(fileSize - turn.byteOffset, MAX_LINE_BYTES), buf = Buffer.allocUnsafe(len);
     let bytesRead = 0; const fd = openSync(turn.logPath, "r"); try { bytesRead = readSync(fd, buf, 0, len, turn.byteOffset); } finally { closeSync(fd); }
     if (bytesRead <= 0) return false;
+    thread = this.asNow(thread);
     const slice = buf.subarray(0, bytesRead), lastNl = slice.lastIndexOf(0x0a), consumed = lastNl >= 0 ? lastNl + 1 : flushPartial || bytesRead >= MAX_LINE_BYTES ? bytesRead : 0;
     if (consumed === 0) return false;
     const nextOffset = turn.byteOffset + consumed, stamp = this.now().toISOString();

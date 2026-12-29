@@ -10,7 +10,7 @@ public enum RepoPill {
         guard let raw = project?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return "WS"
         }
-        let leaf = (raw as NSString).lastPathComponent
+        let leaf = lastPathComponent(raw)
         let normalized = leaf.lowercased()
         if normalized == "toolroll" {
             return "TR"
@@ -38,7 +38,7 @@ public enum RepoPill {
         guard let raw = project?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return 0
         }
-        let leaf = (raw as NSString).lastPathComponent.lowercased()
+        let leaf = lastPathComponent(raw).lowercased()
         var hash: UInt32 = 2_166_136_261
         for byte in leaf.utf8 {
             hash ^= UInt32(byte)
@@ -67,7 +67,21 @@ public enum RepoPill {
         return trimmed
     }
 
-    private static func splitTokens(_ input: String) -> [String] {
+    private static func lastPathComponent(_ path: String) -> Substring {
+        var trimmed = path[...]
+        while trimmed.last == "/" && trimmed.count > 1 {
+            trimmed = trimmed.dropLast()
+        }
+        if let slash = trimmed.lastIndex(of: "/") {
+            let after = trimmed.index(after: slash)
+            if after < trimmed.endIndex {
+                return trimmed[after...]
+            }
+        }
+        return trimmed
+    }
+
+    private static func splitTokens(_ input: Substring) -> [String] {
         var result: [String] = []
         var current = ""
 

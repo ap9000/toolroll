@@ -5,6 +5,7 @@
  * silent-amendment contract check — run in plain code after parsing, each with a named error.
  */
 
+import { planBriefSchema } from "./plan-brief.js";
 import { z } from "zod";
 import { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "../scope.js";
 import { limited, pickKnown, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
@@ -61,6 +62,7 @@ export const planSchema = versioned(PLAN_VERSION, {
   outOfScope: limited("outOfScope", "goal").nullable().optional(),
   touches: z.array(limited("touch", "planTouch").min(1)).max(PLAN_TOUCHES).optional(),
   acceptance: z.array(acceptanceCriterionSchema).min(1).max(ACCEPTANCE_LIMITS.criteria),
+  brief: z.unknown().optional(),
   plan: limited("plan", "planDocumentBytes").min(1),
   amendment: limited("amendment", "planAmendment").nullable().optional(),
   waitsOn: z.array(
@@ -72,12 +74,13 @@ export const planSchema = versioned(PLAN_VERSION, {
   harnessProblems: z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX).optional(),
 });
 
-export type PlanPayload = z.infer<typeof planSchema>;
+const checkedPlan = planSchema.extend({ brief: planBriefSchema.optional() });
+export type PlanPayload = z.infer<typeof checkedPlan>;
 
 /** What the planner's `--json-schema` is: the plan schema, exactly. */
 export const PLAN_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(planSchema);
 
-const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment", "waitsOn", "ownerQuestions", "harnessProblems"] as const;
+const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "brief", "amendment", "waitsOn", "ownerQuestions", "harnessProblems"] as const;
 const CRITERION_FIELDS = ["id", "statement", "how", "evidence"] as const;
 
 const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields);
@@ -108,6 +111,11 @@ export function planPayloadBody(input: unknown): Record<string, unknown> | null 
 
 /** Read a plan payload: version 1 as itself, an unversioned one upgraded, a newer one refused plainly. */
 export function readPlanPayload(input: unknown): ContractResult<PlanPayload> {
+  if (isRecord(input) && "brief" in input && !planBriefSchema.safeParse(input["brief"]).success) {
+    const copy = { ...input };
+    delete copy["brief"];
+    input = copy;
+  }
   if (isRecord(input) && "harnessProblems" in input) {
     const cleanProblems = sanitizeHarnessProblems(input["harnessProblems"]);
     const copy = { ...input };
@@ -115,5 +123,5 @@ export function readPlanPayload(input: unknown): ContractResult<PlanPayload> {
     else delete copy["harnessProblems"];
     input = copy;
   }
-  return readVersioned(planSchema, input, PLAN_UPGRADES);
+  return readVersioned(checkedPlan, input, PLAN_UPGRADES);
 }

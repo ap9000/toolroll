@@ -115,6 +115,7 @@ export function setRegisteredTailscaleLogins(store: Store, logins: readonly stri
 export function liveInstallOwner(
   store: Pick<Store, "handle">,
   now = new Date(),
+  purpose: "owner-mode" | "commands" = "owner-mode",
 ): { ok: true; owner: string } | { ok: false; reason: "other-access" | "unreadable" } {
   try {
     const stamp = now.toISOString();
@@ -129,6 +130,10 @@ export function liveInstallOwner(
     // A token is another party's access unless it is the owner's own: on the owner's account and made by the owner
     // (their lead, their coordinator, their API tokens). Any token for or by someone else turns Fast mode off.
     if (safeCount(store, "SELECT count(*) AS n FROM credential WHERE revoked_at IS NULL AND (account IS NOT ? OR created_by IS NOT ?)", owner, owner) > 0) return { ok: false, reason: "other-access" };
+    if (purpose === "commands" && store.handle.prepare(`SELECT 1 FROM credential WHERE account = ? AND kind = 'person' AND revoked_at IS NULL
+      AND (expires_at IS NULL OR expires_at > ?) AND (overlap_until IS NULL OR overlap_until > ?) LIMIT 1`).get(owner, stamp, stamp)) {
+      return { ok: false, reason: "other-access" };
+    }
     return { ok: true, owner };
   } catch {
     return { ok: false, reason: "unreadable" };

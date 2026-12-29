@@ -35,3 +35,33 @@ public struct LeadSelection: Equatable, Sendable {
         if option.efforts?.contains(effort) != true { effort = "auto" }
     }
 }
+
+@MainActor public final class LeadSettingsCache<Value: Sendable> {
+    private var entries: [String: Task<Value, Error>] = [:]
+
+    public init() {}
+
+    public func clear() {
+        entries.removeAll()
+    }
+
+    public func remember(_ value: Value, scope: String) {
+        entries[scope] = Task { value }
+    }
+
+    public func read(_ scope: String, load: @escaping @MainActor () async throws -> Value) async throws -> Value {
+        let task = entries[scope] ?? Task { try await load() }
+        entries[scope] = task
+        do {
+            let value = try await task.value
+            guard entries[scope] == task else {
+                guard let newer = entries[scope] else { throw CancellationError() }
+                return try await newer.value
+            }
+            return value
+        } catch {
+            if entries[scope] == task { entries[scope] = nil }
+            throw error
+        }
+    }
+}

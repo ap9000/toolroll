@@ -1,7 +1,6 @@
 import AppKit
 import CoreImage
 import CoreImage.CIFilterBuiltins
-import Darwin
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
@@ -14,6 +13,7 @@ struct PhonePairSheet: View {
     @State private var channelStatuses: [PhoneChannel: PhoneChannelStatus] = [:]
     @State private var isLoadingStatus: Bool = false
     @State private var isSubmitting: Bool = false
+    @State private var loadError: String? = nil
     @State private var feedbackMessage: String? = nil
     @State private var feedbackIsError: Bool = false
 
@@ -28,7 +28,15 @@ struct PhonePairSheet: View {
 
     @State private var copiedCode: Bool = false
     @State private var copiedURL: Bool = false
-    @State private var pairPollTask: Task<Void, Never>? = nil
+    @State private var submission: Task<Void, Never>?
+    private static let codeLifetime: Duration = .seconds(600)
+    @State private var expiry: [PhoneChannel: ContinuousClock.Instant] = [:]
+    @FocusState private var focusedField: FocusField?
+
+    private enum FocusField {
+        case credential
+        case password
+    }
 
     private var currentStatus: PhoneChannelStatus {
         channelStatuses[selectedChannel] ?? PhoneChannelStatus(
@@ -38,22 +46,13 @@ struct PhonePairSheet: View {
         )
     }
 
-    private var pairURLString: String {
-        let raw = store.activeProfile.origin.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: raw) else { return raw }
-        let host = (url.host ?? "").lowercased()
-        if host == "127.0.0.1" || host == "localhost" {
-            if let lanIP = Self.localLANIPv4() {
-                var comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
-                comps?.host = lanIP
-                return comps?.string ?? raw
-            }
-        }
-        return raw
-    }
-
-    private var isLoopbackOnly: Bool {
-        pairURLString.contains("127.0.0.1") || pairURLString.contains("localhost")
+    private var mobileURL: String? {
+        guard !store.activeProfile.isDemo, store.client != nil,
+              let url = try? ToolrollClient.normalizedOrigin(store.activeProfile.origin),
+              url.scheme == "https", let host = url.host?.lowercased(),
+              !LocalConsoleConnector.isLoopbackHost(host), host != "[::1]",
+              url.user == nil, url.password == nil, url.query == nil, url.fragment == nil else { return nil }
+        return url.absoluteString
     }
 
     private var pairedChannelsCount: Int {
@@ -64,16 +63,19 @@ struct PhonePairSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Connect a chat app")
-                    .font(.headline)
+                    .font(DesignTokens.typeTitle2)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 if pairedChannelsCount > 0 {
                     StatusChip(tone: .finished, label: "\(pairedChannelsCount) connected")
                 }
                 Button("Done") {
-                    pairPollTask?.cancel()
+                    submission?.cancel()
+                    wipeSecrets()
                     dismiss()
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .keyboardShortcut(.cancelAction)
             }
 
             HStack(spacing: 6) {
@@ -86,13 +88,38 @@ struct PhonePairSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let loadError {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(DesignTokens.typeCallout)
+                                .foregroundStyle(ToolrollPalette.danger)
+                                .accessibilityHidden(true)
+                            Text(loadError)
+                                .font(DesignTokens.typeCallout)
+                                .foregroundStyle(ToolrollPalette.danger)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer()
+                            Button("Retry") {
+                                Task { await refreshChannel(selectedChannel) }
+                            }
+                            .disabled(isLoadingStatus || isSubmitting)
+                            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        }
+                        .padding(10)
+                        .background(
+                            ToolrollPalette.danger.opacity(0.08),
+                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
+                        )
+                    }
+
                     if let feedbackMessage {
                         HStack(spacing: 8) {
                             Image(systemName: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                                .font(.system(size: 12))
+                                .font(DesignTokens.typeCallout)
                                 .foregroundStyle(feedbackIsError ? ToolrollPalette.danger : ToolrollPalette.success)
+                                .accessibilityHidden(true)
                             Text(feedbackMessage)
-                                .font(.system(size: 11.5))
+                                .font(DesignTokens.typeCallout)
                                 .foregroundStyle(feedbackIsError ? ToolrollPalette.danger : ToolrollPalette.ink)
                                 .fixedSize(horizontal: false, vertical: true)
                             Spacer()
@@ -100,20 +127,24 @@ struct PhonePairSheet: View {
                         .padding(10)
                         .background(
                             (feedbackIsError ? ToolrollPalette.danger : ToolrollPalette.success).opacity(0.08),
-                            in: RoundedRectangle(cornerRadius: 7)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7)
-                                .strokeBorder((feedbackIsError ? ToolrollPalette.danger : ToolrollPalette.success).opacity(0.28), lineWidth: 1)
+                            in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
                         )
                     }
 
                     if selectedChannel == .mobileWeb {
-                        mobileWebContent
+                        if let mobileURL {
+                            mobileWebContent(mobileURL)
+                        } else {
+                            Text("To use Toolroll on your phone, connect to a workspace with an HTTPS address or choose a chat app above.")
+                        }
                     } else if store.activeProfile.isDemo {
                         demoGuidanceCard
-                    } else {
-                        messagingChannelWizard
+                    } else if !store.isLocalSession || store.client == nil {
+                        Text("Sign in on the Mac running Toolroll to connect a chat app.")
+                    } else if channelStatuses[selectedChannel] != nil {
+                        messagingChannelWizard.disabled(isSubmitting || loadError != nil)
+                    } else if loadError == nil {
+                        ProgressView("Loading chat settings…")
                     }
                 }
             }
@@ -121,45 +152,66 @@ struct PhonePairSheet: View {
         }
         .padding(20)
         .frame(width: 610)
-        .background(ToolrollPalette.paper)
-        .task {
-            await refreshAllChannels()
+        .workspaceBackground()
+        .task(id: selectedChannel) {
+            guard store.isLocalSession else { return }
+            let selected = selectedChannel
+            await refreshChannel(selected)
+            guard !Task.isCancelled else { return }
+            focusedField = currentStatus.botConnected ? .password : .credential
+            for channel in PhoneChannel.allCases where channel != selected && channelStatuses[channel] == nil {
+                guard !Task.isCancelled else { return }
+                await refreshChannel(channel)
+            }
         }
         .onDisappear {
-            pairPollTask?.cancel()
-            pairPollTask = nil
+            submission?.cancel()
+            channelStatuses.removeAll()
+            wipeSecrets()
         }
+    }
+
+    private func wipeSecrets() {
+        passwordInput = ""
+        telegramBotToken = ""
+        slackAppToken = ""
+        slackBotToken = ""
+        discordBotToken = ""
+        teamsSecret = ""
     }
 
     private func channelTab(_ channel: PhoneChannel) -> some View {
         let selected = selectedChannel == channel
         let paired = channelStatuses[channel]?.isPaired == true
         return Button {
+            guard !selected, !isSubmitting else { return }
             selectedChannel = channel
             feedbackMessage = nil
-            Task { await refreshChannel(channel) }
+            loadError = nil
+            copiedCode = false
+            copiedURL = false
+            passwordInput = ""
+            isLoadingStatus = false
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: channel.symbolName)
-                    .font(.system(size: 10.5))
+                    .font(DesignTokens.typeFootnote)
+                    .accessibilityHidden(true)
                 Text(channel.title)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .font(DesignTokens.typeCallout.weight(selected ? .semibold : .regular))
                 if paired {
-                    StatusGlyph(tone: .finished)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Connected")
+                    StatusGlyph(tone: .finished, size: 12)
                 }
             }
             .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(selected ? ToolrollPalette.raised : Color.clear, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(
-                RoundedRectangle(cornerRadius: 7)
-                    .strokeBorder(selected ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
-            )
+            .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm, isSelected: selected)
         }
         .buttonStyle(.plain)
+        .disabled(isSubmitting)
+        .accessibilityLabel(paired ? "\(channel.title), connected" : channel.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var messagingChannelWizard: some View {
@@ -173,12 +225,13 @@ struct PhonePairSheet: View {
                 if isLoadingStatus {
                     ProgressView()
                         .controlSize(.small)
+                        .accessibilityLabel("Checking \(selectedChannel.title) status")
                 } else {
                     Button("Refresh") {
                         Task { await refreshChannel(selectedChannel) }
                     }
                     .buttonStyle(.plain)
-                    .font(.system(size: 11))
+                    .font(DesignTokens.typeFootnote)
                     .foregroundStyle(ToolrollPalette.muted)
                 }
             }
@@ -186,66 +239,61 @@ struct PhonePairSheet: View {
             if store.passwordSet == false {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.shield")
-                        .font(.system(size: 13))
+                        .font(DesignTokens.typeBody)
                         .foregroundStyle(ToolrollPalette.cautionText)
+                        .accessibilityHidden(true)
                     Text("Set a Toolroll password to connect this chat app.")
-                        .font(.callout)
+                        .font(DesignTokens.typeCallout)
                     Spacer()
-                    Button("Set Password") {
+                    Button("Set password") {
+                        dismiss()
                         ToolrollWindowCoordinator.shared.showMainWindow()
                         store.openSetPassword()
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
                 .padding(12)
-                .background(ToolrollPalette.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.warning.opacity(0.35), lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
             }
 
-            stepCard(
-                number: "1",
-                title: "Connect \(selectedChannel.title) bot",
-                done: status.botConnected,
-                doneSummary: status.workspaceLabel ?? "\(selectedChannel.title) connected on this Mac"
-            ) {
-                connectBotBody
-            }
-
-            stepCard(
-                number: "2",
-                title: "Connect your account",
-                done: status.isPaired,
-                doneSummary: "Connected. Approvals use the account \(store.activeProfile.account)"
-            ) {
-                if !status.botConnected {
-                    Text("Connect your \(selectedChannel.title) bot in Step 1 first.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                } else if let code = status.pairingCode {
-                    mintedCodeView(code: code)
-                } else {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Generate a one-time pairing code valid for 10 minutes.")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.muted)
-                        passwordEntryRow(buttonTitle: "Generate Pairing Code", action: mintCode)
+            if store.passwordSet != false {
+                stepCard(
+                    number: "1",
+                    title: "Connect \(selectedChannel.title) bot",
+                    done: status.botConnected,
+                    doneSummary: status.workspaceLabel ?? "\(selectedChannel.title) connected on this Mac"
+                ) {
+                    connectBotBody
+                }
+                if status.botConnected {
+                    stepCard(
+                        number: "2",
+                        title: "Connect your account",
+                        done: status.isPaired,
+                        doneSummary: "Approvals use \(store.activeProfile.account)"
+                    ) {
+                        if let code = status.pairingCode {
+                            mintedCodeView(code: code)
+                        } else {
+                            Text("Pairing codes are valid for 10 minutes.")
+                                .font(DesignTokens.typeCallout)
+                                .foregroundStyle(ToolrollPalette.muted)
+                            passwordEntryRow(buttonTitle: "Generate pairing code", action: mintCode)
+                        }
                     }
                 }
             }
-
             if status.isPaired {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) {
-                        Image(systemName: "checkmark.seal.fill")
-                            .font(.system(size: 14))
-                            .foregroundStyle(ToolrollPalette.success)
-                        Text("Ready to use")
-                            .font(.system(size: 12.5, weight: .semibold))
+                        StatusGlyph(.done, animate: false)
+                        Text(status.isLive ? "Ready to use" : "Paired")
+                            .font(DesignTokens.typeHeadline)
                             .foregroundStyle(ToolrollPalette.ink)
                         Spacer()
                     }
                     Text(selectedChannel.testPromptHint)
-                        .font(.system(size: 11.5))
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(ToolrollPalette.muted)
 
                     HairlineDivider()
@@ -253,18 +301,17 @@ struct PhonePairSheet: View {
                     DisclosureGroup("Disconnect this account") {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Disconnecting immediately disables existing approval buttons in this chat.")
-                                .font(.system(size: 11))
+                                .font(DesignTokens.typeFootnote)
                                 .foregroundStyle(ToolrollPalette.muted)
                             passwordEntryRow(buttonTitle: "Disconnect \(selectedChannel.title)", action: unpairCurrentChannel)
                         }
                         .padding(.top, 6)
                     }
-                    .font(.system(size: 11, weight: .medium))
+                    .font(DesignTokens.typeFootnote.weight(.medium))
                     .foregroundStyle(ToolrollPalette.muted)
                 }
                 .padding(12)
-                .background(ToolrollPalette.success.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.success.opacity(0.28), lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
             }
         }
     }
@@ -288,15 +335,17 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 SecureField("Bot token (e.g. 123456:ABC-DEF…)", text: $telegramBotToken)
+                    .focused($focusedField, equals: .credential)
+                    .accessibilityLabel("Telegram bot token")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Telegram Bot", action: connectTelegram)
+                    .font(DesignTokens.typeMono)
+                passwordEntryRow(buttonTitle: "Connect Telegram bot", action: connectBot)
             }
         case .slack:
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     Text("Create a Slack app from Toolroll's manifest (Socket Mode — no public URL needed).")
-                        .font(.system(size: 11.5))
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -308,18 +357,21 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 SecureField("App token (xapp-…)", text: $slackAppToken)
+                    .focused($focusedField, equals: .credential)
+                    .accessibilityLabel("Slack app token")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(DesignTokens.typeMono)
                 SecureField("Bot token (xoxb-…)", text: $slackBotToken)
+                    .accessibilityLabel("Slack bot token")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Slack", action: connectSlack)
+                    .font(DesignTokens.typeMono)
+                passwordEntryRow(buttonTitle: "Connect Slack", action: connectBot)
             }
         case .discord:
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     Text("Create a Discord bot application and paste its bot token (outbound connection — no tunnel required).")
-                        .font(.system(size: 11.5))
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -331,15 +383,17 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 SecureField("Discord bot token", text: $discordBotToken)
+                    .focused($focusedField, equals: .credential)
+                    .accessibilityLabel("Discord bot token")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Discord", action: connectDiscord)
+                    .font(DesignTokens.typeMono)
+                passwordEntryRow(buttonTitle: "Connect Discord", action: connectBot)
             }
         case .teams:
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 8) {
                     Text("Create a single-tenant Azure Bot with Teams enabled and paste its app credentials.")
-                        .font(.system(size: 11.5))
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer()
@@ -351,15 +405,19 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 TextField("App (client) ID", text: $teamsAppId)
+                    .focused($focusedField, equals: .credential)
+                    .accessibilityLabel("Teams app ID")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(DesignTokens.typeMono)
                 TextField("Directory (tenant) ID", text: $teamsTenant)
+                    .accessibilityLabel("Teams directory tenant ID")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(DesignTokens.typeMono)
                 SecureField("Client secret", text: $teamsSecret)
+                    .accessibilityLabel("Teams client secret")
                     .toolrollField()
-                    .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Teams", action: connectTeams)
+                    .font(DesignTokens.typeMono)
+                passwordEntryRow(buttonTitle: "Connect Teams", action: connectBot)
             }
         case .mobileWeb:
             EmptyView()
@@ -368,8 +426,8 @@ struct PhonePairSheet: View {
 
     private func mintedCodeView(code: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Send this exact message to your \(selectedChannel.title) bot within 10 minutes:")
-                .font(.system(size: 11.5))
+            Text("Send this message to your \(selectedChannel.title) bot within 10 minutes.")
+                .font(DesignTokens.typeCallout)
                 .foregroundStyle(ToolrollPalette.muted)
 
             HStack(spacing: 10) {
@@ -378,60 +436,99 @@ struct PhonePairSheet: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .textSelection(.enabled)
                 Spacer()
-                Button(copiedCode ? "Copied" : "Copy Code") {
+                Button(copiedCode ? "Copied" : "Copy code") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(code, forType: .string)
-                    copiedCode = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copiedCode = false
-                    }
+                    copiedCode = NSPasteboard.general.setString(code, forType: .string)
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
+                .accessibilityLabel(copiedCode ? "Pairing code copied" : "Copy pairing code")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 7))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(ToolrollPalette.live.opacity(0.4), lineWidth: 1))
+            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
 
             HStack(spacing: 8) {
                 ProgressView()
                     .controlSize(.small)
-                Text("Waiting for your message on \(selectedChannel.title)… checking automatically every 3s.")
-                    .font(.system(size: 11))
+                    .accessibilityLabel("Waiting for your message on \(selectedChannel.title)")
+                Text("Waiting for your message on \(selectedChannel.title)…")
+                    .font(DesignTokens.typeFootnote)
                     .foregroundStyle(ToolrollPalette.muted)
                 Spacer()
-                Button("Check Now") {
+                Button("Check now") {
                     Task { await refreshChannel(selectedChannel) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
         }
+        .task(id: selectedChannel.rawValue + code) {
+            let channel = selectedChannel
+            copiedCode = false
+            let end = expiry[channel] ?? ContinuousClock.now.advanced(by: Self.codeLifetime)
+            expiry[channel] = end
+            while ContinuousClock.now < end {
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                guard !Task.isCancelled, channel == selectedChannel, currentStatus.pairingCode == code else { return }
+                await refreshChannel(channel)
+                if currentStatus.isPaired || currentStatus.pairingCode != code { return }
+            }
+            guard !Task.isCancelled, channel == selectedChannel, currentStatus.pairingCode == code else { return }
+            expiry[channel] = nil
+            channelStatuses[channel] = nil
+            loadError = "This code expired. Reload to get another."
+        }
+    }
+
+    private var missingCredentials: Bool {
+        guard !currentStatus.botConnected else { return false }
+        let required: [String] = switch selectedChannel {
+        case .telegram: [telegramBotToken]
+        case .slack: [slackAppToken, slackBotToken]
+        case .discord: [discordBotToken]
+        case .teams: [teamsAppId, teamsTenant, teamsSecret]
+        case .mobileWeb: []
+        }
+        return required.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     private func passwordEntryRow(buttonTitle: String, action: @escaping (String) async -> Void) -> some View {
         HStack(spacing: 8) {
             SecureField("Toolroll password", text: $passwordInput)
+                .focused($focusedField, equals: .password)
                 .toolrollField()
-                .font(.system(size: 12))
-                .onSubmit { store.act { await action(passwordInput) } }
+                .onSubmit { submit(buttonTitle, action: action) }
             if store.isTouchIDEnabled {
                 Button {
-                    Task {
-                        if let unlocked = await store.unlockPasswordWithTouchID(reason: buttonTitle) {
-                            await action(unlocked)
-                        }
-                    }
+                    submit(buttonTitle, touchID: true, action: action)
                 } label: {
                     Image(systemName: store.touchIDSystemImage)
-                        .font(.system(size: 13))
+                        .font(DesignTokens.typeBody)
+                        .accessibilityHidden(true)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .disabled(isLoadingStatus || missingCredentials)
+                .accessibilityLabel("\(buttonTitle) with \(store.touchIDLabel)")
                 .help("Confirm with \(store.touchIDLabel)")
             }
-            Button(isSubmitting ? "Working…" : buttonTitle) { store.act { await action(passwordInput) } }
+            Button(isSubmitting ? "Working…" : buttonTitle) { submit(buttonTitle, action: action) }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .disabled(isSubmitting || passwordInput.isEmpty)
+                .disabled(passwordInput.isEmpty || isLoadingStatus || missingCredentials)
+        }
+    }
+
+    private func submit(_ reason: String, touchID: Bool = false, action: @escaping (String) async -> Void) {
+        guard !isSubmitting, !isLoadingStatus, !missingCredentials, touchID || !passwordInput.isEmpty,
+              let client = store.client, store.isLocalSession else { return }
+        let typed = passwordInput, channel = selectedChannel
+        passwordInput = ""
+        isSubmitting = true
+        feedbackMessage = nil
+        submission = Task {
+            defer { isSubmitting = false }
+            guard !Task.isCancelled, store.client === client else { return }
+            let password = if touchID { await store.unlockPasswordWithTouchID(reason: reason) } else { Optional(typed) }
+            guard let password, !Task.isCancelled, store.client === client, channel == selectedChannel else { return }
+            await action(password)
         }
     }
 
@@ -482,7 +579,6 @@ struct PhonePairSheet: View {
             Button("Start Toolroll") {
                 Task {
                     await store.startLocalEngine()
-                    await refreshAllChannels()
                 }
             }
             .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -491,7 +587,7 @@ struct PhonePairSheet: View {
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8))
     }
 
-    private var mobileWebContent: some View {
+    private func mobileWebContent(_ pairURLString: String) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 20) {
                 VStack(spacing: 8) {
@@ -502,31 +598,24 @@ struct PhonePairSheet: View {
                             .scaledToFit()
                             .frame(width: 164, height: 164)
                             .padding(10)
-                            .background(Color.white, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+                            .accessibilityLabel("QR code for \(pairURLString)")
                     }
-                    Text("Scan with iPhone / Android Camera")
-                        .font(.system(size: 10.5))
+                    Text("Scan with iPhone or Android camera")
+                        .font(DesignTokens.typeFootnote)
                         .foregroundStyle(ToolrollPalette.muted)
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
-                    stepItem(number: "1", title: "Reach your console over HTTPS or Tailscale", detail: "For local-only Macs without a tunnel, use Telegram, Slack, or Discord tabs — they work behind any firewall with zero network setup.")
-                    stepItem(number: "2", title: "Add to Home Screen", detail: "Tap Share → Add to Home Screen in Safari to install Toolroll's Mobile PWA.")
-                    stepItem(number: "3", title: "Enable Push Alerts", detail: "In web settings, open Chat apps and alerts and tap \"Get alerts on this device\".")
-
-                    if isLoopbackOnly {
-                        Text("Your local engine is bound to loopback (127.0.0.1). Use Telegram/Slack/Discord above, or expose it via Tailscale Serve / HTTPS team workspace.")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.cautionText)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    stepItem(number: "1", title: "Sign in", detail: "Open this workspace on your phone and sign in.")
+                    stepItem(number: "2", title: "Add to Home Screen", detail: "In Safari, tap Share, then Add to Home Screen.")
+                    stepItem(number: "3", title: "Enable alerts", detail: "In Chat apps and alerts, choose “Get alerts on this device”.")
                 }
             }
 
             HStack(spacing: 8) {
                 Text(pairURLString)
-                    .font(.system(size: 11.5, design: .monospaced))
+                    .font(DesignTokens.typeMono)
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
@@ -534,18 +623,14 @@ struct PhonePairSheet: View {
                 Spacer()
                 Button(copiedURL ? "Copied" : "Copy URL") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(pairURLString, forType: .string)
-                    copiedURL = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copiedURL = false
-                    }
+                    copiedURL = NSPasteboard.general.setString(pairURLString, forType: .string)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                .accessibilityLabel(copiedURL ? "URL copied" : "Copy workspace URL")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
+            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
         }
     }
 
@@ -568,24 +653,20 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func refreshAllChannels() async {
-        guard !store.activeProfile.isDemo, let client = store.client else { return }
-        isLoadingStatus = true
-        defer { isLoadingStatus = false }
-        for ch in [PhoneChannel.telegram, .slack, .discord, .teams] {
-            if let status = try? await client.fetchPhoneChannelStatus(channel: ch) {
-                channelStatuses[ch] = status
-            }
-        }
-    }
-
     private func refreshChannel(_ channel: PhoneChannel) async {
-        guard !store.activeProfile.isDemo, channel != .mobileWeb, let client = store.client else { return }
-        isLoadingStatus = true
-        defer { isLoadingStatus = false }
-        if let status = try? await client.fetchPhoneChannelStatus(channel: channel) {
+        guard !Task.isCancelled, store.isLocalSession, channel != .mobileWeb, let client = store.client else { return }
+        let visible = selectedChannel == channel
+        if visible {
+            guard !isLoadingStatus, !isSubmitting else { return }
+            isLoadingStatus = true
+        }
+        defer { if visible && !Task.isCancelled && selectedChannel == channel { isLoadingStatus = false } }
+        do {
+            let status = try await client.fetchPhoneChannelStatus(channel: channel)
+            guard !Task.isCancelled, store.client === client, visible == (selectedChannel == channel) else { return }
+            if visible { loadError = status.problem }
             let previousCode = channelStatuses[channel]?.pairingCode
-            if !status.isPaired && status.pairingCode == nil, let previousCode {
+            if status.botConnected && !status.isPaired && status.pairingCode == nil, let previousCode {
                 channelStatuses[channel] = PhoneChannelStatus(
                     channel: status.channel,
                     botConnected: status.botConnected,
@@ -598,111 +679,53 @@ struct PhonePairSheet: View {
             } else {
                 channelStatuses[channel] = status
             }
-            if status.isPaired {
-                pairPollTask?.cancel()
-                pairPollTask = nil
+            if visible && status.isPaired && previousCode != nil {
+                expiry[channel] = nil
                 feedbackIsError = false
-                feedbackMessage = "\(channel.title) connected. \(channel.testPromptHint)"
+                feedbackMessage = "\(channel.title) connected."
             }
+        } catch {
+            guard visible, !Task.isCancelled, store.client === client, channel == selectedChannel else { return }
+            loadError = error.localizedDescription
         }
     }
 
-    private func startPairingPoll(for channel: PhoneChannel) {
-        pairPollTask?.cancel()
-        pairPollTask = Task {
-            for _ in 0..<200 {
-                try? await Task.sleep(for: .seconds(3))
-                if Task.isCancelled { return }
-                await refreshChannel(channel)
-                if channelStatuses[channel]?.isPaired == true {
-                    return
+    private func connectBot(_ password: String) async {
+        guard let client = store.client else { return }
+        let channel = selectedChannel
+        func clean(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        do {
+            let status: PhoneChannelStatus
+            switch channel {
+            case .telegram:
+                status = try await client.saveTelegramBotToken(token: clean(telegramBotToken), password: password)
+            case .slack:
+                status = try await client.connectSlackApp(appToken: clean(slackAppToken), botToken: clean(slackBotToken), password: password)
+            case .discord:
+                status = try await client.connectDiscordBot(botToken: clean(discordBotToken), password: password)
+            case .teams:
+                status = try await client.connectTeamsApp(appId: clean(teamsAppId), tenant: clean(teamsTenant),
+                                                         secret: clean(teamsSecret), password: password)
+            case .mobileWeb:
+                return
+            }
+            guard !Task.isCancelled, store.client === client, channel == selectedChannel else { return }
+            channelStatuses[channel] = status
+            if status.botConnected {
+                switch channel {
+                case .telegram: telegramBotToken = ""
+                case .slack: slackAppToken = ""; slackBotToken = ""
+                case .discord: discordBotToken = ""
+                case .teams: teamsSecret = ""
+                case .mobileWeb: break
                 }
+                focusedField = .password
+            } else {
+                feedbackIsError = true
+                feedbackMessage = status.problem ?? "Couldn’t connect the bot. Check your details."
             }
-        }
-    }
-
-    private func connectTelegram(_ password: String) async {
-        guard let client = store.client else { return }
-        let token = telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty else {
-            feedbackIsError = true
-            feedbackMessage = "Paste your @BotFather token first."
-            return
-        }
-        isSubmitting = true
-        feedbackMessage = nil
-        defer { isSubmitting = false }
-        do {
-            let status = try await client.saveTelegramBotToken(token: token, password: password)
-            channelStatuses[.telegram] = status
-            telegramBotToken = ""
-            feedbackIsError = false
-            feedbackMessage = "Telegram bot saved. Now generate your pairing code in Step 2."
         } catch {
-            feedbackIsError = true
-            feedbackMessage = error.localizedDescription
-        }
-    }
-
-    private func connectSlack(_ password: String) async {
-        guard let client = store.client else { return }
-        isSubmitting = true
-        feedbackMessage = nil
-        defer { isSubmitting = false }
-        do {
-            let status = try await client.connectSlackApp(
-                appToken: slackAppToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                botToken: slackBotToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password
-            )
-            channelStatuses[.slack] = status
-            slackAppToken = ""
-            slackBotToken = ""
-            feedbackIsError = false
-            feedbackMessage = "Slack connected. Now generate your pairing code in Step 2."
-        } catch {
-            feedbackIsError = true
-            feedbackMessage = error.localizedDescription
-        }
-    }
-
-    private func connectDiscord(_ password: String) async {
-        guard let client = store.client else { return }
-        isSubmitting = true
-        feedbackMessage = nil
-        defer { isSubmitting = false }
-        do {
-            let status = try await client.connectDiscordBot(
-                botToken: discordBotToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password
-            )
-            channelStatuses[.discord] = status
-            discordBotToken = ""
-            feedbackIsError = false
-            feedbackMessage = "Discord connected. Now generate your pairing code in Step 2."
-        } catch {
-            feedbackIsError = true
-            feedbackMessage = error.localizedDescription
-        }
-    }
-
-    private func connectTeams(_ password: String) async {
-        guard let client = store.client else { return }
-        isSubmitting = true
-        feedbackMessage = nil
-        defer { isSubmitting = false }
-        do {
-            let status = try await client.connectTeamsApp(
-                appId: teamsAppId.trimmingCharacters(in: .whitespacesAndNewlines),
-                tenant: teamsTenant.trimmingCharacters(in: .whitespacesAndNewlines),
-                secret: teamsSecret.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: password
-            )
-            channelStatuses[.teams] = status
-            teamsSecret = ""
-            feedbackIsError = false
-            feedbackMessage = "Teams connected. Now generate your pairing code in Step 2."
-        } catch {
+            guard !Task.isCancelled, store.client === client else { return }
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
         }
@@ -710,16 +733,18 @@ struct PhonePairSheet: View {
 
     private func mintCode(_ password: String) async {
         guard let client = store.client else { return }
-        isSubmitting = true
-        feedbackMessage = nil
-        defer { isSubmitting = false }
         do {
             let status = try await client.mintPhonePairingCode(channel: selectedChannel, password: password)
+            guard !Task.isCancelled, store.client === client else { return }
             channelStatuses[selectedChannel] = status
             if status.pairingCode != nil {
-                startPairingPoll(for: selectedChannel)
+                expiry[selectedChannel] = ContinuousClock.now.advanced(by: Self.codeLifetime)
+            } else if !status.isPaired {
+                feedbackIsError = true
+                feedbackMessage = status.problem ?? "No code received. Try again."
             }
         } catch {
+            guard !Task.isCancelled, store.client === client else { return }
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
         }
@@ -727,16 +752,15 @@ struct PhonePairSheet: View {
 
     private func unpairCurrentChannel(_ password: String) async {
         guard let client = store.client else { return }
-        isSubmitting = true
-        feedbackMessage = nil
-        defer { isSubmitting = false }
         do {
             let status = try await client.unpairPhoneChannel(channel: selectedChannel, password: password)
+            guard !Task.isCancelled, store.client === client else { return }
             channelStatuses[selectedChannel] = status
-            pairPollTask?.cancel()
-            feedbackIsError = false
-            feedbackMessage = "Disconnected \(selectedChannel.title)."
+            expiry[selectedChannel] = nil
+            feedbackIsError = status.isPaired
+            feedbackMessage = status.isPaired ? "Still paired. Try again." : "Disconnected \(selectedChannel.title)."
         } catch {
+            guard !Task.isCancelled, store.client === client else { return }
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
         }
@@ -751,31 +775,5 @@ struct PhonePairSheet: View {
         let scaled = output.transformed(by: CGAffineTransform(scaleX: 8, y: 8))
         guard let cg = context.createCGImage(scaled, from: scaled.extent) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-    }
-
-    private static func localLANIPv4() -> String? {
-        var ifaddr: UnsafeMutablePointer<ifaddrs>?
-        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
-        defer { freeifaddrs(ifaddr) }
-
-        var fallback: String? = nil
-        var ptr: UnsafeMutablePointer<ifaddrs>? = first
-        while let current = ptr {
-            let addr = current.pointee
-            let flags = Int32(addr.ifa_flags)
-            let isUp = (flags & (IFF_UP | IFF_RUNNING)) == (IFF_UP | IFF_RUNNING)
-            let isLoopback = (flags & IFF_LOOPBACK) != 0
-            if isUp && !isLoopback, let sa = addr.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
-                var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                if getnameinfo(sa, socklen_t(sa.pointee.sa_len), &hostname, socklen_t(hostname.count), nil, 0, NI_NUMERICHOST) == 0 {
-                    let ip = String(decoding: hostname.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
-                    let name = String(cString: addr.ifa_name)
-                    if name == "en0" { return ip }
-                    if fallback == nil && !ip.hasPrefix("169.254.") { fallback = ip }
-                }
-            }
-            ptr = addr.ifa_next
-        }
-        return fallback
     }
 }

@@ -9,6 +9,18 @@
  * instead, and that one is marked: the builder going away needs a person.
  */
 
+import type { LiveRecord } from "./live-records.js";
+
+const livePrefixes = new Map(Object.entries({
+  say: "", progress: "Toolroll · ", reviewer: "Reviewer · ",
+} satisfies Record<Extract<LiveRecord, { t: string[] }>["k"], string>));
+
+export function liveWords(record: { k: string; t?: string[] }): string[] | null {
+  const prefix = livePrefixes.get(record.k);
+  if (prefix === undefined || !Array.isArray(record.t)) return null;
+  return prefix ? record.t.map(line => prefix + line) : record.t;
+}
+
 /** The facts behind the line: our own words for the last thing done (never a tool's arguments), when, and whether
  * the worker running it still answers. */
 export type RunActivity = { what: string; at: string; worker: "online" | "offline"; now?: NowCard; legacyNote?: string };

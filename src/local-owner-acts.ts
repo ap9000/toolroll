@@ -9,6 +9,7 @@
  * keeps the road it had.
  */
 import type { Store } from "./store.js";
+import { requestPlanOrRecover } from "./plan-approval.js";
 import { PLAN_AGAIN_ACTIONS, planAgain, refArchived, requeueEligibility } from "./store.js";
 import { asLocalOwner, LOCAL_OWNER_LAPSED, localActNow, type LocalPrincipal } from "./local-owner.js";
 import { agentChangeToolsUnchanged, approve, approverStanding, localWorkEligible, personApprovalOf, type ApproveResult } from "./scope.js";
@@ -52,7 +53,7 @@ export function planSourceOf(store: Store, taskId: string): string | null {
  * asks for can only be approved by a person's own yes; then requestPlan's own guards (queued, not planned, not
  * approved, no live claim); then the request's ledger row. It approves nothing, pins nothing and pre-authorizes nothing.
  */
-export function requestPlanAsLocalOwner(store: Store, taskId: string, source: string, now: Date): { ok: true; replayed: boolean } | LocalActRefusal {
+export function requestPlanAsLocalOwner(store: Store, taskId: string, source: string, now: Date, root?: string): { ok: true; replayed: boolean } | LocalActRefusal {
   try {
     return store.transact((): { ok: true; replayed: boolean } | LocalActRefusal => {
       const local = localActNow(store, "request-plan");
@@ -78,8 +79,8 @@ export function requestPlanAsLocalOwner(store: Store, taskId: string, source: st
           detail: JSON.stringify({ v: 1, signedBy: String(armed["signed_by"]), basis: String(armed["basis"]), why: "the local owner asked for the plan" }) });
       }
       // Asked already (by anyone), with nothing about the task changed: the same answer, and nothing else written.
-      if (ref.plan === "requested" || ref.plan === "drafted") return { ok: true, replayed: true };
-      const asked = store.requestPlan(ref.id, now);
+      const asked = requestPlanOrRecover(store, root, ref.id, now);
+      if (!asked.ok && (ref.plan === "requested" || ref.plan === "drafted")) return { ok: true, replayed: true };
       if (!asked.ok) throw new Undone({ ok: false, reason: "refused", message: `This task can't be planned now: ${asked.reason}.` });
       store.recordAction({ at: now.toISOString(), actor: `operator:${local.account}`, repo: ref.repo, taskId, runId: null, action: LOCAL_PLAN_ACTION,
         outcome: "requested", source: "request", detail: JSON.stringify({ v: 1, source, via: local.transport }) });

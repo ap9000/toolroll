@@ -9,8 +9,8 @@
  *
  * Consent stays exact. The summary is derived only from the scope the digest binds plus the project's usual settings,
  * deterministically; every bound field is in a row (`fields`), and `key` is a hash of everything shown. The browser's
- * approval form folds `key` into the digest it posts (render-tasks.ts approvalFormDigest), the chat apps' cards fold it
- * into theirs, and the CLI takes it as `--terms`: when the usual settings (or anything else shown) change between
+ * approval form folds `key` into the digest it posts (render-tasks.ts approvalFormDigest), chat cards and the CLI
+ * use that same fingerprint: when the usual settings (or anything else shown) change between
  * display and press, the existing stale-terms refusal fires.
  */
 import { createHash } from "node:crypto";
@@ -47,6 +47,7 @@ export type SummaryRow = { label: string; words: string; lines?: string[]; field
 export type SummaryNote = { words: string; fields: BoundField[] };
 
 export type ApprovalSummary = {
+  toolsDiffer?: boolean;
   /** One plain sentence for a revision ("This revises build #9. It keeps the same limits. …"), or null. */
   revision: string | null;
   /** A revision's sentences apart (its lead, then notes), and each limit it changes from that build as a row. */
@@ -533,7 +534,7 @@ export function approvalSummaryOf(scope: Scope, context: SummaryContext = NO_CON
   const key = createHash("sha256").update(JSON.stringify({ v: 3, digest: scope.digest, revision, revisionChanges, decisions, differs, warnings, usual, usualLabel, usualSummary, baseline: context.usual }), "utf8").digest("hex").slice(0, 32);
   const why = context.evidence == null || context.evidence === "" ? null : context.evidence.replace(/^Why this model: /, "");
   const routingReason = context.routingReason == null || context.routingReason === "" ? null : context.routingReason;
-  return { revision, revisionNotes, revisionChanges, decisions, why, ...(routingReason === null ? {} : { routingReason }), differs, warnings, usual, usualLabel, usualSummary, key };
+  return { toolsDiffer: tools !== null && usualTools !== null && tools !== usualTools, revision, revisionNotes, revisionChanges, decisions, why, ...(routingReason === null ? {} : { routingReason }), differs, warnings, usual, usualLabel, usualSummary, key };
 }
 
 /** Every bound field the summary states, in a row or a note. */
@@ -592,12 +593,14 @@ export function summaryText(summary: ApprovalSummary, omit: (row: SummaryRow) =>
  * here, not in scope.ts, so the scope module never loads the agent configuration. */
 export function describeScope(scope: Scope, readiness: ReadinessLookup = NO_READINESS,
   /** Results routing: the evidence line when an earned rule chose the builder (route-rules.ts taskEvidenceWords). */
-  evidence: string | null = null, context: SummaryContext | null = null): string[] {
+  evidence: string | null = null, context: SummaryContext | null = null,
+  /** The summary already read with the key a yes will send, so both say the same. */
+  summary = approvalSummaryOf(scope, { ...(context ?? NO_CONTEXT), evidence })): string[] {
   const route = routeFromJson(scope.proposedRouteJson ?? null);
   // Readiness is volatile and never part of the yes: said beside the terms when an agent is reported unavailable.
   const halted = route !== null && !checksOnlyRelease(scope) && projectRoute(route, readiness).halted;
   return [
-    ...summaryLines(approvalSummaryOf(scope, { ...(context ?? NO_CONTEXT), evidence })),
+    ...summaryLines(summary),
     ...(halted ? ["  Note         An agent here is reported unavailable: nothing runs until it is back or you change the agent."] : []),
     `  version      ${scope.digest.slice(0, 8)} (the full plan version is in --json)`,
     `  approved     ${describeApproval(approvalOf(scope))}`,

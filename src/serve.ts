@@ -20,7 +20,7 @@ import { PROVIDER_IDS } from "./provider.js";
 import { taskMovedSince } from "./chat-ask.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { signInsUnavailableWords } from "./check-access.js";
-import { LIVE_VIEW_CONSENT, liveCommandsShown, liveViewConsentDigest } from "./live-detail.js";
+import { commandDefaultOn, LIVE_VIEW_CONSENT, savedCommands, liveViewConsentDigest, stopSharedCommands } from "./live-detail.js";
 import { html, htmlString, textHtml, type Html } from "./html.js";
 import type { RunActivity } from "./activity-line.js";
 import { browserAssetPath, browserAssetsAvailable, browserStylePaths, browserWorkspaceDocument, WORKSPACE_STYLE } from './browser-shell.js';
@@ -378,6 +378,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const reads = pageReadsOf(store);
     return reads === null ? serverClock() : new Date(reads.value("page-now", () => serverClock().getTime()));
   };
+  if (!options.rehearsal && savedCommands(store, null) !== null) store.transact(() => stopSharedCommands(store, clock()));
   quietOwnToolAlerts(store);
   // Heavy reads (the work index behind `task list`) run on read-only worker connections, off the request loop.
   const readFile = store.isDemo() ? null : store.databaseFile();
@@ -702,10 +703,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       signInsUnavailable: signInsUnavailableWords(options.platform ?? process.platform),
     },
     liveView: (() => {
-      const commands = liveCommandsShown(store, repo);
+      const choice = savedCommands(store, repo);
+      const defaultOn = commandDefaultOn(store, clock());
+      const commands = choice ?? defaultOn;
       const canChange = who.via === "cookie" && who.role === "approver" && !store.isDemo() && store.accountCanAccess(who.name, repo);
-      // Showing commands is consent to one exact change: a single-use nonce for this person, project and terms.
-      return { commands, canChange, ...(canChange && !commands ? { nonce: mintApprovalNonce(who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(repo)) } : {}) };
+      return { commands, canChange, choice, defaultOn,
+        ...(canChange && choice !== true ? { nonce: mintApprovalNonce(who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(repo)) } : {}),
+        ...(canChange && choice !== null && defaultOn ? { resetNonce: mintApprovalNonce(who.name, LIVE_VIEW_CONSENT, liveViewConsentDigest(repo, true)) } : {}) };
     })(),
   });
   /** Settings → Project → Build access: the project's named tools and whether each loads for its builds. */
@@ -2679,7 +2683,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return reviewFactsOf(reader.reviewRetryStateOf(runId), runner => {
       const one = reader.getRunner(runner)?.runner;
       return one !== undefined && runnerAlive(one, clock());
-    }, automaticPending, reviewer);
+    }, automaticPending, reviewer, autoReview?.reviewPart);
   };
 
 

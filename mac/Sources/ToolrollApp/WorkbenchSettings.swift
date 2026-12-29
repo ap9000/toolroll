@@ -2,21 +2,39 @@ import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
+import enum ToolrollShared.CommandChoice
 import struct ToolrollShared.NotificationChannelSettings
 import enum ToolrollShared.WorkStatusKind
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, agents, keyboard, notifications, phone, connection, about
+    case general
+    case projects
+    case agents
+    case computers = "connection"
+    case integrations
+    case approvals
+    case notifications
+    case phone
+    case keyboard
+    case appearance
+    case terminal
+    case about
+
+    static let connection: SettingsPane = .computers
 
     var title: String {
         switch self {
         case .general: "General"
-        case .appearance: "Appearance"
-        case .agents: "Agents & Lead"
-        case .keyboard: "Keyboard"
-        case .phone: "Phone"
+        case .projects: "Projects"
+        case .agents: "Agents and models"
+        case .computers: "Computers"
+        case .integrations: "Integrations"
+        case .approvals: "Approvals"
         case .notifications: "Notifications"
-        case .connection: "Connection & Account"
+        case .phone: "Phone"
+        case .keyboard: "Keyboard"
+        case .appearance: "Appearance"
+        case .terminal: "Terminal"
         case .about: "About"
         }
     }
@@ -24,15 +42,20 @@ enum SettingsPane: String, CaseIterable {
     var symbol: String {
         switch self {
         case .general: Vocabulary.Symbols.general
-        case .appearance: Vocabulary.Symbols.appearance
+        case .projects: Vocabulary.Symbols.projects
         case .agents: Vocabulary.Symbols.agents
-        case .keyboard: "keyboard"
-        case .phone: "iphone"
+        case .computers: Vocabulary.Symbols.computers
+        case .integrations: "puzzlepiece.extension.fill"
+        case .approvals: Vocabulary.Symbols.approvals
         case .notifications: Vocabulary.Symbols.notifications
-        case .connection: Vocabulary.Symbols.network
-        case .about: "info.circle"
+        case .phone: "iphone"
+        case .keyboard: "keyboard"
+        case .appearance: Vocabulary.Symbols.appearance
+        case .terminal: "terminal"
+        case .about: Vocabulary.Symbols.info
         }
     }
+
 }
 
 extension WorkbenchStore {
@@ -48,9 +71,13 @@ extension WorkbenchStore {
         if workspaceMode == .fleet { workspaceMode = .workbench } else { openLiveFleet() }
     }
 
-    func showSettings(_ pane: SettingsPane) {
+    func selectSettingsPane(_ pane: SettingsPane) {
         notifier.discardTap()
         settingsPane = pane
+    }
+
+    func showSettings(_ pane: SettingsPane) {
+        selectSettingsPane(pane)
         ToolrollWindowCoordinator.shared.openSettingsWindow?()
     }
 
@@ -67,82 +94,124 @@ extension WorkbenchStore {
 
 struct WorkbenchSettings: View {
     @Bindable var store: WorkbenchStore
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
+        let appearance = WorkspaceThemeEngine.shared.appearance.value
         NavigationSplitView {
-            List(SettingsPane.allCases, id: \.self, selection: Binding(
+            List(selection: Binding<SettingsPane?>(
                 get: { store.settingsPane },
-                set: { if let pane = $0 { store.settingsPane = pane } }
-            )) { pane in
-                Label(pane.title, systemImage: pane.symbol)
-                    .foregroundColor(ToolrollPalette.isThemed ? ToolrollPalette.ink : nil)
+                set: { if let pane = $0 { store.selectSettingsPane(pane) } }
+            )) {
+                ForEach(SettingsPane.allCases, id: \.self) { pane in
+                    sidebarRow(title: pane.title, symbol: pane.symbol)
+                        .tag(pane)
+                }
+                if !store.activeProfile.isDemo && store.client != nil {
+                    Section {
+                        Button {
+                            store.openInBrowser(path: "/settings/access")
+                        } label: {
+                            HStack(spacing: DesignTokens.spaceSm) {
+                                sidebarTile(symbol: "person.2.fill")
+                                Text("People")
+                                    .font(DesignTokens.typeBody)
+                                    .foregroundStyle(ToolrollPalette.isThemed ? ToolrollPalette.ink : .primary)
+                                Spacer(minLength: 4)
+                                Image(systemName: "arrow.up.forward")
+                                    .font(DesignTokens.typeCaption)
+                                    .foregroundStyle(.secondary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("People, opens in browser")
+                    }
+                }
             }
             .listStyle(.sidebar)
             .workspaceList()
-            .navigationSplitViewColumnWidth(min: 196, ideal: 210, max: 260)
+            .navigationSplitViewColumnWidth(min: 204, ideal: 220, max: 268)
         } detail: {
             detail
                 .frame(minWidth: 460)
                 .workspaceBackground()
                 .navigationTitle(store.settingsPane.title)
         }
-        .frame(minWidth: 680, idealWidth: 780, minHeight: 480, idealHeight: 600)
+        .frame(minWidth: 680, idealWidth: 800, minHeight: 480, idealHeight: 620)
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+        .environment(\.toolrollInterface, appearance.style(reduced: reduceTransparency))
+        .tint(appearance.palette.accent(appearance.accentChoice))
         .sheet(isPresented: $store.isPairSheetOpen) {
-            PairWorkspaceSheet(store: store).dismissSheetOnOutsideClick()
+            PairWorkspaceSheet(store: store).id(store.client.map(ObjectIdentifier.init))
         }
         .sheet(isPresented: $store.isPhonePairSheetOpen) {
             PhonePairSheet(store: store)
                 .id(store.client.map(ObjectIdentifier.init))
-                .dismissSheetOnOutsideClick()
         }
         .workspaceTheme()
+    }
+
+    private func sidebarTile(symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(DesignTokens.typeHeadline)
+            .foregroundStyle(.primary)
+            .frame(width: 24, height: 24)
+            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+            .accessibilityHidden(true)
+    }
+
+    private func sidebarRow(title: String, symbol: String) -> some View {
+        HStack(spacing: DesignTokens.spaceSm) {
+            sidebarTile(symbol: symbol)
+            Text(title)
+                .font(DesignTokens.typeBody)
+                .foregroundStyle(ToolrollPalette.isThemed ? ToolrollPalette.ink : .primary)
+        }
     }
 
     @ViewBuilder private var detail: some View {
         switch store.settingsPane {
         case .general:
             general
-        case .appearance:
-            AppearanceSettings(store: store)
+        case .projects:
+            ProjectSettingsContent(store: store).id(store.client.map(ObjectIdentifier.init))
         case .agents:
             WorkspaceForm {
                 ToolDiagnosticsSection(store.agentsRead.toolDiagnostics)
                 SetupRefusal(store: store)
-                SetupSections(store: store)
+                SetupSections(store: store, showProjects: false)
                     .id(store.client.map(ObjectIdentifier.init))
-                Section {
-                    if !store.activeProfile.isDemo {
+                if !store.activeProfile.isDemo {
+                    Section {
                         Button("Rescan") { Task { await store.refreshSetupState() } }
-                    }
-                    if store.isSetupOpen {
-                        Button("Start working") {
-                            store.completeSetup()
-                            ToolrollWindowCoordinator.shared.showMainWindow()
-                        }
-                    }
-                    if store.isSetupOpen, let first = store.allProjects.first {
-                        Button("Start chat in \(first)") {
-                            store.startFirstChatFromSetup(in: first)
-                            ToolrollWindowCoordinator.shared.showMainWindow()
-                        }
-                        .lineLimit(1).truncationMode(.middle).help(first)
                     }
                 }
             }
             .task(id: store.client.map(ObjectIdentifier.init)) { await store.refreshSetupState() }
-        case .keyboard:
-            KeyboardSettings(store: store)
+        case .computers:
+            computers
+        case .integrations:
+            integrations
+        case .approvals:
+            approvals
+        case .notifications:
+            notificationsForm
         case .phone:
             if let client = store.client, !store.activeProfile.isDemo {
                 PhoneAccessSettings(store: store, client: client).id(ObjectIdentifier(client))
             } else {
                 Text("Sign in on this Mac to manage phone access.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        case .notifications:
-            notificationsForm
-        case .connection:
-            connection
+        case .keyboard:
+            KeyboardSettings(store: store)
+        case .appearance:
+            AppearanceSettings(store: store)
+        case .terminal:
+            TerminalSettingsView(store: store)
         case .about:
             AboutUpdateView()
         }
@@ -239,8 +308,19 @@ struct WorkbenchSettings: View {
                     Text("Use two fingers or the arrow keys. Press ⌘Z within 4 seconds to undo.")
                 }
             }
+            if store.canManageBackgroundService {
+                BackgroundServiceSettings(store: store).id(store.accountMark)
+            }
+        }
+    }
+
+    private var approvals: some View {
+        WorkspaceForm {
             if store.isLocalSession, let client = store.client {
-                FastApprovalSettings(client: client).id(ObjectIdentifier(client))
+                Group {
+                    LiveCommandSetting(store: store, client: client)
+                    FastApprovalSettings(client: client)
+                }.id(ObjectIdentifier(client))
             }
             Section("Local confirmation") {
                 Toggle(isOn: Binding(
@@ -252,12 +332,44 @@ struct WorkbenchSettings: View {
                 }
             }
             if store.canManageBackgroundService {
-                MacServiceSettings(store: store).id(store.accountMark)
+                TouchIDApprovalSettings(store: store).id(store.accountMark)
+            }
+            if !store.activeProfile.isDemo && store.client != nil {
+                Section("Project approval rules") {
+                    Button("Open approval rules in browser…") {
+                        store.openInBrowser(path: "/settings/approval")
+                    }
+                }
             }
         }
     }
 
-    private var connection: some View {
+    private var integrations: some View {
+        WorkspaceForm {
+            Section("Chat apps") {
+                Button("Connect a chat app…") {
+                    store.isPhonePairSheetOpen = true
+                }
+            }
+            Section("Workspace integrations") {
+                Text("Manage GitHub, MCP tools, and 1Password in the web console.")
+                    .font(DesignTokens.typeCallout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !store.activeProfile.isDemo && store.client != nil {
+                    Button("Open integrations in browser…") {
+                        store.openInBrowser(path: "/settings/integrations")
+                    }
+                } else {
+                    Text("Start Toolroll or connect a workspace to manage integrations.")
+                        .font(DesignTokens.typeFootnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var computers: some View {
         let profile = store.activeProfile
         return WorkspaceForm {
             SetupRefusal(store: store)
@@ -283,7 +395,12 @@ struct WorkbenchSettings: View {
                 }
             }
             ComputerUseSettings(store: store)
-            Section {
+            Section("Mac permissions") {
+                Button("Manage permissions…") {
+                    PermissionPanel.shared.show(store: store)
+                }
+            }
+            Section("Connections") {
                 if !store.isLocalSession {
                     Button(profile.isDemo ? "Leave demo and start Toolroll on this Mac" : "Start Toolroll on this Mac") {
                         Task { await store.startLocalEngine() }
@@ -293,17 +410,21 @@ struct WorkbenchSettings: View {
                     Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
                 }
                 Button("Connect to a remote server…") { store.isPairSheetOpen = true }
+                if !profile.isDemo && store.client != nil {
+                    Button("Manage computers in browser…") {
+                        store.openInBrowser(path: "/settings/computers")
+                    }
+                }
             }
         }
     }
 }
 
-private struct MacServiceSettings: View {
+private struct TouchIDApprovalSettings: View {
     let store: WorkbenchStore
     @State private var password = ""
     @State private var approvalError: String?
     @State private var verifying = false
-    @State private var serviceError: String?
 
     var body: some View {
         if !store.usesSavedLogin || store.hasKeychainPassword != false {
@@ -326,9 +447,14 @@ private struct MacServiceSettings: View {
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         SecureField("Toolroll password", text: $password)
+                            .accessibilityLabel("Toolroll password")
                             .textContentType(.password)
                             .onSubmit(enableApprovals)
-                        if verifying { ProgressView().controlSize(.small) }
+                        if verifying {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityLabel("Verifying password")
+                        }
                         Button(touchID ? "Enable Touch ID" : "Save password", action: enableApprovals)
                             .disabled(password.isEmpty)
                     }
@@ -337,27 +463,12 @@ private struct MacServiceSettings: View {
                 }
                 if let approvalError { Text(approvalError).foregroundStyle(ToolrollPalette.danger) }
             }
-        }
-        Section("Background service") {
-            if let status = store.backgroundServiceStatus {
-                Text(status.detail).fixedSize(horizontal: false, vertical: true)
-                Button(status.enabled ? "Remove login item" : "Start at login") {
-                    serviceError = nil
-                    Task {
-                        let result = await store.setBackgroundServiceEnabled(!status.enabled)
-                        if !result.ok { serviceError = result.message }
-                    }
-                }
-                .disabled(store.isUpdatingBackgroundService)
-                if store.isUpdatingBackgroundService { ProgressView().controlSize(.small) }
-                if let serviceError { Text(serviceError).foregroundStyle(ToolrollPalette.danger) }
-            } else {
-                ProgressView("Checking login settings…")
+            .task {
+                store.refreshTouchIDState()
             }
-        }
-        .task {
-            store.refreshTouchIDState()
-            await store.refreshBackgroundServiceStatus()
+            .onDisappear {
+                password = ""
+            }
         }
     }
 
@@ -372,6 +483,187 @@ private struct MacServiceSettings: View {
             approvalError = result.ok ? nil : result.message
         }
         password = ""
+    }
+}
+
+struct LiveCommandSetting: View {
+    let store: WorkbenchStore
+    let client: ToolrollClient
+    var project: ToolrollClient.ProjectSettingsSnapshot?
+    var saveProject: ((CommandChoice, String, String?) -> Void)?
+    @State private var setting: ToolrollClient.CommandDefault?
+    @State private var loading = true
+    @State private var pending: CommandChoice?
+    @State private var password = ""
+    @State private var problem: String?
+    @State private var saving = false
+
+    var body: some View {
+        Group {
+            if project != nil || setting != nil || problem != nil {
+                Section {
+                    if let project {
+                        Picker(CommandChoice.title, selection: Binding(
+                            get: { project.commandChoice ?? (project.liveCommandsShown ? .on : .off) },
+                            set: { choose($0) }
+                        )) {
+                            ForEach(CommandChoice.allCases, id: \.self) { choice in
+                                if choice != .useDefault || project.commandChoice != nil {
+                                    Text(choice.label(defaultOn: project.commandDefaultOn)).tag(choice)
+                                }
+                            }
+                        }
+                        Text(CommandChoice.warning).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                        if !project.liveCommandsShown, store.passwordSet == true { ForgotPasswordLink() }
+                    } else if let setting {
+                        Toggle(CommandChoice.title, isOn: Binding(get: { setting.on }, set: { choose($0 ? .on : .off) }))
+                            .toggleStyle(.switch)
+                            .disabled(!setting.on && setting.canEnable == false)
+                        if let notice = setting.notice {
+                            Text(CommandChoice.stopped)
+                            Button("Dismiss") { saveDefault(setting, dismiss: notice) }
+                        }
+                        if setting.canEnable != false || setting.notice == nil {
+                            Text(setting.canEnable == false ? CommandChoice.shared : CommandChoice.defaultWarning)
+                                .font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let problem {
+                        Text(problem)
+                        Button("Reload") { Task { await reload() } }
+                    }
+                }
+                .disabled(saving)
+                .alert("Show commands for \(project?.projectName ?? "all projects")?", isPresented: Binding(
+                    get: { pending != nil }, set: { if !$0 { pending = nil } }
+                ), presenting: pending) { choice in
+                    SecureField("Toolroll password", text: $password)
+                    Button("Cancel", role: .cancel) { password = "" }
+                    if store.isTouchIDEnabled {
+                        Button("Confirm with \(store.touchIDLabel)") { submit(choice, touch: true) }
+                    }
+                    Button("Show commands") { submit(choice) }.disabled(password.isEmpty)
+                } message: { choice in
+                    Text(project == nil ? CommandChoice.defaultWarning :
+                         choice == .useDefault ? "Use the default and show commands. " + CommandChoice.warning : CommandChoice.warning)
+                }
+            } else if loading {
+                ProgressView()
+                    .task {
+                        await reload()
+                        loading = false
+                    }
+            }
+        }
+        .onChange(of: project) { _, _ in pending = nil; password = "" }
+        .onDisappear { pending = nil; password = "" }
+    }
+
+    private func choose(_ choice: CommandChoice) {
+        password = ""
+        switch choice.approval(defaultOn: project?.commandDefaultOn ?? false, passwordSet: store.passwordSet) {
+        case .save: submit(choice)
+        case .setPassword:
+            if project != nil { store.isProjectSettingsOpen = false }
+            ToolrollWindowCoordinator.shared.showMainWindow()
+            store.openSetPassword()
+        case .confirm: pending = choice
+        }
+    }
+
+    private func reload() async {
+        guard store.client === client else { return }
+        let sender = store.sender
+        do {
+            let value = try await client.commandDefault()
+            guard !Task.isCancelled, store.still(sender) != nil else { return }
+            setting = value
+            problem = nil
+        } catch {
+            guard !Task.isCancelled, store.still(sender) != nil else { return }
+            setting = nil
+            problem = "Couldn’t load command settings."
+        }
+    }
+
+    private func saveDefault(_ setting: ToolrollClient.CommandDefault, dismiss notice: String) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            await writeDefault(setting, notice: notice)
+        }
+    }
+
+    private func writeDefault(_ previous: ToolrollClient.CommandDefault, proof: String = "", notice: String? = nil) async {
+        let sender = store.sender
+        guard store.client === client else { return }
+        do {
+            if let notice { try await client.dismissCommandNotice(notice) }
+            else { try await client.changeCommandDefault(previous, password: proof) }
+            guard store.still(sender) != nil else { return }
+            await reload()
+            if let setting, notice == nil ? setting.on == previous.on : setting.notice == notice {
+                problem = "The setting didn’t change. Try again."
+            }
+        } catch {
+            guard store.still(sender) != nil else { return }
+            let handled = store.handleSignInRefusal(error)
+            await reload()
+            if !handled { problem = error.localizedDescription }
+        }
+    }
+
+    private func submit(_ choice: CommandChoice, touch: Bool = false) {
+        guard !saving, store.client === client else { return }
+        let typed = password
+        password = ""
+        if project != nil {
+            saveProject?(choice, typed, touch ? "Show commands" : nil)
+            return
+        }
+        guard let setting else { return }
+        saving = true
+        problem = nil
+        Task { [sender = store.sender] in
+            defer { saving = false }
+            guard !Task.isCancelled, store.client === client, store.still(sender) != nil else { return }
+            let proof = touch ? await store.unlockPasswordWithTouchID(reason: "Show commands for all projects") : typed
+            guard let proof, !Task.isCancelled, store.client === client, store.still(sender) != nil else { return }
+            await writeDefault(setting, proof: proof)
+        }
+    }
+}
+
+private struct BackgroundServiceSettings: View {
+    let store: WorkbenchStore
+    @State private var serviceError: String?
+
+    var body: some View {
+        Section("Background service") {
+            if let status = store.backgroundServiceStatus {
+                Text(status.detail).fixedSize(horizontal: false, vertical: true)
+                Button(status.enabled ? "Remove login item" : "Start at login") {
+                    serviceError = nil
+                    Task {
+                        let result = await store.setBackgroundServiceEnabled(!status.enabled)
+                        if !result.ok { serviceError = result.message }
+                    }
+                }
+                .disabled(store.isUpdatingBackgroundService)
+                if store.isUpdatingBackgroundService {
+                    ProgressView()
+                        .controlSize(.small)
+                        .accessibilityLabel("Updating login item")
+                }
+                if let serviceError { Text(serviceError).foregroundStyle(ToolrollPalette.danger) }
+            } else {
+                ProgressView("Checking login settings…")
+            }
+        }
+        .task {
+            await store.refreshBackgroundServiceStatus()
+        }
     }
 }
 
@@ -406,13 +698,18 @@ private struct FastApprovalSettings: View {
                 }
                 if let restore = preview.restore { Text(restore) }
                 if let reason = preview.problem { Text(reason).foregroundStyle(.secondary) }
+            } else if problem == nil {
+                ProgressView("Loading approval settings…")
+                    .controlSize(.small)
             }
             if let problem {
                 Text(problem)
+                    .foregroundStyle(ToolrollPalette.danger)
                 Button("Reload") { Task { await update() } }.disabled(saving)
             }
         }
         .task { await update() }
+        .onDisappear { password = "" }
     }
 
     private func update(_ previous: FastApprovals? = nil, password: String = "") async {

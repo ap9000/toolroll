@@ -15,6 +15,56 @@ enum RoadmapRoute: Hashable {
     case diff(DiffRoute)
 }
 
+// Only text edits wait. Refreshes, live events, filters and pagination use the same applied query.
+struct RoadmapSearch: ViewModifier {
+    let text: String
+    @Binding var query: String?
+    func body(content: Content) -> some View {
+        let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        content.task(id: next) {
+            guard next != query else { return }
+            await Self.apply(next) { query = $0 }
+        }
+    }
+
+    static func apply(_ next: String,
+                      wait: @MainActor (Duration) async throws -> Void = { try await ContinuousClock().sleep(for: $0) },
+                      update: (String?) -> Void) async {
+        if !next.isEmpty {
+            do { try await wait(.milliseconds(200)) } catch { return }
+        }
+        guard !Task.isCancelled else { return }
+        update(next.isEmpty ? nil : next)
+    }
+}
+
+private struct RoadmapLoad: Equatable {
+    let scope: String?
+    let request: CompanionRoadmapBoardRequest
+    let live: Int
+    let refresh: Int
+}
+
+private struct RoadmapUpdates: ViewModifier {
+    let app: CompanionAppState
+    let request: CompanionRoadmapBoardRequest
+    let onOpen: () -> Void
+    @State private var opened = false
+
+    func body(content: Content) -> some View {
+        let load = RoadmapLoad(scope: app.chatScope, request: request, live: app.liveRoadmapTick, refresh: app.refreshTick)
+        content
+            .task(id: load) {
+                guard !Task.isCancelled, app.chatScope == load.scope else { return }
+                await app.loadRoadmap(load.request, quiet: app.roadmapBoardState.value != nil)
+                guard !Task.isCancelled, app.chatScope == load.scope, !opened else { return }
+                opened = true
+                onOpen()
+            }
+            .onDisappear { opened = false }
+    }
+}
+
 struct RoadmapRowActions<Actions: View>: ViewModifier {
     let appState: CompanionAppState
     let card: RoadmapCard
@@ -65,6 +115,7 @@ struct RoadmapView: View {
     @State private var selectedRepo: String? = nil
     @State private var selectedPriority: Int? = nil
     @State private var searchText: String = ""
+    @State private var query: String?
     @State private var collapsedGroups: Set<String> = []
     @State private var selectedBoardColumn: String = "inbox"
     @State private var path: [RoadmapRoute] = []
@@ -81,7 +132,7 @@ struct RoadmapView: View {
     private var boardRequest: CompanionRoadmapBoardRequest {
         CompanionRoadmapBoardRequest(
             repo: selectedRepo,
-            q: searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : searchText.trimmingCharacters(in: .whitespacesAndNewlines),
+            q: query,
             priorities: selectedPriority.map { [$0] },
             includeArchived: includeArchived,
             groupBy: groupBy,
@@ -170,20 +221,11 @@ struct RoadmapView: View {
             case .terminals, .taskTerminal, .terminalSession: break
             }
         })
-        .task {
-            await appState.loadRoadmap(boardRequest, quiet: state.value != nil)
+        .modifier(RoadmapSearch(text: searchText, query: $query))
+        .modifier(RoadmapUpdates(app: appState, request: boardRequest) {
             syncPendingFromAppState()
-        }
+        })
         .onChange(of: path) { SystemRouter.shared.cancelAlert() }
-        .onChange(of: boardRequest) { _, req in
-            Task { await appState.loadRoadmap(req, quiet: true) }
-        }
-        .onChange(of: appState.liveRoadmapTick) { _, _ in
-            Task { await appState.loadRoadmap(boardRequest, quiet: true) }
-        }
-        .onChange(of: appState.refreshTick) { _, _ in
-            Task { await appState.loadRoadmap(boardRequest, quiet: true) }
-        }
         .cancelAlertOnPresentation(showQuickAdd || showDisplaySheet)
         .onChange(of: appState.pendingRoadmapDraft) { _, _ in syncPendingFromAppState() }
         .onChange(of: appState.pendingRoadmapItemId) { _, _ in syncPendingFromAppState() }
@@ -662,6 +704,7 @@ struct IPadRoadmapView: View {
     @State private var selectedPriority: Int? = nil
     @State private var columnFilter: [String]? = nil
     @State private var searchText: String = ""
+    @State private var query: String?
 
     @State private var selectedItemId: String? = nil
     @State private var showInspector: Bool = true
@@ -686,7 +729,7 @@ struct IPadRoadmapView: View {
     private var boardRequest: CompanionRoadmapBoardRequest {
         CompanionRoadmapBoardRequest(
             repo: selectedRepo,
-            q: searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : searchText.trimmingCharacters(in: .whitespacesAndNewlines),
+            q: query,
             columns: columnFilter,
             priorities: selectedPriority.map { [$0] },
             groupBy: groupBy,
@@ -774,23 +817,14 @@ struct IPadRoadmapView: View {
         .onKeyPress { press in
             handleKeyPress(press)
         }
-        .task {
-            await appState.loadRoadmap(boardRequest, quiet: state.value != nil)
+        .modifier(RoadmapSearch(text: searchText, query: $query))
+        .modifier(RoadmapUpdates(app: appState, request: boardRequest) {
             syncPendingFromAppState()
             if selectedItemId == nil {
                 selectedItemId = orderedCards.first?.id
             }
-            if !showQuickAdd { boardFocused = true }
-        }
-        .onChange(of: boardRequest) { _, req in
-            Task { await appState.loadRoadmap(req, quiet: true) }
-        }
-        .onChange(of: appState.liveRoadmapTick) { _, _ in
-            Task { await appState.loadRoadmap(boardRequest, quiet: true) }
-        }
-        .onChange(of: appState.refreshTick) { _, _ in
-            Task { await appState.loadRoadmap(boardRequest, quiet: true) }
-        }
+            if !showQuickAdd && searchText.isEmpty { boardFocused = true }
+        })
         .cancelAlertOnPresentation(showQuickAdd || showDisplaySheet)
         .onChange(of: appState.pendingRoadmapDraft) { _, _ in syncPendingFromAppState() }
         .onChange(of: appState.pendingRoadmapItemId) { _, _ in syncPendingFromAppState() }

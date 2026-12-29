@@ -18,13 +18,15 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     /// This iPhone's own approvals setting (Macs from v193), kept on the Mac.
     public let policy: PhoneApprovalPolicy?
     public let fast: FastApprovals?
+    public let commands: CommandSettings?
 
     public init(
         registered: Bool, count: Int, enrollmentOpen: Bool, rpId: String, windowMinutes: Int? = nil,
-        freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil, policy: PhoneApprovalPolicy? = nil, fast: FastApprovals? = nil
+        freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil, policy: PhoneApprovalPolicy? = nil, fast: FastApprovals? = nil, commands: CommandSettings? = nil
     ) {
         self.policy = policy
         self.fast = fast
+        self.commands = commands
         self.registered = registered
         self.count = count
         self.enrollmentOpen = enrollmentOpen
@@ -44,6 +46,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
         windowMinutes = try c.decodeIfPresent(Int.self, forKey: .windowMinutes)
         freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
         passkeys = (try? c.decodeIfPresent([PasskeySummary].self, forKey: .passkeys)) ?? nil
+        commands = try? c.decode(CommandSettings.self, forKey: .commands)
         fast = try c.decodeIfPresent(FastApprovals.self, forKey: .fast)
         policy = (try? c.decodeIfPresent(PhoneApprovalPolicy.self, forKey: .policy)) ?? nil
     }
@@ -52,7 +55,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public func with(freshUntil: String?) -> PasskeyStatus {
         PasskeyStatus(
             registered: registered, count: count, enrollmentOpen: enrollmentOpen, rpId: rpId,
-            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys, policy: policy, fast: fast
+            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys, policy: policy, fast: fast, commands: commands
         )
     }
 }
@@ -245,6 +248,8 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
 
 /// `approval.challenge`'s `binding` (webauthn.ts VerbChallengeBinding): every field optional, by verb.
 public struct ChallengeBinding: Codable, Equatable, Sendable {
+    public let inherit: Bool?
+    public private(set) var terms: String?
     public private(set) var target: Int?
     public private(set) var noteHash: String?
     public private(set) var coverage: Int?
@@ -297,9 +302,10 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
         githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil, sawDigest: String? = nil,
         stopRequestedAt: String? = nil, stopSettledAt: String? = nil,
         project: String? = nil, title: String? = nil, digest: String? = nil, role: String? = nil, provider: String? = nil, model: String? = nil,
-        on: Bool? = nil, action: String? = nil, attemptId: String? = nil, escalate: Bool? = nil,
+        on: Bool? = nil, action: String? = nil, inherit: Bool? = nil, attemptId: String? = nil, escalate: Bool? = nil,
         from: String? = nil, to: String? = nil, when: String? = nil, at: String? = nil
     ) {
+        self.inherit = inherit
         self.project = project
         self.title = title
         self.digest = digest
@@ -377,6 +383,7 @@ public struct FinishTerms: Codable, Equatable, Sendable {
     public let checksDetail: String?
     public let handoff: Bool?
     public let remembers: Bool?
+    public var recovery: [String: String]?
     /// Merge: the pull request, its link, the head the passkey signs, the method, the base branch, and the full-check
     /// words when it merges without waiting for it.
     public let pr: Int?
@@ -426,6 +433,7 @@ public struct FinishTerms: Codable, Equatable, Sendable {
         checksDetail = try? c.decodeIfPresent(String.self, forKey: .checksDetail)
         handoff = try? c.decodeIfPresent(Bool.self, forKey: .handoff)
         remembers = try? c.decodeIfPresent(Bool.self, forKey: .remembers)
+        recovery = try? c.decodeIfPresent([String: String].self, forKey: .recovery)
         pr = try? c.decodeIfPresent(Int.self, forKey: .pr)
         url = try? c.decodeIfPresent(String.self, forKey: .url)
         head = try? c.decodeIfPresent(String.self, forKey: .head)
@@ -680,4 +688,67 @@ public struct TaskShipResponse: Codable, Equatable, Sendable {
 public extension PasskeyLockResponse {
     /// The Mac says approvals are locked now: the only answer that settles an owed lock.
     var confirmsLocked: Bool { ok && locked }
+}
+
+public struct CommandSettings: Codable, Equatable, Sendable {
+    public struct Project: Codable, Equatable, Sendable, Identifiable {
+        public let id, name: String
+        public let on: Bool
+
+        public init(id: String, name: String, on: Bool) {
+            self.id = id
+            self.name = name
+            self.on = on
+        }
+    }
+
+    public let on: Bool
+    public let projects: [Project]
+    public let canEnable: Bool?
+    public let notice: String?
+
+    public init(on: Bool, projects: [Project], canEnable: Bool? = nil, notice: String? = nil) {
+        self.canEnable = canEnable
+        self.notice = notice
+        self.on = on
+        self.projects = projects
+    }
+}
+
+public struct CommandChange: Encodable, Sendable {
+    let action = "commands"
+    public let project: String
+    public let on, inherit: Bool
+    var verb, challenge: String?
+    var assertion: WebAuthnAssertion?
+
+    public init(project: String, on: Bool, inherit: Bool) {
+        self.project = project
+        self.on = on
+        self.inherit = inherit
+    }
+
+    var challengeRequest: Self {
+        var request = self
+        request.verb = "policy"
+        return request
+    }
+
+    func saveRequest(challenge: String?, assertion: WebAuthnAssertion?) -> Self {
+        var request = self
+        request.challenge = challenge
+        request.assertion = assertion
+        return request
+    }
+
+    public func wording(_ title: String) -> String {
+        title + (inherit ? ": use the default and show" : ": show") + " commands and output for new runs"
+    }
+
+    public func matches(_ response: ApprovalChallengeResponse, title: String) -> Bool {
+        guard on, response.wording == wording(title), !response.challenge.isEmpty, response.userVerification == "required", response.freshApproved != true,
+              response.verb == "policy", let binding = response.binding else { return false }
+        return binding.verb == "policy" && binding.action == action && binding.on == on && binding.inherit == inherit
+            && binding.project == project && binding.title == title
+    }
 }

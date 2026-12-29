@@ -12,6 +12,7 @@
  *  - a task or run the account can't see and one that doesn't exist get the same answer (`not_found`).
  * Nothing here mints an approval nonce or reads a browser session; spend and provider limits are never sent.
  */
+import { reviewerOffline } from "../runner.js";
 
 import { NEEDS } from "../needs-you.js";
 import { phoneFindings, resultStep } from "./result-step.js";
@@ -37,7 +38,7 @@ import { assignmentChecksForRun } from "../assignment.js";
 import { resultScreenshotPath } from "../result-projection.js";
 import { canvasProjectId, imageMime, sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
 import { imageDimensions, screenshotBytes, readVerifiedArtifact } from "../evidence.js";
-import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
+import { diffTextOf, patchFiles, resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, runDiffFileOf, runDiffOf, stepCardsOf, taskResultOf } from "../engine-reads.js";
 import { lastErrorLineOf } from "../workspace-projection.js";
 import { evidencePairsOf } from "../evidence-pair.js";
 import { beforeAfterOf, shotWire, type SavedShot, type SavedShots } from "./before-after.js";
@@ -49,7 +50,6 @@ import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
-import { steerCapabilityOf } from "../steer-capabilities.js";
 import { familyStamp } from "./list-actions.js";
 import { archiveOf, runLiveCommands, type Run, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
@@ -67,7 +67,7 @@ import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
 import { closedQuestionReason } from "../decision.js";
-import { phoneHold, taskQuestion } from "./task-question.js";
+import { phoneHold, recoveryOf, stopCheck, taskQuestion } from "./task-question.js";
 import { askingAgent } from "../provider-auth.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
@@ -184,6 +184,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       runtime.identities?.generation(), [...ceiling.repos].sort(), [...ceiling.roots].sort()]);
   }
 
+  const runCommands = (run: number) => runLiveCommands(store, run, runtime.clock());
+
   /** The project a phone names by its task.projects id (companion/work.ts projectsOf): a known project the console's
    * guard and the account both allow now, else null. */
   function projectInView(principal: PairedDevicePrincipal, id: string): string | null {
@@ -237,11 +239,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   function runWindowOf(runParam: string | null, file: "main" | "sub", cursor: string | null) {
     const run = runInView(runParam);
     const local = runtime.options.localRunner !== undefined && run.runner === runtime.options.localRunner;
-    const read = { key: cursorKeyBuf, commands: runLiveCommands(store, run.id) };
+    const read = { key: cursorKeyBuf, commands: runCommands(run.id) };
     const window = local ? (file === "sub" ? readChildWindow(runtime.evidenceRoot, run.id, cursor, read) : readMainWindow(runtime.evidenceRoot, run.id, cursor, read)) : null;
     // Re-proved after the read (a narrowed account or a run gone from view gets nothing it read).
     runInView(runParam);
-    return { run, window };
+    const stillAllowed = () => !read.commands || runCommands(run.id);
+    if (!stillAllowed()) refuse("not_found", "No such run.");
+    return { run, window, stillAllowed };
   }
 
   /** The result run task.result and task.result.image read: the task in view, the run one of its results in view
@@ -252,6 +256,21 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     const family = familyInView(params);
     const { run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
     return { family, run };
+  }
+
+  function diffPage(run: Run, file: number | undefined, cursor: unknown, live?: { repo: string | null; local: boolean; nowMs: number }) {
+    const source = diffTextOf(store, runtime.evidenceRoot, run, live);
+    const patch = file === undefined ? source?.patch : source && patchFiles(source.patch)[file];
+    if (!source || patch == null) refuse("not_found", "These changes are unavailable.");
+    const stamp = createHash("sha256").update(JSON.stringify([run.id, file])).update(patch).digest("hex");
+    const offset = cursor === "" ? 0 : typeof cursor === "string" && cursor.startsWith(stamp + ":") ? Number(cursor.slice(stamp.length + 1)) : NaN;
+    if (!Number.isSafeInteger(offset) || offset < 0 || (offset && offset >= patch.length) ||
+        (cursor !== "" && cursor !== stamp + ":" + offset) || /[\uDC00-\uDFFF]/.test(patch.charAt(offset)))
+      refuse("invalid_cursor", "These changes have been updated. Reload them.");
+    // Even control characters escaped as six JSON bytes fit in the existing part budget.
+    let end = Math.min(patch.length, offset + 24_000);
+    if (end < patch.length && /[\uD800-\uDBFF]/.test(patch.charAt(end - 1))) end--;
+    return { run: run.id, file, text: patch.slice(offset, end), next: end < patch.length ? stamp + ":" + end : null, truncated: source.truncated };
   }
 
   /** The screenshots the web's result shows for this run (taskResultOf: verified proof screenshots), with their
@@ -284,7 +303,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   /** The run's check as the result's Checks section reads it (status, exit and command from its receipt), with the
    * saved check log's failing lines: a bounded block ending at the line the check failed on (lastErrorLineOf), the line
    * the result page's failure links to. Null when the run saved no check at all. */
-  function resultChecksOf(run: Run, proof: TaskResult["proof"]) {
+  function resultChecksOf(run: Run, proof: TaskResult["proof"], before?: number) {
     const checks = assignmentChecksForRun(store, runtime.evidenceRoot, run.id, runtime.clock());
     const artifacts = store.artifactsFor(run.id);
     const logArtifact = checks.logArtifactId !== null
@@ -314,16 +333,18 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     let cut = false;
     const found = text !== null && status === "failed" ? lastErrorLineOf(text) : null;
     if (text !== null && found !== null) {
-      const first = Math.max(1, found.line - RESULT_CHECK_LINES + 1);
+      const end = before === undefined ? found.line : before - 1;
+      if (end < 1 || end >= found.line && before !== undefined) refuse("invalid_cursor", "Reload the check output.");
+      const first = Math.max(1, end - RESULT_CHECK_LINES + 1);
       cut = first > 1;
-      lines = text.split("\n").slice(first - 1, found.line).map((one, index) => {
+      lines = text.split("\n").slice(first - 1, end).map((one, index) => {
         if (one.length > RESULT_CHECK_LINE_CHARS) cut = true;
         return { line: first + index, text: one.length > RESULT_CHECK_LINE_CHARS ? `${one.slice(0, RESULT_CHECK_LINE_CHARS)}…` : one };
       });
       // Within the byte bound: the oldest lines go first; the failing line always stays.
       let bytes = lines.reduce((sum, one) => sum + Buffer.byteLength(one.text, "utf8") + 1, 0);
       while (bytes > RESULT_CHECK_BYTES && lines.length > 1) { bytes -= Buffer.byteLength(lines.shift()!.text, "utf8") + 1; cut = true; }
-      while (lines.length > 1 && lines[0]!.text.trim() === "") lines.shift();
+      if (before === undefined) while (lines.length > 1 && lines[0]!.text.trim() === "") lines.shift();
     }
     const output = { status, exitCode, command, detail: recorded && status === checks.status ? checks.detail ?? null : null, failingLine: found?.line ?? null, lines, cut };
     return { checks: output, outputArtifact: text !== null ? logArtifact?.id : undefined };
@@ -350,7 +371,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   }
 
   return {
-    accessSignature,
+    accessSignature, runCommands,
     deviceHello: principal => asDevice(principal, () => ({
       version: ENGINE_API_VERSION,
       workspaceId: principal.workspaceId,
@@ -531,10 +552,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         return visible && approver && run !== null && runtime.runVisible(run);
       };
       let project: (cards: ReturnType<typeof stepCardsOf>) => ReturnType<typeof resultStep> = () => undefined;
-      const cards = stepCardsOf({ store, family, now, phone: { findings, status: (status, assignment) => {
+      const cards = stepCardsOf({ store, family, now, localRunner: runtime.options.localRunner, phone: { findings, status: (status, assignment) => {
         project = shown => resultStep(store, shown, status, assignment, family.current.repo, canAct);
       } }, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
-        taskRecovery, canRecover: taskRecovery && approver, withChoices: false, canSee: repo => runtime.visible(repo) });
+        taskRecovery, canRecover: taskRecovery && approver, withChoices: false, includeQuestion: visible, canSee: repo => runtime.visible(repo) });
       if (family.problem !== null) {
         const isolated = checkEngineResponse("stepCards", cards);
         if (cards.headline === "Archived" || cards.task.state === "cancelled") return isolated;
@@ -551,9 +572,10 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       // Open blocking question for this task (with per-option reversibility so the phone can arm irreversible choices).
       const decisions = store.decisionsForTask(family.current.refId);
       const openDecision = decisions.find(d => d.state !== "answered" && d.answeredAt === null && d.supersededReason === null) ?? null;
-      const question = openDecision === null ? null : {
+      const decisionRun = cards.question ? store.getDecision(cards.question.id)?.run ?? null : openDecision?.run ?? null;
+      const question = cards.question ? { ...cards.question, text: phoneChatText(cards.question.text, 2000) } : (openDecision === null ? null : {
         id: openDecision.id,
-        text: openDecision.question,
+        text: phoneChatText(openDecision.question, 2000),
         recap: openDecision.recap,
         agent: askingAgent(store, openDecision.run),
         options: openDecision.options.map(one => ({
@@ -563,7 +585,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           recommended: one.id === openDecision.recommendation,
           reversible: one.reversible,
         })),
-      };
+      });
       // Only the author's own latest answer and note. A later, unrelated run is never delivery.
       const messages = [];
       const ref = family.current.refId;
@@ -588,29 +610,28 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           agent: isDirectChatProvider(note["provider"]) ? directChatProviderLabel(note["provider"]) : null,
           receipt: note["delivered_at"] ? taskReceipt(note, true) : "sent" });
       }
-      // Live steering availability for the current running attempt (display only; task.steer re-proves it).
-      const steer = cards.liveRun === null ? null : (() => {
-        const cap = steerCapabilityOf(store, cards.liveRun, now);
-        return cap === null ? { canSteer: true, reason: null } : { canSteer: cap.send !== null, reason: cap.send === null ? cap.words : null };
-      })();
       if (!taskRecovery) {
         familyInView(params);
-        return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer, ...(messages.length ? { messages } : {}) };
+        return { ...checkEngineResponse("stepCards", cards), passkey, finish, ...(question === null ? {} : { question }), ...(messages.length ? { messages } : {}) };
       }
       const latest = cards.latestRun === null ? null : store.getRun(cards.latestRun);
       const build = cards.review?.run ?? (latest?.role === "reviewer" || latest?.role === "repair" ? latest.parentRun : cards.latestRun);
-      const closed = decisions.find(d => d.run === build && d.supersededReason !== null);
+      const closed = decisions.find(d => d.run === build && d.state !== "answered" && d.answeredAt === null && d.supersededReason !== null);
       const agentQuestion = taskQuestion(store, ref, family.current.repo, build) ?? (closed?.supersededReason ? {
         id: closed.id, run: closed.run, agent: askingAgent(store, closed.run), text: phoneChatText(closed.question, 2000),
         closed: closedQuestionReason(closed.supersededReason), digest: "",
       } : null);
+      const holdReason = cards.movedToRoadmap ? null : recoveryOf(store, ref, now);
+      const ruleProject = holdReason === "rule" && family.current.repo ? canvasProjectId(family.current.repo, canvasIdKey(store)) : null;
+      const recheck = cards.movedToRoadmap || family.current.state === "cancelled" ? null : stopCheck(store, ref, build);
       const releasable = cards.movedToRoadmap || family.current.state === "cancelled"
-        ? null : phoneHold(store, ref, family.current.repo, now);
+        ? null : phoneHold(store, ref, family.current.repo, now)?.offer ?? null;
       const resultAsk = project(cards);
-      if (resultAsk?.act === "mac" && releasable) resultAsk.act = "task";
+      if (resultAsk?.act === "mac" && (releasable || recheck || holdReason === "deleting")) resultAsk.act = "task";
       familyInView(params);
-      // `passkey`, `finish`, `question`, and `steer` are the phone's own additions (not the Engine API's).
-      return { ...checkEngineResponse("stepCards", cards), resultAsk, ...(earlier.length ? { earlier } : {}), passkey, finish, question, taskReplies: true, agentQuestion, releasable, steer, ...(messages.length ? { messages } : {}) };
+      return { ...checkEngineResponse("stepCards", cards), held: releasable && cards.held ? { ...cards.held, reason: releasable.reason } : null,
+        resultAsk, ...(earlier.length ? { earlier } : {}), passkey, finish, ...(question === null ? {} : { question }), decisionRun, taskReplies: true, agentQuestion,
+        scopedHolds: true, releasable, holdReason, ruleProject, recheck, ...(messages.length ? { messages } : {}) };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {
@@ -634,6 +655,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       if ((from === null) !== (count === null) || (part !== null && from !== null)) refuse("invalid_params", "Ask for a part, or for lines from and count.");
       const family = familyInView(params);
       const { results, run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
+      if (params.cursor !== undefined) {
+        if (!run || !runParam || part !== null || from !== null) refuse("invalid_params", "Choose a result to read.");
+        const page = diffPage(run, fileRaw as number | undefined, params.cursor);
+        resultRunInView(params);
+        return page;
+      }
       if (fileRaw === undefined) {
         const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run);
         // The phone's own addition (not the Engine API's): the terms this list was read against, which a send-back
@@ -649,7 +676,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         familyInView(params);
         if (context === null) refuse("not_found", "No such file.");
         // The terminal's key hint ("Press w…") never reaches the phone: the phone says where to look instead.
-        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
+        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open the full result to see the rest.");
         return boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem }));
       }
       const one = resultDiffFileOf(store, runtime.evidenceRoot, family.root.id, run!, fileRaw as number);
@@ -663,8 +690,18 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     // work.result.v1 + readable result: proof screenshots (served via task.result.image), check output, plus the
     // scout's report (with web-only artifact URLs stripped) and the build's handoff for one result run.
     taskResult: (principal, params) => asDevice(principal, () => {
-      onlyKeys(params, ["task", "run"]);
+      onlyKeys(params, ["task", "run", "beforeLine", "outputArtifact"]);
       const { family, run } = resultRunInView(params);
+      const before = params["beforeLine"];
+      if (before !== undefined || params["outputArtifact"] !== undefined) {
+        if (!run || params["run"] === undefined || typeof before !== "number" || !Number.isSafeInteger(before) || before <= 1)
+          refuse("invalid_cursor", "Reload the check output.");
+        const page = resultChecksOf(run, undefined, before);
+        if (!page.outputArtifact || page.outputArtifact !== params["outputArtifact"] || !page.checks?.lines.length)
+          refuse("invalid_cursor", "The check changed. Reload the result.");
+        resultRunInView(params);
+        return { run: run.id, outputArtifact: page.outputArtifact, lines: page.checks.lines };
+      }
       const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock(), runtime.workAccess()));
       const selected = run === null ? null : resultChecksOf(run, readable?.proof);
       const report = readable === null || readable.report === null || !readable.report.ok
@@ -672,6 +709,14 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         : { ...readable.report, shots: readable.report.shots.map(shot => ({ ...shot, artifactUrl: null })) };
       const shots = run === null ? [] : resultScreenshotsOf(family, run, readable?.screenshots);
       const beforeAfter = run === null ? [] : comparisonsOf(family, run, { shots, unread: (readable?.unavailableScreens ?? 0) > 0 });
+      if (run && readable?.report?.ok) {
+        for (const shot of readable.report.shots) {
+          const match = shot.artifactUrl && RESULT_SCREENSHOT_URL.exec(shot.artifactUrl);
+          if (shot.problem || !match || Number(match[1]) !== run.id || shots.some(one => one.artifact.id === Number(match[2]))) continue;
+          const artifact = store.artifactForRun(run.id, Number(match[2]));
+          if (artifact?.kind === "screenshot") shots.push({ caption: shot.caption, path: shot.file, artifact });
+        }
+      }
       const answer = run === null
         ? {
           version: ENGINE_API_VERSION,
@@ -697,8 +742,9 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           ...(beforeAfter.length > 0 ? { beforeAfter } : {}),
           checks: selected?.checks ?? null,
           unavailableScreens: readable?.unavailableScreens,
+          ...(selected?.outputArtifact ? { outputArtifact: selected.outputArtifact } : {}),
           ...(readable?.proof ? { revision: readable.revision, proof: readable.proof,
-            outputArtifact: selected?.outputArtifact, otherOutputs: otherOutputs(run, readable.proof, selected?.outputArtifact) } : {}),
+            otherOutputs: otherOutputs(run, readable.proof, selected?.outputArtifact) } : {}),
         };
       // Re-proved after the read: a task or run gone from view sends nothing it read.
       resultRunInView(params);
@@ -720,7 +766,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const missing = () => refuse("not_found", "No such screenshot.");
       const lookup = (one: Run | null) => {
         const row = one && store.artifactForRun(one.id, artifactParam);
-        if (!one || !row || row.truncated || row.captureStatus === "failed" || !resultScreenshotPath(one, row)) return missing();
+        if (!one || !row || row.kind !== "screenshot" || row.truncated || row.captureStatus === "failed") return missing();
+        if (!resultScreenshotPath(one, row)) {
+          const { family } = resultRunInView(params);
+          const report = taskResultOf(store, runtime.evidenceRoot, family, one, runtime.clock(), runtime.workAccess()).report;
+          if (!report?.ok || !report.shots.some(shot => !shot.problem && shot.artifactUrl === `/r/${one.id}/evidence/${row.id}`)) return missing();
+        }
         return row;
       };
       const artifact = lookup(run);
@@ -768,7 +819,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       onlyKeys(params, ["task"]);
       const family = familyInView(params);
       if (family.current.repo === null || !store.accountCanAccess(principal.accountName, family.current.repo)) refuse("not_found", "No such task.");
-      const built = releaseApprovalCard(store, family.current.id);
+      const built = releaseApprovalCard(store, family.current.id, { evidenceRoot: runtime.evidenceRoot, now: runtime.clock() });
       if (!built.ok) refuse("not_found", "This isn't a release waiting for approval.");
       return { version: ENGINE_API_VERSION, card: releaseCardView(built.card) };
     }),
@@ -820,6 +871,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           startedAt: tile.startedAt,
           endedAt: tile.endedAt,
           local: tile.local,
+          pause: tile.pause, canSteer: tile.canSteer, stopRun: tile.stopRun,
           parentRun: tile.parentRun,
           now: tile.now ?? null,
           ...(tile.current?.fileOverlap ? { fileOverlap: tile.current.fileOverlap } : {}),
@@ -833,7 +885,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     }),
 
     runDiff: (principal, params) => asDevice(principal, () => {
-      onlyKeys(params, ["run", "file", "part", "from", "count"]);
+      onlyKeys(params, ["run", "file", "part", "from", "count", "cursor"]);
       const runParam = runIdParam(params, "run");
       const fileRaw = params["file"];
       const intParam = (key: string, min: number, max: number): number | null => {
@@ -852,7 +904,17 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const run = runInView(runParam);
       const repo = runtime.taskRepoOf(run.taskRef);
       const local = runtime.options.localRunner !== undefined && run.runner === runtime.options.localRunner;
-      const opts = { local, repo, nowMs: runtime.clock().getTime() };
+      // Parts and expanded lines may straddle a refresh of the live worktree.
+      let snapshot: string | undefined;
+      const opts = { local, repo, nowMs: runtime.clock().getTime(), onFile: (patch: string) => {
+        snapshot = createHash("sha256").update(patch).digest("hex");
+      } };
+      if (params.cursor !== undefined) {
+        if (part !== null || from !== null) refuse("invalid_params", "Choose a page of changes.");
+        const page = diffPage(run, fileRaw as number | undefined, params.cursor, opts);
+        runInView(runParam);
+        return page;
+      }
       if (fileRaw === undefined) {
         const list = runDiffOf(store, runtime.evidenceRoot, run, opts);
         runInView(runParam);
@@ -862,13 +924,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const context = runDiffContextOf(store, runtime.evidenceRoot, run, fileRaw as number, from, count, opts);
         runInView(runParam);
         if (context === null) refuse("not_found", "No such file.");
-        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open it on your Mac to see the rest.");
-        return { ...boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem })), live: context.live };
+        const problem = context.problem === null ? null : context.problem.replace(/\s*Press w to see it in the browser\.$/, " Open the full result to see the rest.");
+        return { ...boundedContext(checkEngineResponse("resultDiffContext", { ...context, problem })), live: context.live, snapshot };
       }
       const one = runDiffFileOf(store, runtime.evidenceRoot, run, fileRaw as number, opts);
       runInView(runParam);
       if (one === null) refuse("not_found", "No such file.");
-      return { ...phoneDiffPart(checkEngineResponse("resultDiffFile", one), part), live: one.live };
+      return { ...phoneDiffPart(checkEngineResponse("resultDiffFile", one), part), live: one.live, snapshot };
     }),
 
     runWindowRead: (principal, params) => asDevice(principal, () => {
@@ -880,7 +942,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         version: ENGINE_API_VERSION,
         session: { kind: "run", id: run.id, task: null },
         room: `run:${run.id}`,
-        live: run.finishedAt === null,
+        live: run.finishedAt === null && !reviewerOffline(store, run, runtime.clock()),
         file,
         window: liveWindowOf(window),
       });
@@ -930,12 +992,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
               one.cursor = window.cursor;
               for (const record of window.records) {
                 if (closed) return;
-                if (!stands(principal)) { stop(); end?.("denied"); return; }
+                if (!stands(principal) || !read.stillAllowed()) { stop(); end?.("denied"); return; }
                 emit(Buffer.from(JSON.stringify(tagged ? { ...record, file: one.file } : record), "utf8"));
               }
               if (window.more) drained = false;
             }
-            finished = read.run.finishedAt !== null;
+            finished = read.run.finishedAt !== null || reviewerOffline(store, read.run, runtime.clock());
           }
           // The run is over and everything it wrote has been sent: END, then stop.
           if (finished && drained) { stop(); end?.(); }

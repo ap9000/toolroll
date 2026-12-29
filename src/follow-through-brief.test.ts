@@ -18,6 +18,7 @@ vi.mock("./contracts/verification-view.js", async original => ({ ...(await origi
 import { handoffBriefForTask, taskHandoffBriefForAgent, taskHandoffLines } from "./agent-handoff.js";
 import { evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords, askFailingFirst, saveEvidencePair, saveFailingFirstReport } from "./evidence-pair.js";
 import { attachFindings, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
+import { parseHandoff } from "./decision.js";
 import { followThroughBrief } from "./follow-through-brief.js";
 import { captureFixture, captureProviderFailure, labelProviderCapture, providerCaptures } from "./provider-capture.js";
 import { BUILT_IN, openStore, type Store } from "./store.js";
@@ -104,6 +105,11 @@ describe("the task handoff brief (replaces handover-note.ts)", () => {
     const brief = followThroughBrief(store, "/ev", { taskId: "t-1", taskRef, runId: run, newSession: true, steer, now: T0 });
     expect(brief).toContain("--- BEGIN HANDOFF BRIEF ---");
     expect(brief).toContain("--- BEGIN FINDINGS ---");
+    const examples = brief.split("\n").filter(line => line.includes('"findingReplies"'));
+    expect(examples).toHaveLength(1);
+    expect(parseHandoff(examples[0]!)).toMatchObject({
+      ok: true, handoff: { findingReplies: [{ findingId: expect.any(Number), reply: "fixed", reason: expect.any(String), file: expect.any(String) }] },
+    });
     expect(brief.split("\n").filter(one => one.startsWith("| ")).join("\n")).not.toContain("secretkey");
     expect(followThroughBrief(store, "/ev", { taskId: "t-1", taskRef, runId: run, newSession: false, steer, now: T0 })).not.toContain("BEGIN HANDOFF BRIEF");
     expect(taskHandoffLines(handoffBriefForTask(store, "/ev", "t-1", T0)!).join("\n")).toContain("Next action:");

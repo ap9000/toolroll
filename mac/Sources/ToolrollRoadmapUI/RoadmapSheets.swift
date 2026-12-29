@@ -167,6 +167,18 @@ public struct RoadmapPromoteSheet: View {
                     .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
             }
 
+            ScrollView { previewFields.padding(4) }.padding(-4)
+        }
+        .padding(18)
+        .frame(width: 520, height: 520)
+        .onChange(of: controller.promotePreview?.proposalDigest) { _, _ in
+            hydrateFromPreview()
+        }
+        .onAppear { hydrateFromPreview() }
+    }
+
+    private var previewFields: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if controller.isPromoteLoading {
                 ProgressView("Preparing task preview…")
                     .padding(.vertical, 20)
@@ -259,12 +271,7 @@ public struct RoadmapPromoteSheet: View {
                     .foregroundStyle(RoadmapColors.danger)
             }
         }
-        .padding(18)
-        .frame(width: 520)
-        .onChange(of: controller.promotePreview?.proposalDigest) { _, _ in
-            hydrateFromPreview()
-        }
-        .onAppear { hydrateFromPreview() }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func hydrateFromPreview() {

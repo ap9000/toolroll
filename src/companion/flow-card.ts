@@ -10,7 +10,8 @@
  */
 import { createHash } from "node:crypto";
 import type { BrowserFlowCard } from "../browser-workspace.js";
-import { scanForSecrets } from "../evidence.js";
+import { HIDDEN_QUESTION, flaggedQuestion } from "../helper-question.js";
+import { phoneChatText } from "./direct-chat.js";
 import { flowCardWaitsOn, flowView } from "../flow-view-data.js";
 import type { FlowCardRow, FlowRow, Store } from "../store.js";
 
@@ -76,6 +77,13 @@ export function phoneFlowCard(store: Store, flowId: number, cardId: number, view
   const view = flowView(store, flow, { name: viewer.name, approver: true }, cardId, { dir: configDir, repos });
   const card = view.cards.find(one => one.id === cardId);
   if (card === undefined) return null;
+  // Waiting text can be a prefix cut before the sensitive part. Inspect the entire saved question first.
+  const saved = store.openSubagentQuestionOn(row.id, row.entry);
+  if (saved && flaggedQuestion(saved)) {
+    const hidden = { ...card, title: "Question hidden", question: null, waiting: null, draft: null, outputs: [], choose: null };
+    return { flow, row, card: hidden, project: view.flow.project, href: view.flow.href,
+      ask: saved.askedOf === viewer.name ? "elsewhere" : "none", said: HIDDEN_QUESTION, digest: flowCardDigest(flow, row, hidden) };
+  }
   const waits = flowCardWaitsOn(store, flow, row, { name: viewer.name, approver: true });
   let ask: PhoneFlowAsk = "none";
   let said: string | null = null;
@@ -84,13 +92,11 @@ export function phoneFlowCard(store: Store, flowId: number, cardId: number, view
     said = "This step needs browser use allowed for the workflow. Allow it on your Mac.";
   } else if (waits.answer) {
     const q = card.question;
-    const saved = store.openSubagentQuestionOn(row.id, row.entry);
-    if (questions && q?.mine && saved?.id === q.id && saved.toolCall === null && saved.suggestion === null
-        && !scanForSecrets([q.question, ...q.options.map(o => o.label)].join("\n")).length) {
+    if (questions && q?.mine && saved?.id === q.id && saved.toolCall === null && saved.suggestion === null) {
       const helper = { id: q.id, options: q.options.map(o => o.id) };
-      const shown = { ...card, waiting: null, choose: { entry: row.entry, title: card.title, summary: q.question, links: [],
+      const shown = { ...card, waiting: null, choose: { entry: row.entry, title: card.title, summary: phoneChatText(q.question, 2000), links: [],
         person: viewer.name, mine: true, options: q.options.map(({ label }, choice) => ({ choice, label })), reply: true } };
-      const digest = sha256(JSON.stringify(["helper-answer", flowCardDigest(flow, row, shown), helper]));
+      const digest = sha256(JSON.stringify(["helper-answer", flowCardDigest(flow, row, shown), helper, sha256(saved.question)]));
       return { flow, row, card: shown, project: view.flow.project, href: view.flow.href,
         helper, ask: q.options.length ? "choose" : "reply", said: null, digest };
     }
@@ -123,7 +129,7 @@ export function phoneFlowCardWire(read: PhoneFlowCard): Record<string, unknown> 
     card: {
       id: card.id,
       title: card.title,
-      waiting: card.waiting,
+      waiting: card.waiting === null ? null : phoneChatText(card.waiting, 2000),
       stage: card.stage,
       draft: card.draft === null ? null : { title: card.draft.title, text: card.draft.text },
       choose: card.choose === null || card.choose === undefined || !card.choose.mine ? null : {

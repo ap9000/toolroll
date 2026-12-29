@@ -24,7 +24,7 @@ import { createLiveRecorder, type LiveRecorderOptions, type LiveRecord, CHECKLIS
 import { LIVE_FILE_CAP, openLiveLog, type LiveLog, legacyLiveLogPath, liveLogPath, liveWindowRecords, readLiveWindow } from "./live.js";
 import { noteBranchFiles } from "./file-overlap.js";
 import { observeWorktree, parseBaseTreeSnapshot, PEEK_LIMITS, type BaseTreeEntry } from "./peek.js";
-import type { Store } from "./store.js";
+import { runLiveCommands, type Store } from "./store.js";
 
 /** The whole file may grow this far; past it, nothing more is read. */
 const STATUS_FILE_CAP = 256 * 1024;
@@ -246,19 +246,19 @@ function stepText(step: Step): string {
   return safeProgress(stepLine(step)) || word;
 }
 
-function snapshot(store: Store, state: AgentPulseState) {
-  const row = store.handle.prepare(`SELECT n.*, d.commands FROM run r JOIN agent_now n
+function snapshot(store: Store, state: AgentPulseState, now?: Date) {
+  const row = store.handle.prepare(`SELECT n.* FROM run r JOIN agent_now n
     ON n.task_ref=r.task_ref AND n.run=r.id AND n.attempt_key=r.attempt_key
-    LEFT JOIN run_live_detail d ON d.run=r.id WHERE r.id=? AND r.attempt_key=?`).get(state.run, state.attemptKey);
+    WHERE r.id=? AND r.attempt_key=?`).get(state.run, state.attemptKey);
   if (!row) return null;
   const cursor = cursorOf(row["live_cursor"]);
   const saved = readNow(row);
   return {
-    saved, cursor, commands: row["commands"] === 1,
+    saved, cursor, commands: runLiveCommands(store, state.run, now),
     offset: Number(row["live_offset"] ?? 0),
     damaged: row["live_cursor"] !== null && !cursor,
     save(offset: number, next: LiveCursor, items: LiveChecklistItem[], planAt: string | null, step: Step | undefined, reset = false) {
-      const plan = planAt ? planJson(items, row["commands"] === 1) : null;
+      const plan = planAt ? planJson(items, runLiveCommands(store, state.run, now)) : null;
       const token = JSON.stringify(next);
       const moved = store.handle.prepare(`UPDATE agent_now SET live_offset=?, live_cursor=?, plan_json=?, plan_at=?, step_text=?, step_at=?,
           transcript_at=max(transcript_at, coalesce(?, '')), stuck_at=CASE WHEN ? > transcript_at THEN NULL ELSE stuck_at END
@@ -273,9 +273,9 @@ function snapshot(store: Store, state: AgentPulseState) {
 
 /** Recovery and legacy writers only. A normal beat takes three windows. At handoff and exit the
  * 4 MiB writer cap fits in 128 windows even if the last line straddles each boundary. */
-function foldLive(store: Store, state: AgentPulseState, drain = false): void {
+function foldLive(store: Store, state: AgentPulseState, drain: boolean, now?: Date): void {
   if (state.flush) return state.flush();
-  const previous = snapshot(store, state);
+  const previous = snapshot(store, state, now);
   if (!previous || previous.damaged || previous.cursor?.gen.startsWith("adopted:")) return;
   let { offset, cursor } = previous;
   let { plan, planAt } = previous.saved;
@@ -319,9 +319,9 @@ export function builderLog(store: Store, state: AgentPulseState, options: LiveRe
     const claim = (at: Date) => recordAgentTurn(store, { run: state.run, attemptKey: state.attemptKey, state: "busy", at });
     if (adopting) {
       if (!agentNowForRun(store, state.run, state.attemptKey)) claim(options.clock?.() ?? new Date());
-      foldLive(store, state, true);
+      foldLive(store, state, true, options.clock?.());
     }
-    const initial = snapshot(store, state);
+    const initial = snapshot(store, state, options.clock?.());
     const saved = initial?.saved;
     const tasks: NonNullable<LiveRecorderOptions["tasks"]> = { items: saved?.plan ?? [], ids: new Map() };
     state.tasks = tasks;
@@ -338,8 +338,8 @@ export function builderLog(store: Store, state: AgentPulseState, options: LiveRe
       if (retired || !dirty || Date.now() < retry) return;
       try {
         if (!previous && step) {
-          previous = snapshot(store, state);
-          if (!previous && claim(new Date(step.at))) previous = snapshot(store, state);
+          previous = snapshot(store, state, options.clock?.());
+          if (!previous && claim(new Date(step.at))) previous = snapshot(store, state, options.clock?.());
           if (previous?.cursor) previous = null; // Another recorder got there first.
         }
         if (!previous) { retired = true; return; }
@@ -402,12 +402,12 @@ export function pulseAgentBoard(store: Store, state: AgentPulseState, now: Date,
     try { bytes = statSync(liveLogPath(state.root, state.run)).size; } catch { bytes = statSync(legacyLiveLogPath(state.root, state.run)).size; }
     noteTranscript(store, state.run, state.attemptKey, bytes, now);
   } catch { /* no live log: the activity row still counts */ }
-  try { foldLive(store, state, drain); } catch { /* retry the same cursor next beat */ }
+  try { foldLive(store, state, drain, now); } catch { /* retry the same cursor next beat */ }
   if (state.status !== null) {
     try {
-      const from = store.handle.prepare("SELECT status_offset, commands FROM agent_now LEFT JOIN run_live_detail USING (run) WHERE run = ? AND attempt_key = ?").get(state.run, state.attemptKey);
+      const from = store.handle.prepare("SELECT status_offset FROM agent_now WHERE run = ? AND attempt_key = ?").get(state.run, state.attemptKey);
       if (from !== undefined) {
-        const read = readStatusFile(state.status, Number(from["status_offset"] ?? 0), from["commands"] === 1);
+        const read = readStatusFile(state.status, Number(from["status_offset"] ?? 0), runLiveCommands(store, state.run, now));
         if (read.ok) {
           const { moved } = ingestStatus(store, state.run, state.attemptKey, read.read, now);
           if (moved && state.tasks) for (const line of read.read.lines) {

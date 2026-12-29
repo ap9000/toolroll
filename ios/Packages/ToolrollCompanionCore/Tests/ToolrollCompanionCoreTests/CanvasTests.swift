@@ -95,6 +95,35 @@ func decodesPins() throws {
     #expect(!RecentPages.available(terminal: false, offline: false, features: ["canvas.v1"]))
 }
 
+@Test("RecentPages decodes old wire rows without status and filters by project, status, and search")
+func recentPagesFilteringAndLegacyDecode() throws {
+    let legacyJson = #"{"projects":[{"id":"p1","name":"Shop"}],"pages":[{"project":"p1","slug":"discounts","title":"Rounding rules"}],"truncated":false}"#
+    let legacy = try JSONDecoder().decode(RecentPages.self, from: Data(legacyJson.utf8))
+    #expect(legacy.pages.count == 1)
+    #expect(legacy.pages[0].status == nil)
+    #expect(legacy.availableStatuses.isEmpty)
+    #expect(legacy.filtered(query: "shop", project: nil, status: nil).map(\.slug) == ["discounts"])
+
+    let enriched = RecentPages(
+        projects: [
+            .init(id: "p1", name: "Shop", chat: "c1", draftScope: "s1"),
+            .init(id: "p2", name: "Payments", chat: "c2", draftScope: nil),
+        ],
+        pages: [
+            .init(project: "p1", slug: "discounts", title: "Discount rounding", status: "decided"),
+            .init(project: "p1", slug: "notes", title: "Launch checklist", status: "active"),
+            .init(project: "p2", slug: "retries", title: "Payment retries", status: "draft"),
+            .init(project: "p2", slug: "old", title: "Old API", status: "archived"),
+        ],
+        truncated: false
+    )
+    #expect(enriched.availableStatuses == ["active", "archived", "decided", "draft"])
+    #expect(enriched.filtered(query: "", project: "p1", status: nil).map(\.slug) == ["discounts", "notes"])
+    #expect(enriched.filtered(query: "", project: nil, status: "draft").map(\.slug) == ["retries"])
+    #expect(enriched.filtered(query: "round", project: "p1", status: "decided").map(\.slug) == ["discounts"])
+    #expect(enriched.filtered(query: "round", project: "p2", status: "decided").isEmpty)
+}
+
 @Test("device.hello: features decode; an older Mac's hello has none and the Canvas says to update")
 func helloFeatures() throws {
     let newer = try JSONDecoder().decode(DeviceHello.self, from: Data(#"{"workspaceId":"w","deviceId":"d","features":["canvas.v1","chat.v1"]}"#.utf8))

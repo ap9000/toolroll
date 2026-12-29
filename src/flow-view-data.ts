@@ -1,3 +1,4 @@
+import { HIDDEN_QUESTION, flaggedQuestion } from "./helper-question.js";
 import { flowAccess } from "./flow-access.js";
 /**
  * Pure non-HTML flow list, automation, and wait projections shared by the engine API,
@@ -216,6 +217,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     const discussion = store.flowComments(card.id);
     const watchers = store.flowCardWatchers(card.id);
     const asked = card.state === "active" ? store.openSubagentQuestionOn(card.id, card.entry) : null;
+    const hidden = asked !== null && flaggedQuestion(asked);
     const choosing = card.state === "active" && stage?.kind === "choose" ? flowChoiceAt(store, card.id, card.entry) : null;
     const canDecide = flowCardWaitsOn(store, flow, card, viewer, { stage, asked, choosing, browser: browserNow }).decide;
     const owned = discussion.filter(one => one.kind === "owner").map(one => ({ text: one.body === "" ? `${one.author} left it without an owner` : one.body === one.author ? `${one.author} took it on` : `${one.author} made ${one.body} the owner`, at: one.at }));
@@ -249,7 +251,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
     const browserWait = browserWaitOn(card, stage, browser);
     return {
       id: card.id, entry: card.entry, title: card.title, description: card.description, stage: card.stage, state: card.state,
-      waiting: card.state === "active" && card.task !== null && (stage?.kind === "task" || stage?.kind === "report")
+      waiting: hidden ? HIDDEN_QUESTION : card.state === "active" && card.task !== null && (stage?.kind === "task" || stage?.kind === "report")
         ? canReadTask ? flowCardTaskLine(store, card.task, taskRepo!, now, secretsFor(taskRepo!)) : "Task unavailable"
         : browserWait ? card.waiting!.replace(/ Approve it with: toolroll flows browser \d+ on$/, "") : card.waiting === null ? null : toPerson(card.waiting, viewer.name),
       ...(browserWait ? { browserWait: true as const } : {}),
@@ -280,7 +282,7 @@ export function flowView(store: Store, flow: FlowRow, viewer: { name: string; ap
         const result = flowResultCard(store, flow, definition, card, now);
         return result === null ? {} : { result };
       })(),
-      question: asked === null || asked.state !== "open" || asker === null ? null
+      question: hidden || asked === null || asked.state !== "open" || asker === null ? null
         : { id: asked.id, from: labelOf(asker), question: asked.question, options: asked.options, askedOf: asked.askedOf, mine: asked.askedOf === viewer.name,
           call: pending === null ? null : { why: pending.why, rule: pending.result ?? "" } },
       calls: store.subagentCallsOn(card.id).slice(-30).map(call => {

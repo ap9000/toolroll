@@ -271,7 +271,7 @@ test("the Mac and iPhone apps are told which step each start begins in, and noth
     for (let i = 0; i < 40; i++) start({ kind: "button", label: `Check order ${i}`, zone: "triage" });
     expect(open(false).startSteps).toHaveLength(42);
     const summary = open(true);
-    expect(summary.readOnly).toMatch(/Mac/);
+    expect(summary.readOnly).toBe("This workflow needs a full review.");
     expect(summary.startSteps).toEqual([]);
     expect(Buffer.byteLength(JSON.stringify({ ok: true, result: summary }))).toBeLessThan(MAX_FRAME_PAYLOAD_BYTES);
   } finally { store.close(); }

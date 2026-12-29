@@ -7,7 +7,7 @@ public enum RoadmapPatchValue<T: Sendable & Equatable>: Sendable, Equatable {
     case set(T)
 }
 
-public struct RoadmapBoardQuery: Sendable, Equatable {
+public struct RoadmapBoardQuery: Codable, Sendable, Equatable {
     public var boardId: String
     public var repo: String?
     public var q: String?

@@ -48,6 +48,12 @@ function normal(path: string): string | null {
   return parts.join("/");
 }
 const clean = (path: string) => normal(path) ?? "";
+export function broadFiles(paths: readonly string[]): boolean {
+  return !paths.length || paths.some(path => {
+    const normalized = clean(path);
+    return !normalized || /^(?:\*\*?\/)*\*\*?$/.test(normalized);
+  });
+}
 const wild = /[*?[{]/;
 const literalPrefix = (glob: string) => { const at = glob.search(wild); return at === -1 ? glob : glob.slice(0, at); };
 function globRegex(glob: string): RegExp {

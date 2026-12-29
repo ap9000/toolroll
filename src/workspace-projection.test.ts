@@ -243,7 +243,10 @@ describe("the task page's step rows (stepRowsOf)", () => {
       const reviewing = stage === "reviewing";
       const current = facts({ journey: taskRoad({ stage }, true, reviewing, reviewing ? { checks: "passed" } : {}),
         status: { status: { headline: reviewing ? "Reviewing" : "Checking" }, attempts: [] } });
-      expect(stepRowsOf(current)?.[3]).toMatchObject({ mark: "live", sentence: reviewing ? "Reviewing the change" : "The checks are running" });
+      expect(stepRowsOf(current)?.[3]).toMatchObject(reviewing ? { mark: "done", sentence: "Project checks passed" }
+        : { mark: "live", sentence: "The checks are running" });
+      const overlap = facts({ ...current, journey: taskRoad({ stage }, true, reviewing, { checks: "running" }) });
+      expect(stepRowsOf(overlap)?.[3]).toMatchObject({ mark: "live", sentence: "The checks are running" });
     }
     expect(stepRowsOf({ ...view, approved: { by: "", at: "2026-11-10T23:30:00.000Z", automatic: true, rule: "your operating mode" } })![1]!.sentence).toBe("Approved automatically");
   });

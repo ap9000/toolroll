@@ -345,3 +345,24 @@ describe("the notification's whole life", () => {
     expect(retireReleaseReady(f.store, f.store.lookupRef(f.taskId)!.id, NOW)).toBe(0);
   });
 });
+
+test("the command catalog offers approval for a verified release plan only", async () => {
+  const { createDecisionServer } = await import("./serve.js");
+  const { stagePlanEdit } = await import("../test/approval-terms.js");
+  const { planSession } = await import("../test/server-request.js");
+  const { EVIDENCE } = await import("../test/release-fixture.js");
+  const { writeFileSync } = await import("node:fs");
+  const root = EVIDENCE(f);
+  stagePlanEdit(f.store, root, f.taskId, NOW);
+  const server = createDecisionServer({ store: f.store, repo: f.repo, configDir: f.dir, evidenceRoot: root, allowedHosts: ["127.0.0.1:18767"], clock: () => NOW });
+  try {
+    const { get } = await planSession(server, f.password);
+    const actions = async () => {
+      const data = JSON.parse((await get("/engine/commands")).body) as import("./contracts/command-catalog.js").CommandCatalog;
+      return data.nouns.find(row => row.id === f.taskId)?.actions.map(one => one.id);
+    };
+    expect(await actions()).toContain("release.approve");
+    writeFileSync(root + "/" + f.store.latestPlanArtifact(f.store.lookupRef(f.taskId)!.id)!.key, "broken");
+    expect(await actions()).not.toContain("release.approve");
+  } finally { server.close(); }
+});

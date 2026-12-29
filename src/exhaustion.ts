@@ -14,6 +14,9 @@
  * agent's error. `credits-depleted` is only ever read from older runs' records.
  */
 
+import type { ExecResult } from "./exec.js";
+import { isAcpProvider } from "./acp-agents.js";
+
 export type TerminalClass =
   | "usage-exhausted"
   | "credits-depleted"
@@ -52,8 +55,16 @@ export function classifyTerminal(args: {
    * sign-in signal: a CLI that is not logged in often exits before its
    * structured stream begins. */
   earlyExit?: string | null;
+  exit?: Pick<ExecResult, "timedOut" | "notFound" | "stoppedByPlane" | "containment" | "transientSpawnFailure">;
 }): TerminalClass {
-  const { terminal } = args;
+  const { terminal, exit } = args;
+  if (args.run && isAcpProvider(args.run.provider)) {
+    // ACP can quote other programs on stderr and in RPC messages. Only the client's typed refusal speaks for it.
+    if (!terminal?.failed) return "unknown";
+    if (exit?.timedOut || exit?.notFound || exit?.stoppedByPlane || exit?.transientSpawnFailure ||
+        (exit?.containment && ("refused" in exit.containment || !exit.containment.empty))) return "not-exhausted";
+    return terminal.code === "auth-required" ? "auth-expired" : "not-exhausted";
+  }
   if (terminal !== null && terminal.failed === true && isAuthFailure(`${terminal.code ?? ""}\n${terminal.text ?? ""}`)) return "auth-expired";
   if (typeof args.earlyExit === "string" && isAuthFailure(args.earlyExit)) return "auth-expired";
   if (terminal === null || terminal.failed !== true) return "unknown";

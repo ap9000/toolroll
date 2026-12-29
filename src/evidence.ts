@@ -31,11 +31,12 @@ import {
   type BigIntStats,
 } from "node:fs";
 import { basename, join, sep } from "node:path";
-import { allRedacted, type Held, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
+import { allRedacted, type Held, type Hidden, isPlaceholderSecret, keyPlaces, matchesOf, scanForSecrets, type SecretHit, SECRET_PATTERNS, without, withoutKeys } from "./secret-shapes.js";
 import { agentFileWithoutKeys, type Answer, answerOf, asAnswer, keepsItsLines } from "./structured-json.js";
 import { hideKeyFiles, keyBodyReplacement, legacyKeyLine, patchLines, previouslyMasked, privateKeyIn } from "./diff-keys.js";
 import { namedPath } from "./names.js";
-import { LIMITS } from "./decision.js";
+import { HANDOFF_PAYLOAD_CAP, type HandoffRunNotes, LIMITS } from "./decision.js";
+import { REVISION_LIMITS } from "./plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { parseReport, REPORT_LIMITS, type ParsedReport, type ReportImage } from "./scout-report.js";
 import { parseProof, PROOF_LIMITS, type ParsedProof } from "./proof.js";
@@ -287,7 +288,9 @@ export function readMailbox(
       return {
         ok: false,
         missing: false,
-        problem: `the mailbox is over ${cap} bytes`,
+        problem: cap === LIMITS.payload && basename(path).startsWith(HANDOFF_PREFIX)
+          ? `The result file is over ${cap} bytes. Use at most ${HANDOFF_PAYLOAD_CAP} bytes for a terminal handoff, ${REVISION_LIMITS.payload} for plan-revision or ${cap} for needs-decision.`
+          : `the mailbox is over ${cap} bytes`,
         raw: prefix.subarray(0, offset),
         bytesOriginal: Number(stat.size),
       };
@@ -914,12 +917,12 @@ export function parseNumstat(raw: string, base: string, head: string): DiffStat 
 export function storeHandoffArtifact(
   store: Store,
   root: string,
-  payload: Omit<HandoffArtifact, "version">,
+  { runNotes, ...payload }: Omit<HandoffArtifact, "version"> & { runNotes?: HandoffRunNotes },
   now: Date,
 ): number {
   const read = readHandoffArtifact({ version: HANDOFF_VERSION, ...payload });
   if (!read.ok) throw new Error(`The handoff does not match its contract: ${read.issues.map(issue => issue.line).join("; ")}`);
-  return storeEvidence(
+  const id = storeEvidence(
     store,
     root,
     payload.runId,
@@ -929,26 +932,13 @@ export function storeHandoffArtifact(
     "machine-authored handoff (exit 0)",
     now,
   );
+  // Only the final handoff is saved. Validation can read the same file several times.
+  if (runNotes?.omitted.length) store.addRunNote(payload.runId, "Toolroll", `Some details were left out (${runNotes.omitted.join(", ")}).`, now);
+  if (runNotes?.replyNotes.length) store.addRunNote(payload.runId, "Builder", withoutKeys(runNotes.replyNotes.join("\n")), now);
+  return id;
 }
 
-export { SECRET_PATTERNS };
-
-export type SecretHit = { name: string; line: number };
-
-/** Scan text line by line; every hit names its pattern and line. */
-export function scanForSecrets(text: string): SecretHit[] {
-  const hits: SecretHit[] = [];
-  const lines = text.split("\n");
-  for (let index = 0; index < lines.length; index += 1) {
-    for (const { name, pattern } of SECRET_PATTERNS) {
-      if (name === "password-in-url" ? !matchesOf(name, lines[index]!).next().done : pattern.test(lines[index]!)) {
-        hits.push({ name, line: index + 1 });
-        break;
-      }
-    }
-  }
-  return hits;
-}
+export { scanForSecrets, type SecretHit, SECRET_PATTERNS };
 
 /** The first secret shape on a line that is not a placeholder, if any. */
 function realSecretShape(line: string): string | null {

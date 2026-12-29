@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct AddProjectSheet: View {
     @Bindable var store: WorkbenchStore
@@ -9,6 +10,11 @@ public struct AddProjectSheet: View {
     enum Step {
         case menu
         case newRepo
+        case cloneUrl
+    }
+
+    private enum FocusField {
+        case repoName
         case cloneUrl
     }
 
@@ -21,6 +27,8 @@ public struct AddProjectSheet: View {
     }()
     @State private var errorText: String?
     @State private var isWorking: Bool = false
+    @State private var workTask: Task<Void, Never>?
+    @FocusState private var focusedField: FocusField?
 
     public init(store: WorkbenchStore) {
         self.store = store
@@ -35,25 +43,28 @@ public struct AddProjectSheet: View {
                         errorText = nil
                     } label: {
                         Image(systemName: "arrow.left")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(DesignTokens.typeHeadline)
                             .foregroundStyle(ToolrollPalette.muted)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Back")
+                    .disabled(isWorking)
                 }
                 Text(headerTitle)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(DesignTokens.typeTitle2)
                     .foregroundStyle(ToolrollPalette.ink)
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button {
-                    store.cancelPendingLeadProjectResume()
-                    store.isAddProjectSheetOpen = false
-                    dismiss()
+                    closeSheet()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(DesignTokens.typeFootnote.weight(.semibold))
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                .keyboardShortcut(.cancelAction)
             }
 
             HairlineDivider()
@@ -76,6 +87,7 @@ public struct AddProjectSheet: View {
                         subtitle: "Create and initialize a new Git repository on disk"
                     ) {
                         step = .newRepo
+                        focusedField = .repoName
                     }
                     optionRow(
                         icon: "link",
@@ -83,6 +95,7 @@ public struct AddProjectSheet: View {
                         subtitle: "Clone a GitHub or remote repository locally"
                     ) {
                         step = .cloneUrl
+                        focusedField = .cloneUrl
                     }
 
                     if !store.unconnectedGitRepos.isEmpty {
@@ -91,7 +104,7 @@ public struct AddProjectSheet: View {
 
                         HStack {
                             Text("Found on \(store.projectsRead == nil ? "this Mac" : store.isLocalSession ? "this Mac" : "this workspace") (\(store.unconnectedGitRepos.count))")
-                                .font(.headline)
+                                .font(DesignTokens.typeHeadline)
                                 .foregroundStyle(ToolrollPalette.muted)
                             Spacer()
                         }
@@ -108,39 +121,40 @@ public struct AddProjectSheet: View {
                                     } label: {
                                         HStack(spacing: 8) {
                                             Image(systemName: "folder")
-                                                .font(.system(size: 11.5))
+                                                .font(DesignTokens.typeCallout)
                                                 .foregroundStyle(ToolrollPalette.muted)
                                                 .frame(width: 16)
+                                                .accessibilityHidden(true)
                                             VStack(alignment: .leading, spacing: 1) {
                                                 HStack(spacing: 6) {
                                                     Text(repo.name)
-                                                        .font(.system(size: 12.5, weight: .medium))
-                                                        .tracking(-0.1)
+                                                        .font(DesignTokens.typeBody.weight(.medium))
                                                         .foregroundStyle(ToolrollPalette.ink)
                                                         .lineLimit(1)
                                                     if let branch = repo.branch {
                                                         Text(branch)
-                                                            .font(.system(size: 10.5))
+                                                            .font(DesignTokens.typeCaption)
                                                             .foregroundStyle(ToolrollPalette.muted)
                                                             .lineLimit(1)
                                                     }
                                                 }
                                                 Text(ComposerAttachmentStore.abbreviateHomePath(repo.path))
-                                                    .font(.system(size: 10.5))
+                                                    .font(DesignTokens.typeCaption)
                                                     .foregroundStyle(ToolrollPalette.secondary(0.8))
                                                     .lineLimit(1)
                                                     .truncationMode(.middle)
                                             }
                                             Spacer()
                                             Text("Add")
-                                                .font(.system(size: 11, weight: .medium))
+                                                .font(DesignTokens.typeFootnote.weight(.medium))
                                                 .foregroundStyle(ToolrollPalette.muted)
                                         }
                                         .padding(.horizontal, 8)
                                         .padding(.vertical, 6)
-                                        .toolrollHoverSurface(cornerRadius: 6)
+                                        .toolrollHoverSurface(cornerRadius: DesignTokens.radiusSm)
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel("Add \(repo.name)")
                                 }
                             }
                         }
@@ -150,34 +164,54 @@ public struct AddProjectSheet: View {
 
             case .newRepo:
                 VStack(alignment: .leading, spacing: 10) {
-                    field("Project name", text: $repoName, placeholder: "my-new-app")
+                    field("Project name", text: $repoName, placeholder: "my-new-app", focus: .repoName) {
+                        createNewGitProject()
+                    }
                     parentFolderRow
                     if let errorText {
-                        Text(errorText).font(.system(size: 11.5)).foregroundStyle(ToolrollPalette.danger)
+                        Text(errorText)
+                            .font(DesignTokens.typeCallout)
+                            .foregroundStyle(ToolrollPalette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    HStack {
+                    HStack(spacing: DesignTokens.spaceSm) {
+                        if isWorking {
+                            ProgressView("Git will keep running if you close this window.")
+                                .controlSize(.small)
+                        }
                         Spacer()
-                        Button(isWorking ? "Creating…" : "Create & Open") {
+                        Button(isWorking ? "Creating…" : "Create and open") {
                             createNewGitProject()
                         }
                         .buttonStyle(KitButtonStyle(.primary))
+                        .keyboardShortcut(.defaultAction)
                         .disabled(isWorking || repoName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
 
             case .cloneUrl:
                 VStack(alignment: .leading, spacing: 10) {
-                    field("Repository URL or owner/repo", text: $cloneUrl, placeholder: "https://github.com/org/repo.git")
+                    field("Repository URL or owner/repo", text: $cloneUrl, placeholder: "https://github.com/org/repo.git", focus: .cloneUrl) {
+                        cloneGitRepository()
+                    }
                     parentFolderRow
                     if let errorText {
-                        Text(errorText).font(.system(size: 11.5)).foregroundStyle(ToolrollPalette.danger)
+                        Text(errorText)
+                            .font(DesignTokens.typeCallout)
+                            .foregroundStyle(ToolrollPalette.danger)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    HStack {
+                    HStack(spacing: DesignTokens.spaceSm) {
+                        if isWorking {
+                            ProgressView("Git will keep running if you close this window.")
+                                .controlSize(.small)
+                        }
                         Spacer()
-                        Button(isWorking ? "Cloning…" : "Clone & Open") {
+                        Button(isWorking ? "Cloning…" : "Clone and open") {
                             cloneGitRepository()
                         }
                         .buttonStyle(KitButtonStyle(.primary))
+                        .keyboardShortcut(.defaultAction)
                         .disabled(isWorking || cloneUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -185,17 +219,30 @@ public struct AddProjectSheet: View {
         }
         .padding(18)
         .frame(width: 440)
-        .background(ToolrollPalette.paper)
+        .workspaceBackground()
         .onAppear {
             store.refreshLocalDiscovery()
         }
+        .onDisappear {
+            workTask?.cancel()
+            workTask = nil
+        }
+    }
+
+    private func closeSheet() {
+        workTask?.cancel()
+        workTask = nil
+        isWorking = false
+        store.cancelPendingLeadProjectResume()
+        store.isAddProjectSheetOpen = false
+        dismiss()
     }
 
     private var headerTitle: String {
         switch step {
-        case .menu: return "Add Project"
-        case .newRepo: return "New Git Project"
-        case .cloneUrl: return "Clone Repository"
+        case .menu: return "Add project"
+        case .newRepo: return "New Git project"
+        case .cloneUrl: return "Clone repository"
         }
     }
 
@@ -203,42 +250,44 @@ public struct AddProjectSheet: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: icon)
-                    .font(.system(size: 14))
+                    .font(DesignTokens.typeBody)
                     .foregroundStyle(ToolrollPalette.ink)
                     .frame(width: 22)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(DesignTokens.typeHeadline)
                         .foregroundStyle(ToolrollPalette.ink)
                     Text(subtitle)
-                        .font(.system(size: 11.5))
+                        .font(DesignTokens.typeCallout)
                         .foregroundStyle(ToolrollPalette.muted)
                 }
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(DesignTokens.typeCaption.weight(.semibold))
                     .foregroundStyle(ToolrollPalette.muted)
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    private func field(_ label: String, text: Binding<String>, placeholder: String) -> some View {
+    private func field(_ label: String, text: Binding<String>, placeholder: String, focus: FocusField, onSubmit: @escaping () -> Void) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .font(.system(size: 11, weight: .medium))
+                .font(DesignTokens.typeFootnote.weight(.medium))
                 .foregroundStyle(ToolrollPalette.muted)
             TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 13, design: .monospaced))
-                .foregroundStyle(ToolrollPalette.ink)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 7)
-                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
+                .focused($focusedField, equals: focus)
+                .accessibilityLabel(label)
+                .toolrollField()
+                .font(DesignTokens.typeMono)
+                .disabled(isWorking)
+                .onSubmit(onSubmit)
         }
     }
 
@@ -246,13 +295,14 @@ public struct AddProjectSheet: View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Location")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(DesignTokens.typeFootnote.weight(.medium))
                     .foregroundStyle(ToolrollPalette.muted)
-                Text(parentFolder)
-                    .font(.system(size: 11, design: .monospaced))
+                Text(ComposerAttachmentStore.abbreviateHomePath(parentFolder))
+                    .font(DesignTokens.typeMono)
                     .foregroundStyle(ToolrollPalette.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(parentFolder)
             }
             Spacer()
             Button("Choose…") {
@@ -264,32 +314,18 @@ public struct AddProjectSheet: View {
                 }
             }
             .buttonStyle(KitButtonStyle(.ghost, compact: true))
+            .disabled(isWorking)
         }
     }
 
     private func createNewGitProject() {
         let name = repoName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        isWorking = true
-        errorText = nil
-        let target = URL(fileURLWithPath: parentFolder).appendingPathComponent(name, isDirectory: true), sender = store.sender
-
-        Task {
-            do {
-                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-                try await runGit(["init", "-b", "main"], in: target.path)
-                isWorking = false
-                store.isAddProjectSheetOpen = false
-                await store.addLocalProject(path: target.path, from: sender)
-                dismiss()
-            } catch {
-                errorText = error.localizedDescription
-                isWorking = false
-            }
-        }
+        guard !isWorking, !name.isEmpty else { return }
+        prepareRepository(name: name)
     }
 
     private func cloneGitRepository() {
+        guard !isWorking else { return }
         var raw = cloneUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !raw.contains("://") && !raw.hasPrefix("git@") && raw.contains("/") {
             raw = "https://github.com/\(raw).git"
@@ -299,20 +335,34 @@ public struct AddProjectSheet: View {
             return
         }
         let repoSlug = URL(string: raw)?.deletingPathExtension().lastPathComponent ?? "cloned-repo"
-        let target = URL(fileURLWithPath: parentFolder).appendingPathComponent(repoSlug, isDirectory: true), sender = store.sender
+        prepareRepository(name: repoSlug, clone: raw)
+    }
+
+    private func prepareRepository(name: String, clone: String? = nil) {
+        guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else {
+            errorText = "Enter a single folder name."
+            return
+        }
+        let folder = parentFolder
+        let target = URL(fileURLWithPath: folder).appendingPathComponent(name, isDirectory: true)
         isWorking = true
         errorText = nil
-
-        Task {
+        workTask = Task { [sender = store.sender] in
+            defer { isWorking = false }
+            guard !Task.isCancelled, store.still(sender) != nil else { return }
             do {
-                try await runGit(["clone", "--no-recurse-submodules", "--", raw, target.path], in: parentFolder, timeout: 600, forwardSSHAgent: true)
-                isWorking = false
-                store.isAddProjectSheetOpen = false
-                await store.addLocalProject(path: target.path, from: sender)
+                if let clone {
+                    try await runGit(["clone", "--no-recurse-submodules", "--", clone, target.path], in: folder, timeout: 600, forwardSSHAgent: true)
+                } else {
+                    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+                    try await runGit(["init", "-b", "main"], in: target.path)
+                }
+                guard !Task.isCancelled, store.still(sender) != nil else { return }
+                workTask = nil
                 dismiss()
+                await store.addLocalProject(path: target.path, from: sender)
             } catch {
-                errorText = error.localizedDescription
-                isWorking = false
+                if !Task.isCancelled { errorText = error.localizedDescription }
             }
         }
     }

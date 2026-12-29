@@ -1,3 +1,5 @@
+import { planApprovalFor } from "./plan-approval.js";
+import { stagePlanEdit } from "../test/approval-terms.js";
 /** The approval summary (the terms diet, approval-summary.ts): short and plain on every surface, and still exact — every
  * bound field is shown or named, risks are never folded, and a change to what it says between display and press refuses. */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -492,7 +494,7 @@ describe("exact consent", () => {
   test("a scripted CLI yes without --terms approves nothing, and says the terms and the key to run it with", async () => {
     file("t-script");
     const digest = store.getScope("t-script")!.digest;
-    const key = approvalSummaryFor(store, "t-script", new Date())!.key;
+    const key = planApprovalFor(store, dir, "t-script", at)!.digest;
     store.close();
     const lines: string[] = [];
     const code = await runOperate("task", ["approve", "t-script", "--yes", "--digest", digest, "--as", "alex", "--token", token], line => lines.push(line), { databaseFile: db });
@@ -508,7 +510,7 @@ describe("exact consent", () => {
     const run = async (argv: string[]) => { const lines: string[] = []; const code = await runOperate("task", argv, line => lines.push(line), { databaseFile: db }); return { code, text: lines.join("\n") }; };
     file("t-stale");
     file("t-kept");
-    const keyOf = (id: string) => approvalSummaryFor(store, id, new Date())!.key;
+    const keyOf = (id: string) => planApprovalFor(store, join(dir, "evidence"), id, at)!.digest;
     const shownStale = keyOf("t-stale"), shownKept = keyOf("t-kept");
     // Shown, then the installation's checks level changes: what was "usual" is now a difference.
     store.setQualityDefault("strict", "alex", new Date());
@@ -520,9 +522,17 @@ describe("exact consent", () => {
     store = openStore(db);
     expect(store.getScope("t-stale")!.approvedDigest).toBeNull();
     // Read again under today's settings, the yes is to what is now shown, and stands.
+    const apply = stagePlanEdit(store, join(dir, "evidence"), "t-kept", at);
+    const original = keyOf("t-kept");
+    apply();
     const kept = keyOf("t-kept");
     expect(kept).not.toBe(shownKept);
     const digest = store.getScope("t-kept")!.digest;
+    store.close();
+    const edited = await run(["approve", "t-kept", "--yes", "--digest", digest, "--terms", original, "--as", "alex", "--token", token]);
+    expect(edited.text).toMatch(/changed since you read it/);
+    store = openStore(db);
+    expect(store.getScope("t-kept")!.approvedDigest).toBeNull();
     store.close();
     const ok = await run(["approve", "t-kept", "--yes", "--digest", digest, "--terms", kept, "--as", "alex", "--token", token]);
     store = openStore(db);
@@ -536,9 +546,8 @@ describe("exact consent", () => {
     expect(approvalFormDigest(scope.digest, null, approvalSummaryFor(store, "t-form", at)!.key)).toBe(before);
     store.setQualityDefault("strict", "alex", at);
     expect(approvalFormDigest(scope.digest, null, approvalSummaryFor(store, "t-form", at)!.key)).not.toBe(before);
-    // A plan changed is stale too, as before; and with neither a plan nor a summary the form is the scope's own digest.
+    expect(before).not.toBe(scope.digest);
     expect(approvalFormDigest(scope.digest, "a".repeat(64), approvalSummaryFor(store, "t-form", at)!.key)).not.toBe(before);
-    expect(approvalFormDigest(scope.digest, null)).toBe(scope.digest);
   });
 });
 
@@ -548,7 +557,7 @@ describe("the engine API's Approval step", () => {
     file("t-steps", { goal });
     const steps = () => stepCardsOf({ store, family: store.taskFamilyOf("t-steps", null, true)!, now: at, access: { principal: "operator", repos: null }, evidenceRoot: dir });
     const approveCard = steps().cards?.find(one => one.key === "approve");
-    expect(approveCard?.terms?.key).toBe(approvalSummaryFor(store, "t-steps", at)!.key);
+    expect(approveCard?.terms?.key).toBe(planApprovalFor(store, dir, "t-steps", at)!.digest);
     expect(approveCard?.terms?.rows.map(one => one.label)).toEqual(["Goal", "Done when", "Agent", "Files", "Access", "Tools", "May cost"]);
     expect(approveCard?.terms?.usualLabel).toBe("Your usual project settings");
     expect(approveCard?.terms?.rows.find(row => row.label === "Goal")?.words).toBe(goal);

@@ -151,6 +151,11 @@ pub fn subagent_summary(t: &Transcript) -> Option<(usize, String)> {
                 t: lines,
                 s: Some(st),
                 ..
+            }
+            | LiveRecord::Reviewer {
+                t: lines,
+                s: Some(st),
+                ..
             } => {
                 if !streams.contains(st) {
                     streams.push(*st);
@@ -161,7 +166,7 @@ pub fn subagent_summary(t: &Transcript) -> Option<(usize, String)> {
                     .map(|l| clean(l))
                     .find(|l| !l.trim().is_empty())
                 {
-                    latest_by_stream.insert(*st, line);
+                    latest_by_stream.insert(*st, format!("{}{line}", crate::transcript::author(r)));
                 }
             }
             _ => {}

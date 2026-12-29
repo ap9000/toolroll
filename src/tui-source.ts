@@ -19,7 +19,8 @@ import type { OperateOptions } from "./operate.js";
 import { snapshotLiveRuns } from "./peek-cli.js";
 import type { ConnectionChecker } from "./provider-connection.js";
 import { loadProjectRegistry } from "./repos.js";
-import { approvalSummaryOf, describeScope, summaryContextOf } from "./approval-summary.js";
+import { PLAN_UNAVAILABLE, planApprovalFor } from "./plan-approval.js";
+import { describeScope } from "./approval-summary.js";
 import { localModeOf, openStoreReadOnly, type Store } from "./store.js";
 import { routeChangeOf } from "./route-change.js";
 import { flakyCount } from "./flaky.js";
@@ -118,10 +119,18 @@ export function createTuiSource(options: TuiSourceOptions): TuiSource & { close(
       const task = record(answer["task"]), work = record(answer["work"]), status = record(work["status"]);
       const store = read();
       const scope = store === null ? null : store.getScope(id);
-      // The approval summary with its whole context (approval-summary.ts): the lines a yes here agrees to, and their key.
-      const context = store === null || scope === null ? null : summaryContextOf(store, id, scope, clock());
-      const plan = scope === null || scope.approvedDigest === scope.digest ? null : { digest: scope.digest, lines: [...(store === null ? [] : routeLines(store, id)), ...describeScope(scope, undefined, null, context)].map(line => terminalText(line)),
-        ...(context === null ? {} : { terms: approvalSummaryOf(scope, context).key }) };
+      // The approval summary with its whole context (approval-summary.ts): the lines a yes here agrees to. Their key covers
+      // the saved plan too (plan-approval.ts), as `task approve --terms` checks it.
+      const now = clock();
+      const approval = store === null || scope === null ? null : planApprovalFor(store, evidenceRoot, id, now);
+      // The lines and the key come from the one read, and the saved plan the key covers is among the lines. While a plan
+      // is being written there is nothing to approve; one that can't be verified is said, with no key to approve by.
+      const terms = approval?.scope ?? scope;
+      const planning = store?.lookupRef(id)?.plan === "requested";
+      const saved = approval === null ? [PLAN_UNAVAILABLE] : approval.document === undefined ? [] : ["", "Saved plan:", ...approval.document.split("\n")];
+      const plan = store === null || terms === null || terms.approvedDigest === terms.digest || (approval === null && planning) ? null : { digest: terms.digest,
+        lines: [...routeLines(store, id), ...(approval === null ? describeScope(terms) : describeScope(terms, undefined, null, null, approval.summary)), ...saved].map(line => terminalText(line)),
+        ...(approval === null ? {} : { terms: approval.digest }) };
       let hasResult = false;
       try { hasResult = store !== null && assignmentOf(store, id, clock(), { principal: "operator", repos: null })?.receipt != null; } catch { hasResult = false; }
       const decisions: TuiDecision[] = store === null ? [] : store.listDecisions("unanswered").filter(one => one.taskId === id)

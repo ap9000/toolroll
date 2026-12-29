@@ -6,10 +6,11 @@ import Testing
 private final class PlanConsole: URLProtocol, @unchecked Sendable {
     struct State {
         var digest = "one", stale = false, passwordRequired = false, emptyTerms = false
-        var run = 7, receipt = "first", read = "ready"
+        var run = 7, receipt = "first", read = "ready", blockers: [String] = []
         var notes: [String] = [], refuseNote = false, holdReview = false
         var approved: [String] = [], attempts: [String] = [], completions: [String] = []
         var remote: [String] = []
+        var revisions: [String] = []
         var late: (() -> Void)?
     }
     static let slow = AsyncStream<Void>.makeStream()
@@ -46,7 +47,13 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
                 if argv.starts(with: ["task", "complete"]) { state.remote = argv }
                 return (200, ["exitCode": 0, "stdout": "Saved.", "stderr": ""])
             }
+            if parts == ["r", "7", "comment"] {
+                state.revisions.append(body)
+                if state.refuseNote { return (400, ["outcome": "refused", "words": "Revision refused."]) }
+                return (200, ["outcome": "done", "words": "Revision filed."])
+            }
             guard parts.count == 3, parts[0] == "t" else { return (404, ["outcome": "refused", "words": "Not found."]) }
+            if parts == ["t", "middle", "steps"] { return (200, Self.waitingPlan("root")) }
             if ["slow", "plan", "root"].contains(parts[1]), parts[2] == "steps" { return (200, Self.waitingPlan(parts[1])) }
             if parts[2] == "steer" {
                 guard !state.refuseNote, parts[1] != "root" else { return (400, ["outcome": "refused", "words": "Note refused."]) }
@@ -57,7 +64,7 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
             if parts == ["t", "result", "steps"] {
                 return (200, ["version": 1, "task": ["id": "result", "title": "Total"], "cards": [],
                               "review": ["run": state.run, "receipt": state.receipt, "source": "none",
-                                         "accept": ["blockers": []]]])
+                                         "accept": ["blockers": state.blockers]]])
             }
             if parts == ["t", "result", "result"] {
                 if state.read == "failed" { return (503, [:]) }
@@ -80,6 +87,9 @@ private final class PlanConsole: URLProtocol, @unchecked Sendable {
                 let terms = state.emptyTerms ? [] : [["label": "Goal", "words": "Include shipping in totals."]]
                 var card: [String: Any] = ["version": 1, "task": parts[1] == "root" ? "revision" : parts[1],
                                            "digest": state.digest, "nonce": "n", "terms": terms]
+                if parts[1] == "b" {
+                    card["reading"] = ["document": "abc", "milestones": [], "risks": [], "protectedPaths": [], "changes": [], "checks": []] as [String: Any]
+                }
                 if parts[1] == "root" { card["problem"] = "Enter your password to approve." }
                 return (200, card)
             }
@@ -138,6 +148,16 @@ func approvesOnlyThePlanOnScreen() async throws {
         databasePath: root.appendingPathComponent("orders.db").path), silent: true)
     func approved() -> [String] { PlanConsole.with { $0.approved } }
 
+    let middle = LeadChatCard(id: 23, kind: "control", label: "Total", state: "pending",
+                              links: [.init(label: "Total", href: "/t/middle?run=5", task: "middle")],
+                              taskHeadline: "Needs you", taskNeed: .init(sentence: "Review the plan.", action: "Review plan", destination: "approve-scope"))
+    await store.openLeadTask(try #require(middle.taskMention), active: true)
+    #expect(store.selectedTaskId == "revision")
+    #expect(store.selectedRow?.id == "revision")
+    #expect(store.approvalCard?.task == "revision")
+    #expect(store.leadRecord == nil)
+    #expect(approved().isEmpty)
+
     await store.selectTask("a")
     try #require(store.selectedTaskId == "a" && store.approvalCard == nil)
     await store.reviewSelectedPlan(task: "a")
@@ -164,6 +184,7 @@ func approvesOnlyThePlanOnScreen() async throws {
     PlanConsole.with { $0.stale = true }
     await store.approveSelectedTask(second, password: "typed")
     #expect(approved() == ["b:two"])
+    #expect(PlanConsole.with { $0.attempts.last?.contains("digest=two") == true })
 
     let opening = Task { await store.selectTask("slow") }
     var events = PlanConsole.slow.stream.makeAsyncIterator()
@@ -283,9 +304,29 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     }
     let cockpit = try #require(store.shownResult(for: result.id))
     #expect(overlay == cockpit)
+    #expect(cockpit.confirmationMessage == "Total (run 7)")
+    #expect(!cockpit.confirmationMessage.contains("result"))
     let confirmation = await store.acceptSelectedResultFromCard(cockpit)
     #expect(confirmation == .confirm)
     #expect(PlanConsole.with { $0.completions.isEmpty })
+
+    PlanConsole.with { $0.blockers = ["Tests failed on main."] }
+    await store.loadSelectedTaskDetails(taskId: result.id)
+    #expect(store.overlayAction(for: result) == .reviewResult)
+    let blockedShown = try #require(store.shownResult(for: result.id))
+    let blockedReply = await store.acceptSelectedResultFromCard(blockedShown, confirmed: true)
+    #expect(blockedReply == .finished("Tests failed on main."))
+    #expect(PlanConsole.with { $0.completions.isEmpty })
+    PlanConsole.with { $0.blockers = [] }
+    await store.loadSelectedTaskDetails(taskId: result.id)
+    let originalReview = try #require(store.stepCards?.review)
+    let feedback = "Keep shipping separate."
+    store.chats.taskSendBackNotes[result.id] = feedback
+    PlanConsole.with { $0.refuseNote = true }
+    let refused = await store.sendBackSelectedResult(note: feedback, from: store.sender, expected: originalReview)
+    #expect(!refused && store.chats.taskSendBackNotes[result.id] == feedback)
+    #expect(PlanConsole.with { $0.revisions.count == 1 && $0.revisions.first?.contains("intent=revise&note=Keep%20shipping%20separate.") == true })
+    PlanConsole.with { $0.refuseNote = false }
 
     for read in ["failed", "empty", "old", "no diff", "old diff"] {
         PlanConsole.with { $0.read = read }
@@ -311,6 +352,9 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
             #expect(PlanConsole.with { $0.completions.isEmpty })
         }
     }
+    let stale = await store.sendBackSelectedResult(note: feedback, from: store.sender, expected: originalReview)
+    #expect(!stale && PlanConsole.with { $0.revisions.count } == 1)
+    #expect(store.chats.taskSendBackNotes[result.id] == feedback)
     let current = try #require(store.shownResult(for: result.id))
     await store.acceptSelectedResultFromCard(current, confirmed: true)
     #expect(PlanConsole.with { $0.completions } == ["csrf=csrf&receipt=second&run=7"])
@@ -348,6 +392,14 @@ private func macCardDecisionJourney(_ store: WorkbenchStore) async throws {
     await deck.flushDue(at: .distantFuture)
     #expect(PlanConsole.with { $0.completions.count } == 3)
     #expect(PlanConsole.with { $0.completions.last } == "csrf=csrf&receipt=second&run=7")
+
+    PlanConsole.with { $0.read = "ready"; $0.run = 7; $0.receipt = "third" }
+    await store.selectTask(result.id)
+    await store.loadSelectedTaskDetails(taskId: result.id)
+    let latest = try #require(store.stepCards?.review)
+    let sentRevision = await store.sendBackSelectedResult(note: feedback, from: store.sender, expected: latest)
+    #expect(sentRevision && PlanConsole.with { $0.revisions.count } == 2)
+    #expect(store.chats.taskSendBackNotes[result.id] == nil)
 
     let remote = ToolrollClient(profile: .init(name: "remote", origin: "http://127.0.0.1:\(PlanConsole.port)",
                                                account: "fixture", token: "fixture"))

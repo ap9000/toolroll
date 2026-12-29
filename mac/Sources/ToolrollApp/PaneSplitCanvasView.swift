@@ -20,47 +20,108 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         }
     }
 
-    var body: some View {
-        Group {
-            if let zoomed = store.paneWorkspace.zoomedPane {
-                paneCard(for: zoomed)
-            } else {
-                nodeView(store.paneWorkspace.root)
-            }
-        }
-        .padding(usesTerminalFlushLayout ? EdgeInsets() : EdgeInsets(top: 6, leading: 4, bottom: 10, trailing: 10))
-        .background(ToolrollPalette.ground)
+    @Environment(\.displayScale) private var scale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var drag: (id: UUID, distance: CGFloat)?
+    @State private var secondary = WorkbenchPane(content: .terminal(program: "shell", project: nil))
+
+    private var root: PaneNode {
+        let workspace = store.paneWorkspace
+        let root = workspace.zoomedPane.map(PaneNode.leaf) ?? workspace.root
+        guard store.isTerminalSplitOpen, store.selectedTerminalId != nil,
+              let primary = root.leaves.first(where: { $0.content == .activeWork }) else { return root }
+        return root.splitting(targetId: primary.id, axis: .horizontal, with: secondary, splitId: primary.id)
     }
 
-    private func nodeView(_ node: PaneNode) -> AnyView {
-        switch node {
-        case .leaf(let pane):
-            return AnyView(paneCard(for: pane))
-        case .split(_, let axis, let first, let second):
-            let flush = usesTerminalFlushLayout
-            if axis == .horizontal {
-                return AnyView(
-                    HStack(spacing: flush ? 0 : Self.paneGap) {
-                        nodeView(first)
-                        if flush { HairlineDivider(vertical: true) }
-                        nodeView(second)
+    private var animation: Animation? {
+        reduceMotion || WorkspaceThemeEngine.shared.reducedMotion
+            ? nil : .spring(duration: DesignTokens.motionQuick, bounce: 0)
+    }
+
+    var body: some View {
+        let tree = root
+        let flush = usesTerminalFlushLayout
+        VStack(spacing: 0) {
+            TerminalTabs(store: store, panes: tree.leaves, secondary: secondary.id)
+            GeometryReader { geo in
+                let gap = flush ? 1 / scale : Self.paneGap
+                let saved = PaneLayout(root: tree, size: geo.size, gap: gap, ratios: store.paneRatios)
+                let layout = preview(saved, tree: tree, size: geo.size, gap: gap)
+                ZStack(alignment: .topLeading) {
+                    ForEach(tree.leaves) { pane in
+                        let rect = layout.frames[pane.id] ?? .zero
+                        paneCard(for: pane)
+                            .frame(width: rect.width, height: rect.height)
+                            .clipped()
+                            .offset(x: rect.minX, y: rect.minY)
+                            .transition(.opacity)
                     }
-                )
-            } else {
-                return AnyView(
-                    VStack(spacing: flush ? 0 : Self.paneGap) {
-                        nodeView(first)
-                        if flush { HairlineDivider() }
-                        nodeView(second)
+                    ForEach(layout.dividers) { divider in
+                        let start = saved.dividers.first { $0.id == divider.id } ?? divider
+                        handle(start, frame: divider.frame, flush: flush)
                     }
-                )
+                }
+                .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                .focusedSceneValue(\.paneSizing, commands(layout))
             }
         }
+        .padding(flush ? EdgeInsets() : EdgeInsets(top: 6, leading: 4, bottom: 10, trailing: 10))
+        .background(ToolrollPalette.ground)
+        .animation(animation, value: tree)
+    }
+
+    private func preview(_ saved: PaneLayout, tree: PaneNode, size: CGSize, gap: CGFloat) -> PaneLayout {
+        guard let drag, let divider = saved.dividers.first(where: { $0.id == drag.id }) else { return saved }
+        var ratios = store.paneRatios
+        ratios[divider.id] = divider.ratio(moving: drag.distance)
+        return PaneLayout(root: tree, size: size, gap: gap, ratios: ratios)
+    }
+
+    private func handle(_ divider: PaneLayout.Divider, frame: CGRect, flush: Bool) -> some View {
+        let horizontal = divider.axis == .horizontal
+        let resizing = drag?.id == divider.id
+        return PaneHandle(horizontal: horizontal, resizing: resizing, flush: flush, scale: scale)
+            .frame(width: horizontal ? 9 : frame.width, height: horizontal ? frame.height : 9)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($drag) { value, state, transaction in
+                    transaction.animation = nil
+                    state = (divider.id, horizontal ? value.translation.width : value.translation.height)
+                }
+                .onEnded { value in
+                    let distance = horizontal ? value.translation.width : value.translation.height
+                    store.paneRatios[divider.id] = divider.ratio(moving: distance)
+                })
+            .onTapGesture(count: 2) { withAnimation(animation) { store.paneRatios[divider.id] = nil } }
+            .help("Drag to resize or double-click to balance")
+            .accessibilityElement()
+            .accessibilityLabel(horizontal ? "Column divider" : "Row divider")
+            .accessibilityValue(divider.ratio(moving: 0).formatted(FloatingPointFormatStyle<CGFloat>.Percent().precision(.fractionLength(0))))
+            .accessibilityAdjustableAction { direction in
+                move(divider, by: direction == .increment ? 32 : -32)
+            }
+            .position(x: frame.midX, y: frame.midY)
+    }
+
+    private func move(_ divider: PaneLayout.Divider, by distance: CGFloat) {
+        withAnimation(animation) { store.paneRatios[divider.id] = divider.ratio(moving: distance) }
+    }
+
+    private func commands(_ layout: PaneLayout) -> PaneSizing? {
+        guard !layout.dividers.isEmpty else { return nil }
+        let id = store.paneWorkspace.focusedPaneId
+        return PaneSizing(horizontal: layout.nearestDivider(to: id, axis: .horizontal),
+                          vertical: layout.nearestDivider(to: id, axis: .vertical),
+                          move: move, equalize: { withAnimation(animation) { store.paneRatios.removeAll() } })
     }
 
     private func paneCard(for pane: WorkbenchPane) -> some View {
-        TerminalDropTarget(store: store, target: pane.id) {
-            if case .terminal = pane.content {
+        let second = pane.id == secondary.id
+        let target = second ? store.paneWorkspace.allLeaves.first { $0.content == .activeWork }?.id : nil
+        return TerminalDropTarget(store: store, target: target ?? pane.id) {
+            if second {
+                StandaloneTerminalThreadView(store: store, terminalId: store.selectedTerminalId, isSplitSecondary: true)
+            } else if case .terminal = pane.content {
                 paneBody(for: pane, isFocused: pane.id == store.paneWorkspace.focusedPaneId)
             } else if pane.content == .activeWork && store.showingStandaloneTerminal {
                 primaryContent()
@@ -124,6 +185,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
             } else if let thread = store.chatThreads.first(where: { $0.id == threadId }) {
                 AgentChatView(store: store, thread: thread, paneFocused: isFocused)
                     .id(thread.id)
+                    .id(store.accountMark)
             } else {
                 ContentUnavailableView("Chat unavailable", systemImage: "bubble.left")
             }
@@ -170,6 +232,71 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case let p where p.contains("gemini"): "wand.and.stars"
         default: "terminal"
         }
+    }
+}
+
+private struct PaneHandle: View {
+    let horizontal: Bool
+    let resizing: Bool
+    let flush: Bool
+    let scale: CGFloat
+    @State private var hovered = false
+
+    var body: some View {
+        let lit = resizing || hovered
+        let thickness = lit ? 2 : 1 / scale
+        ZStack {
+            Color.clear
+            Rectangle()
+                .fill(lit ? ToolrollPalette.tint : flush ? ToolrollPalette.line : .clear)
+                .frame(width: horizontal ? thickness : nil, height: horizontal ? nil : thickness)
+        }
+        .contentShape(Rectangle())
+        .onHover { inside in
+            hovered = inside
+            if inside { (horizontal ? NSCursor.resizeLeftRight : NSCursor.resizeUpDown).set() }
+            else { NSCursor.arrow.set() }
+        }
+    }
+}
+
+private struct PaneSizing: FocusedValueKey {
+    typealias Value = PaneSizing
+    let horizontal: PaneLayout.Divider?
+    let vertical: PaneLayout.Divider?
+    let move: @MainActor (PaneLayout.Divider, CGFloat) -> Void
+    let equalize: @MainActor () -> Void
+}
+
+private extension FocusedValues {
+    var paneSizing: PaneSizing? {
+        get { self[PaneSizing.self] }
+        set { self[PaneSizing.self] = newValue }
+    }
+}
+
+struct PaneResizeMenu: View {
+    @FocusedValue(\.paneSizing) private var sizing
+
+    var body: some View {
+        Menu("Resize panes") {
+            step("Move divider left", .leftArrow, sizing?.horizontal, -32)
+            step("Move divider right", .rightArrow, sizing?.horizontal, 32)
+            step("Move divider up", .upArrow, sizing?.vertical, -32)
+            step("Move divider down", .downArrow, sizing?.vertical, 32)
+            Divider()
+            Button("Equalize splits") { sizing?.equalize() }
+                .keyboardShortcut("=", modifiers: [.control, .option, .command])
+        }
+        .disabled(sizing == nil)
+    }
+
+    private func step(_ title: String, _ key: KeyEquivalent, _ divider: PaneLayout.Divider?, _ by: CGFloat) -> some View {
+        Button(title) {
+            if let divider { sizing?.move(divider, by) }
+        }
+        .keyboardShortcut(key, modifiers: [.control, .option, .command])
+        .disabled(divider == nil || divider?.ratio(moving: by) == divider?.ratio(moving: 0))
     }
 }
 

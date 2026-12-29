@@ -34,28 +34,97 @@ public enum DiffWords {
         return out
     }
 
+    private struct Line {
+        let text: String
+        let length: Int
+        let tokens: [(word: Int, range: Range<Int>)]
+        let vocabulary: Set<Int>
+
+        init(_ text: String, ids: inout [Substring: Int]) {
+            self.text = text
+            let count = text.utf16.count
+            length = count
+            let pieces = count <= maxLineLength ? words(text) : []
+            tokens = pieces.map { piece in
+                let next = ids.count
+                let id = ids[piece.word] ?? next
+                if id == next { ids[piece.word] = id }
+                return (id, piece.range)
+            }
+            vocabulary = Set(tokens.map { $0.word })
+        }
+    }
+
     public static func compare(removed: String, added: String) -> Pair? {
-        guard removed.utf16.count <= maxLineLength, added.utf16.count <= maxLineLength, removed != added else { return nil }
-        let a = words(removed), b = words(added)
-        guard !a.isEmpty, !b.isEmpty else { return nil }
-        var table = Array(repeating: Array(repeating: 0, count: b.count + 1), count: a.count + 1)
+        var ids: [Substring: Int] = [:]
+        var table: [Int] = []
+        let old = Line(removed, ids: &ids)
+        let new = Line(added, ids: &ids)
+        return compare(old, new, table: &table)
+    }
+
+    private static func compare(_ old: Line, _ new: Line, table: inout [Int]) -> Pair? {
+        let a = old.tokens, b = new.tokens
+        guard !a.isEmpty, !b.isEmpty, old.text != new.text else { return nil }
+        let longest = max(old.length, new.length)
+        // Even ignoring order and repetition, a match must cover a third of the
+        // longer line. Count the old UTF-16 ranges just as the final check does.
+        var possible = 0
+        for token in a where new.vocabulary.contains(token.word) {
+            possible += token.range.count
+            if possible * 3 >= longest { break }
+        }
+        guard possible * 3 >= longest else { return nil }
+
+        let rows = a.count + 1
+        let cols = b.count + 1
+        let needed = rows * cols
+        if table.count < needed {
+            table = Array(repeating: 0, count: needed)
+        } else {
+            let lastRowStart = a.count * cols
+            for j in 0..<cols { table[lastRowStart + j] = 0 }
+            for i in 0..<a.count { table[i * cols + b.count] = 0 }
+        }
         for i in stride(from: a.count - 1, through: 0, by: -1) {
+            let rowStart = i * cols
+            let nextRowStart = (i + 1) * cols
+            let wordA = a[i].word
             for j in stride(from: b.count - 1, through: 0, by: -1) {
-                table[i][j] = a[i].word == b[j].word ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
+                if wordA == b[j].word {
+                    table[rowStart + j] = table[nextRowStart + j + 1] + 1
+                } else {
+                    let down = table[nextRowStart + j]
+                    let right = table[rowStart + j + 1]
+                    table[rowStart + j] = down >= right ? down : right
+                }
             }
         }
-        var keepA = Set<Int>(), keepB = Set<Int>()
+        var keepA = Array(repeating: false, count: a.count)
+        var keepB = Array(repeating: false, count: b.count)
+        var common = 0
         var i = 0, j = 0
         while i < a.count, j < b.count {
-            if a[i].word == b[j].word { keepA.insert(i); keepB.insert(j); i += 1; j += 1 }
-            else if table[i + 1][j] >= table[i][j + 1] { i += 1 } else { j += 1 }
+            if a[i].word == b[j].word {
+                keepA[i] = true
+                keepB[j] = true
+                common += a[i].range.count
+                i += 1
+                j += 1
+            } else if table[(i + 1) * cols + j] >= table[i * cols + j + 1] {
+                i += 1
+            } else {
+                j += 1
+            }
         }
-        let common = keepA.reduce(0) { $0 + a[$1].range.count }
-        let longest = max(removed.utf16.count, added.utf16.count)
-        guard longest > 0, Double(common) / Double(longest) >= 1.0 / 3.0 else { return nil }
+        guard common * 3 >= longest else { return nil }
+        var removedRanges: [Range<Int>] = []
+        for idx in a.indices where !keepA[idx] { removedRanges.append(a[idx].range) }
+        var addedRanges: [Range<Int>] = []
+        for idx in b.indices where !keepB[idx] { addedRanges.append(b[idx].range) }
         return Pair(
-            removed: merged(a.indices.filter { !keepA.contains($0) }.map { a[$0].range }),
-            added: merged(b.indices.filter { !keepB.contains($0) }.map { b[$0].range })
+            removed: merged(removedRanges),
+            added: merged(addedRanges)
         )
     }
 
@@ -69,6 +138,7 @@ public enum DiffWords {
 
     public static func highlights(_ lines: [DiffLine]) -> [Int: [Range<Int>]] {
         var out: [Int: [Range<Int>]] = [:]
+        var table: [Int] = []
         var index = 0
         while index < lines.count {
             guard lines[index].kind == .deletion else { index += 1; continue }
@@ -77,16 +147,21 @@ public enum DiffWords {
             var addedEnd = removedEnd
             while addedEnd < lines.count, lines[addedEnd].kind == .addition { addedEnd += 1 }
             var nextAdded = removedEnd
+            var ids: [Substring: Int] = [:]
+            var added: [Line] = []
             for r in index..<removedEnd {
-                var a = nextAdded
-                while a < addedEnd {
-                    if let pair = compare(removed: lines[r].text, added: lines[a].text) {
+                guard nextAdded < addedEnd else { break }
+                let old = Line(lines[r].text, ids: &ids)
+                guard !old.tokens.isEmpty else { continue }
+                for a in nextAdded..<addedEnd {
+                    let offset = a - removedEnd
+                    if offset == added.count { added.append(Line(lines[a].text, ids: &ids)) }
+                    if let pair = compare(old, added[offset], table: &table) {
                         if !pair.removed.isEmpty { out[r] = pair.removed }
                         if !pair.added.isEmpty { out[a] = pair.added }
                         nextAdded = a + 1
                         break
                     }
-                    a += 1
                 }
             }
             index = max(addedEnd, index + 1)

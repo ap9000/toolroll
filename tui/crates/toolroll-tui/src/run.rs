@@ -373,6 +373,7 @@ impl Loop {
                     let _ = tx.send(Msg::Approval(
                         task.clone(),
                         Ok(toolroll_api::ApprovalCard {
+                            reading: None,
                             version: toolroll_api::API_VERSION,
                             task,
                             key: None,

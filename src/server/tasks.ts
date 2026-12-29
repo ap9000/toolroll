@@ -148,8 +148,8 @@ import { timingFor } from "../latency-timeline.js";
 import { displayRuns, type DisplayRun } from "../run-model.js";
 import { ACCEPT_ANYWAY_NEEDS_REASON,diffFileAnchor,editorFileHref,evidenceWords,parseReviewDiff,phaseWords,proofBundleView,rankReviewQueue,reasonWords,RESULT_REFUSALS,REVIEW_QUEUE_CAP,reviewCockpitDetailData,reviewCockpitViewData,reviewPriorityOf,runAgentWords,runNoun,withRefusal,type CompletedWorkRow,type RankedReviewRow,type ReviewCockpitView,type ReviewDiffFile } from "../result-projection.js";
 import { wasInterrupted } from "../run-ending.js";
-import { approvalSummaryFor } from "../approval-summary.js";
-import { approvalFormDigest,approveRefusalWords,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
+import { approvePlan, currentDocument, PLAN_UNAVAILABLE, planApprovalFor, recoveryKey, requestPlanOrRecover } from "../plan-approval.js";
+import { approveRefusalWords,nonceHashOf,PermissionsWouldChange,requirementsFromEditor,resumeDigestOf,taskOf } from "../task-projection.js";
 import { type Who } from "./session.js";
 import { drawView,viewerOf } from "../workspace-ssr.js";
 import { handoffWords, land, landedLine, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, type UnresolvedLanding } from "../local-landing.js";
@@ -165,7 +165,7 @@ import { plural } from "../design/kit.js";
  * conclude) and a margin. */
 const FIRST_TASK_DETECT_WAIT_MS = 8_000;
 export function createTasksHandlers(runtime: ServerRuntime) {
-  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, taskScreen, unscopedMode, admissionList, planViewOf, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, workAccess, failureOf, dockedConversation, familiesInView, explainAttempt, taskChatFocus, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
+  const { identities, store, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT, clock, peekName, PEEK_FRAGMENT_BYTES, peekEvict, evidenceRoot, sendScreen, chromeFor, visible, consumeApprovalNonce, authenticateApprover, authenticateCredential, options, taskScreen, unscopedMode, admissionList, revisionViewOf, runIsTaskResult, leadPrincipal, familyOf, armTaskResume, runIsLive, revisionLedgerOf, resultDetailOf, reviewFactsFor, taskRepoOf, runVisible, restricted, codingActorAllowed, codingProjectAllowed, managedRepos, workAccess, failureOf, dockedConversation, familiesInView, explainAttempt, taskChatFocus, liveCeiling, projectOf, ceiling, bustBadge, revisionDestination } = runtime;
 
   /** A row admitted the address but its path parameter does not parse: the console's unknown page. */
   function noPage(who: Who, response: ServerResponse): void {
@@ -719,14 +719,13 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       // A key block split across reads stays hidden: the cursor carries whether the last read ended inside one.
       const tailRaw = url.searchParams.get("ktail") ?? "";
       const keys = { inKey: url.searchParams.get("inkey") === "1", tail: validKeyTail(tailRaw) ? tailRaw : "" };
+      const commands = runLiveCommands(store, found.id, now);
       if (records) {
-        // Command text and output only under this run's own captured answer, never the file's `open` record (v136).
-        const commands = runLiveCommands(store, found.id);
         const shown = liveWindowRecords(window, commands, keys);
         return respond(response, 200, "application/json", JSON.stringify({ records: shown, nextOffset: window.nextOffset, gen: window.gen, inKey: keys.inKey, keyTail: keys.tail ?? "", final, ...notesOf() }));
       }
       // The plain words, whatever the file's format; the offset moves by the bytes read even when nothing shows.
-      const lines = liveWindowLines(window, runLiveCommands(store, found.id), keys);
+      const lines = liveWindowLines(window, { commands }, keys);
       return respond(
         response,
         200,
@@ -2138,8 +2137,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           const released = store.transact(() => {
             const hold = phoneHold(store, ref.id, ref.repo, now);
             return who.via === "cookie" && who.role === "approver" && store.accountCanAccess(who.name, ref.repo) &&
-              store.getTask(taskId)?.state !== "cancelled" && hold && String(hold.id) === shown &&
-              hold.digest === body.get("shown") && store.unhold(ref.id, {}, now);
+              store.getTask(taskId)?.state !== "cancelled" && hold && String(hold.offer.id) === shown &&
+              hold.offer.digest === body.get("shown") && store.unhold(ref.id, {}, now, hold);
           });
           if (!released) return taskScreen(response, who, taskId, changedRequest, 409);
           return redirect(response, taskHref(taskId));
@@ -2274,24 +2273,24 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           if (who.role !== "approver") return taskScreen(response, who, taskId, "your login can watch — asking for a new plan is an approver's act", 403);
           if (store.isDemo()) return taskScreen(response, who, taskId, "the demo authorizes nothing", 403);
           // The draft the card showed (its approval-form digest), checked against the current draft inside the transaction.
-          const replanned = replanTaskWithNote(store, who, taskId, replanNote, now, planForm.get("digest"), planViewOf);
+          const replanned = replanTaskWithNote(store, who, taskId, replanNote, now, planForm.get("digest"), evidenceRoot);
           if (!replanned.ok) return taskScreen(response, who, taskId, replanned.message, replanned.status);
           return redirect(response, taskHref(taskId));
         }
         // Local-owner slice 2: the laptop's local owner asks on its own road, bound to the planning source it read.
         if (who.via === "cookie" && who.authority === "local-owner") {
-          const asked = localOwnerPlan(store, taskId, planForm.get("source"), now);
+          const asked = localOwnerPlan(store, taskId, planForm.get("source"), now, evidenceRoot);
           return asked.ok ? redirect(response, taskHref(taskId)) : taskScreen(response, who, taskId, asked.message, asked.status);
         }
         // The operator's explicit ask, refused transactionally when the
         // moment has passed — approved scope, live claim, or a plan
         // already under way (Codex planning review's requestPlan guard).
-        const asked = store.requestPlan(ref.id, now);
+        const asked = requestPlanOrRecover(store, evidenceRoot, ref.id, now);
         if (!asked.ok) {
           return taskScreen(response, who, taskId, `not planned: ${asked.reason}`, 409);
         }
         // Only a full session: a local owner never pre-authorizes (plan-auto.ts refuses it there too).
-        if (who.via === "cookie" && who.authority === "full") authorizePlanUnderMode(store, taskId, who.name, now);
+        if (!("restarted" in asked) && who.via === "cookie" && who.authority === "full") authorizePlanUnderMode(store, taskId, who.name, now);
         return redirect(response, taskHref(taskId));
       }
       case "plan-edit": {
@@ -2300,8 +2299,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
           return refuse(response, who, 403, "editing a plan is a browser session's act");
         }
         const scope = store.getScope(taskId);
-        const current = planViewOf(ref.id);
-        if (ref.plan !== "drafted" || scope === null || current === null) {
+        const { current, document: saved } = currentDocument(store, evidenceRoot, ref.id);
+        if (ref.plan !== "drafted" || scope === null || !current || !saved) {
           return taskScreen(response, who, taskId, "there is no editable plan on this task", 409);
         }
         if (approvalOf(scope).approved) {
@@ -2326,7 +2325,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         if (missing.length > 0) {
           return taskScreen(response, who, taskId, `plan not saved: Proof must name ${missing.map(one => one.id).join(", ")}`, 400);
         }
-        if (document === current.document.trim()) return redirect(response, taskHref(taskId));
+        if (document === saved.trim()) return redirect(response, taskHref(taskId));
         const content = Buffer.from(`${document}\n`, "utf8");
         if (content.length > TEXT_LIMITS.planDocumentBytes) {
           return taskScreen(response, who, taskId, `plan not saved: it is over ${TEXT_LIMITS.planDocumentBytes} bytes`, 400);
@@ -2334,16 +2333,22 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         try {
           const name = `plan-edit-${randomUUID().replace(/-/g, "")}.md`;
           const key = writeEvidenceFile(evidenceRoot, current.run, name, content);
-          store.saveArtifact({
-            run: current.run,
-            kind: "plan",
-            key,
-            bytesOriginal: content.length,
-            bytesStored: content.length,
-            truncated: false,
-            sha256: createHash("sha256").update(content).digest("hex"),
-            capture: `operator edit by ${who.name} (verified session)`,
-          }, now);
+          const updated = store.transact(() => {
+            const live = currentDocument(store, evidenceRoot, ref.id);
+            if (live.missing || live.current?.id !== current.id || store.refForId(ref.id)?.plan !== "drafted" ||
+                store.hasLiveClaim(ref.id, now) || store.scopeSealed(taskId) || store.getScope(taskId)?.digest !== scope.digest) return false;
+            const artifact = store.saveArtifact({
+              run: current.run, kind: "plan", key, bytesOriginal: content.length, bytesStored: content.length, truncated: false,
+              sha256: createHash("sha256").update(content).digest("hex"), capture: `operator edit by ${who.name} (verified session)`,
+            }, now);
+            if (live.revision) store.insertPlanRevision({
+              taskRef: ref.id, revision: store.nextPlanRevisionNumber(ref.id), artifact, parentHash: current.sha256,
+              reason: "Edited before approval", evidenceLink: null, author: who.name, originRun: current.run, kind: "operator-edit",
+              authorityKind: "plan-only", authorityDigest: live.revision.authorityDigest, changedFields: [], status: "applied",
+            }, now);
+            return true;
+          });
+          if (!updated) return taskScreen(response, who, taskId, "The plan changed. Open it again.", 409);
         } catch {
           return taskScreen(response, who, taskId, "the plan could not be saved safely — nothing changed", 500);
         }
@@ -2686,13 +2691,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         if (scopeRow === null) return approvalProblem("refused", "this task has no scope to approve", 409);
         // What the form showed: the scope, the plan beside it, and the approval summary as it reads now (the project's usual
         // settings it names, a revision's sentence, the rules it says). Any of them changed since: the form is stale.
-        const formDigestNow = (): string | null => {
-          const live = store.getScope(taskId);
-          return live === null ? null : approvalFormDigest(live.digest, planViewOf(ref.id)?.sha256 ?? null, approvalSummaryFor(store, taskId, now)?.key ?? null);
-        };
-        const expectedDigest = formDigestNow();
+        const changedWords = "the scope or plan changed while this form was open — read the latest version and approve again";
+        const expectedDigest = planApprovalFor(store, evidenceRoot, taskId, now)?.digest;
+        if (!expectedDigest) return approvalProblem("refused", PLAN_UNAVAILABLE, 409);
         if (digest !== expectedDigest) {
-          return approvalProblem("refused", "the scope or plan changed while this form was open — read the latest version and approve again", 409);
+          return approvalProblem("refused", changedWords, 409);
         }
         // A revision approves ONLY against a brief that still verifies
         // (Codex M5-M8 audit, IV-3): the batch the screen restated must be
@@ -2711,10 +2714,9 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         // the build that starts reads it. A note that doesn't file undoes the yes: the transaction rolls back whole, no
         // re-check is spent, and the answer says so in words.
         const approved = spendingOnlyOnSuccess(() => withFreshness("approve-standard", () => { try { return store.transact(() => {
-          if (formDigestNow() !== digest) return { ok: false as const, reason: "changed" as const };
           // Two devices can hold different valid forms for the same plan.
           if (approvalOf(store.getScope(taskId)).approved) return { ok: false as const, reason: "already-approved" as const };
-          const kept = approveScope(store, taskId, who.name, now, scopeRow.digest, token, {}, undefined, undefined, passkey);
+          const kept = approvePlan(store, evidenceRoot, taskId, who.name, now, digest, token, { passkey });
           const unsaved = kept.ok && approvalNote !== null ? fileApprovalNote(store, who, taskId, approvalNote, now) : null;
           if (unsaved !== null) throw new ApprovalNoteRefused(unsaved);
           return kept;
@@ -2734,7 +2736,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
             return approvalProblem("vote", approvalNote === null ? voted : `${voted} Your note wasn't saved: a note is filed once the task is approved.`, 200);
           }
           if (approved.reason === "policy") return approvalProblem("refused", approved.message, 403);
-          const status = approved.reason === "changed" || approved.reason === "unrouted" ? 409 : 403;
+          if (approved.reason === "changed") return approvalProblem("refused", changedWords, 409);
+          const status = approved.reason === "unrouted" ? 409 : 403;
           return approvalProblem("refused", approveRefusalWords(approved.reason), status);
         }
         // Approve & build again (the plan was rewritten after a build): the same yes requeues, only for the build the
@@ -3599,7 +3602,10 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     }
     const key = body.get("key") ?? "";
     if (key === "") {
-      if (ref.repo !== null) await reconcileUnfinishedLandings(store, ref.repo, authority, access, now, { root: evidenceRoot });
+      if (ref.repo !== null) {
+        const ready = await reconcileUnfinishedLandings(store, ref.repo, authority, access, now, { root: evidenceRoot });
+        if (ready && ready !== true) return taskScreen(response, who, shown, ready.message, 409);
+      }
       const read = await readLanding(store, act.taskId, access, now, options);
       if (!read.ok) {
         if (read.reason === "unresolved" && read.unresolved !== undefined && !answersInPlace(ctx.request)) {
@@ -4058,7 +4064,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     const { who, response, project } = ctx;
     const ref = store.lookupRef(taskId);
     if (ref === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) return missing(who, response);
-    const built = releaseApprovalCard(store, taskId);
+    const built = releaseApprovalCard(store, taskId, { evidenceRoot: runtime.evidenceRoot, now: clock() });
     if (!built.ok) return missing(who, response);
     const card = built.card;
     const open = card.approved === null && card.refusal === null;
@@ -4093,7 +4099,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     const { who, response } = ctx;
     const now = clock();
     const answer = spendingOnlyOnSuccess(
-      () => withFreshness("approve-standard", () => approveReleaseCard(store, { taskId, cardDigest, approveNow: scopeDigest => approveScope(store, taskId, who.name, now, scopeDigest, token, {}, undefined, undefined, passkey) })),
+      () => withFreshness("approve-standard", () => approveReleaseCard(store, { taskId, cardDigest, now, evidenceRoot: runtime.evidenceRoot, approveNow: (_, digest) => approvePlan(store, runtime.evidenceRoot, taskId, who.name, now, digest, token, { passkey }) })),
       result => !result.ok && !(result.reason === "approve" && result.result.reason === "second-approver" && !result.result.already));
     if (answer.ok) return redirect(response, releaseSheetHref(taskId));
     if (answer.reason !== "approve") return sheetScreen(ctx, taskId, answer.message, answer.reason === "not-release" ? 404 : 409);
@@ -4157,7 +4163,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     if (ref === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) {
       return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
     }
-    const built = releaseApprovalCard(store, task.taskId);
+    const built = releaseApprovalCard(store, task.taskId, { evidenceRoot: runtime.evidenceRoot, now: clock() });
     if (!built.ok) {
       return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
     }
@@ -4167,7 +4173,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     }
     const body = readForm(posted, CONSOLE_FORMS.releasePasskeyChallenge);
     const seenDigest = (body.get("digest") ?? "").trim();
-    if (seenDigest !== "" && seenDigest !== card.digest) {
+    if (seenDigest !== card.digest) {
       return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "This release changed since the page loaded. Reload and try again." }));
     }
     const target = consoleWebAuthnTarget(request);
@@ -4184,7 +4190,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
       recoveryGeneration: identity.recoveryGeneration,
       accountName: who.name,
       deviceId: CONSOLE_PASSKEY_DEVICE_ID,
-      binding: { verb: "approve", taskId: task.taskId, sawDigest: card.scope.digest },
+      binding: { verb: "approve", taskId: task.taskId, sawDigest: card.approvalDigest },
     });
     savePasskeyChallenge(store.handle, {
       challenge: builtChallenge.challenge,
@@ -4218,7 +4224,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     if (ref === null || !visible(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) {
       return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
     }
-    const built = releaseApprovalCard(store, task.taskId);
+    const built = releaseApprovalCard(store, task.taskId, { evidenceRoot: runtime.evidenceRoot, now: clock() });
     if (!built.ok) {
       return respond(response, 404, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "There's no release waiting for approval at this address." }));
     }
@@ -4259,9 +4265,9 @@ function answerApprovalInPlace(response: ServerResponse, outcome: ApprovalOutcom
  * read (the form's hidden `source`), never the task as it is now; the writer (local-owner-acts.ts) proves the rest in one
  * transaction. No mode pre-authorization and no pins: the full session's road above is never reached from here.
  */
-function localOwnerPlan(store: Store, taskId: string, source: string | null | undefined, now: Date): { ok: true } | { ok: false; status: number; message: string } {
+function localOwnerPlan(store: Store, taskId: string, source: string | null | undefined, now: Date, root: string): { ok: true } | { ok: false; status: number; message: string } {
   if (typeof source !== "string" || !/^[a-f0-9]{64}$/.test(source)) return { ok: false, status: 409, message: LOCAL_TASK_CHANGED };
-  const done = requestPlanAsLocalOwner(store, taskId, source, now);
+  const done = requestPlanAsLocalOwner(store, taskId, source, now, root);
   return done.ok ? { ok: true } : { ok: false, status: done.reason === "local-owner" || done.reason === "refused" ? 403 : 409, message: done.message };
 }
 
@@ -4853,7 +4859,7 @@ function consoleWebAuthnTarget(request: IncomingMessage): { rpId: string; expect
 const STALE_REPLAN_WORDS = "This plan changed while the card was open. Nothing was sent back: reopen the card to read the current plan.";
 
 /** Plan it differently from the web decision card (appended last to preserve function ordinals in password-freshness.test.ts). */
-function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: string, now: Date, sawDigest: string | null, planViewOf: (taskRef: number) => { sha256: string } | null): { ok: true } | { ok: false; status: number; message: string } {
+function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: string, now: Date, sawDigest: string | null, evidenceRoot: string): { ok: true } | { ok: false; status: number; message: string } {
   const checked = validateNote(rawNote);
   if (!checked.ok) return { ok: false, status: 400, message: checked.problem };
   if (scanForSecrets(checked.note).length > 0) return { ok: false, status: 400, message: "That note looks like it contains a secret or token. Remove it and try again." };
@@ -4885,7 +4891,7 @@ function replanTaskWithNote(store: Store, who: Who, taskId: string, rawNote: str
       // The note answers the draft the card showed: a draft replaced since (new plan, scope edit, changed summary) gets
       // nothing filed and nothing restarted. A post without the digest is refused the same way.
       // Computed the same way as the approve route's form digest: the scope, the plan beside it and the approval summary.
-      const currentDigest = scope === null ? null : approvalFormDigest(scope.digest, planViewOf(liveRef.id)?.sha256 ?? null, approvalSummaryFor(store, taskId, now)?.key ?? null);
+      const currentDigest = planApprovalFor(store, evidenceRoot, taskId, now)?.digest ?? recoveryKey(store, evidenceRoot, taskId);
       if (sawDigest === null || sawDigest === "" || currentDigest === null || sawDigest !== currentDigest) {
         return { ok: false, status: 409, message: STALE_REPLAN_WORDS };
       }

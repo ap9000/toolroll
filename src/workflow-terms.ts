@@ -16,7 +16,7 @@ export type WorkflowReviewRow = { kind: "fact" | "step" | "note"; label: string;
 
 export const manualStart = "When you start it";
 export const changed = "This workflow changed.";
-export const onMac = "This workflow needs a full review on your Mac.";
+export const onMac = "This workflow needs a full review.";
 
 export function checkWorkflowText(words: string[], phone: boolean) {
   if (words.some(hasDisguisedText)) throw Error(phone ? onMac : "Remove hidden characters before reviewing this workflow.");

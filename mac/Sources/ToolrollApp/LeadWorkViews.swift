@@ -2,6 +2,7 @@ import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
+import struct ToolrollShared.LeadTaskMention
 import struct ToolrollShared.LeadPageRef
 import struct ToolrollShared.LeadPageBatch
 import struct ToolrollShared.LeadPage
@@ -11,6 +12,12 @@ import struct ToolrollShared.LeadPage
 final class LeadThreadMemory {
     private var open: Set<String> = []
     var seen: Set<Int> = []
+
+    func newestTasks(_ messages: [LeadMessage]) -> Set<Int> {
+        LeadTaskMention.newest(messages.filter {
+            $0.earlierUpdate != true || seen.contains($0.id) || open.contains("earlier/\($0.id)")
+        }.flatMap { $0.cards.compactMap(\.taskMention) })
+    }
 
     func isOpen(_ key: String) -> Binding<Bool> {
         Binding(get: { self.open.contains(key) }, set: { if $0 { self.open.insert(key) } else { self.open.remove(key) } })
@@ -418,6 +425,7 @@ struct LeadTranscript: View {
                     }
                     Color.clear.frame(height: bottom).id(Self.end)
                 }
+                .environment(\.newestLeadTasks, memory.newestTasks(messages))
                 .padding(.horizontal, wide ? 28 : 14)
                 .padding(.top, top)
                 .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
@@ -561,8 +569,8 @@ struct LeadTranscript: View {
                 .focused($pageFocus, equals: id)
                 .disabled(pages.writing || pages.applying)
                 .background {
-                    if !reduceMotion && !(pages.open && pages.opener == id) {
-                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition)
+                    if !reduceMotion && !WorkspaceThemeEngine.shared.config.reducedMotion && !(pages.open && pages.opener == id) {
+                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition, properties: .position)
                     }
                 }
             }
@@ -595,14 +603,15 @@ struct LeadTranscript: View {
                 .focused($pageFocus, equals: id)
                 .disabled(pages.writing || pages.applying)
                 .background {
-                    if !reduceMotion && workflow?.id != card.id {
-                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition)
+                    if !reduceMotion && !WorkspaceThemeEngine.shared.config.reducedMotion && workflow?.id != card.id {
+                        Color.clear.matchedGeometryEffect(id: id, in: pageTransition, properties: .position)
                     }
                 })
             },
             onConfirmProposal: { card in Task { [sender = store.sender] in await store.confirmLeadProposal(card, from: sender) } },
             onDismissProposal: { card in Task { [sender = store.sender] in await store.dismissLeadProposal(card, from: sender) } },
             onOpenLink: { link in Task { await store.openLeadLink(link) } },
+            onOpenTask: { item, active in store.act { await store.openLeadTask(item, active: active) } },
             askedAt: wide ? nil : askedAt(message)
         )
     }

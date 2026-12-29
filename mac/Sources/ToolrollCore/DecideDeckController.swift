@@ -25,19 +25,18 @@ public final class DecideDeckController: ObservableObject {
     @Published public var cards: [DecideCard] = []
     @Published public var currentIndex: Int = 0
     @Published public var holdBuffer: DecideUndoHoldBuffer = DecideUndoHoldBuffer()
-    @Published public var swipeAccumulator: TrackpadSwipeAccumulator = TrackpadSwipeAccumulator()
     @Published public var reasonBanner: String?
     @Published public var statusLine: String?
     @Published public var notePrompt: DecideNotePrompt?
     private var unsentNotes: [String: (source: String, choice: DecideChoice, note: String)] = [:]
 
     public func draft(for prompt: DecideNotePrompt) -> String {
-        guard let saved = unsentNotes[prompt.card.id], saved.source == prompt.card.source, saved.choice == prompt.choice else { return "" }
+        guard let saved = unsentNotes[prompt.id], saved.source == prompt.card.source, saved.choice == prompt.choice else { return "" }
         return saved.note
     }
 
     public func cancelNote() {
-        if let prompt = notePrompt { unsentNotes.removeValue(forKey: prompt.card.id) }
+        if let prompt = notePrompt { unsentNotes.removeValue(forKey: prompt.id) }
         notePrompt = nil
     }
     @Published public var isLoading: Bool = false
@@ -46,6 +45,7 @@ public final class DecideDeckController: ObservableObject {
     @Published public private(set) var sendingLabels: [String] = []
     @Published public private(set) var sessionGeneration: UInt64 = 0
 
+    @Published public private(set) var loadError: String?
     private let defaults: UserDefaults
     private var client: ToolrollClient?
     private var isDemo: Bool = false
@@ -105,7 +105,8 @@ public final class DecideDeckController: ObservableObject {
         inFlightExecutionTasks.removeAll()
         inFlightCardIds.removeAll()
         _ = holdBuffer.clear()
-        swipeAccumulator.reset()
+        loadError = nil
+        projectFilter = nil
         deck = nil
         cards = []
         currentIndex = 0
@@ -166,7 +167,10 @@ public final class DecideDeckController: ObservableObject {
             applyDeck(DemoFixtures.decideDeck)
             return
         }
-        guard let boundClient = client else { return }
+        guard let boundClient = client else {
+            loadError = "Connect to Toolroll to load decisions."
+            return
+        }
         isLoading = true
         do {
             let fetched = try await boundClient.fetchDecideDeck(project: projectFilter)
@@ -174,7 +178,7 @@ public final class DecideDeckController: ObservableObject {
             applyDeck(fetched)
         } catch {
             guard sessionGeneration == gen, self.client === boundClient else { return }
-            reasonBanner = error.localizedDescription
+            loadError = error.localizedDescription
         }
         if sessionGeneration == gen {
             isLoading = false
@@ -224,11 +228,12 @@ public final class DecideDeckController: ObservableObject {
             }
         } catch {
             guard sessionGeneration == gen, self.client === boundClient else { return }
-            reasonBanner = error.localizedDescription
+            loadError = error.localizedDescription
         }
     }
 
     public func applyDeck(_ response: DecideDeckResponse) {
+        loadError = nil
         deck = response
         let hiddenIds = holdBuffer.pendingCardIds.union(inFlightCardIds)
         cards = response.cards.filter { !hiddenIds.contains($0.id) }
@@ -293,18 +298,20 @@ public final class DecideDeckController: ObservableObject {
 
     public func submitNotePrompt(note: String, now: Date = Date(), autoFlush: Bool = true) {
         guard let prompt = notePrompt else { return }
+        guard let latest = currentCard, latest == prompt.card, !latest.alreadyAnswered,
+              latest.mainChoice == prompt.choice || latest.upChoice == prompt.choice || latest.otherChoices.contains(prompt.choice) else {
+            reasonBanner = "This card changed. Review it again."
+            unsentNotes[prompt.id] = (prompt.card.source, prompt.choice, note)
+            notePrompt = nil
+            return
+        }
         let feedback = FeedbackNote(note)
         guard !feedback.tooLong else { return }
         guard feedback.canSend else {
             reasonBanner = "Add a short note explaining what should change."
             return
         }
-        guard let latest = currentCard, latest.id == prompt.card.id, latest.source == prompt.card.source, !latest.alreadyAnswered,
-              latest.mainChoice == prompt.choice || latest.upChoice == prompt.choice || latest.otherChoices.contains(prompt.choice) else {
-            reasonBanner = "This card changed. Review it again."
-            return
-        }
-        unsentNotes[prompt.card.id] = (prompt.card.source, prompt.choice, note)
+        unsentNotes[prompt.id] = (prompt.card.source, prompt.choice, note)
         notePrompt = nil
         stageCommit(card: prompt.card, choice: prompt.choice, direction: prompt.direction, note: feedback.text, now: now, autoFlush: autoFlush)
     }
@@ -445,8 +452,9 @@ public final class DecideDeckController: ObservableObject {
             }
         }
         guard sessionGeneration == expectedGeneration, !Task.isCancelled else { return }
+        let noteKey = DecideNotePrompt(card: pending.card, choice: pending.choice, direction: pending.direction).id
         if isDemo {
-            unsentNotes.removeValue(forKey: pending.card.id)
+            unsentNotes[noteKey] = nil
             statusLine = "\(pending.choice.label) (demo)."
             return
         }
@@ -462,7 +470,7 @@ public final class DecideDeckController: ObservableObject {
                 return
             }
             if result.ok {
-                unsentNotes.removeValue(forKey: pending.card.id)
+                unsentNotes[noteKey] = nil
                 statusLine = result.message
                 if let onMutated { await onMutated() }
                 guard sessionGeneration == expectedGeneration, self.client === boundClient else { return }
