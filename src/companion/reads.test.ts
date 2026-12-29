@@ -19,13 +19,16 @@ import { PersistentSessions, SESSION_COOKIE } from "../server/session.js";
 import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
 import { addApprover, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
-import type { StepCards, WorkRows } from "../contracts/engine-api.js";
+import { decideDeckSchema, resultDiffSchema, taskResultSchema, type ResultEvidenceSummary, type StepCards, type WorkRows } from "../contracts/engine-api.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
-import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
+import { budgetedStatJson, parseNumstat, storeEvidence, verifiedBytesForTests } from "../evidence.js";
+import { resultEvidenceOf } from "../engine-reads.js";
+import { assignmentOf } from "../assignment.js";
+import { RUN_LEVEL_ACTION } from "../check-levels.js";
 import { saveEvidencePair } from "../evidence-pair.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { boundedContext } from "./diff-parts.js";
@@ -304,6 +307,112 @@ describe("the phone's reads, as its account", () => {
     vi.advanceTimersByTime(10_000);
     expect(emitted.length).toBe(after);
     expect(ends).toEqual(["denied"]);
+  });
+
+  test("the evidence for a decision stays within the card and the reader's project, even with a capped patch", async () => {
+    for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    const secret = ["AKIA", "Q7ZC4M2XWB9KT3LP"].join("");
+    const file = (path: string, changes: string) => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n${changes}\n`;
+    const patch = file("a.test.ts", "+test") + file("generated/a.ts", "+generated")
+      + "diff --git a/image.png b/image.png\nBinary files a/image.png and b/image.png differ\n"
+      + file("src/login.ts", `-ghp_${"a".repeat(36)}\n+token = ${secret}\n+${"界".repeat(500)}`)
+      + file("src/main.ts", "+main") + file("src/user.ts", "+user\n".repeat(60).trimEnd())
+      + Array.from({ length: 10 }, (_, i) => file(`src/${i}.ts`, "+more")).join("")
+      + file("src/huge.ts", "+long line\n".repeat(30_000));
+    const head = "c".repeat(40);
+    for (const [task, run] of [["t-mine", visibleRun], ["t-hidden", hiddenRun]] as const) {
+      const scope = propose(store, { taskId: task, goal: "Fix login", touches: ["src/login.ts"],
+        acceptance: [{ id: "c1", statement: "Login works", how: null, evidence: ["manual-review"] }], now: T0 });
+      expect(store.sealScopeApproval(task, "alex", T0)).toBe(true);
+      store.stampRun(run, { scopeDigest: scope.digest, baseRevision: "a".repeat(40) });
+      store.recordOutcomeFacts(run, { headRevision: head, handoff: "Login works." });
+      store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+      store.setTaskState(task, "done", T0);
+      storeEvidence(store, evidenceRoot, run, "terminal-diff", "diff.patch", Buffer.from(task === "t-mine" ? patch : file("private.ts", "+private")), "git diff (exit 0)", T0);
+    }
+    const params = { task: "t-mine", run: String(visibleRun) };
+    const result = async () => (await reads.taskResult!(principal, params) as { evidence: ResultEvidenceSummary }).evidence;
+    const withheld = { files: [], hunks: [], patchTruncated: false, problem: expect.any(String) };
+    expect.soft(await result()).toMatchObject(withheld);
+    const paths = [...patch.matchAll(/^diff --git a\/(\S+)/gm)].map(match => match[1]);
+    const whole = parseNumstat([...paths, "past-the-cap.ts"].map(path => "2\t1\t" + path + "\0").join(""), "b".repeat(40), head);
+    const stat = storeEvidence(store, evidenceRoot, visibleRun, "diff-stat", "stat.json", budgetedStatJson(whole), "git diff --numstat (exit 0)", T0);
+    const summary = await result();
+    expect.soft(summary).toMatchObject({ task: params.task, run: visibleRun, commit: head, screenshots: [], patchTruncated: true, omittedFiles: 8 });
+    expect.soft(summary).toMatchObject({ checks: { status: "not-run", rows: [{ result: "No check recorded" }] } });
+    expect(summary.receipt).toBe((await reads.taskSteps(principal, params) as StepCards).review?.receipt);
+    expect(summary.files).toHaveLength(10);
+    expect(summary.files[0]).toMatchObject({ path: "image.png", binary: true, hunks: 0 });
+    expect(summary.files[1]).toMatchObject({ path: "src/login.ts", additions: 2, deletions: 1 });
+    expect(summary.hunks.map(h => h.file)).toEqual([3, 4, 5]);
+    expect(summary.hunks.flatMap(h => h.lines)).toHaveLength(40);
+    expect(summary.omittedHunks).toBe(13);
+    expect(summary.omittedLines).toBeGreaterThan(4000);
+    expect(summary.shortenedLines).toBe(1);
+    expect(summary.hunks[0]!.lines.at(-1)).toMatch(/…$/);
+    expect(JSON.stringify(summary)).not.toContain(secret);
+    expect(summary.hunks[0]!.lines[0]).toMatch(/^-\[redacted/);
+    expect(summary.hunks[0]!.lines[1]).toMatch(/^\+\[redacted/);
+    expect(Buffer.byteLength(JSON.stringify(summary))).toBeLessThan(16 * 1024);
+    expect(await reads.taskDiff(principal, params)).toMatchObject({ evidence: summary });
+    const deck = await reads.decideDeck!(principal, {}) as { cards: { taskId: string; evidence?: ResultEvidenceSummary }[] };
+    expect(deck.cards.find(one => one.taskId === params.task)?.evidence).toEqual(summary);
+    expect(JSON.stringify(deck)).not.toContain("private.ts");
+    for (const read of [reads.taskResult!, reads.taskDiff]) {
+      await expect(read(principal, { task: "t-hidden" })).rejects.toMatchObject({ code: "not_found" });
+      await expect(read(principal, { task: params.task, run: String(hiddenRun) })).rejects.toMatchObject({ code: "not_found" });
+    }
+
+    const id = "b".repeat(64);
+    store.saveWebSession({ idHash: PersistentSessions.hash(id), account: "bea", csrf: "c".repeat(64), role: "approver",
+      generation: store.approverGeneration("bea")!, createdAt: T0.getTime(), lastSeen: T0.getTime(), project: repo, projectRevision: 0,
+      ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+    const get = async (path: string) => {
+      const response = await serverRequest(server, path, { host: "127.0.0.1:49321", cookie: SESSION_COOKIE + "=" + id, accept: "application/json" });
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body);
+    };
+    const card = decideDeckSchema.parse(await get("/engine/decide/deck")).cards.find(one => one.taskId === params.task)!;
+    expect(card.evidence).toEqual(summary);
+    expect(JSON.stringify(await get("/engine/chat/tray"))).not.toContain("src/login.ts");
+    expect(card.mainChoice).toMatchObject({ runId: summary.run, digest: summary.receipt });
+    expect(taskResultSchema.parse(await get("/t/t-mine/result")).evidence).toEqual(summary);
+    expect(resultDiffSchema.parse(await get("/t/t-mine/diff")).evidence).toEqual(summary);
+    store.recordAction({ at: T0.toISOString(), actor: "system", repo, taskId: params.task, runId: visibleRun,
+      action: RUN_LEVEL_ACTION, outcome: "off", source: "work", detail: "Checks off" });
+    expect(await result()).toMatchObject({ checks: { status: "not-run", level: "off", skipped: true } });
+
+    const shot = (name: string) => storeEvidence(store, evidenceRoot, visibleRun, "screenshot", name + ".png",
+      png(1, name === "extra" ? 2 * 1024 * 1024 : 500), `agent-claimed screenshot at evidence/${name}.png (validated png)`, T0);
+    const main = shot("extra");
+    expect((await result()).screenshots).toEqual([{ artifact: main, side: "main", caption: "evidence/extra.png" }]);
+    const before = shot("login-before"), after = shot("login-after");
+    expect(await result()).toMatchObject({ screenshots: [
+      { artifact: before, side: "before" }, { artifact: after, side: "after" },
+    ], omittedScreenshots: 1 });
+    const review = assignmentOf(store, params.task, T0, { principal: "operator", repos: [repo] }, evidenceRoot);
+    const run = store.getRun(visibleRun)!;
+    const read = () => resultEvidenceOf(store, evidenceRoot, run, review, T0);
+    const warm = read();
+    const db = store.handle, prepare = db.prepare.bind(db);
+    let scans = 0;
+    db.prepare = sql => {
+      if (/FROM repair_chain WHERE draft_task/i.test(sql)) scans++;
+      return prepare(sql);
+    };
+    const hashes = verifiedBytesForTests().hashed;
+    try { expect(read()).toEqual(warm); } finally { db.prepare = prepare; }
+    expect.soft(scans).toBe(0);
+    expect.soft(verifiedBytesForTests().hashed - hashes).toBe(0);
+    const path = join(evidenceRoot, store.getArtifact(stat)!.key);
+    appendFileSync(path, "changed");
+    expect.soft(await result()).toMatchObject(withheld);
+    writeFileSync(path, budgetedStatJson(whole));
+    const patchFile = store.artifactsFor(visibleRun).find(a => a.kind === "terminal-diff")!;
+    for (const artifact of [patchFile, store.getArtifact(after)!]) appendFileSync(join(evidenceRoot, artifact.key), "changed");
+    expect(await result()).toMatchObject({ files: [], hunks: [], problem: expect.any(String), unavailableScreens: 1,
+      screenshots: [{ artifact: main, side: "main" }] });
   });
 
   test("a result's diff for the phone: parts, the terms it was read against, and no terminal key hints", async () => {

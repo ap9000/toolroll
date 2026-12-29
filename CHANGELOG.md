@@ -13,6 +13,7 @@ Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead 
 
 - **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
   Current viewers show a plain message without running the app.
+- **Result evidence.** The result, diff and decision deck reads now include check outcomes, screenshot references and a short verified diff for builds awaiting acceptance.
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
 - **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
   GPT-6.3 Astra offers Persistent when Codex lists it.

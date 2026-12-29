@@ -466,7 +466,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       if (!family || family.problem !== null || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) return;
       const run = resultRunOf(store, family, runVisible, runId)?.run;
       if (!run) return;
-      const summary = taskResultOf(store, deps.evidenceRoot, family, run).summary;
+      const summary = taskResultOf(store, deps.evidenceRoot, family, run, runtime.clock()).summary;
       return summary ? publicChatText(summary, 300) : undefined;
     });
   }
