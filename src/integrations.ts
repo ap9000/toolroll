@@ -117,7 +117,7 @@ type Target = {
   fix: IntegrationPlace;
   usedBy: string[];
   activity: Activity;
-  probe: ((io: IntegrationIo & { clock: () => Date }) => Promise<ProbeResult>) | null;
+  probe: ((io: IntegrationIo & { clock: () => Date }) => Promise<ProbeResult | null>) | null;
   custom?: true;
   credentials?: string;
 };
@@ -453,7 +453,8 @@ function targets(io: IntegrationIo): Target[] {
           const missing = state ? [] : missingSecrets(tool.spec, readToolSecrets(repo, tool.name, toolHome));
           if (!state && missing.length > 0) return { outcome: "failed", problem: `${tool.name} needs ${missing.join(", ")}. Add ${missing.length === 1 ? "it" : "them"} in Settings → Tools.` };
           const tested = await testToolOf(check.store, repo, tool.name, check.clock(), { home: toolHome, ...(check.fetch ? { fetcher: check.fetch } : {}), omitEnv: ALL_CREDENTIAL_ENV, timeoutMs: 15_000 });
-          if (tested === null) return { outcome: "failed", problem: `${tool.name} is no longer on this project.` };
+          // A renewal or a new sign-in overtook this check, or the tool is gone: neither is a failure to record.
+          if (tested === null) return null;
           return tested.ok ? { outcome: "ok", account: basename(repo), detail: plural(tested.tools.length, "tool") } : { outcome: "failed", account: basename(repo), problem: `${tool.name} didn't start: ${scrubIntegrationText(tested.problem ?? "no answer")}` };
         },
       });
@@ -565,9 +566,9 @@ export async function checkIntegrations(io: IntegrationIo, keys?: readonly strin
   const clock = io.clock ?? (() => new Date());
   const wanted = targets(io).filter(one => one.probe !== null && (keys === undefined || keys.includes(one.key)));
   await Promise.all(wanted.map(async target => {
-    let result: ProbeResult;
+    let result: ProbeResult | null;
     try { result = await target.probe!({ ...io, clock }); } catch { result = { outcome: "failed", problem: "The check stopped unexpectedly. Try again." }; }
-    await saveCheck(io.store, target.key, result, clock());
+    if (result !== null) await saveCheck(io.store, target.key, result, clock());
   }));
   return integrationsNow(io);
 }

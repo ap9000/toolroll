@@ -419,7 +419,7 @@ export async function setToolSecretsAsync(repo: string, tool: string, values: Re
     await write(store, next);
     // A disconnect can win while the keychain writes. Roll back under this same lock,
     // before another connection can put a replacement in this slot. A sign-in that was only given up keeps the one before it.
-    let verdict: "save" | "restore" | "remove" = "remove";
+    let verdict: "save" | "restore" | "remove" = options.connected ? "restore" : "remove";
     try {
       writeNames(folder, repo, tool, Object.keys(next));
       verdict = options.acceptSave?.() ?? "save";
