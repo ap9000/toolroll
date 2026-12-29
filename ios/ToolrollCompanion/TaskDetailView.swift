@@ -261,12 +261,6 @@ struct TaskDetailView: View {
                     }
                 }
             }
-            if handoffURL != nil, !waitingForAnswer, next != .unblockTask, closedAsk == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
-                        .accessibilityLabel("Continue on Mac")
-                }
-            }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
         }
         .background(VisibleThread(app: appState, opening: visibleOpening))
@@ -1366,7 +1360,7 @@ struct TaskDetailView: View {
                     resultLine("No written summary for this result.")
                 }
                 if appState.supportsResultEvidence ? result.reportShotCount > 0 : result.screenshotCount > 0 {
-                    resultLine("View the full report on your Mac for these screenshots.")
+                    resultLine("Open on your Mac to see screenshots.")
                 }
             }
             .padding(.horizontal, 16)

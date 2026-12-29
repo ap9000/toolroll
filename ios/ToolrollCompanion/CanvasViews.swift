@@ -95,7 +95,10 @@ struct CanvasHomeView: View {
     @ViewBuilder private var content: some View {
         switch appState.canvasSupport {
         case .macTooOld:
-            PhoneUpdateLink(appState: appState, feature: "Canvas")
+            PhoneUpdateLink(appState: appState, feature: "Canvas") {
+                CanvasNotice(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
+                             message: "Canvas needs a newer version of Toolroll.")
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .unknown:
             CanvasNotice(symbol: "wifi.exclamationmark", title: "Can't reach your Mac",

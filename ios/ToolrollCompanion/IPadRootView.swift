@@ -673,7 +673,7 @@ private struct IPadSidebar: View {
                     entries(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder))
                 } else {
                     ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
-                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision) }
+                    ForEach(value.otherNeeds) { need in requestRow(need) }
                 }
                 if !running.isEmpty {
                     SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)
@@ -697,7 +697,7 @@ private struct IPadSidebar: View {
         ForEach(entries) { entry in
             switch entry {
             case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
-            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
+            case .ask(let need): requestRow(need)
             }
         }
     }
@@ -722,6 +722,13 @@ private struct IPadSidebar: View {
         }
         let count = forYou.others(apart: 0, shown: others)
         if count > 0 { SectionLabel("\(forYou.labels.other) \(count)").padding(.horizontal, 4).padding(.top, 10) }
+    }
+
+    private func requestRow(_ need: NeedRow) -> some View {
+        NeedOnlyRow(need: need, onOpenTask: openTask, onOpenChat: { id in
+            chat.open(.lead)
+            chat.direct.id = id
+        }, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
     }
 
     private func openTask(_ id: String) {

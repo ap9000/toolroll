@@ -219,10 +219,11 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     const result = card("control", { control: "result", task: "t-1", run });
     const edit = receipt(`/flows/${mine.flow}`);
     const open = receipt(`/flows/${mine.flow}?card=${mine.card}`);
+    const slack = card("control", { control: "slack" });
     const denied = [
       card("control", { control: "task", task: "outside" }),
       card("control", { control: "result", task: "t-1", run: run + 10 }),
-      card("control", { control: "slack" }),
+      slack,
       receipt(`/flows/${theirs.flow}?card=${theirs.card}`),
       receipt(`/flows/${mine.flow}?card=${theirs.card}`),
       receipt("https://example.org/flows/1"),
@@ -240,6 +241,7 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(shown.get(result)).toMatchObject({ task: "t-1", destination: { result: { task: "t-1", run } } });
     expect(shown.get(edit)).toMatchObject({ destination: { workflow: { project: workflowProject(REPO), id: mine.flow } } });
     expect(shown.get(open)).toMatchObject({ destination: { flowCard: mine } });
+    expect(shown.get(slack)).toMatchObject({ note: expect.any(String) });
     for (const id of denied) {
       expect(shown.get(id)).toMatchObject({ task: null });
       expect(shown.get(id)).not.toHaveProperty("destination");
@@ -284,10 +286,12 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });
     const digest = store.getScope("t-1")!.digest;
     const approval = action("scope_approve", { task: "t-1" });
+    const rename = action("lead_identity", { name: "Sam", persona: "Keep replies short." });
     const unhold = card("unhold", { task: "t-1", holdId: 1 });
     const shown = new Map(cardsOf(chat, phone).map(one => [one.id, one] as const));
     expect(shown.get(archive)).toMatchObject({ state: "pending", canConfirm: true });
     expect(shown.get(approval)).toMatchObject({ act: { kind: "approve", task: "t-1", digest } });
+    expect(shown.get(rename)).toMatchObject({ state: "pending", canConfirm: true });
     expect(shown.get(unhold)?.canConfirm).toBeUndefined();
     expect(shown.get(unhold)?.act).toBeUndefined();
   });

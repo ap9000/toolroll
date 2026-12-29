@@ -440,7 +440,6 @@ struct LeadChatView: View {
     @State private var showNewShell = false
     @State private var terminalUnavailable = false
     @State private var screenID = UUID()
-    @State private var toolbarHandoff = false
     @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var phaseScrolling = false
@@ -523,15 +522,6 @@ struct LeadChatView: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) { PagesButton(app: appState) }
-                if chat.handoffURL != nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { toolbarHandoff = true } label: { Image(systemName: "laptopcomputer") }
-                            .accessibilityLabel("Continue on Mac")
-                            .confirmationDialog("Continue on Mac", isPresented: $toolbarHandoff, titleVisibility: .visible) {
-                                handoffActions(chat.handoffURL)
-                            } message: { handoffMessage(chat.handoffURL) }
-                    }
-                }
             }
             .composerBar {
                 if chat.thread.isPast {
@@ -660,7 +650,13 @@ struct LeadChatView: View {
             linkedWorkflow = nil
             if workflowOnMac { workflowOnMac = false; showOpenOnMac = true }
         }) {
-            PhoneWorkflowSheet(app: appState, project: linkedWorkflow?.project, workflowID: appState.editsWorkflows ? linkedWorkflow?.id : nil, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
+            if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
+                PhoneWorkflowSheet(app: appState, project: linkedWorkflow?.project, workflowID: appState.editsWorkflows ? linkedWorkflow?.id : nil, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
+            } else if appState.supportsUpdates, let mac = appState.activeMacID {
+                UpdateSheet(appState: appState, targetMacID: mac)
+            } else {
+                updateRequired("Workflows")
+            }
         }
         .sheet(isPresented: $showNewLead) {
             NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
@@ -735,11 +731,10 @@ struct LeadChatView: View {
             activity.isEligibleForSearch = false
             activity.isEligibleForPublicIndexing = false
         }
-        .confirmationDialog("This step needs the full workflow editor on your Mac.", isPresented: $showOpenOnMac, titleVisibility: .visible) {
+        .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
             if let url = appState.listURL("/flows") { Button("Copy workflows link") { UIPasteboard.general.url = url } }
-            Button("Open workflows") { openWorkflows() }
             Button("Cancel", role: .cancel) {}
-        }
+        } message: { Text("Use the full editor in Workflows.") }
     }
 
     private func openCardTask(_ id: String) {
@@ -768,44 +763,29 @@ struct LeadChatView: View {
             }
         case .workflow(let project, let id):
             linkedWorkflow = (project, String(id))
-            openWorkflows()
+            showWorkflows = true
         case .screen(let name):
             switch name {
             case .settings: openSettings()
             case .projects: openSettings(.projects)
             case .appearance: openSettings(.appearance)
             case .lead:
-                if appState.supportsModels { configureLead = true }
-                else { openSettings() }
+                chat.open(.lead)
+                if chat.draft.isEmpty { chat.draft = "Change your name to " }
+                chat.canvasFocusTarget = .lead
             case .agents: openSettings(.agents)
             case .approvals: openSettings(.approvals)
             case .terminals: openSettings(.terminals)
-            case .workflows: openWorkflows()
+            case .workflows: showWorkflows = true
             }
         case nil: chat.alert = "This page isn’t available on this phone."
         }
     }
 
-    private func openWorkflows() {
-        if appState.editsWorkflows || appState.macFeatures?.contains("workflows.v1") == true {
-            showWorkflows = true
-        } else if appState.supportsUpdates {
-            appState.updateSheetMac = appState.activeMacID
-        } else {
-            chat.alert = "Update Toolroll on your Mac to open workflows here."
-        }
+    private func updateRequired(_ feature: String) -> some View {
+        EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
+                       message: feature + " needs a newer version of Toolroll.")
     }
-
-    @ViewBuilder private func handoffActions(_ url: URL?) -> some View {
-        if let url { Button("Copy link") { UIPasteboard.general.url = url } }
-        Button("OK", role: .cancel) {}
-    }
-
-    private func handoffMessage(_ url: URL?) -> Text {
-        Text(url == nil ? "Open Toolroll on your Mac to review this."
-             : "Click the Handoff icon in your Mac’s Dock or copy the link.")
-    }
-
 
     private var terminalProjectName: String? {
         if case .project(let project) = chat.thread {
@@ -1129,11 +1109,11 @@ struct LeadChatView: View {
         switch chat.phase {
         case .notApprover:
             EmptyChatState(symbol: "person.crop.circle.badge.questionmark", title: "Only approvers chat with the lead",
-                           message: "Ask an operator to change your role in People on the Mac.") {
+                           message: "Ask an operator to change your role.") {
                 Button("Choose a Mac") { openSettings(.macs) }.buttonStyle(PillButtonStyle(filled: true))
             }
         case .unsupported:
-            PhoneUpdateLink(appState: appState, feature: "Lead chat")
+            PhoneUpdateLink(appState: appState, feature: "Lead chat") { updateRequired("Lead chat") }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {

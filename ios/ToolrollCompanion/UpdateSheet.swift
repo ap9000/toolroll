@@ -29,23 +29,24 @@ struct PhoneWhatsNew: View {
     }
 }
 
-struct PhoneUpdateLink: View {
+struct PhoneUpdateLink<Fallback: View>: View {
     let appState: CompanionAppState
     let feature: String
+    @ViewBuilder let fallback: () -> Fallback
     @State private var showing = false
 
     var body: some View {
-        VStack(spacing: DesignTokens.spaceSm) {
-            Text(verbatim: feature + " needs a newer version of Toolroll.")
-                .font(DesignTokens.typeFootnote)
-                .multilineTextAlignment(.center)
-            if appState.supportsUpdates, let mac = appState.activeMacID {
+        if appState.supportsUpdates, let mac = appState.activeMacID {
+            VStack(spacing: DesignTokens.spaceSm) {
+                Text(verbatim: feature + " needs a newer version of Toolroll.")
+                    .font(DesignTokens.typeFootnote)
+                    .multilineTextAlignment(.center)
                 Button("Check for updates") { showing = true }
                     .frame(minHeight: DesignTokens.targetTouch)
                     .sheet(isPresented: $showing) { UpdateSheet(appState: appState, targetMacID: mac) }
-            } else {
-                Text("Update Toolroll on your Mac.").font(DesignTokens.typeHeadline)
             }
+        } else {
+            fallback()
         }
     }
 }

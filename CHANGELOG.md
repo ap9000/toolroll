@@ -23,6 +23,7 @@ the older format.
 
 ### Fixed
 
+- **Switch Macs safely.** On iPhone, a workflow approval or error from the previous Mac stays off the new one.
 - **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.

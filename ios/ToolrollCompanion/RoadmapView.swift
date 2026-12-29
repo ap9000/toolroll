@@ -327,7 +327,10 @@ struct RoadmapView: View {
                 Image(systemName: "rectangle.split.3x1")
                     .font(.largeTitle)
                     .foregroundStyle(ToolrollTheme.muted)
-                PhoneUpdateLink(appState: appState, feature: "Roadmap")
+                PhoneUpdateLink(appState: appState, feature: "Roadmap") {
+                    Text("Update Toolroll on your Mac")
+                        .font(DesignTokens.typeHeadline)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(24)

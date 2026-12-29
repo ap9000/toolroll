@@ -51,8 +51,6 @@ struct ChatCardView: View {
                             Text(verbatim: destination.title ?? title).font(DesignTokens.typeHeadline)
                             if case .result = destination {
                                 Text(verbatim: title).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                            } else if destination == .screen(name: .lead) {
-                                Text("Change the lead’s name on your Mac.").font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
                             }
                         }
                         .multilineTextAlignment(.leading)
@@ -137,9 +135,11 @@ struct ChatCardView: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier(stateWord?.tone == .needs ? "chat.card.waiting" : "chat.card.title")
             if card.truncated {
-                Text(card.task != nil || card.destination != nil
-                     ? "This proposal is too long to show here."
-                     : "Review the full proposal in Lead on your Mac.").font(DesignTokens.typeFootnote)
+                if card.task != nil || card.destination != nil {
+                    Text("This proposal is too long to show here.").font(DesignTokens.typeFootnote)
+                } else {
+                    Text("This proposal is too long to show here. Review it on your Mac.").font(.footnote)
+                }
             } else {
                 if let direct = card.direct {
                     if let prompt = card.lines.first { DirectPrompt(text: prompt) }
@@ -161,11 +161,6 @@ struct ChatCardView: View {
                     if !pending, let word = stateWord {
                         Text(word.text).font(.footnote).accessibilityIdentifier("chat.card.state")
                     }
-                }
-                if pending, card.destination == nil, card.task == nil, card.direct == nil,
-                   !card.canConfirm, card.approval == nil, card.note == nil {
-                    Text(card.kind == "control" ? "This card has no phone link." : "Review this proposal in Lead on your Mac.")
-                        .font(DesignTokens.typeFootnote).foregroundStyle(ToolrollTheme.muted)
                 }
                 if let note = card.note {
                     Text(verbatim: note).font(.footnote).foregroundStyle(ToolrollTheme.muted)
@@ -339,7 +334,7 @@ private extension PhoneChatDestination {
             case .settings: "Open settings"
             case .projects: "Open projects"
             case .appearance: "Open appearance"
-            case .lead: "Lead settings"
+            case .lead: "Name your lead"
             case .agents: "Agents and models"
             case .approvals: "Approvals and safety"
             case .workflows: "Open workflows"

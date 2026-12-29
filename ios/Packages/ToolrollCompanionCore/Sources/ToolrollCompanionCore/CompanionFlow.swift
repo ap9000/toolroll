@@ -78,10 +78,6 @@ public struct FlowCardRead: Codable, Equatable, Sendable, Identifiable {
         self.ask = ask; self.flow = flow; self.card = card; self.digest = digest; self.said = said
     }
 
-    public func matches(flow: Int, card: Int, scope: String?, currentScope: String?) -> Bool {
-        scope != nil && scope == currentScope && self.flow.id == flow && self.card.id == card
-    }
-
     public var kind: FlowAskKind { FlowAskKind(rawValue: ask) ?? .elsewhere }
 }
 
@@ -186,6 +182,33 @@ public enum FlowDecisionRunner {
     public enum Outcome: Equatable, Sendable {
         case done(String)
         case changed(FlowCardRead)
+    }
+
+    // Present synchronously with the last pairing check so a switch cannot retarget the sheet.
+    @MainActor
+    public static func open(
+        flow: Int, card: Int, currentScope: () -> String?,
+        readCard: @MainActor (String) async throws -> FlowCardRead,
+        readSkill: @MainActor (String) async throws -> SkillStepSession?,
+        present: (FlowCardRead, SkillStepSession?, String) -> Void
+    ) async -> String? {
+        guard let scope = currentScope() else { return nil }
+        do {
+            let read = try await readCard(scope)
+            guard scope == currentScope() else { return nil }
+            guard read.flow.id == flow, read.card.id == card else {
+                return "This workflow card changed. Refresh and try again."
+            }
+            let session = try await readSkill(scope)
+            guard scope == currentScope() else { return nil }
+            present(read, session, scope)
+            return nil
+        } catch CompanionMacRoutingError.notActive {
+            return nil
+        } catch {
+            guard scope == currentScope() else { return nil }
+            return (error as? CompanionRPCError)?.message ?? "Couldn't read that card. Try again."
+        }
     }
 
     @MainActor

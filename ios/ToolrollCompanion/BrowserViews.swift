@@ -126,7 +126,10 @@ struct BrowserHomeView: View {
                             Image(systemName: "globe")
                                 .font(.title2)
                                 .foregroundStyle(ToolrollTheme.muted)
-                            PhoneUpdateLink(appState: appState, feature: "Browser sharing")
+                            PhoneUpdateLink(appState: appState, feature: "Browser sharing") {
+                                Text("Update Toolroll on your Mac")
+                                    .font(DesignTokens.typeHeadline)
+                            }
                         }
                         .padding(24)
                         .frame(maxWidth: .infinity)

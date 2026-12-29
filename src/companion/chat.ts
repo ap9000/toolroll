@@ -636,9 +636,11 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             label: change.operation === "flow_create" ? "Create workflow" : "Start workflow",
             ...(readOnly ? { note: "This conversation is read-only." } : { workflow: true, note: null }),
           };
+          const review = { id: card.id, kind: card.kind, label: card.label, state: card.state,
+            note: card.state === "pending" ? "Review this on your Mac." : null };
           if (change?.operation === "flow_edit" && !changeReadableOnPhone(store, who, change, card.lines)) return {
-            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: [], task: null, said: null,
-            ...(card.state === "pending" ? { note: "Review this on your Mac.", destination: { screen: { name: "workflows" as const } } } : { note: null }) };
+            ...review, lines: [], task: null, said: null,
+            ...(card.state === "pending" ? { destination: { screen: { name: "workflows" as const } } } : {}) };
           const direct = proposal ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,
@@ -665,9 +667,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const taskHeadline = visible && task ? headlineOf(task) : undefined;
           const label = card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label)
             : destination && "screen" in destination && destination.screen.name === "terminals" ? "Terminal access" : card.label;
-          const note = card.kind === "control" && link && !destination ? "Change this setting on your Mac." : card.note;
           const base = { ...(destination ? { destination } : {}), ...(taskHeadline ? { taskHeadline } : {}), ...(display ? { display } : {}),
-            id: card.id, kind: card.kind, label, state: card.state, lines: card.lines, said: card.said, note, task };
+            id: card.id, kind: card.kind, label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
@@ -681,6 +682,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const actionLabel = card.primary?.kind === "confirm" || (card.kind === "control" && task !== null) ? card.primary?.label : undefined;
           return {
             ...base,
+            ...(!canConfirm && !destination && !task && card.primary && !card.note && (!readOnly || card.kind === "control") ? { note: review.note } : {}),
             ...(canConfirm ? { canConfirm: true } : {}),
             ...(actionLabel === undefined ? {} : { actionLabel }),
             ...(canConfirm && proposal!.kind === "steer" && proposal!.payload["mode"] === "resume" ? { unlock: true as const } : {}),
@@ -1146,7 +1148,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       messages.push({ id: exchange.id * 2, role: "assistant", text: exchange.reply, createdAt: at, activity: null, cards: [{
         id: exchange.id, kind: "task", label: "New task", state: exchange.state === "proposed" ? "pending" : "confirmed",
         lines: [exchange.plan.title, exchange.plan.goal, ...exchange.plan.boundaries], said: exchange.taskId === null ? null : `Filed ${exchange.taskId}.`,
-        note: exchange.state === "proposed" && !exchange.taskId ? "This demo proposal needs approval on your Mac." : null, task: exchange.taskId,
+        note: exchange.state === "proposed" ? "Approve it in Toolroll on your Mac." : null, task: exchange.taskId,
       }] });
     }
     return boundedRead(threadHead(resolved, who, writing !== undefined && writing.shown < writing.text.length), messages, false);

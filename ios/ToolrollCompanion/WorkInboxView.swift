@@ -1951,7 +1951,9 @@ struct WorkProjectMenu: View {
 struct NeedOnlyRow: View {
     let need: NeedRow
     var pinned = false
-    var onOpenTask: ((String) -> Void)?
+    let onOpenTask: (String) -> Void
+    var onOpenChat: ((String) -> Void)?
+    var onOpenInbox: (() -> Void)?
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
     /// Opens a workflow card's decision; a refusal comes back as words.
     var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
@@ -2060,11 +2062,17 @@ struct NeedOnlyRow: View {
                         .foregroundStyle(ToolrollTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            } else if let onOpenTask, case .task(let task) = PhoneChatDestination.legacy(need.action?.href ?? need.href) {
-                Button("Open task") { onOpenTask(task) }
+            } else if let taskID = need.linkedTaskID {
+                Button("Open task") { onOpenTask(taskID) }
+                    .frame(minHeight: DesignTokens.targetTouch)
+            } else if let onOpenChat, let thread = need.turboThread {
+                Button("Open chat") { onOpenChat(thread) }
+                    .frame(minHeight: DesignTokens.targetTouch)
+            } else if let onOpenInbox, need.id.hasPrefix("harness-problem:") || flowCardRef(need.action?.href ?? need.href) != nil {
+                Button("Open inbox", action: onOpenInbox)
                     .frame(minHeight: DesignTokens.targetTouch)
             } else {
-                Label("Answer this request in Toolroll on your Mac", systemImage: "lock")
+                Label("Open Toolroll on your Mac to answer", systemImage: "lock")
                     .font(.caption)
                     .foregroundStyle(ToolrollTheme.muted)
             }

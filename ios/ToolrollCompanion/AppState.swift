@@ -1764,27 +1764,18 @@ final class CompanionAppState {
     }
 
     func openFlowDecision(flow: Int, card: Int) async -> String? {
-        let scope = chatScope
-        do {
-            let read = try await chatFetch(scope: scope) { try await $0.flowCard(flow: flow, card: card) }
-            guard read.matches(flow: flow, card: card, scope: scope, currentScope: chatScope) else {
-                return "This workflow card changed. Refresh and try again."
-            }
-            let session = supportsSkillWorkflows
-                ? try await chatFetch(scope: scope) { try await $0.workflowSkillRead(flow: flow, card: card) }.session
-                : nil
-            guard scope == chatScope else { return nil }
+        await FlowDecisionRunner.open(flow: flow, card: card, currentScope: { chatScope }, readCard: { scope in
+            try await chatFetch(scope: scope) { try await $0.flowCard(flow: flow, card: card) }
+        }, readSkill: { scope in
+            guard supportsSkillWorkflows else { return nil }
+            return try await chatFetch(scope: scope) { try await $0.workflowSkillRead(flow: flow, card: card) }.session
+        }, present: { read, session, scope in
             if let session {
                 activeSkillRun = LiveSkillRun(read: read, session: session, scope: scope)
             } else {
                 flowDecision = read
             }
-            return nil
-        } catch let rpc as CompanionRPCError {
-            return rpc.message
-        } catch {
-            return "Couldn't read that card. Try again."
-        }
+        })
     }
 
     /// The workflows this Mac offers for a project: none when it's too old to run them, nil when it couldn't say.

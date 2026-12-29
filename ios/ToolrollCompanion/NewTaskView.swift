@@ -55,7 +55,11 @@ final class NewTaskModel {
         if scope == nil { scope = app.chatScope }
         let scope = scope
         if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
-            phase = .updateRequired
+            if app.supportsUpdates {
+                phase = .updateRequired
+            } else {
+                phase = .unavailable("Update Toolroll on your Mac to start tasks from your \(CompanionDeviceName.current).")
+            }
             return
         }
         do {
@@ -170,7 +174,9 @@ struct NewTaskView: View {
                 case .loading:
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .updateRequired:
-                    PhoneUpdateLink(appState: appState, feature: "Starting tasks")
+                    PhoneUpdateLink(appState: appState, feature: "Starting tasks") {
+                        unavailable("Starting tasks needs a newer version of Toolroll.")
+                    }
                 case .unavailable(let why):
                     unavailable(why)
                 case .ready:

@@ -28,6 +28,16 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         shot("lead-projects-demo")
         app.buttons["settings.close"].tap()
         XCTAssertTrue(card.waitForExistence(timeout: 10))
+        let name = app.buttons["chat.destination.158"].firstMatch
+        if !name.isHittable { name.scrollIntoViewIfNeeded(in: app) }
+        name.tap()
+        let draft = messageField()
+        XCTAssertTrue((draft.value as? String)?.contains("Change your name to") == true)
+        draft.tap()
+        draft.typeText("Sam")
+        if !name.isHittable { name.scrollIntoViewIfNeeded(in: app) }
+        name.tap()
+        XCTAssertTrue((draft.value as? String)?.contains("Sam") == true)
         let result = app.buttons["chat.destination.157"].firstMatch
         if !result.isHittable { result.scrollIntoViewIfNeeded(in: app) }
         result.tap()

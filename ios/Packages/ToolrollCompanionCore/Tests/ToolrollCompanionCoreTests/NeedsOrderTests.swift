@@ -37,7 +37,19 @@ func needRowRaisedAtDecodes() throws {
     let with = #"{"id":"a","title":"A","href":"/t/a","project":null,"age":"2m ago","at":"2026-11-29T10:00:00.000Z","state":"needs","ask":"approve","reason":null,"line":null,"action":null,"question":null}"#
     let without = #"{"id":"b","title":"B","href":"/t/b","project":null,"age":"","state":"needs","ask":null,"reason":null,"line":null,"action":null,"question":null}"#
     #expect(try JSONDecoder().decode(NeedRow.self, from: Data(with.utf8)).at == "2026-11-29T10:00:00.000Z")
-    #expect(try JSONDecoder().decode(NeedRow.self, from: Data(without.utf8)).at == nil)
+    let old = try JSONDecoder().decode(NeedRow.self, from: Data(without.utf8))
+    #expect(old.at == nil)
+    #expect(old.linkedTaskID == "b")
+    for (href, action, target) in [
+        ("/t/root", "/t/root?version=review#approve", "review"),
+        ("/t/root", "/settings/policy", "root"),
+        ("/t/root?tab=result&run=4", "/unknown", "root"),
+        ("//outside/t/a", "/t/b/../a", nil),
+    ] {
+        let request = NeedRow(id: "ask", title: "Review", href: href, age: "", state: .needs,
+                              action: NeedAction(label: "Review", href: action))
+        #expect(request.linkedTaskID == target)
+    }
 }
 
 private func rowsJSON(_ ids: [String], next: String?) -> String {
