@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollShared
+import ToolrollSharedUI
 import UIKit
 
 enum RoadmapLayoutMode: String, CaseIterable {
