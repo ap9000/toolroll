@@ -202,7 +202,7 @@ extension WorkbenchStore {
         }
     }
 
-    var selectableRows: [WorkRow] { needsRows + runningRows + queuedRows + (isSettledExpanded ? settledRows : []) }
+    var selectableRows: [WorkRow] { visibleRows }
 
     public var bulkSelectedRows: [WorkRow] { selectableRows.filter { bulkSelection.contains($0.id) } }
 

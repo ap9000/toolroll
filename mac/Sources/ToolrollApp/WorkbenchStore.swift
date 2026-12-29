@@ -2168,8 +2168,12 @@ public final class WorkbenchStore {
         guard let forYou else { return needsOrder.sorted(waitingRows) { $0.need?.at } }
         return forYou.groups.map(headRow) + otherWaitingRows
     }
-    public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
-    public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
+    public var runningRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .running } }
+    public var queuedRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .queued } }
+    /// The sidebar's rows top to bottom, without a group that is closed.
+    var visibleRows: [WorkRow] {
+        needsRows + runningRows + (isWaitingExpanded ? queuedRows : []) + (isSettledExpanded ? settledRows : [])
+    }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }
     public var finishedRows: [WorkRow] { filteredRows.filter { $0.status == .finished || $0.status == .unknown } }
 
@@ -7301,7 +7305,7 @@ public final class WorkbenchStore {
     }
 
     public func selectAdjacentTask(delta: Int) async {
-        let ordered = needsRows + runningRows + queuedRows + (isSettledExpanded ? settledRows : [])
+        let ordered = visibleRows
         guard !ordered.isEmpty else { return }
         if let currentId = selectedTaskId,
            let idx = ordered.firstIndex(where: { $0.id == currentId }) {

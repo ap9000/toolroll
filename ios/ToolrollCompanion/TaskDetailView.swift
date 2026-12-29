@@ -514,7 +514,8 @@ struct TaskDetailView: View {
                 let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
                 StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
                 ageText(prefix: "Finished")
-            } else if next != .approvePlan, row?.kind == .decide, steps.value?.planApproved == true {
+            } else if next != .approvePlan, row?.kind == .decide, row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true,
+                      steps.value?.planApproved == true {
                 StatusLabel(word: "Plan approved", tone: .neutral, size: .subheadline)
             } else if waitsFor != nil {
                 StatusLabel(word: row?.status.label ?? "Waiting", tone: .neutral, size: .subheadline)
