@@ -14,6 +14,8 @@ the older format.
 
 ### Fixed
 
+- **Crew updates stay in order.** Reading an update on one device keeps it read on the others.
+  Earlier messages load without repeating the update, and waiting questions stay with their answers.
 - **Lead reports when work stops again.** Crew updates stay above questions sent while they ran.
   Lead hides sensitive IDs and keeps going after a bad tool call, even beside a long Page.
 - **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages and continues after a bad tool call.

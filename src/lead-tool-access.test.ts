@@ -251,6 +251,7 @@ test("unexpected failures log one bounded diagnostic without arguments, secrets 
 test("only admitted IDs survive the filter, never a lookalike title, account, credential or foreign task", () => {
   const secret = "AKIAABCDEFGHIJKLMNOP";
   const outside = "foreign-unlisted-id";
+  store.saveApprover("a", "fixture", NOW);
   const accounts = ["pat-ops", "pat.ops", "pat_ops"];
   for (const account of accounts) store.saveApprover(account, "fixture", NOW);
   const hidden = [...accounts, "b".repeat(32), "ghp_" + "Z".repeat(36), "sk_live_" + "Y".repeat(24),

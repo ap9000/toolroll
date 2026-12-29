@@ -23,7 +23,9 @@ import {
   type RunningTurnJoinMeta,
 } from "./lead-join.js";
 import { readTimeline } from "./chat-v2/timeline.js";
-import { displayLeadMessages } from "./lead-display.js";
+import { threadWindowExtras } from "./server/chat-thread.js";
+import { recordThreadOpening } from "./thread-opening.js";
+import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
 import { createPersonalQueueRuntime } from "./lead-queue-runtime.js";
@@ -795,10 +797,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     });
     expect(outcome).toMatchObject({ ok: true, steps: 2 });
     expect(queue.get(userMsgId)).toMatchObject({ status: "queued", turnId: null });
-    const post = store.listLeadMessages(thread.id, 10).at(-1)!;
+    const post = store.listLeadMessages(thread.id, 10).find(row => row.role === "assistant")!;
     expect(post).toMatchObject({ role: "assistant", createdAt: clock().toISOString() });
     expect(displayLeadMessages(store.listLeadMessages(thread.id, 10)).map(m => m.id)).toEqual([post.id, userMsgId]);
-    clockMs += 5000;
+    expect(store.listLeadMessages(thread.id, 1)[0]!.id).toBe(userMsgId);
+    expect(queue.get(userMsgId)?.createdAt).toBe(new Date(T0.getTime() + 2000).toISOString());
+    // A quick answer may arrive on the very tick the queue was released.
+    if (registered) clockMs += 5000;
     const runtime = createPersonalQueueRuntime({
       store, evidenceRoot: "/nowhere", clock, provider: () => ({ config: cfg, key: null }),
       admittedReposFor: () => [REPO, OTHER_REPO], contextStands: () => true, names: { project: p => p, modes: {} },
@@ -818,6 +823,80 @@ for await (const line of createInterface({ input: process.stdin })) {
       before = page.window.older;
     }
     expect(before).toBeNull();
+  });
+
+  async function crewPost(end: "posted" | "timeout" | "swept" = "posted") {
+    const cfg = SUB_CONFIG("claude-subscription");
+    store.setChatConfig(cfg, "alex", T0);
+    const session = openSession(alex, cfg, null), thread = openThread(alex);
+    let step = 0, waiting = 0, swept = 0;
+    const result = await runLeadTurn({
+      store, who: alex, session, thread, config: cfg, key: null, clock, message: LEAD_FOLLOW_MESSAGE, automatic: true, updateTasks: ["t-1"],
+      subscriptionRunner: async () => {
+        if (++step === 1) {
+          clockMs += 2000;
+          if (end !== "posted") waiting = enqueue(new PersonalQueue(store), alex, session, thread, "What should I check?", 91).message;
+          return { ok: true, answer: { text: "", tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null,
+            calls: [{ id: "hold", name: "propose_hold", args: { task: "t-1", reason: "Wait for review" } }] } };
+        }
+        clockMs += 3000;
+        if (end === "swept") {
+          clockMs = Date.parse(store.liveLeadTurnFor("alex")!.deadlineAt) + 1;
+          swept = store.sweepStaleLeadTurns(clock());
+        }
+        return end === "posted"
+          ? { ok: true, answer: { text: "Review the hold.", calls: [], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } }
+          : { ok: false, problem: "timeout" };
+      },
+    });
+    if (end === "swept") expect(swept).toBe(1);
+    else if (end === "timeout") expect(result).toMatchObject({ ok: false, failed: "timeout" });
+    else expect(result).toMatchObject({ ok: true });
+    const post = store.listLeadMessages(thread.id, 10).find(m => m.role === "assistant")!;
+    expect(post).toMatchObject({ createdAt: clock().toISOString() });
+    return { thread: thread.id, key: "lead:" + thread.id, waiting, post };
+  }
+
+  test("a crew post at the oldest visible boundary never repeats on the previous page", async () => {
+    const { thread, key, post } = await crewPost();
+    clockMs += 1000;
+    const aside = store.handle.prepare("INSERT INTO thread_aside(thread_key, account, text, origin, created_at) VALUES (?, 'alex', 'Review this', 'console', ?)")
+      .run(key, clock().toISOString()).lastInsertRowid;
+    clockMs += 1000;
+    const newer = store.appendLeadMessage({ thread, turn: null, role: "operator", text: "Thanks" }, clock());
+    const shown = displayLeadMessages(store.listVisibleLeadMessages(thread, 2));
+    expect(shown.map(m => m.id)).toEqual([post.id, newer]);
+    const window = () => threadWindowExtras(store, alex, key, {}, 2, shown);
+    expect(window()).toMatchObject({ older: null, extras: [{ key: "aside:" + aside }] });
+    const earlier = store.appendLeadMessage({ thread, turn: null, role: "operator", text: "Earlier note" }, new Date(T0.getTime() - 1000));
+    const page = readTimeline(store, alex, key, { before: window().older });
+    expect(page.ok && page.window.items.map(m => m.key)).toEqual(["lm:" + earlier]);
+  });
+
+  test("reading a crew update on the timeline keeps it out of the next update on another device", async () => {
+    const { thread, key, post } = await crewPost();
+    const read = readTimeline(store, alex, key, { limit: 1 });
+    if (!read.ok) throw Error(read.reason);
+    const item = read.window.items[0]!;
+    expect(item.key).toBe("lm:" + post.id);
+    expect(recordThreadOpening(store, alex, key, { key: item.key, at: item.at }, clock(), {}, () => true, () => true)?.changed).toBe(true);
+    clockMs += 1000;
+    store.appendLeadMessage({ thread, turn: null, role: "assistant", text: "Done", activity: "Automatic update · 1 task" }, clock());
+    const shown = displayLeadMessages(store.listLeadMessages(thread, 10));
+    expect(shown[0]?.earlierUpdate).toBeUndefined();
+    expect(shown[1]?.carried).toBeUndefined();
+    expect(item.at).toBe(post.createdAt);
+  });
+
+  test.each(["timeout", "swept"] as const)("a stopped crew turn keeps its proposal above a waiting question (%s)", async end => {
+    const { thread, key, waiting, post } = await crewPost(end);
+    const expected = [post.id, waiting];
+    const shown = displayLeadMessages(store.listLeadMessages(thread, 10));
+    expect(shown.map(m => m.id)).toEqual(expected);
+    expect(proposalsFor(shown[0]!, store.listLeadProposals(thread))).toMatchObject([{ kind: "hold", state: "pending" }]);
+    expect(displayLeadMessages(store.listVisibleLeadMessages(thread, 2)).map(m => m.id)).toEqual(expected);
+    const read = readTimeline(store, alex, key, { limit: 2 });
+    expect(read.ok && read.window.items.map(m => m.key)).toEqual(expected.map(id => "lm:" + id));
   });
 
   test("a crew turn swept before it posts leaves no orphaned chat reply", async () => {

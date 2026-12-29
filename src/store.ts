@@ -295,11 +295,6 @@ export type LeadAsk = { turn: number; thread: number; question: string; options:
 export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
-// Place automatic replies at their turn start while keeping delivery timestamps for unread marks.
-// Bind the activity prefix so a WITH query is still counted as a read.
-export const LEAD_DISPLAY_TIME = `CASE WHEN m.role='assistant' AND m.activity GLOB ?
-  THEN COALESCE((SELECT t.created_at FROM mate_turn t WHERE t.id=m.turn AND t.thread=m.thread), m.created_at)
-  ELSE m.created_at END`;
 export const AUTOMATIC_LEAD_WORK = JSON.stringify({ v: 1, ms: 0, parts: [], automatic: true });
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
 export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
@@ -13259,9 +13254,10 @@ export class Store {
       const previous = this.getOne(`SELECT m.id,m.activity,m.turn FROM lead_message m JOIN lead_thread t ON t.id=m.thread
         LEFT JOIN thread_read r ON r.thread_key='lead:'||m.thread AND r.account=t.approver
         WHERE m.thread=? AND m.role='assistant' AND m.activity LIKE 'Automatic update%'
+          AND r.last_read_key IS NOT ('lm:'||m.id)
           AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at OR
             (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
-        ORDER BY m.id DESC LIMIT 1`, message.thread);
+        ORDER BY m.created_at DESC, m.id DESC LIMIT 1`, message.thread);
       if (previous && (previous["turn"] === null || this.leadAskOpen(Number(previous["turn"]), now) === null)) {
         // Keep the owning turns of unresolved proposals even when the older
         // message later falls outside a client's bounded history window.
@@ -13273,8 +13269,21 @@ export class Store {
         activity = activity.replace(/^([^\n]+)/, `$1\nearlier=${link}`);
       }
     }
-    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending, work) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, now.toISOString(), message.pending === true ? 1 : 0, message.work ?? null);
-    this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", now.toISOString(), message.thread);
+    // A queued question keeps its send time in lead_queue. Publish it immediately after the
+    // update it waited for. Its smaller id would put it first in a tie, so use the next tick.
+    const stamp = now.toISOString();
+    const latest = message.turn !== null || message.pending
+      ? optStr(this.getOne("SELECT last_message_at FROM lead_thread WHERE id=?", message.thread)?.["last_message_at"]) : null;
+    const posted = latest && latest > stamp ? latest : stamp;
+    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending, work) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, posted, message.pending === true ? 1 : 0, message.work ?? null);
+    this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", posted, message.thread);
+    if (message.role === "assistant" && message.turn !== null && activity?.startsWith("Automatic update")) {
+      this.runSql(`UPDATE lead_message SET created_at=? WHERE id IN (
+          SELECT message FROM lead_queue WHERE approver=(SELECT approver FROM lead_thread WHERE id=?)
+            AND status='queued' AND thread=?
+        ) AND thread=? AND role='operator' AND pending=1`,
+        new Date(Date.parse(posted) + 1).toISOString(), message.thread, message.thread, message.thread);
+    }
     return Number(inserted.lastInsertRowid);
   }
 
@@ -13295,32 +13304,18 @@ export class Store {
   }
 
   /** The last `limit` messages, oldest first. */
-  listLeadMessages(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
+  listLeadMessages(thread: number, limit: number): LeadMessage[] {
+    return this.mapAll("SELECT * FROM lead_message WHERE thread=? ORDER BY created_at DESC, id DESC LIMIT ?",
+      readLeadMessageRow, thread, limit).reverse();
+  }
 
-  /** The last `limit` visible messages ordered like readTimeline (`created_at`, `id`), omitting internal
-   * automatic-update prompts from the page budget while keeping any paired internal prompt whose turn is in the page
-   * so `displayLeadMessages` preserves automatic-update splicing and legacy labeling. */
+  /** Only visible messages spend the page budget. Each automatic reply carries its own label. */
   listVisibleLeadMessages(thread: number, limit: number): LeadMessage[] {
-    // The activity label is a parameter, never literal text: a WITH statement whose text says "update" is counted as a
-    // write (sqlite-telemetry.ts), which would drop every saved page read after it.
-    const automatic = "Automatic update";
-    return this.mapAll(
-      `WITH visible AS (
-        SELECT id, turn, ${LEAD_DISPLAY_TIME} AS display_at FROM lead_message m
-        WHERE thread = ?
-          AND NOT (role = 'operator' AND (coalesce(activity, '') = ?
-            OR (turn IS NOT NULL AND pending = 0 AND activity IS NULL AND text = ?)))
-        ORDER BY display_at DESC, id DESC LIMIT ?
-      )
-      SELECT * FROM lead_message
-      WHERE id IN (SELECT id FROM visible)
-         OR (thread = ? AND role = 'operator' AND turn IS NOT NULL AND pending = 0
-           AND (activity = ? OR (activity IS NULL AND text = ?))
-           AND turn IN (SELECT turn FROM visible WHERE turn IS NOT NULL))
-      ORDER BY created_at ASC, id ASC`,
-      readLeadMessageRow,
-      automatic + "*", thread, automatic, LEAD_FOLLOW_MESSAGE, limit, thread, automatic, LEAD_FOLLOW_MESSAGE,
-    );
+    return this.mapAll(`SELECT id, thread, turn, role, text, activity, created_at, pending, work
+      FROM lead_message WHERE thread=?
+        AND NOT (role='operator' AND (coalesce(activity,'')='Automatic update'
+          OR (turn IS NOT NULL AND pending=0 AND activity IS NULL AND text=?)))
+      ORDER BY created_at DESC, id DESC LIMIT ?`, readLeadMessageRow, thread, LEAD_FOLLOW_MESSAGE, limit).reverse();
   }
 
   /** A proposal is inert (`drafting`) until its turn finalizes. */

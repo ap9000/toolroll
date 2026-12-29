@@ -1931,7 +1931,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || store.handle.prepare("SELECT 1 FROM lead_turn_page_ref WHERE turn=? LIMIT 1").get(turnId);
     if (!post) return store.finalizeLeadTurn(turnId, started.generation, { ...outcome, quietWork: checkpointWork() }, now);
     if (!stillOurs()) return false;
-    store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: message, activity: automaticTitle() }, new Date(turnStartedAt));
+    store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: message, activity: automaticTitle() }, now);
     if (!postAnswer()) throw Error("Crew update lost its turn.");
     for (const change of news.changed) store.recordAction({ ...change, at: now.toISOString(), source: "work" });
     return true;

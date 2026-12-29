@@ -3906,7 +3906,7 @@ function leadIdentifier(id: string, view: LeadViewContext, chat = false): string
   if (/[0-9a-f]{32,}/i.test(id) && !(chat && /^[a-f0-9]{32}$/.test(id))) return "[redacted]";
   for (const name of view.names) {
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    if (name && new RegExp("(?:^|[._-])" + escaped + "(?=$|[._-])", "i").test(id)) return "[redacted]";
+    if (name.length >= 2 && new RegExp("(?:^|[._-])" + escaped + "(?=$|[._-])", "i").test(id)) return "[redacted]";
   }
   return id;
 }
