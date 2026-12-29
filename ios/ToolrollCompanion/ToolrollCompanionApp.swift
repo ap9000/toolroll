@@ -389,9 +389,12 @@ private struct SessionMenu: View {
                     else { app.phoneLocked() }
                 }
             } label: {
-                Label("Unlocked · \(minutes) min", systemImage: "lock.open")
-                    .labelStyle(.titleAndIcon)
+                HStack(spacing: 3) {
+                    Image(systemName: "lock.open").imageScale(.small)
+                    Text("Unlocked · \(minutes) min")
+                }
                     .font(.caption)
+                    .accessibilityElement(children: .combine)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)

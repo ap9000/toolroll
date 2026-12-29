@@ -534,6 +534,10 @@ final class CompanionAppState {
             let payload = text
             Task { @MainActor [weak self] in self?.startPairing(payload: payload) }
         }
+        if isDemoMode, debugScreen == "unlocked" {
+            debugScreen = nil
+            applyOneDebugState("unlocked")
+        }
         if let i = args.firstIndex(of: "--debug-state"), i + 1 < args.count {
             applyDebugState(args[i + 1])
         }
