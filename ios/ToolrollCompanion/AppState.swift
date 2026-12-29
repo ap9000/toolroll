@@ -4993,7 +4993,7 @@ extension CompanionAppState {
                 }
             } catch {
                 guard !quiet, scope == self.canvasSession, !Task.isCancelled else { return }
-                self.notice = self.loadFailureMessage(error)
+                self.notice = loadFailureMessage(error)
             }
         }.value
     }
