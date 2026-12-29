@@ -754,14 +754,14 @@ describe("review1 joined-message and Stop fixes", () => {
       store,
       evidenceRoot: "/nowhere",
       clock,
-      provider: () => ({ config: ANTHROPIC_CFG, key: API_KEY }),
+      provider: () => null,
       admittedReposFor: () => [REPO],
       contextStands: () => true,
       names: { project: p => p, modes: {} },
     });
     const waitingSize = () => (runtime as { waitingSize?: () => number }).waitingSize?.();
 
-    // Open a browser-started live turn so follow-ups defer into runtime's `waiting` map.
+    // A browser-started live turn, so follow-ups wait and can join it.
     const opened = store.openLeadTurn({
       approver: "alex", principal: alex, session: session.id, thread: thread.id,
       credentialKey: session.credentialKey, provider: "anthropic-api",
@@ -770,24 +770,13 @@ describe("review1 joined-message and Stop fixes", () => {
     if (!opened.ok) throw new Error("open");
     const started = store.startLeadTurn(opened.id, clock());
     if (!started.ok) throw new Error("start");
-
-    const q1 = runtime.queue.sendOrQueue({
-      approver: "alex", approverGeneration: alex.generation, session: session.id, ceilingDigest: alex.ceilingDigest,
-      thread: thread.id, text: "Will join", requestId: REQ(60), context: null,
-    }, clock());
-    if (q1.kind !== "queued") throw new Error("q1");
-    await runtime.drain();
-    expect(waitingSize()).toBe(1);
-
-    // Joining forgets it immediately!
-    const meta: RunningTurnJoinMeta = {
-      turnId: opened.id, generation: started.generation, approver: "alex", approverGeneration: alex.generation,
-      session: session.id, thread: thread.id, ceilingDigest: alex.ceilingDigest,
-      provider: ANTHROPIC_CFG.provider, model: ANTHROPIC_CFG.model, stepModel: ANTHROPIC_CFG.model,
-      isQuick: false, channel: "console", automatic: false, context: null,
+    // The queue leaves messages alone while the turn runs: chat is off in a gap between turns, which defers them.
+    const between = async () => {
+      const turnState = store.handle.prepare("UPDATE mate_turn SET state = ? WHERE id = ?");
+      turnState.run("answered", opened.id);
+      await runtime.drain();
+      turnState.run("running", opened.id);
     };
-    expect(takeJoinableMessages(store, { who: alex, meta, now: clock() }).map(m => m.message)).toEqual([q1.row.message]);
-    expect(waitingSize()).toBe(0);
 
     // Removing a deferred message forgets it immediately!
     const q2 = runtime.queue.sendOrQueue({
@@ -795,7 +784,7 @@ describe("review1 joined-message and Stop fixes", () => {
       thread: thread.id, text: "Will be removed", requestId: REQ(61), context: null,
     }, clock());
     if (q2.kind !== "queued") throw new Error("q2");
-    await runtime.drain();
+    await between();
     expect(waitingSize()).toBe(1);
     expect(runtime.queue.remove("alex", q2.row.message, clock())).toBe("removed");
     expect(waitingSize()).toBe(0);
@@ -806,9 +795,27 @@ describe("review1 joined-message and Stop fixes", () => {
       thread: thread.id, text: "Will stop waiting", requestId: REQ(62), context: null,
     }, clock());
     if (q3.kind !== "queued") throw new Error("q3");
-    await runtime.drain();
+    await between();
     expect(waitingSize()).toBe(1);
     expect(runtime.queue.cancelForSession(session.id, "Session ended.", clock())).toBe(1);
+    expect(waitingSize()).toBe(0);
+
+    const q1 = runtime.queue.sendOrQueue({
+      approver: "alex", approverGeneration: alex.generation, session: session.id, ceilingDigest: alex.ceilingDigest,
+      thread: thread.id, text: "Will join", requestId: REQ(60), context: null,
+    }, clock());
+    if (q1.kind !== "queued") throw new Error("q1");
+    await between();
+    expect(waitingSize()).toBe(1);
+
+    // Joining forgets it immediately!
+    const meta: RunningTurnJoinMeta = {
+      turnId: opened.id, generation: started.generation, approver: "alex", approverGeneration: alex.generation,
+      session: session.id, thread: thread.id, ceilingDigest: alex.ceilingDigest,
+      provider: ANTHROPIC_CFG.provider, model: ANTHROPIC_CFG.model, stepModel: ANTHROPIC_CFG.model,
+      isQuick: false, channel: "console", automatic: false, context: null,
+    };
+    expect(takeJoinableMessages(store, { who: alex, meta, now: clock() }).map(m => m.message)).toEqual([q1.row.message]);
     expect(waitingSize()).toBe(0);
 
     await runtime.close();

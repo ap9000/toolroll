@@ -102,20 +102,30 @@ test("an update pausing admission makes a waiting message wait (words kept), and
   } finally { await runtime.close(); }
 });
 
-test("a queued attempt refused because another turn of the person's still runs never starts (or blanks) the live display", async () => {
-  const { queue, message } = waitingMessage(true);
+test("a waiting message is left alone while a turn of the person's still runs: it can be moved, removed and joined at any moment, and the live display goes on", async () => {
+  const { queue, message, turn } = waitingMessage(true);
   const begun: number[] = [];
+  let now = T0, asked = 0;
   const runtime = createPersonalQueueRuntime({
-    store, evidenceRoot: "/nowhere", clock: () => T0, everyMs: 60_000, admittedReposFor: () => ["/repo"], contextStands: () => true,
+    store, evidenceRoot: "/nowhere", clock: () => now, everyMs: 60_000, admittedReposFor: () => ["/repo"], contextStands: () => true,
     provider: () => ({ config: CONFIG, key: KEY }), names: { project: path => path, modes: {} },
+    fetcher: (async () => { asked++; return new Response(JSON.stringify({ type: "message", content: [{ type: "text", text: "Answered." }], usage: { input_tokens: 10, output_tokens: 5 } }), { status: 200, headers: { "content-type": "application/json" } }); }) as typeof fetch,
     live: { begin: thread => { begun.push(thread); return () => undefined; }, end: () => undefined },
   });
-  runtime.start();
+  const before = queue.get(message);
+  expect(before).toMatchObject({ status: "queued", error: expect.stringMatching(/^Waiting: /) });
   try {
-    runtime.kick();
-    await settle(() => queue.get(message)?.error?.startsWith("Waiting: ") === true);
-    expect(queue.get(message)).toMatchObject({ status: "queued", text: "waiting" });
+    // A pass that claimed it, even for a moment, would have moved its generation on.
+    await runtime.drain();
+    expect(queue.get(message)).toEqual(before);
     expect(begun).toEqual([]);
+    expect(asked).toBe(0);
+    // A turn past its deadline (its process is gone) holds nothing back: the message is sent on the next pass.
+    now = new Date(Date.parse(store.getLeadTurn(turn)!.deadlineAt) + 1);
+    await runtime.drain();
+    await settle(() => queue.get(message)?.status !== "queued" && queue.get(message)?.status !== "running");
+    expect(queue.get(message)).toMatchObject({ status: "answered" });
+    expect(asked).toBe(1);
   } finally { await runtime.close(); }
 });
 

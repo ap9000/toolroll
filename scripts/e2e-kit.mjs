@@ -322,13 +322,15 @@ export async function assertNoHorizontalOverflow(on, label) {
   }
 }
 
-/** page.goto, where the page's own script may load the same address again mid-navigation (a live page following its
- * task): that interruption is the page arriving, so it waits for the load instead of failing. */
-export async function gotoSettled(page, url) {
-  try { await page.goto(url); }
+/** page.goto, where the open page may load itself again at the same moment (a live task page does once its plan is
+ * ready): that calls this visit off, so it is made once more. Waiting for a load instead isn't enough: the page being
+ * left has already loaded, so the wait ends at once and the journey goes on in a page that is about to be replaced. */
+export async function gotoSettled(page, url, options) {
+  try { return await page.goto(url, options); }
   catch (error) {
-    if (!/interrupted by another navigation/.test(String(error?.message ?? error))) throw error;
-    await page.waitForLoadState("load");
+    // Which of the two Chromium says depends on how far the visit had got.
+    if (!/interrupted by another navigation|net::ERR_ABORTED/.test(String(error?.message ?? error))) throw error;
+    return page.goto(url, options);
   }
 }
 

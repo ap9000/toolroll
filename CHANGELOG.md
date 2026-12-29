@@ -62,6 +62,10 @@ the older format.
 - **Clearer results on iPhone.** Compare both sides of a finding and retry a blocked review after choosing a second model.
 - **Faster screenshot previews.** Results load two pictures at a time and resume interrupted transfers.
   Open the full screenshot even when the preview fails.
+- **Move or remove a waiting message at any moment.** While the Lead answered, a message you had queued was briefly taken,
+  so Earlier or Remove could fail, or the reply could miss it.
+- **A busy moment no longer sets a task back.** A start that met a busy database said its agent ran and lost its work,
+  then waited to try again. When no agent ran, it now starts over at once.
 
 ## 0.9.263 — 2026-12-28
 
