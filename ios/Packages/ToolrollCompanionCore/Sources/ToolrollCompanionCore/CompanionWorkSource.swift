@@ -48,6 +48,7 @@ public struct TaskChange: Sendable {
         var finding, round, run: Int?
         var requirements: [String]?
         var verb, action, idempotencyKey, challenge: String?
+        var target: String?
         var assertion: WebAuthnAssertion?
     }
 
@@ -66,6 +67,14 @@ public struct TaskChange: Sendable {
         case "archive":
             method = "task.archive"
             fields.stamp = request.stamp
+        case "initial":
+            method = "task.plan"
+            fields.digest = request.digest
+        case "retry", "unlink", "recheck", "resume", "place", "route":
+            method = "task.recover"
+            fields.action = request.kind
+            fields.target = edit.selection ?? request.target
+            fields.digest = request.digest
         case "plan":
             method = "task.plan"
             fields.source = request.source
@@ -134,6 +143,7 @@ public extension CompanionDataSource {
     // MARK: Wave 2 Task Controls (`work.v2`) & Lead Cards (`chat.cards.v1`)
     func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult { throw Self.workUnsupported }
     func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult { throw Self.workUnsupported }
+    func retryResult(task: String, run: Int, kind: String, ask: ResultAsk, key: String) async throws { throw Self.workUnsupported }
     func recoverTask(_ request: TaskRecovery, key: String) async throws { throw Self.workUnsupported }
     func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult { throw Self.workUnsupported }
     func planTaskAgain(_ request: TaskPlanAgainRequest) async throws -> TaskPlanAgainResult { throw Self.workUnsupported }
@@ -227,6 +237,19 @@ extension LiveCompanionSource {
         guard (change.method == "task.plan" ? reply.planned : reply.ok) == true else {
             throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Refresh to check whether the change was saved.")
         }
+    }
+
+    public func retryResult(task: String, run: Int, kind: String, ask: ResultAsk, key: String) async throws {
+        struct Request: Encodable, Sendable {
+            let task, kind, idempotencyKey: String
+            let run: Int
+            let head, digest, pass: String?
+            let attempt: Int?
+        }
+        struct Reply: Decodable, Sendable { let ok: Bool }
+        let request = Request(task: task, kind: kind, idempotencyKey: key, run: run, head: ask.head, digest: ask.digest, pass: ask.pass, attempt: ask.attempt)
+        let reply: Reply = try await client.call("task.result.retry", params: request)
+        guard reply.ok else { throw ApprovalLocalRefusal("Refresh the result and try again.") }
     }
 
     public func recoverTask(_ edit: TaskRecovery, key: String) async throws {

@@ -50,7 +50,9 @@ private struct Walk: Decodable {
             default:
                 let id = reason == "earlier-version" ? "prior" : reason
                 #expect(EngineLink("/t/" + id) == .task(id))
-                if ["earlier-version", "history", "fix-request", "finding"].contains(reason) {
+                if ["earlier-version", "history", "fix-request", "finding", "vanished", "fix-dependency",
+                    "stop-unproven", "sign-in", "define-task", "choose-agent", "choose-project"].contains(reason) ||
+                    (!phone && ["launch", "storage", "agent-question"].contains(reason)) {
                     #expect(cockpit.contains("TaskRecoveryButton("))
                     screen = try source("swift/ToolrollShared/Sources/ToolrollSharedUI/TaskRecoveryButton")
                 } else if reason == "answer" || reason == "questions" { screen = shared }

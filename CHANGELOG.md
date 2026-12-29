@@ -9,15 +9,23 @@ the older format.
 
 ### New
 
+- **New task workflows.** In Settings → General on iPhone and Mac, choose which workflows to offer and which comes first for all projects or one project.
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
   Current viewers show a plain message without running the app.
 - **Result evidence.** Result and decision reads now include check outcomes, screenshots and a short diff.
 - **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
   Remote requests omit folders and process details.
+- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Sign in agents from your iPhone.** Sign Claude or Codex in again from Settings → Agents & Models, with your passkey.
+  The login stays on your Mac.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
 
 ### Changed
 
+- **Send back feedback.** On iPhone and Mac, see the character limit before sending. On iPhone, edit line comments from the summary.
+- **Automatic reviews.** Ask the Lead to change the reviewer before review is queued. If a change is too large to review, the result explains how to split it.
 - **One passkey per session.** On iPhone, unlock changes, merging and landing for up to an hour.
   Releases and secrets still ask. Stop never does. End a session in Settings → Phone on your Mac.
 - **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
@@ -26,6 +34,13 @@ the older format.
 
 ### Fixed
 
+- **Sign-in checks on a busy computer.** Checking Claude or Codex starts about six times faster, so a slow moment no
+  longer leaves your first task without a model.
+- **Live work on task pages.** On iPhone, the panel starts closed when a task needs you, so it no longer covers the page.
+- **iPad inbox.** Choosing Open inbox in All Macs reveals Needs you even when the sidebar is hidden.
+- **Older Macs.** Lead cards keep their review instructions. Browser sharing and Roadmap explain why an update is needed.
+- **Switch Macs safely.** On iPhone, a workflow approval or error from the previous Mac stays off the new one.
+- **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
 - **Test a connected tool at any time.** Test no longer says it didn't run when its sign-in renews at that moment.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
@@ -38,6 +53,14 @@ the older format.
   prepared builds still run their checks. The result explains how to include the missing images.
 - **Build updates in Lead.** After a retry, Lead gets one update for the saved result.
   A stopped build no longer reports success.
+- **Task recovery.** Older apps keep their usual controls. Only instance operators can remove a dependency.
+  Builder choices now check the whole plan, and you can retry a failed stop check.
+- **Sign-in alerts.** When an agent signs back in, the alert clears for everyone who received it.
+- **Unblock a task.** On iPhone and Mac, choose a project or builder, remove a failed dependency, check that a build stopped or resume tasks after signing in.
+  On Mac, reply to a running agent and retry after a launch or storage issue.
+- **Clearer results on iPhone.** Compare both sides of a finding and retry a blocked review after choosing a second model.
+- **Faster screenshot previews.** Results load two pictures at a time and resume interrupted transfers.
+  Open the full screenshot even when the preview fails.
 
 ## 0.9.263 — 2026-12-28
 

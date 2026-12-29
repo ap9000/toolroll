@@ -178,3 +178,12 @@ export async function startPrograms(argv: readonly string[]): Promise<void> {
   const theirs = { ...process.env, PATH: process.env[PERSON_PATH] };
   void (await import("./shell-path.js")).addShellPath(theirs).then(() => { process.env[PERSON_PATH] = theirs.PATH; });
 }
+
+/** PATH resolution to ONE absolute realpath — the path the probe runs and
+ * the path the gateway spawns (v3 B3: no second resolution). `path`: the
+ * PATH searched (agent-detect.ts passes its own; the process's by default). */
+export function resolveExecutable(binary: string, path: string = personPath()): string | null {
+  const file = binary.includes("/") ? binary : locateProgram(binary, path);
+  if (file === null) return null;
+  try { accessSync(file, constants.X_OK); return realpathSync(file); } catch { return null; }
+}

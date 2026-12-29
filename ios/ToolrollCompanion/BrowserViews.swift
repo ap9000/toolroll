@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 import UIKit
 
 // MARK: - AppState Bridge
@@ -126,13 +127,13 @@ struct BrowserHomeView: View {
                             Image(systemName: "globe")
                                 .font(.title2)
                                 .foregroundStyle(ToolrollTheme.muted)
-                            Text("Update Toolroll on your Mac")
-                                .font(.headline)
-                                .foregroundStyle(ToolrollTheme.ink)
-                            Text("Restart Toolroll on your Mac with the latest build to open and take over shared browser sessions from your \(CompanionDeviceName.current).")
-                                .font(.subheadline)
-                                .foregroundStyle(ToolrollTheme.muted)
-                                .multilineTextAlignment(.center)
+                            PhoneUpdateLink(appState: appState, feature: "Browser sharing") {
+                                Text("Update Toolroll on your Mac")
+                                    .font(DesignTokens.typeHeadline)
+                                Text("Browser sharing needs a newer version of Toolroll.")
+                                    .font(DesignTokens.typeFootnote)
+                                    .multilineTextAlignment(.center)
+                            }
                         }
                         .padding(24)
                         .frame(maxWidth: .infinity)

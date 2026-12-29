@@ -45,9 +45,12 @@ test("every phone method has a policy and unknown routes fail closed", () => {
     ["task.scope", {}, "flow.task.scope"], ["finding.close", {}, "flow.finding.close"],
     ["task.archive", { challenge: "bound" }, "flow.task.archive"],
     ["task.archive", {}, "restore"], ["task.restore", {}, "restore"], ["task.delete", {}, "restore"],
-    ["task.unhold", {}, "unhold"], ["task.plan", { source: "earlier" }, "retry"],
+    ["task.result.retry", {}, "retry"], ["task.unhold", {}, "unhold"], ["task.plan", { source: "earlier" }, "retry"],
     ["passkey.policy", { action: "fast" }, "policy.fast"], ["passkey.policy", { minutes: 60 }, "policy"],
     ["task.ship", { anyway: true }, "exception"], ["release.approve", {}, "release"],
+    ["task.recover", { action: "retry" }, "retry"], ["task.recover", { action: "recheck" }, "retry"],
+    ["task.recover", { action: "route" }, "policy.models"], ["task.recover", { action: "place" }, "policy"],
+    ["task.recover", { action: "resume" }, "policy"], ["task.recover", { action: "unlink" }, "policy"],
     ["chat.direct.send", { sendAnyway: true }, "policy.secret"], ["models.set.v1", {}, "policy.models"],
     ["chat.stop", {}, "none"], ["task.stop", {}, "none"], ["task.decline", {}, "decline"],
   ] as const) expect(phoneAct(method, params), method).toBe(expected);
@@ -56,6 +59,7 @@ test("every phone method has a policy and unknown routes fail closed", () => {
     "update.start", "update.cancel", "update.rollback"] as const) expect(PHONE_COVERAGE[act], act).toBe("live");
   for (const act of ["ship", "land", "publish"] as const) expect(PHONE_COVERAGE[act], act).toBe("session");
   expect(new Set(Object.keys(cardActs))).toEqual(new Set([...PHONE_SHARED_ACTIONS, ...PHONE_TASK_ACTIONS]));
+  expect(cardAct("task_action", "stop_waiting")).toBe("policy");
   expect(() => phoneParams("unknown", {})).toThrow();
 });
 
@@ -309,6 +313,7 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     const unlock = await a.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
     await a.passkeyUnlock(phone, { coverage: 1, challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });
     for (const [index, severity] of (["HIGH", "MEDIUM"] as const).entries()) {
+      if (index) clockAt += 60_000;
       const task = "waive-" + index, { runId: run, digest } = taskWithRun(task), head = "c".repeat(40);
       store.recordOutcomeFacts(run, { headRevision: head, handoff: "Totals updated." });
       store.finishRun(run, { outcome: "built", committed: true, now: clock() });
@@ -318,6 +323,17 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
       if (!sent.ok) throw Error(sent.message);
       expect(escalateFindingToPerson(store, sent.id, "alex", "Confirm totals.", clock()).ok).toBe(true);
       const fields = { task, run, head, digest, finding: sent.id, round: sent.round, note: "Totals match the receipt." };
+      const challenge = (patch: object) => a.approvalChallenge(phone, { verb: "flow", action: "finding.close", ...fields, ...patch });
+      if (!index) {
+        for (const fields of [{ head: "d".repeat(40) }, { run: run + 1 }, { round: sent.round + 1 }]) {
+          expect(await codeOf(() => challenge(fields))).toBe("stale_task");
+        }
+        const other = sendFinding(store, { taskId: task, source: "person", by: "bea", summary: "Check prices." }, clock());
+        if (!other.ok) throw Error(other.message);
+        expect(escalateFindingToPerson(store, other.id, "bea", "Confirm prices.", clock()).ok).toBe(true);
+        expect(await codeOf(() => challenge({ finding: other.id }))).toBe("not_found");
+      }
+      const pending = await challenge({}) as { challenge: string };
       const ask = await a.approvalChallenge(phone, { verb: "flow", action: "finding.close", ...fields }) as { challenge: string; sessionEligible?: boolean };
       expect(ask.sessionEligible).not.toBe(true);
       const change = { ...fields, challenge: ask.challenge, idempotencyKey: KEY(index + 1) };
@@ -327,6 +343,8 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
       await expect(w.call(phone, "finding.close", { ...signed, note: "Different note." })).rejects.toMatchObject({ code: "passkey_failed" });
       expect(await w.call(phone, "finding.close", signed)).toMatchObject({ ok: true });
       expect(await w.call(phone, "finding.close", signed)).toMatchObject({ replayed: true });
+      await expect(w.call(phone, "finding.close", { ...fields, challenge: pending.challenge, idempotencyKey: KEY(index + 10),
+        assertion: assertionPayload(key, pending.challenge, handle()) })).rejects.toMatchObject({ code: "not_found" });
       expect(getPasskeyChallenge(store.handle, ask.challenge)?.consumedAt).toBeTruthy();
     }
   });
@@ -400,8 +418,20 @@ describe("retry from the phone", () => {
   test("needs the exact build and plan it was pressed on, and never renews a person's fast-start window", async () => {
     const phone = pairPhone("dev-r"), w = work(), handlers = actions(), key = simulatedPasskey();
     await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+    const ready = taskWithRun("t-check"), head = "a".repeat(40);
+    store.recordOutcomeFacts(ready.runId, { headRevision: head });
+    store.finishRun(ready.runId, { outcome: "built", committed: true, now: clock() });
+    store.setTaskState("t-check", "done", clock());
+    store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 60_000, approvedBy: "alex" }, clock());
+    const fields = { task: "t-check", run: ready.runId, kind: "full", head, digest: ready.digest, idempotencyKey: KEY(32) };
+    const retry = (patch: object) => w.call(phone, "task.result.retry", { ...fields, ...patch });
+    expect(await codeOf(() => retry({}))).toBe("passkey_step_up_required");
     const { challenge } = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
     await handlers.passkeyUnlock(phone, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle()) });
+    expect(await codeOf(() => retry({ head: "b".repeat(40) }))).toBe("stale_task");
+    expect(await codeOf(() => retry({ kind: "review", attempt: 1 }))).toBe("stale_task");
+    expect(await retry({})).toMatchObject({ ok: true });
+    expect(await retry({})).toMatchObject({ replayed: true });
     const { refId, runId, digest } = taskWithRun("t-fail");
     store.finishRun(runId, { outcome: "failed", reason: "test timeout", now: clock() });
     store.handle.prepare("UPDATE task SET state = 'failed' WHERE id = ?").run("t-fail");

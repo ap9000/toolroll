@@ -23,6 +23,9 @@ const routes = {
   "task.approve": "approve", "release.approve": "release", "task.accept": "accept", "task.land": "land",
   "task.ship": "ship", "task.resume": "resume", "passkey.policy": "policy",
   "models.read.v1": "none", "models.set.v1": "policy.models", "agents.check.v1": "none",
+  "agents.signin.read.v1": "none", "agents.signin.start.v1": "policy.agent-sign-in", "agents.signin.cancel.v1": "none",
+  // Only for the sign-in this phone started with a passkey, and only while it waits for one.
+  "agents.signin.code.v1": "none",
   "update.status.v1": "none", "update.start.v1": "update.start", "update.cancel.v1": "update.cancel", "update.rollback.v1": "update.rollback",
   "workflow.list": "none", "workflow.open": "none", "workflow.preview": "none", "workflow.confirm": "flow.workflow",
   "workflow.change": "workflow", "workflow.say": "none", "workflow.adjust": "none", "workflow.presets": "none",
@@ -44,9 +47,11 @@ const routes = {
   "roadmap.views": "none", "roadmap.item.create": "none", "roadmap.item.update": "none", "roadmap.move": "none",
   "roadmap.archive": "none", "roadmap.label": "none", "roadmap.dep": "none", "roadmap.comment": "none",
   "roadmap.promote.preview": "none", "roadmap.promote": "none",
+  "task.workflows": "none", "task.workflows.save": "policy.models",
   "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
   "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
-  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry",
+  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry", "task.recover": "policy",
+  "task.result.retry": "retry",
   "task.plan": "retry", "task.replan": "send-back", "task.decline": "decline", "task.steer": "none",
   "task.stop": "none", "task.pause": "none", "harness_problem.dismiss": "none",
   "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",
@@ -56,7 +61,7 @@ const routes = {
 } as const satisfies Record<string, Act>;
 
 export const cardActs = {
-  stop: "none", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "none",
+  stop: "none", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "policy",
   run_checks: "none", run_full_checks: "none", add_tests: "none",
   finding_send: "none", finding_resend: "none", memory_decide: "control", lead_about_you: "control",
   lead_identity: "control", task_archive: "restore", task_restore: "restore", suggestion_not_now: "none",
@@ -80,12 +85,15 @@ export function cardAct(kind: string, operation: unknown, question?: unknown): A
 
 export function phoneAct(method: string, params: Params): Act {
   if (!Object.hasOwn(routes, method)) throw Object.assign(Error("Not allowed."), { code: "route_not_allowed" });
+  if (method === "task.create" && typeof params.preset === "string" && params.preset.trim() !== "") return "workflow";
   if (method === "workflow.change") {
     const change = params.change as Params | undefined;
     if (change && (change.act === "option" || change.act === "pause" || change.act === "wait-to-merge")) return "workflow.tap";
   }
   if (method === "browser.open" && typeof params.url === "string" && params.url.trim() !== "") return "browser";
   if (method === "passkey.policy" && params.action === "fast") return "policy.fast";
+  if (method === "task.recover" && (params.action === "retry" || params.action === "recheck")) return "retry";
+  if (method === "task.recover" && params.action === "route") return "policy.models";
   if (method === "task.respond" && params.action === "release-hold") return "flow.release-hold";
   if (method === "task.archive" && params.challenge !== undefined) return "flow.task.archive";
   if (method === "task.pause" && params.mode === "resume") return "resume";

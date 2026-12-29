@@ -1355,6 +1355,10 @@ async function sendBack(id, note) {
     if (!/Updating the plan/.test(said) && refOf(child)?.plan === "requested") throw new Error(`the revision's Plan row doesn't say the plan is being updated: ${said.slice(0, 300)}`);
   }
   await plannerDrafted(child, "the planner's updated plan");
+  // The open page reloads itself with the finished plan. Going anywhere before that would race its reload.
+  // What it comes back as (the plan to approve, or its steps) differs, so only the old state has to be gone.
+  await page.waitForFunction(() => document.readyState === "complete"
+    && !/Updating the plan/.test(document.querySelector('.k-steprows .k-steprow[data-step-row="plan"]')?.textContent ?? ""), null, { timeout: 30_000 });
   return child;
 }
 const branchFile = (runId, file) => execFileSync("git", ["-C", repo, "show", `refs/heads/${rows(`SELECT branch FROM run WHERE id = ${runId}`)[0].branch}:${file}`], { encoding: "utf8" });

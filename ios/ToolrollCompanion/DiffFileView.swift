@@ -175,7 +175,7 @@ struct DiffFileView: View {
         .scrollDismissesKeyboard(.interactively)
         .composerBar {
             if let target = commenting {
-                LineCommentComposer(target: target, initial: review.draft(for: target.key)?.note ?? "",
+                LineCommentComposer(key: target.key, quote: target.quote, initial: review.draft(for: target.key)?.note ?? "",
                                     cancel: { commenting = nil }) { note in
                     if preview != nil {
                         let quote = DiffReviewEngine.messageQuote(path: target.key.path, start: target.key.line,

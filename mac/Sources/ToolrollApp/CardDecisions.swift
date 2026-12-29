@@ -63,8 +63,15 @@ extension WorkbenchStore {
         fromCard(task) { await self.answerQuestion(questionId: questionId, optionId: optionId, from: $0) }
     }
 
-    func sendBackFromCard(_ task: String, note: String) -> Task<Void, Never> {
-        fromCard(task) { await self.sendBackSelectedResult(note: note, from: $0) }
+    func sendBackFromCard(_ task: String, note: String, onSuccess: @escaping @MainActor () -> Void = {}) -> Task<Void, Never> {
+        let shown = selectedTaskId == task ? stepCards?.review : nil
+        return fromCard(task) { sender in
+            if let shown, self.stepCards?.review?.run != shown.run || self.stepCards?.review?.source != shown.source {
+                self.notice = WorkbenchNotice(kind: .refusal, message: "This result changed. Open it before sending feedback.")
+                return
+            }
+            if await self.sendBackSelectedResult(note: note, from: sender) { onSuccess() }
+        }
     }
 
     private func fromCard(_ task: String, _ send: @escaping @MainActor (Sender) async -> Void) -> Task<Void, Never> {

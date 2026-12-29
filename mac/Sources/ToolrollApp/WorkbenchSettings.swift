@@ -215,8 +215,14 @@ struct WorkbenchSettings: View {
         .accessibilityLabel(label)
     }
 
+    @State private var taskSettings = false
+
     private var general: some View {
         WorkspaceForm {
+            if store.activeProfile.isDemo || store.hasFullLocalSession {
+                Button("New task") { taskSettings = true }
+                    .sheet(isPresented: $taskSettings) { NewTaskSettings(source: store.taskSource).id(store.accountMark) }
+            }
             Section("Decisions") {
                 Toggle(isOn: Binding(
                     get: { store.decideController.isEnabled },

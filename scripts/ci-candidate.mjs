@@ -127,6 +127,8 @@ export function launch(state, command, { env, report = null, settle = async () =
     child.stdio[3]?.on("error", () => {});
     child.once("error", failed);
     child.once("exit", (code, signal) => {
+      // The shell itself was ended, so something signalled the whole group or user: name it, or the log shows only 128.
+      if (signal !== null) console.error(`the command was ended by ${signal}, not by its own failure`);
       void settle().then(() => {
         const finish = () => done({ code: code ?? (signal === null ? 1 : 128), report: size > REPORT_LIMIT ? null : Buffer.concat(chunks) });
         if (child.stdio[3] === undefined || child.stdio[3] === null || child.stdio[3].closed || child.stdio[3].destroyed) return finish();

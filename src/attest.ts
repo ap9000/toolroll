@@ -19,9 +19,9 @@
 
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { ownCommand } from "./toolroll-guard.js";
-import { locateProgram, personPath } from "./program-folders.js";
+import { resolveExecutable } from "./program-folders.js";
 import { execFile } from "node:child_process";
-import { realpathSync, statSync, accessSync, constants } from "node:fs";
+import { statSync } from "node:fs";
 import { ALL_CREDENTIAL_ENV, type ProviderId } from "./provider.js";
 import { RUNTIME_TOOLS } from "./model-catalog.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -113,14 +113,7 @@ export function unattestedWords(binary: string, installed: string, range: Attest
   return `${head} — \`toolroll models update ${toolId}\` only moves to the newest release and cannot downgrade; install a supported version with \`npm install -g ${tool.pkg}@${target}\``;
 }
 
-/** PATH resolution to ONE absolute realpath — the path the probe runs and
- * the path the gateway spawns (v3 B3: no second resolution). `path`: the
- * PATH searched (agent-detect.ts passes its own; the process's by default). */
-export function resolveExecutable(binary: string, path: string = personPath()): string | null {
-  const file = binary.includes("/") ? binary : locateProgram(binary, path);
-  if (file === null) return null;
-  try { accessSync(file, constants.X_OK); return realpathSync(file); } catch { return null; }
-}
+export { resolveExecutable };
 
 type CacheEntry = {
   realpath: string;

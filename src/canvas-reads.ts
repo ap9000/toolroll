@@ -853,7 +853,7 @@ export async function canvasScreenThumb(deps: CanvasReadDeps, scope: CanvasScope
  * own path), with a fixed environment and a deadline (killed past it). Elsewhere, an image already small enough is sent
  * as it is.
  */
-export async function sipsThumbnail(image: Buffer): Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }> {
+export async function sipsThumbnail(image: Buffer, edge: 400 | 720 = CANVAS_THUMB_PIXELS): Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }> {
   const mime = imageMime(image);
   if (mime === null) throw new CanvasReadError("unavailable", "That capture isn't an image.");
   let sips = false;
@@ -866,7 +866,7 @@ export async function sipsThumbnail(image: Buffer): Promise<{ bytes: Buffer; mim
   try {
     const input = join(dir, mime === "image/png" ? "in.png" : "in.jpg");
     writeFileSync(input, image, { mode: 0o600, flag: "wx" });
-    for (const [pixels, quality] of [[CANVAS_THUMB_PIXELS, 70], [Math.round(CANVAS_THUMB_PIXELS * 0.7), 55]] as const) {
+    for (const [pixels, quality] of [[edge, 70], [Math.round(edge * 0.7), 55]] as const) {
       const output = join(dir, `out-${pixels}.jpg`);
       await new Promise<void>((resolve, reject) => {
         execFile("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", String(quality), "-Z", String(pixels), input, "--out", output],

@@ -715,6 +715,16 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     expect(second.body).toMatchObject({ recorded: false, deduplicated: true });
     expect(openHarnessProblems(store)).toHaveLength(1);
     expect(openHarnessProblems(store)[0]!.body).toContain("Reported by Lead in turn #12 (task t-hp-lead):");
+    for (const [kind, target] of [["sandbox-refusal", "Toolroll"], ["missing-file", "toolroll.review"], ["tool-failure", "Toolroll: review queue"]] as const) {
+      const report = { kind, target, summary: "Review could not start", task: "t-hp-lead" };
+      const result = executeLeadTool(ctx, "report_harness_problem", report);
+      if (!result.ok) throw new Error(result.message);
+      const { key, hint } = result.body as { key: string; hint: string };
+      expect(hint).toMatch(/Toolroll/);
+      expect(hint).not.toMatch(/project|permissions|restore|test the tool/i);
+      expect(executeLeadTool(ctx, "report_harness_problem", report)).toMatchObject({ body: { deduplicated: true, hint } });
+      expect(openHarnessProblems(store).find(row => row.dedupeKey.startsWith(key + ":"))).toMatchObject({ recoveryHint: hint, reportCount: 2 });
+    }
   });
 
   test("registry tools stay in diagnostics, including old alerts, without changing the badge or hiding ambiguous targets", () => {

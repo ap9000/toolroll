@@ -5,6 +5,7 @@ import UserNotifications
 import LocalAuthentication
 import Network
 import Observation
+import struct ToolrollShared.FeedbackNote
 import struct ToolrollShared.LiveShelfModel
 import class ToolrollShared.LiveRead
 import class ToolrollShared.LiveRefreshCoalescer
@@ -15,6 +16,7 @@ import os
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
 import struct ToolrollShared.WorkflowList
+import struct ToolrollShared.WorkflowPresetsResponse
 import struct ToolrollShared.WorkflowEdit
 import struct ToolrollShared.WorkflowInput
 import struct ToolrollShared.WorkflowReview
@@ -478,6 +480,7 @@ final class CompanionAppState {
     @ObservationIgnored private var debugPatches: [String: [String: Any]] = [:]
     /// DEBUG-only: demo results shown with a failing check (`failed-check:<task>`), for journeys and screenshots.
     @ObservationIgnored private var debugFailedChecks: Set<String> = []
+    @ObservationIgnored private var slowPictures = false
     /// DEBUG-only: demo screenshots that fail the first time they're read (`--demo-picture-failure`).
     @ObservationIgnored private var debugFailedPictures: Set<Int> = ProcessInfo.processInfo.arguments.contains("--demo-picture-failure")
         ? [CompanionDemoResult.beforeArtifact, CompanionDemoResult.afterArtifact] : []
@@ -632,6 +635,41 @@ final class CompanionAppState {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         if change.role == "lead" { leadChat.leadSettingChanged() }
         return result
+    }
+
+    func agentSignIn(_ provider: String) async throws -> AgentSignIn {
+        try await fetch { try await $0.agentSignIn(provider) }
+    }
+
+    func cancelAgentSignIn(_ provider: String, id: String, pairing: String?) async throws -> AgentSignIn {
+        guard pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.cancelAgentSignIn(provider, id: id) }
+    }
+
+    /// Gives Claude's one-time code to the sign-in waiting on that Mac. It is never saved here.
+    func sendAgentSignInCode(_ provider: String, id: String, code: String, pairing: String?) async throws -> AgentSignIn {
+        guard pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        return try await fetch { try await $0.sendAgentSignInCode(provider, id: id, code: code) }
+    }
+
+    /// Starts an agent's own sign-in on the Mac on screen. Always a passkey of its own, never the unlocked session.
+    func startAgentSignIn(_ provider: String, pairing opened: String?) async throws -> AgentSignIn {
+        guard opened == chatScope else { throw CompanionMacRoutingError.notActive }
+        if isDemoMode { return await demoSource.startSampleSignIn(provider) }
+        guard !actionInFlight, supportsModels, canRunActions, let pairing = chatScope,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        let challenge = try await session.source.agentSignInChallenge(provider)
+        guard isCurrent(ticket, session), pairing == chatScope, AgentSignIn.matches(challenge, provider: provider) else {
+            throw ApprovalLocalRefusal("Update Toolroll in Settings to sign in from here.")
+        }
+        try Task.checkCancellation()
+        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        try Task.checkCancellation()
+        guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
+        // From here the Mac may already be starting it, so the answer is always read: closing the sheet stops it by its ID.
+        return try await Task { try await session.source.startAgentSignIn(provider, challenge: challenge.challenge, assertion: assertion) }.value
     }
 
     var whatsNewAvailability: WhatsNewAvailability {
@@ -1382,6 +1420,7 @@ final class CompanionAppState {
         macFeatures = hello.features ?? []
         connectionGeneration &+= 1
         connection = .connected
+        leadChat.attachmentLoader.macReachable()
         restartLiveEvents()
         if lockState == .open { Task { await self.payOwedLock() } }
         Task {
@@ -1520,6 +1559,7 @@ final class CompanionAppState {
         cancelPendingDisconnect()
         if !wasActive {
             leadChat.foreground()
+            leadChat.attachmentLoader.macReachable()
             if supportsChangeSessions, let session = sessions.active { await activity("foreground", session) }
         }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
@@ -1748,18 +1788,60 @@ final class CompanionAppState {
     /// `task.result` for the review on screen, from the Mac `scope` names (refused once another Mac is on screen).
     func resultEvidence(task: String, run: Int?, scope: String?) async throws -> TaskResultEvidence {
         #if DEBUG
+        if slowPictures, usesDemoData, task == CompanionDemoFixtures.reviewTask {
+            let shots = (1...8).map { ResultScreenshot(artifact: 9200 + $0, caption: "Sample screen \($0)", path: "sample-\($0).png", mime: "image/png", size: 4096) }
+            return TaskResultEvidence(version: 1, task: task, run: 38, screenshots: shots, checks: nil)
+        }
         if isDebugFrozen, debugFailedChecks.contains(task) { return try CompanionDemoResult.evidence(task: task, failedCheck: true) }
         #endif
         return try await chatFetch(scope: scope) { try await $0.taskResult(task: task, run: run) }
     }
 
     /// One screenshot's bytes (`task.result.image`, in pieces checked against its digest), from the same Mac.
-    func resultImage(task: String, run: Int, artifact: Int, scope: String?) async throws -> Data {
+    func resultImage(task: String, run: Int, artifact: Int, scope: String?, thumbnail: Bool = false) async throws -> Data {
         #if DEBUG
+        if usesDemoData, thumbnail, (!slowPictures || artifact == 9202), ProcessInfo.processInfo.arguments.contains("--demo-preview-refused") {
+            throw ResultImageError.malformed
+        }
+        if slowPictures, usesDemoData, (9201...9208).contains(artifact) {
+            return try await PictureReads.shared.load(opened: !thumbnail) {
+                try await DemoCompanionSource(latency: .seconds(1)).taskResultImage(task: task, run: run,
+                    artifact: artifact.isMultiple(of: 2) ? CompanionDemoResult.afterArtifact : CompanionDemoResult.beforeArtifact)
+            }
+        }
         if isDemoMode, debugFailedPictures.remove(artifact) != nil { throw ResultImageError.malformed }
         #endif
-        return try await chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) }
+        #if DEBUG
+        let wholeImage = usesDemoData || debugBenchSource != nil
+        #else
+        let wholeImage = usesDemoData
+        #endif
+        let small = thumbnail && macFeatures?.contains(ResultEvidenceFeature.thumbnail) == true
+        return try await PictureReads.shared.load(opened: !thumbnail) {
+            if wholeImage { return try await self.chatFetch(scope: scope) { try await $0.taskResultImage(task: task, run: run, artifact: artifact) } }
+            return try await ResultImageAssembler.load(thumbnail: small) { offset, preview in
+                try await self.picturePiece(scope: scope) {
+                    try await $0.imagePiece(task: task, run: run, artifact: artifact, offset: offset, thumbnail: preview)
+                }
+            }
+        }
     }
+
+    func picturePiece<T: Sendable>(scope: String?, _ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
+        try PictureReads.checkForeground(isActive)
+        do {
+            return try await chatFetch(scope: scope) { source in
+                try await PictureReads.checkForeground(self.isActive)
+                return try await read(source)
+            }
+        } catch is OfflineError {
+            try PictureReads.checkForeground(isActive)
+            guard scope == chatScope, !isTerminal, isPaired else { throw CompanionMacRoutingError.notActive }
+            throw OfflineError()
+        }
+    }
+
+    var pictureReachable: Int { leadChat.attachmentLoader.reachable }
 
     /// Whether this Mac supports confirming/dismissing allowlisted Lead chat cards (`chat.cards.v1`).
     var supportsChatCards: Bool {
@@ -1859,35 +1941,51 @@ final class CompanionAppState {
 
     /// The same, from a deck card's link or a started workflow's "Open run" card.
     func openFlowDecision(href: String) async -> String? {
-        SystemRouter.shared.cancelAlert()
-        do {
-            try await presentFlowDecision(href: href)
-            return nil
-        } catch let rpc as CompanionRPCError {
-            return rpc.message
-        } catch {
-            return "Couldn't read that card. Try again."
+        guard let ref = flowCardRef(href) else {
+            SystemRouter.shared.cancelAlert()
+            return "This workflow card is unavailable."
         }
+        return await openFlowDecision(flow: ref.flow, card: ref.card)
     }
 
-    func presentFlowDecision(href: String, current: () -> Bool = { true }) async throws {
-        guard let ref = flowCardRef(href) else { return }
-        let read = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
-        guard current() else { throw CancellationError() }
-        if supportsSkillWorkflows,
-           let session = try await fetch({ try await $0.workflowSkillRead(flow: ref.flow, card: ref.card) }).session {
-            guard current() else { throw CancellationError() }
-            activeSkillRun = LiveSkillRun(read: read, session: session, scope: chatScope)
+    func openFlowDecision(flow: Int, card: Int) async -> String? {
+        SystemRouter.shared.cancelAlert()
+        let started = epoch
+        return await FlowDecisionRunner.open(flow: flow, card: card, currentScope: { started == epoch ? chatScope : nil },
+            readCard: { scope in try await chatFetch(scope: scope) { try await $0.flowCard(flow: flow, card: card) } },
+            readSkill: { scope in try await flowSkill(flow: flow, card: card, scope: scope) },
+            present: showFlowDecision)
+    }
+
+    func presentFlowDecision(href: String, current: () -> Bool) async throws {
+        guard let ref = flowCardRef(href) else {
+            throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "This workflow card is unavailable.")
+        }
+        let started = epoch
+        try await FlowDecisionRunner.presentCard(flow: ref.flow, card: ref.card,
+            currentScope: { current() && started == epoch ? chatScope : nil },
+            readCard: { scope in try await chatFetch(scope: scope) { try await $0.flowCard(flow: ref.flow, card: ref.card) } },
+            readSkill: { scope in try await flowSkill(flow: ref.flow, card: ref.card, scope: scope) },
+            present: showFlowDecision)
+    }
+
+    private func flowSkill(flow: Int, card: Int, scope: String) async throws -> SkillStepSession? {
+        guard supportsSkillWorkflows else { return nil }
+        return try await chatFetch(scope: scope) { try await $0.workflowSkillRead(flow: flow, card: card) }.session
+    }
+
+    private func showFlowDecision(_ read: FlowCardRead, session: SkillStepSession?, scope: String) {
+        if let session {
+            activeSkillRun = LiveSkillRun(read: read, session: session, scope: scope)
         } else {
-            guard current() else { throw CancellationError() }
             flowDecision = read
         }
     }
 
     /// The workflows this Mac offers for a project: none when it's too old to run them, nil when it couldn't say.
-    func workflowPresets(project: String?) async -> [WorkflowPresetSummary]? {
-        guard supportsSkillWorkflows else { return [] }
-        return try? await fetch { try await $0.workflowPresets(project: project) }.presets
+    func workflowPresets(project: String, scope: String?) async throws -> WorkflowPresetsResponse {
+        guard supportsSkillWorkflows else { return WorkflowPresetsResponse(presets: []) }
+        return try await chatFetch(scope: scope) { try await $0.workflowPresets(project: project) }
     }
 
     func workflowSkillRead(_ run: LiveSkillRun) async throws -> SkillStepSession? {
@@ -3308,7 +3406,7 @@ final class CompanionAppState {
 
         case "replan":
             guard let taskId = choice.taskId else { return (false, "Missing task id.") }
-            let clean = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = FeedbackNote(note ?? "").text
             guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
             let ok = await runWorkControl(
                 task: taskId,
@@ -3324,7 +3422,7 @@ final class CompanionAppState {
             guard let taskId = choice.taskId, let runId = choice.runId else {
                 return (false, "Open the result to send it back.")
             }
-            let clean = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let clean = FeedbackNote(note ?? "").text
             guard !clean.isEmpty else { return (false, "Write a short note explaining what should change.") }
             guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
             let sourceKey = choice.source ?? ""
@@ -3405,7 +3503,7 @@ final class CompanionAppState {
             do {
                 let preview = try await owner.source.roadmapPromotePreview(itemId: itemId, repo: choice.digest ?? card.repo)
                 guard let repo = preview.repo, !repo.isEmpty else {
-                    return (false, "Choose a project on your Mac before turning this into a task.")
+                    return (false, "Open this item in Roadmap and choose a project under Turn into task.")
                 }
                 if let expectedVersion = choice.roadmapVersion, preview.itemVersion != expectedVersion {
                     await loadDecideDeck(quiet: true)
@@ -3788,10 +3886,29 @@ final class CompanionAppState {
         }
     }
 
+    func retryResult(_ cards: StepCards, on page: String) async {
+        guard let ask = cards.resultAsk, let run = cards.review?.run, ask.run == run, steps(page).value == cards,
+              ask.act == "review" || (ask.act == "checks" && cards.runChecks?.run == run),
+              let kind = ask.act == "review" ? "review" : cards.runChecks?.level else { return }
+        let task = cards.task.id
+        _ = await runWorkControl(task: page, action: .resultRetry(task: task, run: run, kind: kind, ask: ask),
+                                 confirmMessage: kind == "review" ? "Review queued." : "Checks queued.") { source, key in
+            try await source.retryResult(task: task, run: run, kind: kind, ask: ask, key: key)
+        }
+    }
+
     @discardableResult
     func recoverTask(_ edit: TaskRecovery, on page: String) async -> Bool {
         guard steps(page).value?.recovery == edit.request else { return false }
-        return await runWorkControl(task: page, action: .recover(edit), confirmMessage: "Saved.") { source, key in
+        #if DEBUG
+        if isDemoMode, page == CompanionDemoFixtures.reviewTask, edit.request.kind == "finding", debugPatches[page]?["findings"] != nil {
+            if edit.request.finding == 2 { applyOneDebugState("decide-finding") }
+            else { debugPatches[page] = nil }
+            await loadSteps(page, quiet: true)
+            return true
+        }
+        #endif
+        return await runWorkControl(task: page, action: .recover(edit), confirmMessage: edit.request.confirmation) { source, key in
             try await source.recoverTask(edit, key: key)
         }
     }
@@ -3871,8 +3988,7 @@ final class CompanionAppState {
 
     @discardableResult
     func approveAndBuild(taskId: String, terms: ApprovalTerms, note: String?) async -> Bool {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let cleanNote = FeedbackNote(note ?? "").optionalText
         guard let outcome = await performApprovalResult(.approve(task: taskId, digest: terms.key, note: cleanNote), shownTerms: terms) else {
             return false
         }
@@ -3914,8 +4030,7 @@ final class CompanionAppState {
 
     @discardableResult
     func planDifferently(taskId: String, cards: StepCards, note: String?) async -> Bool {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let cleanNote = FeedbackNote(note ?? "").optionalText
         if let stopped = cards.planStopped {
             if let cleanNote, canRunActions {
                 guard let owner = actOwner() else {
@@ -3947,8 +4062,8 @@ final class CompanionAppState {
 
     @discardableResult
     func declineDecision(taskId: String, cards: StepCards, note: String?, onOpenOnMac: () -> Void) async -> Bool {
-        let trimmed = note?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanNote = (trimmed?.isEmpty == false) ? trimmed : nil
+        let feedback = FeedbackNote(note ?? "")
+        let cleanNote = feedback.optionalText
         if let run = cards.liveRun {
             if let cleanNote, canRunActions, let owner = actOwner() {
                 _ = try? await steerTask(taskId: taskId, run: run, note: cleanNote, owner: owner)
@@ -3962,7 +4077,10 @@ final class CompanionAppState {
                 _ = try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
             }
         }
-        // An unstarted task: the Mac's task.decline declines it with the note (never through chat).
+        guard feedback.fitsDecline else {
+            setNotice(.init(kind: .failed, text: "Shorten the note to \(FeedbackNote.declineLimit) characters to decline."), for: taskId)
+            return false
+        }
         return await runWorkControl(
             task: taskId,
             action: .decline(task: taskId, note: cleanNote),
@@ -4072,7 +4190,7 @@ final class CompanionAppState {
         var change: TaskChange?
         do {
             switch action {
-            case .recover(let edit) where edit.request.kind != "plan" && supportsChangeSessions:
+            case .recover(let edit) where edit.request.usesTaskChallenge && supportsChangeSessions:
                 change = try TaskChange(edit)
             case .filing(let task, let stamp, .archive) where supportsChangeSessions:
                 change = TaskChange(archive: task, stamp: stamp)
@@ -4970,8 +5088,34 @@ final class CompanionAppState {
                 "text": closed ? "Should large replies use the same limit for each account?" : "Keep the lock or re-enable recall?"]
             if closed { ask["closed"] = "The build ended without an answer." }
             debugPatches[task, default: [:]]["agentQuestion"] = ask
+        case "slow-pictures":
+            slowPictures = true
+        case "review-running":
+            debugPatches[CompanionDemoFixtures.reviewTask] = ["review": NSNull(), "cards": [],
+                "resultAsk": ["act": "wait", "label": "", "sentence": "The automatic review is running."]]
+        case "decide-finding", "two-findings", "gone-finding":
+            let task = CompanionDemoFixtures.reviewTask
+            let id = state == "two-findings" ? 2 : 1
+            let gone = state == "gone-finding"
+            let rows: [[String: Any]] = (1...id).reversed().map { n in
+                ["id": n, "source": "build-review", "from": "Reviewer", "severity": "High", "state": "with-person",
+                 "file": gone ? "src/old-reader.ts" : "src/framing.ts", "line": n * 24,
+                 "summary": n == 2 ? "A long reply could make other messages wait." : "A reply at the size limit could lose its last character."]
+            }
+            let reply = id == 2 ? "Large replies now share the link with other messages." : "The last character is included in the byte count."
+            var ask = ["act": "decide", "label": "Decide", "sentence": "The reviewer and builder couldn’t agree, so decide whether this needs a fix.", "reply": reply]
+            if gone { ask["changed"] = "The file this points to is gone in this version." }
+            let recovery: [String: Any] = ["kind": "finding", "task": task, "finding": id, "round": 2, "run": 38,
+                "head": "1276aaf", "digest": "fixture", "summary": (rows[0]["summary"] as? String ?? "") + "\n\n" + reply]
+            debugPatches[task] = ["resultAsk": ask, "recovery": recovery, "findings": rows, "earlier": gone ? [id] : []]
         case "held-task":
             debugPatches["t-auth-refresh"] = ["cards": [], "releasable": ["id": 4, "reason": "Paused until the cookie settings are confirmed.", "digest": "fixture"] as [String: Any]]
+        case "blocked-task":
+            debugPatches["t-auth-refresh"] = ["recovery": [
+                "kind": "route", "task": "t-auth-refresh", "digest": "fixture",
+                "summary": "Choose a builder for this task. You’ll review the plan before it starts.",
+                "choices": [["id": "claude|claude-opus-5-6", "label": "Claude · claude-opus-5-6"]],
+            ] as [String: Any]]
         case "protected" where parts.count >= 2:
             debugPatches[parts[1], default: [:]]["passkey"] = [
                 "protectedWork": true, "release": false, "protectedPaths": ["src/companion/framing.ts"],
@@ -5391,7 +5535,7 @@ extension CompanionAppState {
             let result = try await session.source.changeFast(on: on, digest: digest, challenge: challenge.challenge, assertion: assertion)
             guard isCurrent(ticket, session) else { return nil }
             await refreshPasskeyStatus()
-            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check the current Fast setting on your Mac."
+            return result.ok && passkeyStatus?.fast?.on == on ? nil : "Check Fast in Settings → Approvals and safety."
         } catch is CancellationError {
             return nil
         } catch {

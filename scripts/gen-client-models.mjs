@@ -155,6 +155,7 @@ const PATH_TYPE_NAMES = {
   // Step cards
   "responses.stepCards": { rust: "StepCards", swift: "StepCards" },
   "responses.stepCards.recovery": { rust: "StepRecovery", swift: "StepRecovery" },
+  "responses.stepCards.recovery.choices[]": { rust: "RecoveryChoice", swift: "RecoveryChoice" },
   "responses.stepCards.task": { rust: "StepTask", swift: "StepTask" },
   "responses.stepCards.waitsFor[]": { rust: "LinkedWords", swift: "LinkedWords" },
   "responses.stepCards.models[]": { rust: "TaskStepModel", swift: "StepModel" },
@@ -673,7 +674,7 @@ const RUST_SERDE_DEFAULT_FN = {
   "Waiting.attempt": "crate::model_helpers::build_attempt",
 };
 
-const RUST_NO_DENY_UNKNOWN = new Set(["LiveRecord"]);
+const RUST_NO_DENY_UNKNOWN = new Set(["LiveRecord", "StepRecovery"]);
 const RUST_NO_DEBUG = new Set(["ApprovalCard", "SessionCookie", "LinkRedemption"]);
 const RUST_FORCE_BOOL_OK = new Set(["WindowRead", "WindowMissing"]);
 
@@ -1052,11 +1053,10 @@ function generateRust(contract, schemas, ir) {
         : "Debug, Clone, PartialEq, Serialize, Deserialize";
       lines.push(`#[derive(${deriveList})]`);
       const hasCamel = t.fields.some(f => toSnakeCase(f.name) !== f.name);
-      if (hasCamel) {
-        lines.push('#[serde(deny_unknown_fields, rename_all = "camelCase")]');
-      } else {
-        lines.push("#[serde(deny_unknown_fields)]");
-      }
+      const attributes = [];
+      if (!RUST_NO_DENY_UNKNOWN.has(t.name)) attributes.push("deny_unknown_fields");
+      if (hasCamel) attributes.push('rename_all = "camelCase"');
+      if (attributes.length) lines.push(`#[serde(${attributes.join(", ")})]`);
       lines.push(`pub struct ${t.name} {`);
       for (const f of t.fields) {
         if (f.name === "ok" && !RUST_FORCE_BOOL_OK.has(t.name) && f.rawSchema?.const === true) {

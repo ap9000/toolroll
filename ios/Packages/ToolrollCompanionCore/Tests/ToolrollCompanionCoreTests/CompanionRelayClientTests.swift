@@ -8,9 +8,12 @@ import Testing
 @Test("Connect runs the handshake and device.hello, then validates the hello's identity")
 func connectAndHello() async throws {
     let h = try Harness()
+    await h.client.setConfirmation { _, _, _ in nil }
     let hello = try await h.connect()
     #expect(hello.workspaceLabel == "Studio Mac")
     #expect(await h.mac.methods == ["device.hello"])
+    let features = await h.mac.params.first?["features"]
+    #expect(features?.contains("task.recovery.v1") == true)
     #expect(await h.client.isConnected)
 }
 

@@ -139,6 +139,7 @@ public protocol CompanionDataSource: Sendable {
     /// `task.result`: the result run's proof screenshots and check output (`run` nil: the task's current result).
     func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence
     /// `task.result.image`: one screenshot of that run, read in pieces and checked against its digest.
+    func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece
     func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data
 
     // MARK: Wave 2 controls and lead cards (work.v2 / chat.cards.v1, CompanionWorkSource.swift)
@@ -148,6 +149,7 @@ public protocol CompanionDataSource: Sendable {
     func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult
     /// `task.unhold`: lifts the exact hold the person saw.
     func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult
+    func retryResult(task: String, run: Int, kind: String, ask: ResultAsk, key: String) async throws
     func recoverTask(_ request: TaskRecovery, key: String) async throws
     /// `task.requeue`: retries the exact build and plan the person saw.
     func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult
@@ -238,6 +240,8 @@ public protocol CompanionDataSource: Sendable {
     func workflowSay(_ read: WorkflowAskRead) async throws -> WorkflowSaid
     func workflowAdjust(_ ask: WorkflowAdjustAsk) async throws -> WorkflowAdjusted
     func workflowAdjust(_ read: WorkflowAdjustRead) async throws -> WorkflowAdjusted
+    func taskWorkflows(project: String, before: Int?) async throws -> NewTaskOptions
+    func saveTaskWorkflows(_ change: NewTaskOptions.Change) async throws
     func workflowPresets(project: String?) async throws -> WorkflowPresetsResponse
     func workflowSkillRead(flow: Int, card: Int) async throws -> SkillStepReadResponse
     func workflowSkillAct(flow: Int, card: Int, action: SkillStepAction) async throws -> SkillStepActionResponse
@@ -287,6 +291,11 @@ public protocol CompanionDataSource: Sendable {
     func agentSettings(project: String, check: Bool) async throws -> AgentSettings
     func modelChallenge(_ change: ModelChange) async throws -> ApprovalChallengeResponse
     func setModel(_ change: ModelChange, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSettings
+    func agentSignIn(_ provider: String) async throws -> AgentSignIn
+    func agentSignInChallenge(_ provider: String) async throws -> ApprovalChallengeResponse
+    func startAgentSignIn(_ provider: String, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSignIn
+    func cancelAgentSignIn(_ provider: String, id: String) async throws -> AgentSignIn
+    func sendAgentSignInCode(_ provider: String, id: String, code: String) async throws -> AgentSignIn
 
     func updateStatus() async throws -> UpdateStatus
     func updateChallenge(action: UpdateActionKind, attemptId: String?, from: String?, to: String?, when: UpdateWhen?, at: String?, escalate: Bool?) async throws -> ApprovalChallengeResponse
@@ -378,6 +387,8 @@ public extension CompanionDataSource {
     func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
     }
+
+    func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece { throw ResultImageError.malformed }
 
     func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
@@ -671,6 +682,7 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     private struct ResultImageParams: Encodable, Sendable {
+        let thumbnail: Bool?
         let task: String
         let run: String
         let artifact: Int
@@ -682,9 +694,17 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("task.result", params: ResultParams(task: task, run: run.map(String.init)))
     }
 
+    public func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece {
+        let params = ResultImageParams(thumbnail: thumbnail ? true : nil, task: task, run: String(run), artifact: artifact,
+                                       offset: offset, length: ResultImageAssembler.pieceBytes)
+        let piece = try await client.call("task.result.image", params: params, as: ResultImagePiece.self)
+        guard piece.artifact == artifact, !thumbnail || piece.total <= ResultImageAssembler.pieceBytes else { throw ResultImageError.malformed }
+        return piece
+    }
+
     public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         try await ResultImageAssembler.assemble { offset in
-            try await client.call("task.result.image", params: ResultImageParams(task: task, run: String(run), artifact: artifact, offset: offset, length: ResultImageAssembler.pieceBytes), as: ResultImagePiece.self)
+            try await imagePiece(task: task, run: run, artifact: artifact, offset: offset, thumbnail: false)
         }
     }
 
@@ -1386,6 +1406,7 @@ public struct DemoCompanionSource: CompanionDataSource {
     }
 
     let sampleLead = DemoLeadChoices()
+    let sampleSignIn = DemoAgentSignIn()
     /// Simulated latency, so loading states are real in the demo too.
     private let latency: Duration
     private let recordInterval: Duration

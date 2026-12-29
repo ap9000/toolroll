@@ -151,7 +151,13 @@ public struct LiveShelfModel: Equatable, Sendable {
         public var project: String?
         public var lane: String?
 
-        public init(expanded: Bool = true) { self.expanded = expanded }
+        private let resting: Bool
+
+        /// `resting` is how the shelf comes back after its work has all finished.
+        public init(expanded: Bool = true, resting: Bool = true) {
+            self.expanded = expanded
+            self.resting = resting
+        }
 
         public mutating func back() {
             if project == nil { expanded = false }
@@ -167,7 +173,7 @@ public struct LiveShelfModel: Equatable, Sendable {
         }
 
         public mutating func reconcile(_ model: LiveShelfModel) {
-            if model.projects.isEmpty { self = .init(); return }
+            if model.projects.isEmpty { self = .init(expanded: resting, resting: resting); return }
             if expanded && Set(order) != Set(model.projects.map(\.id)) {
                 order = model.projects.map(\.id)
             }

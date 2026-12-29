@@ -1208,6 +1208,7 @@ post("tasks", "task.act.keep-grown", `^\\/t\\/${TASK}\\/keep-grown$`, { project:
 // Findings, a failed check's repair, before-and-after evidence: a person's acts from a browser, none of them an approval.
 post("tasks", "task.act.follow-through", `^\\/t\\/${TASK}\\/follow-through$`, { project: "task", limited: "resource", sample: "/t/one/follow-through", callers: ["cookie"], ...approver("An approver acts on a finding.", "/tasks") });
 post("tasks", "task.act.hold", `^\\/t\\/${TASK}\\/hold$`, { project: "task", limited: "resource", sample: "/t/one/hold" });
+post("tasks", "task.act.place", `^\\/t\\/${TASK}\\/place$`, { project: "task", sample: "/t/one/place", callers: ["cookie"], ...operator("Only an operator can assign an unplaced task.") });
 post("tasks", "task.act.unhold", `^\\/t\\/${TASK}\\/unhold$`, { project: "task", limited: "resource", sample: "/t/one/unhold" });
 post("tasks", "task.act.requeue", `^\\/t\\/${TASK}\\/requeue$`, { project: "task", limited: "resource", sample: "/t/one/requeue" });
 post("tasks", "task.act.cancel", `^\\/t\\/${TASK}\\/cancel$`, { project: "task", limited: "resource", sample: "/t/one/cancel" });

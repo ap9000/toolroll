@@ -77,6 +77,7 @@ public struct DecideDeckMacView: View {
         }
         .sheet(item: $controller.notePrompt) { prompt in
             notePromptSheet(prompt)
+                .onAppear { noteDraft = controller.draft(for: prompt) }
                 .background { if themed { colors.surfaceWindow } }
         }
     }
@@ -468,20 +469,24 @@ public struct DecideDeckMacView: View {
                 .frame(height: 92)
                 .padding(6)
                 .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            let feedback = FeedbackNote(noteDraft)
+            FeedbackCount(feedback)
+            if let reason = controller.reasonBanner {
+                Text(reason).font(DesignTokens.typeFootnote)
+            }
             HStack {
                 Spacer()
                 Button("Cancel") {
                     noteDraft = ""
-                    controller.notePrompt = nil
+                    controller.cancelNote()
                 }
                 .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
                 Button("Send back") {
-                    let note = noteDraft
-                    noteDraft = ""
-                    controller.submitNotePrompt(note: note)
+                    controller.submitNotePrompt(note: noteDraft)
+                    if controller.notePrompt == nil { noteDraft = "" }
                 }
                 .buttonStyle(RoadmapButtonStyle(.primary, compact: false))
-                .disabled(noteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(!feedback.canSend)
                 .keyboardShortcut(.return, modifiers: [.command])
             }
         }

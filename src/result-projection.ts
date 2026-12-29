@@ -42,6 +42,7 @@ import { SCREENSHOT_CAPTURE, structuredHandoffView, terminalDiffView, type Agent
 import { ADD_TESTS_ACTION, followUpChecksOf, type FollowUpCheck } from "./result-follow-ups.js";
 import { evidenceHealthOf, evidenceProblemDetailsOf, evidenceResultStatusOf, isRevisionFeedback, RESULT_TABS, resultFactsAttributeMap, resultLeadOf, revisionBatchOf, revisionSourceOf, type ResultScreenshot, type ResultTab, type SharedResultFacts } from "./result-review.js";
 import { UNCONFIRMED_PREFIX } from "./findings.js";
+import { notReviewedWords } from "./review-words.js";
 import { findingWords, type BuildReviewView } from "./review-switch.js";
 import type { RunEfficiency } from "./run-efficiency.js";
 import { parseReport, type ReportItem } from "./scout-report.js";
@@ -534,15 +535,22 @@ function sharedResultFactsOf(
   };
 }
 
+export function resultScreenshotPath(run: Run, artifact: Artifact) {
+  if (artifact.kind !== "screenshot" || artifact.run !== run.id) return;
+  const check = CHECK_SCREENSHOT_CAPTURE.exec(artifact.capture);
+  if (check && check[2] !== run.headRevision) return;
+  const path = check?.[1] ?? SCREENSHOT_CAPTURE.exec(artifact.capture)?.[1];
+  return path === undefined ? undefined : { path, fromCheck: check !== null };
+}
+
 export function screenshotView(run: Run, screenshotArtifacts: Artifact[], root: string, proof: ParsedProof | null,
   verify: typeof verifyArtifact) {
   // Two names cleaned to the same words don't say whose caption it is.
   const captionFor = (path: string): string => { const said = proof?.screenshots.filter(one => one.path === path) ?? []; return said.length === 1 ? said[0]!.caption : path; };
   const screenshots = screenshotArtifacts.flatMap((artifact): ResultScreenshot[] => {
-    const fromCheck = CHECK_SCREENSHOT_CAPTURE.exec(artifact.capture);
-    if (fromCheck !== null && fromCheck[2] !== run.headRevision) return [];
-    const path = fromCheck?.[1] ?? SCREENSHOT_CAPTURE.exec(artifact.capture)?.[1];
-    if (path === undefined) return [];
+    const shot = resultScreenshotPath(run, artifact);
+    if (!shot) return [];
+    const { path, fromCheck } = shot;
     let problem: string | null = null;
     try {
       const read = verify(root, artifact);
@@ -550,7 +558,7 @@ export function screenshotView(run: Run, screenshotArtifacts: Artifact[], root: 
     } catch {
       problem = "the file could not be read";
     }
-    return [{ path, caption: fromCheck !== null ? `From Checks: ${path.slice("evidence/checks/".length)}` : captionFor(path), artifactId: artifact.id, sha256: artifact.sha256, problem }];
+    return [{ path, caption: fromCheck ? `From Checks: ${path.slice("evidence/checks/".length)}` : captionFor(path), artifactId: artifact.id, sha256: artifact.sha256, problem }];
   });
   const stored = new Set(screenshots.map(one => one.path));
   const uncapturedScreenshots = (proof?.screenshots ?? []).map(one => one.path).filter(path => !stored.has(path));
@@ -1066,8 +1074,8 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
   if (current == null) attention.push(...receipt.caveats.filter(caveat => !historicalAssessmentReason(caveat) && !attention.some(problem => problem.includes(caveat))));
   attention.push(...(handoff?.followUps ?? []).map(one => `Follow-up: ${one}`));
   const automatic = detail.automaticReview ?? null;
-  if (automatic !== null && automatic.sentBackAs === null) {
-    const reviewed = [...(automatic.state === "not-reviewed" ? [`Not reviewed: ${automatic.reason ?? "the automatic review did not finish"}.`] : automatic.reason?.startsWith(UNCONFIRMED_PREFIX) === true ? [automatic.reason] : []), ...automatic.high.map(one => `Review: ${findingWords(one)}`)];
+  if (automatic !== null && (automatic.state === "not-reviewed" || automatic.sentBackAs === null)) {
+    const reviewed = [...(automatic.state === "not-reviewed" ? [notReviewedWords(automatic.reason)] : automatic.reason?.startsWith(UNCONFIRMED_PREFIX) === true ? [automatic.reason] : []), ...automatic.high.map(one => `Review: ${findingWords(one)}`)];
     for (const line of reviewed) if (!attention.includes(line)) attention.push(line);
   }
   if (publication !== null && publication.state === "failed" && taskStatus === null) {

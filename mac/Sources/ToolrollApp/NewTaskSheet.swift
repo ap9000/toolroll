@@ -11,15 +11,13 @@ public struct NewTaskSheet: View {
     @State private var details: String = ""
     @State private var project: String = ""
     @State private var planFirst: Bool = true
-    @State private var selectedPresetId: String?
-    @State private var presets: [WorkflowPresetSummary] = []
-    @State private var presetsProject: String?
+    @State private var workflows: TaskWorkflowSelection
     @State private var customizing: WorkflowPresetSummary?
     @FocusState private var titleFocused: Bool
 
     public init(store: WorkbenchStore, preset: String? = nil) {
         self.store = store
-        _selectedPresetId = State(initialValue: preset)
+        _workflows = State(initialValue: TaskWorkflowSelection(preset))
     }
 
     public var body: some View {
@@ -44,15 +42,14 @@ public struct NewTaskSheet: View {
                     .onSubmit { submit() }
             }
 
-            if !store.allProjects.isEmpty {
+            if !store.taskSource.projects.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Project")
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(ToolrollPalette.muted)
                     Picker("", selection: $project) {
-                        Text("Default project").tag("")
-                        ForEach(store.allProjects, id: \.self) { proj in
-                            Text(proj).tag(proj)
+                        ForEach(store.taskSource.projects, id: \.id) { proj in
+                            Text(proj.name).tag(proj.id)
                         }
                     }
                     .labelsHidden()
@@ -72,12 +69,12 @@ public struct NewTaskSheet: View {
                     .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
-            if !project.isEmpty, !presets.isEmpty {
-                WorkflowPresetPicker(presets: presets, selectedPresetId: $selectedPresetId,
-                                     onCustomize: canCustomize ? { customizing = $0 } : nil)
+            if !project.isEmpty {
+                TaskWorkflowField(workflows, project: project, source: store.taskSource,
+                                  customize: canCustomize ? { customizing = $0 } : nil)
             }
 
-            if preset == nil {
+            if preset == nil && ready {
                 HStack(spacing: 8) {
                     Toggle("Plan first", isOn: $planFirst)
                         .toggleStyle(.checkbox)
@@ -94,6 +91,7 @@ public struct NewTaskSheet: View {
 
             if let problem = draft.problem {
                 Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+                if !project.isEmpty, problem.localizedCaseInsensitiveContains("workflow changed") { Button("Reload workflows") { Task { await loadPresets() } } }
             }
 
             HStack {
@@ -108,7 +106,7 @@ public struct NewTaskSheet: View {
                     submit()
                 }
                 .buttonStyle(KitButtonStyle(.primary))
-                .disabled(draft.isEmpty || draft.isSending)
+                .disabled(!ready || draft.isEmpty || draft.isSending)
             }
         }
         .disabled(draft.isSending)
@@ -116,7 +114,11 @@ public struct NewTaskSheet: View {
         .frame(width: 520)
         .background(ToolrollPalette.paper)
         .onAppear {
-            project = store.selectedProject ?? ""
+            let choices = store.taskSource.projects
+            if project.isEmpty {
+                let current = store.selectedProject ?? store.activeProject
+                project = choices.first { $0.id == current || $0.name == current }?.id ?? choices.first?.id ?? ""
+            }
             titleFocused = true
         }
         .task(id: project) { await loadPresets() }
@@ -125,32 +127,49 @@ public struct NewTaskSheet: View {
         }
     }
 
-    private var preset: WorkflowPresetSummary? {
-        project.isEmpty ? nil : presets.first { $0.id == selectedPresetId }
-    }
-
-    private var canCustomize: Bool {
-        presetsProject == project && (store.activeProfile.isDemo || store.isLocalSession && store.client != nil)
-    }
+    private var ready: Bool { project.isEmpty ? store.taskSource.projects.isEmpty : workflows.ready(project) }
+    private var preset: WorkflowPresetSummary? { project.isEmpty ? nil : workflows.preset }
+    private var canCustomize: Bool { ready && (store.activeProfile.isDemo || store.hasFullLocalSession) }
 
     private func loadPresets() async {
         guard !project.isEmpty else { return }
-        let asked = project
-        var read: [WorkflowPresetSummary]? = []
-        if store.activeProfile.isDemo {
-            read = WorkflowPresetSummary.builtInPresets
-        } else if let client = store.client, let path = store.resolvedProjectPath(for: asked) {
-            read = try? await client.workflowPresets(project: path).presets
-        }
-        guard !Task.isCancelled, asked == project else { return }
-        if read == nil, presetsProject == asked { return }
-        presets = read ?? []
-        presetsProject = asked
+        await workflows.load(store.taskSource, project: project)
     }
 
     private func submit() {
+        guard ready else { return }
         let trimmed = details.trimmingCharacters(in: .whitespacesAndNewlines)
         store.submitTaskDraft($draft, project: project.isEmpty ? nil : project, planFirst: planFirst && preset == nil,
                               details: trimmed, preset: preset)
+    }
+}
+
+extension WorkbenchStore {
+    var taskSource: TaskWorkflowSource {
+        if activeProfile.isDemo {
+            let names = Set(allProjects + ["api-gateway", "toolroll", "web-console"]).sorted()
+            return .demo(names.map { ($0, $0) })
+        }
+        let known = projectsRead?.projects ?? []
+        let projects = known.map { project in
+            (project.path, known.filter { $0.name == project.name }.count > 1 ? project.path : project.name)
+        }
+        let items = projects.isEmpty ? allProjects.map { (resolvedProjectPath(for: $0) ?? $0, $0) } : projects
+        let account = accountMark
+        return TaskWorkflowSource(projects: items, read: { [client] project, before in
+            guard self.accountMark == account, let client else { throw CancellationError() }
+            guard self.isLocalSession else { return WorkflowPresetsResponse(presets: []) }
+            let result = try await client.workflowPresets(project: project, before: before)
+            guard self.accountMark == account else { throw CancellationError() }
+            return result
+        }, save: { [client] change, password in
+            guard let client, await client.canConfirmWorkflow, self.client === client,
+                  self.accountMark == account, self.hasFullLocalSession else { throw CancellationError() }
+            let data = try JSONSerialization.data(withJSONObject: ["all": change.all, "starts": change.starts])
+            let json = String(decoding: data, as: UTF8.self)
+            do {
+                _ = try await client.updateModels(digest: change.digest, fields: ["scope": change.project, "new-task": json], password: password)
+            } catch ToolrollClientError.passwordRequired { throw TaskSettingsError.password }
+        })
     }
 }

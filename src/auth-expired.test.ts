@@ -519,6 +519,15 @@ describe("sign-in pauses", () => {
     // Resuming again is a no-op: no second message.
     expect(liftAuthPause(store, "claude", "person", "alex", at(6_000))).toBeNull();
     expect(authNotices().filter(one => one["kind"] === "auth-restored")).toHaveLength(1);
+    store.saveApprover("sam", "s".repeat(64), T0);
+    for (const how of ["person", "probe", "run"] as const) {
+      failAuth("another-" + how, "claude", at(7_000));
+      const alerts = () => store.listNotifications().filter(one => one.kind === "auth-expired");
+      expect(alerts()).toHaveLength(2);
+      expect(alerts().map(one => one.recipient)).toEqual(expect.arrayContaining(["alex", "sam"]));
+      liftAuthPause(store, "claude", how, "alex", at(8_000));
+      expect(alerts()).toEqual([]);
+    }
     expect(store.handle.prepare("SELECT action FROM action_ledger WHERE actor = 'alex'").all().map(one => one["action"])).toContain("resumed Claude after a sign-in pause");
   });
 

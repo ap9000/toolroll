@@ -785,7 +785,7 @@ struct DirectChatView: View {
 
     private func row(_ text: String, role: ChatRole, number: Int, agent: String? = nil, streaming: Bool = false) -> some View {
         ChatMessageRow(item: .message(PhoneChatMessage(id: number, role: role, text: text, createdAt: "")),
-                       leadName: agent ?? snapshot?.chat.agent ?? "", onOpenTask: { _ in }, onOpenOnMac: { _ in },
+                       leadName: agent ?? snapshot?.chat.agent ?? "", onOpenTask: { _ in },
                        onRetry: { _ in }, onEdit: { _ in }, onRemove: { _ in }, loader: chat.attachmentLoader,
                        cacheScope: "direct:\(id)", streaming: streaming)
             .equatable()

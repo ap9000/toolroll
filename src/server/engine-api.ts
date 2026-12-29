@@ -1,3 +1,5 @@
+import { placementOffer } from "../native-recovery.js";
+import { phoneHold, taskQuestion } from "../companion/task-question.js";
 import { leadOpening, openingFor } from "../thread-opening.js";
 import { sessionYesPossible } from "./send-back-build.js";
 /**
@@ -494,10 +496,26 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const keys = [...url.searchParams.keys()];
     const withChoices = url.searchParams.get("choices") === "1";
     if (keys.some(key => key !== "choices") || keys.length > 1 || (keys.length === 1 && !withChoices)) return refusal(response, 400, "request");
+    const taskRecovery = ctx.request.headers["x-toolroll-features"]?.toString().split(",").some(value => value.trim() === "task.recovery.v1") === true;
     const family = familyAt(url, "steps");
-    if (family === null) return refusal(response, 404, "task");
+    if (family === null || (!taskRecovery && family.problem !== null)) return refusal(response, 404, "task");
+    const canRecover = taskRecovery && who.via === "cookie" && who.role === "approver";
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices,
-      canRecover: who.via === "cookie" && who.role === "approver" });
+      taskRecovery, canRecover });
+    if (canRecover && !family.problem && !payload.movedToRoadmap && family.current.state !== "cancelled") {
+      if (who.authority === "local-owner" && payload.recovery?.kind === "unlink") delete payload.recovery;
+      const { refId, repo, id: task } = family.current;
+      if (repo === null) {
+        const placement = placementOffer(store, task, who.name, ctx.now, runtime);
+        if (placement) payload.recovery = placement.offer;
+      }
+      const ask = taskQuestion(store, refId, repo, payload.liveRun);
+      if (ask && !ask.closed) payload.recovery = { kind: "reply", task, run: ask.run, target: String(ask.id), digest: ask.digest, summary: ask.text };
+      if (!payload.recovery && !payload.held) {
+        const hold = phoneHold(store, refId, repo, ctx.now);
+        if (hold) payload.recovery = { kind: "unhold", task, target: String(hold.id), digest: hold.digest, summary: hold.reason };
+      }
+    }
     if (family.problem === null) Object.assign(payload, openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, payload.latestRun));
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;

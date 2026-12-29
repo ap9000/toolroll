@@ -3,6 +3,7 @@
  * approval step, and its steps can be changed like any other's.
  */
 
+import { reachableWithout } from "./flow-reach.js";
 import { builtinSkillOf } from "./builtin-skills-catalog.js";
 import { KIND_COLORS, type FlowColor, type FlowDefinition, type FlowStage, type FlowStageKind, type FlowZone } from "./contracts/flow.js";
 import type { SkillUIPrimitive } from "./contracts/skill-primitives.js";
@@ -210,13 +211,26 @@ export function workflowPresetOf(id: string): WorkflowPreset | null {
   return WORKFLOW_PRESETS.find((preset) => preset.id === id || preset.templateId === id) ?? null;
 }
 
+export function approvalWarning({ stages, start }: FlowDefinition) {
+  const human = (stage: FlowStage) => stage.kind === "approval" && !stage.subagent && !stage.limit?.to;
+  const reached = reachableWithout(stages, start, () => false);
+  if (!stages.some(stage => reached.has(stage.id) && human(stage))) return "No approval step";
+  const before = reachableWithout(stages, start, human);
+  const actions = ["check", "pull-request", "update", "notify", "request", "email", "tool", "send"];
+  if (stages.some(stage => before.has(stage.id) && (stage.kind === "done" || stage.options?.some(option => option.to === "end"))))
+    return "Some paths skip approval";
+  if (stages.some(stage => before.has(stage.id) && actions.includes(stage.kind))) return "Some actions run before approval";
+  return null;
+}
+
 /** The presets as offered in a project: `workflow` is the saved one a start would use (by its name), with its own steps. */
 export function workflowPresetSummaries(saved: readonly { id: number; name: string; definition: FlowDefinition | null }[] = []) {
   return WORKFLOW_PRESETS.map(({ id, templateId, name, tagline, about, symbol, steps }) => {
     const own = saved.find(one => one.name === name);
     // A saved workflow of that name runs as it was changed, so only its own steps are described.
-    const changed = own?.definition != null && !own.definition.stages.some(one => one.kind === "approval");
-    const words = changed ? { tagline: "Your saved workflow.", about: "Runs your saved workflow of this name. It has no approval step." } : { tagline, about };
+    const warning = own?.definition && approvalWarning(own.definition);
+    const words = warning ? { tagline: warning, about: warning === "No approval step"
+      ? "Runs your saved workflow of this name. It has no approval step." : warning + "." } : { tagline, about };
     return {
       id, templateId, name, ...words, symbol, workflow: own === undefined ? null : String(own.id),
       steps: own === undefined || own.definition === null ? steps : own.definition.stages.filter(one => one.kind !== "done")

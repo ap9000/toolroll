@@ -12,7 +12,8 @@ final class NewTaskModel {
     enum Phase: Equatable {
         case loading
         case ready
-        /// The Mac said why this account can't (a viewer, no projects), or the Mac is older than work.v1.
+        case updateRequired
+        /// The Mac said why this account can't (a viewer, no projects), or read access failed.
         case unavailable(String)
     }
 
@@ -22,15 +23,8 @@ final class NewTaskModel {
     var title = ""
     var details = ""
     var planFirst = true
-    var selectedPresetId: String? = nil
-    /// The workflows the Mac offers, and the project they were read for: each may name that project's own workflow.
-    private(set) var presets: [WorkflowPresetSummary] = []
-    private(set) var presetsProject: String?
-    /// The workflow to start. A link becomes a task of its own, so it never goes with one.
-    var preset: WorkflowPresetSummary? {
-        guard link == nil, project != nil, let selectedPresetId else { return nil }
-        return presets.first { $0.id == selectedPresetId }
-    }
+    let workflows = TaskWorkflowSelection()
+    var preset: WorkflowPresetSummary? { link == nil ? workflows.preset : nil }
     var linkText = ""
     private(set) var link: LinkPreview?
     private(set) var readingLink = false
@@ -44,7 +38,7 @@ final class NewTaskModel {
     var canFile: Bool {
         guard !filing, !readingLink, project != nil, phase == .ready else { return false }
         if link != nil { return true }
-        return titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
+        return workflows.ready(project) && titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
     }
 
     /// The Mac (pairing) this form was opened for: its projects, link reads and the filing go there only.
@@ -54,13 +48,23 @@ final class NewTaskModel {
         if scope == nil { scope = app.chatScope }
         let scope = scope
         if let features = app.macFeatures, !app.isDemoMode, !features.contains(WorkFeature.flag) {
-            phase = .unavailable("Update Toolroll on your Mac to start tasks from your \(CompanionDeviceName.current).")
+            if app.supportsUpdates {
+                phase = .updateRequired
+            } else {
+                phase = .unavailable("Update Toolroll on your Mac to start tasks from your \(CompanionDeviceName.current).")
+            }
             return
         }
         do {
             let answer = try await app.chatFetch(scope: scope) { try await $0.workProjects() }
             projects = answer.projects
             if project == nil || !answer.projects.contains(where: { $0.id == project }) { project = answer.projects.first?.id }
+            #if DEBUG
+            if app.isDemoMode, let screen = app.debugScreen,
+               let index = ["skill:new-task", "skill:several", "skill:missing"].firstIndex(of: screen), projects.indices.contains(index) {
+                project = projects[index].id
+            }
+            #endif
             phase = answer.canCreate ? .ready : .unavailable(answer.problem ?? "You can't start tasks here.")
         } catch {
             phase = .unavailable(loadFailureMessage(error))
@@ -68,13 +72,9 @@ final class NewTaskModel {
     }
 
     func loadPresets(app: CompanionAppState) async {
-        guard let project else { return }
-        let read = await app.workflowPresets(project: project)
-        guard !Task.isCancelled, project == self.project, scope == app.chatScope else { return }
-        // A read that failed keeps what was offered: a chosen workflow never turns into an ordinary task by itself.
-        if read == nil, presetsProject == project { return }
-        presets = read ?? []
-        presetsProject = project
+        guard let project, scope == app.chatScope else { return }
+        await workflows.load(app.taskSource(projects), project: project)
+        if pending == nil && workflows.ready(project) { problem = nil }
     }
 
     func readLink(app: CompanionAppState) async {
@@ -168,6 +168,10 @@ struct NewTaskView: View {
                 switch model.phase {
                 case .loading:
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                case .updateRequired:
+                    PhoneUpdateLink(appState: appState, feature: "Starting tasks") {
+                        unavailable("Starting tasks needs a newer version of Toolroll.")
+                    }
                 case .unavailable(let why):
                     unavailable(why)
                 case .ready:
@@ -209,8 +213,9 @@ struct NewTaskView: View {
             await model.load(app: appState)
             #if DEBUG
             // `--new-task-file`: files the drafted words once loaded (the Simulator has no UI automation here).
-            if ProcessInfo.processInfo.arguments.contains("--new-task-file"), let made = await model.file(app: appState) {
-                finish(made)
+            if ProcessInfo.processInfo.arguments.contains("--new-task-file") {
+                await model.loadPresets(app: appState)
+                if let made = await model.file(app: appState) { finish(made) }
             }
             #endif
         }
@@ -223,7 +228,7 @@ struct NewTaskView: View {
 
     /// Opening the workflow needs the Mac, and the one it named for this project.
     private var canCustomize: Bool {
-        appState.editsWorkflows && !appState.isOffline && model.presetsProject == model.project
+        appState.editsWorkflows && !appState.isOffline && model.workflows.ready(model.project)
     }
 
     private func finish(_ made: TaskCreateResult) {
@@ -261,24 +266,25 @@ struct NewTaskView: View {
                     words
                 }
                 if model.link == nil {
-                    if model.project != nil, !model.presets.isEmpty {
-                        WorkflowPresetPicker(presets: model.presets, selectedPresetId: $model.selectedPresetId,
-                                             onCustomize: canCustomize ? { customizing = $0 } : nil)
+                    if let project = model.project {
+                        TaskWorkflowField(model.workflows, project: project, source: appState.taskSource(model.projects),
+                                          customize: canCustomize ? { customizing = $0 } : nil)
                     }
-                    if model.preset == nil {
-                        planToggle
-                        linkEntry
-                    }
+                    if model.preset == nil && model.workflows.ready(model.project) { planToggle }
+                    linkEntry
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     if let problem = model.problem {
+                        if model.link == nil, problem.localizedCaseInsensitiveContains("workflow changed") {
+                            Button("Reload workflows") { Task { await model.loadPresets(app: appState) } }
+                        }
                         Text(problem)
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.danger)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityAddTraits(.updatesFrequently)
                     }
-                    if model.preset == nil {
+                    if model.link != nil || model.preset == nil && model.workflows.ready(model.project) {
                         Text("Nothing is built until you approve its plan.")
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
@@ -455,10 +461,60 @@ struct NewTaskView: View {
     /// DEBUG `--new-task-draft`: fills the composer with realistic words for screenshots.
     private func applyDebugFill() {
         #if DEBUG
-        if appState.debugScreen == "skill:new-task" { model.selectedPresetId = "new-feature" }
         guard ProcessInfo.processInfo.arguments.contains("--new-task-draft"), model.title.isEmpty else { return }
         model.title = "Show tax on the checkout total"
         model.details = "Add a tax line under the subtotal on the checkout page, rounded to cents. Keep the total's current layout on phones."
         #endif
+    }
+}
+
+extension CompanionAppState {
+    var offersTaskWorkflows: Bool { usesDemoData || macFeatures?.contains(NewTaskOptions.feature) == true }
+
+    func taskSource(_ projects: [WorkProject]) -> TaskWorkflowSource {
+        let list = projects.map { ($0.id, $0.name) }
+        if usesDemoData { return .demo(list) }
+        let scope = chatScope
+        return TaskWorkflowSource(projects: list, read: { project, before in
+            if self.offersTaskWorkflows {
+                let read = try await self.chatFetch(scope: scope) { try await $0.taskWorkflows(project: project, before: before) }
+                return WorkflowPresetsResponse(presets: [], newTask: read)
+            }
+            return try await self.workflowPresets(project: project, scope: scope)
+        }, save: { change, _ in
+            do { try await self.chatFetch(scope: scope) { try await $0.saveTaskWorkflows(change) } }
+            catch let error as CompanionRPCError { throw WorkflowEditError(said: error.message) }
+        })
+    }
+}
+
+struct PhoneTaskSettings: View {
+    let app: CompanionAppState
+    let load: () async throws -> [WorkProject]
+    @State private var showing = false
+
+    var body: some View {
+        Button("New task") { showing = true }
+            .sheet(isPresented: $showing) { PhoneTaskSettingsSheet(app: app, load: load) }
+    }
+}
+
+private struct PhoneTaskSettingsSheet: View {
+    let app: CompanionAppState
+    let load: () async throws -> [WorkProject]
+    @State private var projects: [WorkProject]?
+    @State private var failed = false
+
+    var body: some View {
+        if let projects {
+            NewTaskSettings(source: app.taskSource(projects))
+        } else if failed {
+            Button("Retry loading projects") { failed = false }
+        } else {
+            ProgressView().task {
+                do { projects = try await load() }
+                catch { if !Task.isCancelled { failed = true } }
+            }
+        }
     }
 }

@@ -1,15 +1,19 @@
 import SwiftUI
 import ToolrollCompanionCore
+import struct ToolrollShared.FeedbackNote
+import ToolrollSharedUI
 
 struct LineCommentComposer: View {
-    let target: DiffFileView.CommentTarget
+    let key: DiffLineKey
+    let quote: String
     let initial: String
     let cancel: () -> Void
     let onSave: (String) -> Void
     @State private var note: String
 
-    init(target: DiffFileView.CommentTarget, initial: String, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
-        self.target = target
+    init(key: DiffLineKey, quote: String, initial: String, cancel: @escaping () -> Void, onSave: @escaping (String) -> Void) {
+        self.key = key
+        self.quote = quote
         self.initial = initial
         self.cancel = cancel
         self.onSave = onSave
@@ -17,23 +21,20 @@ struct LineCommentComposer: View {
     }
 
     var body: some View {
-        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        let over = trimmed.count > WorkLimits.noteChars
+        let feedback = FeedbackNote(note)
+        let trimmed = feedback.text
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(target.key.side == "old" ? "Removed line \(target.key.line)" : "Line \(target.key.line)")
+                Text(key.side == "old" ? "Removed line \(key.line)" : "Line \(key.line)")
                     .foregroundStyle(.secondary)
-                Text(verbatim: target.quote).lineLimit(1)
+                Text(verbatim: quote).lineLimit(1)
             }
             .font(.footnote.monospaced())
             .padding(.horizontal, 12)
-            if over {
-                Text("Use up to \(WorkLimits.noteChars.formatted()) characters.")
-                    .font(.footnote).foregroundStyle(ToolrollTheme.danger)
-            }
+            FeedbackCount(feedback).padding(.horizontal, DesignTokens.spaceMd)
             InlineComposer(text: $note, prompt: "What should change here?",
                            action: initial.isEmpty || !trimmed.isEmpty ? "Save" : "Delete", label: "Comment",
-                           enabled: !over && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
+                           enabled: !feedback.tooLong && (!initial.isEmpty || !trimmed.isEmpty), cancel: cancel) {
                 onSave(trimmed)
             }
         }
@@ -48,6 +49,7 @@ struct SendBackComposer: View {
     let current: Bool
     let cancel: () -> Void
     let onSend: () async -> Void
+    @State private var editing: DiffReview.Draft?
 
     private var grouped: [(path: String, drafts: [DiffReview.Draft])] {
         Dictionary(grouping: review.drafts, by: \.key.path)
@@ -56,6 +58,17 @@ struct SendBackComposer: View {
     }
 
     var body: some View {
+        if let draft = editing {
+            LineCommentComposer(key: draft.key, quote: draft.quote, initial: draft.note, cancel: { editing = nil }) { note in
+                review.setComment(note, for: draft.key, quote: draft.quote)
+                editing = nil
+            }
+        } else {
+            summary
+        }
+    }
+
+    private var summary: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !grouped.isEmpty {
                 ScrollView {
@@ -74,11 +87,18 @@ struct SendBackComposer: View {
                                                     .font(.caption.monospacedDigit())
                                                     .foregroundStyle(ToolrollTheme.muted)
                                                 Text(draft.note)
+                                                    .textSelection(.enabled)
                                                     .font(.subheadline)
                                                     .foregroundStyle(ToolrollTheme.ink)
                                                     .fixedSize(horizontal: false, vertical: true)
+                                                let feedback = FeedbackNote(draft.note)
+                                                if feedback.tooLong { FeedbackCount(feedback) }
                                             }
                                             Spacer(minLength: 8)
+                                            Button { editing = draft } label: {
+                                                Image(systemName: "pencil").frame(width: 44, height: 44)
+                                            }
+                                            .accessibilityLabel("Edit comment")
                                             Button {
                                                 review.removeComment(draft.key)
                                             } label: {
@@ -106,12 +126,16 @@ struct SendBackComposer: View {
                     .font(.footnote).foregroundStyle(ToolrollTheme.danger)
             } else if let problem = review.sendProblem {
                 Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
-            } else {
-                Text("The revision waits for plan approval.")
-                    .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 12)
+            } else if review.hasLongComment {
+                Text("Edit the long comment to shorten it.")
+                    .font(DesignTokens.typeFootnote)
+            } else if !review.feedback.tooLong {
+                Text("This asks an agent for changes. It doesn’t approve the result.")
+                    .font(DesignTokens.typeFootnote).foregroundStyle(.secondary).padding(.horizontal, DesignTokens.spaceMd)
             }
+            FeedbackCount(review.feedback).padding(.horizontal, DesignTokens.spaceMd)
             InlineComposer(text: $review.overallNote, prompt: grouped.isEmpty ? "What should change?" : "Optional note",
-                           action: "Send back", busy: review.sending, enabled: current && review.hasSomethingToSend, cancel: cancel) {
+                           action: "Send back", busy: review.sending, enabled: current && review.canSend, cancel: cancel) {
                 Task { await onSend() }
             }
         }

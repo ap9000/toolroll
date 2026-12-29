@@ -25,6 +25,7 @@ import { manualReviewOnly, shownVerdictOf, type ProofVerdict } from "./proof.js"
 import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
+import { notReviewedWords } from "./review-words.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
 import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
@@ -506,8 +507,8 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
     if (proof?.verdict !== "verified") attention.push(...(proof?.reasons ?? []).filter(reason => !historicalAssessmentReason(reason)));
     attention.push(...receipt.caveats.filter(reason => !proof?.reasons.includes(reason)));
   }
-  if (review !== null && review.sentBackAs === null) {
-    if (review.state === "not-reviewed") attention.push(`Not reviewed: ${review.reason ?? "the automatic review did not finish"}.`);
+  if (review !== null && (review.state === "not-reviewed" || review.sentBackAs === null)) {
+    if (review.state === "not-reviewed") attention.push(notReviewedWords(review.reason));
     else if (review.reason?.startsWith(UNCONFIRMED_PREFIX) === true) attention.push(review.reason);
     attention.push(...review.high.map(one => `Review: ${findingWords(one)}`));
   }

@@ -154,7 +154,8 @@ private struct MacSummaryCard: View {
                         .hoverEffect(.lift)
                     }
                     ForEach(summary.otherNeeds) { need in
-                        NeedOnlyRow(need: need)
+                        NeedOnlyRow(need: need, onOpenTask: { open(.task($0)) },
+                                    onOpenChat: { open(.direct($0)) }, onOpenInbox: { open(.needsYou) })
                     }
                 }
             }

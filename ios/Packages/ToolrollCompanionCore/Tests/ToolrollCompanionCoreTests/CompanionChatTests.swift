@@ -49,6 +49,43 @@ func helloWithoutFeatures() throws {
     let legacy = try JSONDecoder().decode(PhoneChatCard.self, from: Data(#"{"id":1,"kind":"control","label":"Builders"}"#.utf8))
     #expect(legacy.label == "Builders")
     #expect(legacy.card == nil)
+    #expect(legacy.destination == nil)
+    let info = #"{"id":4,"kind":"control","card":{"version":1,"title":"Review","asOf":"2026-01-01T00:00:00Z","repos":[],"blocks":[],"buttons":[{"label":"Open","path":"/t/a"}],"actions":[]}}"#
+    let old = try JSONDecoder().decode(PhoneChatCard.self, from: Data(info.utf8))
+    let button = try #require(old.card?.buttons.first)
+    #expect(old.target(for: button) == .task(id: "a"))
+    let updated = info.dropLast() + #","targets":[{"result":{"task":"a","run":31}}]}"#
+    let fresh = try JSONDecoder().decode(PhoneChatCard.self, from: Data(updated.utf8))
+    #expect(fresh.target(for: button) == .result(task: "a", run: 31))
+
+    let mixed = #"{"id":5,"kind":"control","card":{"version":1,"title":"Workflows","asOf":"2026-01-01T00:00:00Z","repos":[],"blocks":[],"buttons":[{"label":"Other","path":"/projects"},{"label":"Review","path":"/flows/7"}],"actions":[]},"targets":[{"future":{}},{"workflow":{"project":"shop","id":7}}]}"#
+    let decoded = try JSONDecoder().decode(PhoneChatCard.self, from: Data(mixed.utf8))
+    for value in [decoded, try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(decoded))] {
+        let buttons = try #require(value.card?.buttons)
+        #expect(value.target(for: buttons[0]) == nil)
+        #expect(value.target(for: buttons[1]) == .workflow(project: "shop", id: 7))
+    }
+
+    let data = Data(#"{"id":2,"kind":"control","destination":{"screen":{"name":"projects"}}}"#.utf8)
+    let link = try JSONDecoder().decode(PhoneChatCard.self, from: data)
+    #expect(link.destination == .screen(name: .projects))
+    #expect(try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(link)) == link)
+    let future = Data(#"{"id":3,"kind":"control","destination":{"screen":{"name":"other"}}}"#.utf8)
+    #expect(try JSONDecoder().decode(PhoneChatCard.self, from: future).destination == nil)
+    #expect(PhoneChatDestination.legacy("https://example.org/chat?task=a") == nil)
+    #expect(PhoneChatDestination.legacy("/t/a/../b") == nil)
+    for path in ["/t/a", "/t/root?version=a", "/t/root?version=a#approve",
+                 "/chat?task=a#task-chat-action", "/t/a?tab=result&section=checks#result-decision"] {
+        #expect(PhoneChatDestination.legacy(path) == .task(id: "a"))
+    }
+    for path in ["/t/root?version=../a", "/t/root?version=a&version=b", "/t/root?version=%61",
+                 "/t/root?version=a#other", "/chat?task=a#task-chat-action#more", "/t/a?tab=result&section=checks#other"] {
+        #expect(PhoneChatDestination.legacy(path) == nil)
+    }
+    #expect(PhoneChatDestination.legacy("/t/a?tab=result&run=2&section=checks") == .result(task: "a", run: 2))
+    #expect(PhoneChatDestination.legacy("/t/a?tab=result&run=2&run=1") == nil)
+    #expect(PhoneChatDestination.legacy("/flows/3?card=4") == .flowCard(flow: 3, card: 4))
+    #expect(PhoneChatDestination.legacy("//example.org/flows/3?card=4") == nil)
 }
 
 @Test func receiptTaskStatusRequiresConfirmationAndAHeadline() throws {
@@ -744,6 +781,15 @@ func taskNavigationCard() throws {
     #expect(message.cards.count == 5)
     // Its findings and its result open the same page, so the task is one row.
     #expect(message.taskShortcuts.map(\.id) == [3])
+
+    let result = Data(#"{"id":5,"kind":"control","task":"a","destination":{"result":{"task":"a","run":31}}}"#.utf8)
+    let card = try JSONDecoder().decode(PhoneChatCard.self, from: result)
+    #expect(!card.opensTask)
+    #expect(card.destination == .result(task: "a", run: 31))
+    let cut = Data(#"{"id":6,"kind":"action","truncated":true,"canConfirm":true,"destination":{"flowCard":{"flow":3,"card":9}}}"#.utf8)
+    let receipt = try JSONDecoder().decode(PhoneChatCard.self, from: cut)
+    #expect(!receipt.canConfirm && receipt.approval == nil)
+    #expect(receipt.destination == .flowCard(flow: 3, card: 9))
 }
 
 @Test("Older chat data decodes without offering a cost review")
@@ -970,10 +1016,17 @@ func phoneCardDisplay() throws {
     }
     let legacy = try decode("")
     #expect(legacy.display == nil && legacy.canConfirm)
+    let terms = "Full terms and confirmation are shown on the review screen."
+    for (note, expected) in [("null", [terms]), (#""""#, [terms]), (#""Review required.""#, [])] {
+        let json = #"{"id":3,"kind":"action","state":"pending","lines":["\#(terms)"],"note":\#(note)}"#
+        let review = try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8))
+        #expect(review.proposalDetails == expected)
+    }
     let display = #","display":{"title":"Export totals","lines":["Checks off","May touch footer.ts"],"stop":true}"#
     let card = try decode(display)
     let saved = try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(card))
     #expect(saved.display?.lines == ["Checks off", "May touch footer.ts"])
+    #expect(saved.proposalDetails == saved.display?.lines)
     #expect(saved.lines == legacy.lines && saved.actionLabel == legacy.actionLabel && saved.canConfirm)
     let cut = try decode(display + #","truncated":true"#)
     #expect(cut.display == nil && !cut.canConfirm && cut.actionLabel == nil)
