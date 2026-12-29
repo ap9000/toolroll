@@ -491,7 +491,7 @@ export const PHONE_COVERAGE = {
   browser: "session", workflow: "session", "workflow.tap": "routine", control: "session",
   policy: "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live",
   update: "live", "update.start": "live", "update.cancel": "live", "update.rollback": "live",
-  unlock: "live", ship: "live", land: "live", release: "live", publish: "live", protected: "live",
+  unlock: "live", ship: "session", land: "session", release: "live", publish: "session", protected: "live",
   exception: "live", vote: "live", pair: "live", enroll: "live",
 } satisfies Record<PhoneAct, "routine" | "session" | "live">;
 

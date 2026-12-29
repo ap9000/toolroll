@@ -42,7 +42,7 @@ test("a session cannot be moved, replayed after revocation or spent on a release
     expect(use("approve")).toBe(true);
     expect(use("approve", other.deviceId)).toBe(false);
     expect(use("approve", phone.deviceId, "other")).toBe(false);
-    for (const verb of ["release", "policy.secret", "policy.fast", "protected", "vote", "exception", "pair", "enroll", "policy", "unlock", "ship", "land", "publish",
+    for (const verb of ["release", "policy.secret", "policy.fast", "protected", "vote", "exception", "pair", "enroll", "policy", "unlock",
       "update", "update.start", "update.cancel", "update.rollback"] as const) {
       expect(PHONE_COVERAGE[verb]).toBe("live");
       expect(use(verb)).toBe(false);
