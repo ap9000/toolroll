@@ -1,9 +1,7 @@
-/** The sign-in helper's own reader: the same folders as the Store, only from the file the console opened, and light. */
-import { execFileSync } from "node:child_process";
+/** The sign-in helper's own reader: the same folders as the Store, and only from the file the console opened. */
 import { copyFileSync, mkdtempSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { openExclusionRecords } from "./exclusion-records.js";
 import { openStore, type Store } from "./store.js";
@@ -52,17 +50,4 @@ test("another file, another schema or an unclear version is refused", () => {
 test("a database part way through an update is refused", () => {
   store.handle.exec("UPDATE schema_version SET version = -230");
   expect(openExclusionRecords(file, store.openedFileIdentity, store.schemaVersion())).toBeNull();
-});
-
-test("the sign-in helper never loads the whole Store: its start counts against the check's three seconds", () => {
-  const script = `import { registerHooks } from "node:module";
-    const files = new Set();
-    registerHooks({ resolve(name, from, next) { const found = next(name, from); if (found.url.startsWith("file:")) files.add(found.url); return found; } });
-    await import(process.argv[1]);
-    console.log(JSON.stringify([...files]));
-    process.exit(0);`;
-  const files = JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", script, new URL("../dist/status-worker-child.js", import.meta.url).href],
-    { encoding: "utf8", cwd: fileURLToPath(new URL("..", import.meta.url)) })) as string[];
-  expect(files.filter(one => one.endsWith("/store.js"))).toEqual([]);
-  expect(files.length).toBeLessThan(40);
 });

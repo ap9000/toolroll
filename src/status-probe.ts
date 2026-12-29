@@ -41,6 +41,7 @@ import type { ExecResult, RunOptions } from "./exec.js";
 import { agentNamed, ownCommand } from "./toolroll-guard.js";
 import { personEnv, personPath } from "./program-folders.js";
 import type { ExclusionStore } from "./exclusion-records.js";
+import { readProjectRegistryNow } from "./repos.js";
 import type { Store } from "./store.js";
 import { trustRepair, type TrustRepair } from "./trust-repair.js";
 import { databasePath, withoutLeadTokenEnv } from "./names.js";
@@ -102,7 +103,6 @@ export async function excludedFolders(source: { store?: ExclusionStore | undefin
   let opened: Store | null = null;
   if (file !== null && file !== ":memory:") {
     found.push(dirname(file));
-    const { readProjectRegistryNow } = await import("./repos.js");
     // The registry beside the database: none yet reads as empty; one that can't be read or parsed refuses (fail closed).
     const registry = readProjectRegistryNow(join(dirname(file), "repos.json"));
     if ("error" in registry) return null;

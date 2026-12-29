@@ -5,6 +5,7 @@ import { resolveExecutable } from "./program-folders.js";
 import { signInFacts } from "./sign-in-facts.js";
 import type { StatusAnswer, StatusJob } from "./status-executor.js";
 import type { SetupJob } from "./agent-pty.js";
+import { Late, runAgentPty } from "./agent-pty-worker.js";
 import { npmCommand } from "./toolroll-guard.js";
 import { ownStart, prepareCommand, excludedFolders, statusBinaryDiagnosis, statusProbe } from "./status-probe.js";
 import { agentTrustWords } from "./trust-repair.js";
@@ -44,7 +45,6 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
         && (!store || store.databaseFileCurrent());
     };
     if ("pane" in job) {
-      const { runAgentPty } = await import("./agent-pty-worker.js");
       const untrusted = await excludedFolders(source, job.extra);
       if (!untrusted) return refused(unreadable);
       // Only a check that ran out of time makes a refusal late. Anything found wrong keeps its own words, however slow.
@@ -93,7 +93,7 @@ process.on("message", function receive(job: StatusJob | SetupJob | "stop" | bool
   if (typeof job === "boolean") return;
   if ("pane" in job) {
     process.off("message", receive);
-    void run(job).catch(async error => refused(notStarted, error instanceof (await import("./agent-pty-worker.js")).Late));
+    void run(job).catch(error => refused(notStarted, error instanceof Late));
   } else {
     void run(job).catch(() => null).then(answer => send({ kind: "result", answer }));
   }
