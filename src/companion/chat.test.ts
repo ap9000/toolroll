@@ -517,8 +517,8 @@ describe("the watch (F7)", () => {
     if (watch.ok) watch.unsubscribe();
   });
 
-  test("a stale stop never cancels a queued message and a revoked phone cannot stop", async () => {
-    const { chat } = harness(), phone = await unlockedPhone();
+  test("a stale stop never cancels a queued message and a revoked phone cannot stop", () => {
+    const { chat } = harness(), phone = pairPhone("dev-a");
     send(chat, phone, "Keep this message", KEY(1));
     const stop = () => chat.chatStop(phone, { thread: LEAD, turn: 41 });
     expect(stop()).toBe(false);

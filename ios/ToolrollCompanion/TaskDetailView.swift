@@ -132,7 +132,7 @@ struct TaskDetailView: View {
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? {
         guard steps.value?.movedToRoadmap == nil && row?.movedToRoadmap == nil else { return nil }
-        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain, phoneMerge: appState.supportsChangeSessions)
+        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain)
     }
     private var hasDecisionCard: Bool { next == .approvePlan && !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.

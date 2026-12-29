@@ -27,7 +27,7 @@ const routes = {
   "workflow.list": "none", "workflow.open": "none", "workflow.preview": "none", "workflow.confirm": "flow.workflow",
   "workflow.change": "workflow", "workflow.say": "none", "workflow.adjust": "none", "workflow.presets": "none",
   "workflow.skill.read": "none", "workflow.skill.act": "workflow", "flow.card.read": "none", "flow.card.decide": "flow.decide", "flow.card.choose": "flow.choose",
-  "chat.read": "none", "chat.send": "none", "chat.stop": "control", "chat.reorder": "control", "chat.queued.remove": "control",
+  "chat.read": "none", "chat.send": "none", "chat.stop": "none", "chat.reorder": "control", "chat.queued.remove": "control",
   "chat.new": "none", "chat.card.confirm": "lead", "chat.card.dismiss": "none", "chat.watch.subscribe": "none",
   "chat.upload.begin": "none", "chat.upload.part": "none", "chat.upload.finish": "none", "chat.upload.cancel": "none",
   "chat.attachment.read": "none", "team.leads.v1": "none", "team.lead.create.v1": "control",
@@ -47,8 +47,8 @@ const routes = {
   "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
   "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
   "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry",
-  "task.plan": "retry", "task.replan": "send-back", "task.decline": "stop", "task.steer": "none",
-  "task.stop": "stop", "task.pause": "none", "harness_problem.dismiss": "none",
+  "task.plan": "retry", "task.replan": "send-back", "task.decline": "decline", "task.steer": "none",
+  "task.stop": "none", "task.pause": "none", "harness_problem.dismiss": "none",
   "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",
   "browser.takeover": "none", "browser.credentials": "policy.secret", "browser.credential.fill": "policy.secret",
   "terminal.settings.v1": "none", "terminal.save.v1": "terminal.access", "terminal.list.v1": "none",
@@ -56,11 +56,11 @@ const routes = {
 } as const satisfies Record<string, Act>;
 
 export const cardActs = {
-  stop: "stop", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "none",
+  stop: "none", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "none",
   run_checks: "none", run_full_checks: "none", add_tests: "none",
   finding_send: "none", finding_resend: "none", memory_decide: "control", lead_about_you: "control",
   lead_identity: "control", task_archive: "restore", task_restore: "restore", suggestion_not_now: "none",
-  trial_stop: "stop", mode_revoke: "none", flow_unattended_off: "none", flow_browser_off: "none",
+  trial_stop: "none", mode_revoke: "none", flow_unattended_off: "none", flow_browser_off: "none",
   flow_trigger_pause: "workflow", flow_archive: "workflow", decision_record: "answer", worker_note: "none",
   subagent_note: "none", subagent_ask: "none", subagent_answer: "answer",
 } as const satisfies Record<string, Act>;
@@ -171,6 +171,8 @@ export function authorizePhoneCard(store: Store, p: PairedDevicePrincipal, param
   kind: string, payload: Params, shared: SharedAction | null) {
   const operation = shared?.operation ?? payload.operation ?? payload.mode;
   const verb = cardAct(kind, operation, payload.question);
+  // Stopping never waits for a passkey, on protected work too.
+  if (operation === "stop" || operation === "trial_stop") return;
   const task = shared?.operation === "finding_resend" ? getFinding(store, Number(shared.request.finding))?.taskId
     : shared?.state.task ?? payload.task;
   const repo = shared?.repo ?? (typeof task === "string" ? store.lookupRef(task)?.repo ?? null : null);

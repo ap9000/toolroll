@@ -1318,13 +1318,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     },
     chatStop: (principal, params) => {
       let stoppedTurnId: number | null = null;
-      let use: ReturnType<typeof authorizePhoneChange> = undefined;
       const stopped = store.transact(() => {
         admit(principal);
         const who = approverOf(principal);
         const { scope } = resolveThread(principal, threadParam(params));
-        const repo = scope.kind === "project" ? scope.key : scope.kind === "task" ? store.lookupRef(scope.key)?.repo ?? null : null;
-        use = authorizePhoneChange(store, principal, "chat.stop", params, repo, runtime.clock(), scope.kind === "task" && taskNeedsLive(store, scope.key, repo));
         const thread = store.liveLeadThreadFor(who.name, scope);
         const live = store.liveLeadTurnFor(who.name);
         if (!thread || !who.acceptsHistory(thread.ceilingDigest) || !live || live.thread !== thread.id ||
@@ -1339,7 +1336,6 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         if (ok) stoppedTurnId = live.id;
         return ok;
       });
-      if (stopped) (use as ReturnType<typeof authorizePhoneChange>)?.committed(runtime.clock());
       if (stopped) {
         if (stoppedTurnId !== null) abortRunningLeadTurn(stoppedTurnId);
         deps.queue.kick();

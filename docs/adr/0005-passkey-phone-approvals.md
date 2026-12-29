@@ -44,8 +44,9 @@ new binding only when the Mac offers `passkey.session.v1`. No setting or grant m
 | Proof | Changes |
 | --- | --- |
 | Session | Models, agents, project and phone settings, terminal access, starting and typing in a terminal |
-| Session | Routine approvals and results, archive, edit request, close ordinary findings, answers, send back, holds, resume, stop, retry, workflow decisions, starts and edits, Lead controls and unlockable cards |
-| Session with confirmation | Open a pull request, merge, land or undo an ordinary landing |
+| Session | Routine approvals and results, archive, edit request, close ordinary findings, answers, send back, holds, resume, decline, retry, workflow decisions, starts and edits, Lead controls and unlockable cards |
+| Live for one act | Open a pull request, publish, land or undo a landing. Merging from iPhone stays off |
+| None | Stop a running task or the Lead’s answer, on protected work too |
 | Live for one act | Release terms anywhere, protected plans or results, blocker and protected finding waivers, exception accepts, merge anyway, second votes |
 | Live for one act | Secrets, keys, sign-in values, Toolroll updates and rollback, weaker rules, Fast approvals, passkey setup and pairing |
 
@@ -64,8 +65,8 @@ a required proof, the Mac tells the person to update the iPhone app.
 A session never grants project or terminal access. The original domain gates check authority and
 the displayed revision, digest and target in the write. Publishing binds the receipt and destination
 at the durable publication request. Landing binds the plan key, branch and direction. Merge checks
-repository, pull request, head, base and method after the GitHub read and checks the session again
-before dispatch. GitHub can condition the merge on the head but cannot atomically pin the base.
+repository, pull request, head, base and method after the GitHub read and checks the passkey proof
+again before dispatch. GitHub can condition the merge on the head but cannot atomically pin the base.
 A retarget reported afterward is recorded as merged elsewhere. A session proof records
 `passkey-fresh` and the time of the original user verification.
 

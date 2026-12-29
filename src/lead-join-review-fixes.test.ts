@@ -3,7 +3,6 @@
  * waiting-map issues, exercising the real Lead engine (`runLeadTurn`), `PersonalQueue`, `createPersonalQueueRuntime`,
  * `createCompanionChat`, `takeBackLeadMessage`, `leadChatOf`, and `leadBrowserMessages` with scripted providers.
  */
-import { unlockPhone } from "../test/webauthn-test-support.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { canTakeBackMessage, TAKE_BACK_SHARED_TURN_MESSAGE, takeBackLeadMessage } from "./chat-take-back.js";
 import { createCompanionChat } from "./companion/chat.js";
@@ -420,7 +419,7 @@ describe("review1 joined-message and Stop fixes", () => {
     let followUpId = 0;
     let turnId = 0;
     let stepCall = 0;
-    const phone = await unlockPhone(store, clock, pairPhone("dev-stop-direct"));
+    const phone = pairPhone("dev-stop-direct");
     // Use CLAUDE_SUB_CFG for companion chatStop's sendProblem check while running a direct Anthropic turn to test Stop directly
     // (or exercise flushRunningTurnWorkForStop / chatStop). Let's test through companion chatStop on a sub-enabled runtime AND verify direct API!
     // Wait: companion chatStop checks `isDirectChatProvider(config.provider)` in sendProblem, so let's simulate the exact server/chat.ts Stop path

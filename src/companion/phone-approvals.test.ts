@@ -49,9 +49,10 @@ test("every phone method has a policy and unknown routes fail closed", () => {
     ["passkey.policy", { action: "fast" }, "policy.fast"], ["passkey.policy", { minutes: 60 }, "policy"],
     ["task.ship", { anyway: true }, "exception"], ["release.approve", {}, "release"],
     ["chat.direct.send", { sendAnyway: true }, "policy.secret"], ["models.set.v1", {}, "policy.models"],
+    ["chat.stop", {}, "none"], ["task.stop", {}, "none"], ["task.decline", {}, "decline"],
   ] as const) expect(phoneAct(method, params), method).toBe(expected);
   expect(cardAct("hold", undefined)).toBe("control");
-  for (const act of ["release", "exception", "protected", "policy", "policy.fast", "policy.secret",
+  for (const act of ["release", "exception", "protected", "policy", "policy.fast", "policy.secret", "ship", "land", "publish",
     "update.start", "update.cancel", "update.rollback"] as const) expect(PHONE_COVERAGE[act], act).toBe("live");
   expect(new Set(Object.keys(cardActs))).toEqual(new Set([...PHONE_SHARED_ACTIONS, ...PHONE_TASK_ACTIONS]));
   expect(() => phoneParams("unknown", {})).toThrow();
@@ -159,10 +160,13 @@ test("Ask every time refuses control aliases without a live proof", async () => 
   const { runId: run } = taskWithRun("control");
   await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
   store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 0, by: "alex", via: "phone", now: clock() }));
-  for (const [index, method] of ["task.pause", "task.resume", "task.stop"].entries()) {
+  for (const [index, method] of ["task.pause", "task.resume"].entries()) {
     const args = { task: "control", run, idempotencyKey: KEY(index), ...(index ? {} : { mode: "resume" }) };
     expect.soft(await codeOf(() => w.call(phone, method, args))).toBe("passkey_step_up_required");
   }
+  // Stop takes no passkey, even here and on a protected project.
+  store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", clock());
+  expect(await w.call(phone, "task.stop", { task: "control", run, idempotencyKey: KEY(9) })).toMatchObject({ stopping: true });
 });
 
 test("session idle, absence, dropped link, explicit lock and hard deadlines never depend on polling", async () => {

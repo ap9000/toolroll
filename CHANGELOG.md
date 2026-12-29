@@ -18,8 +18,8 @@ the older format.
 
 ### Changed
 
-- **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases and secrets still ask.
-  End a session in Settings → Phone on your Mac.
+- **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases, secrets and landing
+  still ask, and Stop never does. End a session in Settings → Phone on your Mac.
 - **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
   If the build finished first, open the result and send it back with your answer.
 - **Waiting has its own group.** Threads and the Mac sidebar no longer count tasks that are only waiting as Running.

@@ -1,4 +1,3 @@
-import { unlockPhone } from "../test/webauthn-test-support.js";
 import { spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1005,7 +1004,6 @@ for await (const line of createInterface({ input: process.stdin })) {
       kind: "paired-device", deviceId: "dev-stop", accountName: "alex",
       workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false,
     };
-    await unlockPhone(store, clock, phone);
     const enablement = (): ChatEnablement => ({
       ok: true, billing: "subscription", config: cfg as ChatConfig & { provider: "claude-subscription" },
       key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey("claude-subscription"),
