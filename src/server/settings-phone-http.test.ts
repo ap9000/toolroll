@@ -163,10 +163,10 @@ test("only a current local operator review can widen terminal access, while redu
   expect((await save({ password, csrf: "other" })).status).toBe(403);
   expect((await post(url, { authorization: "Bearer " + token }, form)).status).toBe(403);
   expect((await save({ password })).status).toBe(200);
-  expect(await read()).toMatchObject({ before: "control", revision: 1 });
+  expect(await read()).toMatchObject({ before: "control", revision: 2 });
   expect((await save({ password })).status).toBe(409);
-  expect((await save({ before: "control", level: "off", revision: "1" })).status).toBe(200);
-  expect(await read()).toMatchObject({ before: "off", revision: 2 });
+  expect((await save({ before: "control", level: "off", revision: "2" })).status).toBe(200);
+  expect(await read()).toMatchObject({ before: "off", revision: 3 });
 });
 
 test("one local Save binds the default and exceptions, including password-protected removal", async () => {

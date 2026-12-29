@@ -52,7 +52,8 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
 
   function grant(device: string, id: string, principal: string, approvedRelay: string | null = null) {
     const row = db.prepare("SELECT * FROM terminal_grant WHERE device=? AND project=?").get(device, id);
-    if (!row && id === ALL_PROJECTS)
+    // Older Macs saved only exceptions when the operator kept All projects off.
+    if (!row && id === ALL_PROJECTS && !db.prepare("SELECT 1 FROM terminal_grant WHERE device=? LIMIT 1").get(device))
       return { inherited: false, revision: 0, level: "watch" as const, relay: approvedRelay };
     requireTerminal(!row || (Number.isSafeInteger(row["revision"]) && Number(row["revision"]) > 0));
     const current = row?.["principal"] === principal;
@@ -137,6 +138,10 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
         requireTerminal(!choices.size);
       } else requireTerminal(edit.exceptions === undefined);
       requireTerminal(changes.length);
+      // The first exception must not turn an untouched phone into a legacy exceptions-only phone.
+      if (defaults.revision === 0 && defaults.before === "watch" && !changes.some(change => change.row === defaults)) {
+        changes.push({ row: defaults, next: { level: defaults.before, relay: defaults.previousRelay }, inherit: false });
+      }
       // A failed password attempt must commit its lockout accounting.
       const proof = prove(widening);
       if (proof !== true) return proof;

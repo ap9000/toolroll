@@ -448,8 +448,8 @@ final class PhoneTerminalStore {
     static let maxFontOffset: Int = 11
     static let minFontSize: Int = 10
 
-    var macName: String = "Studio"
-    var showsMacSubtitle: Bool = true
+    var macName: String { app?.workspaceLabel ?? "Studio" }
+    var showsMacSubtitle: Bool { app?.hasSeveralMacs ?? true }
     var projects: [TerminalProjectOption]
     var sessions: [InteractiveTerminalSession]
     var selectedProjectID: String? = nil
@@ -478,11 +478,9 @@ final class PhoneTerminalStore {
         demoMode = app == nil
         let savedOffset = UserDefaults.standard.integer(forKey: Self.fontOffsetStorageKey)
         self.fontOffset = min(Self.maxFontOffset, max(Self.minFontOffset, savedOffset))
-        if let app {
+        if app != nil {
             self.projects = []
             self.sessions = []
-            self.macName = app.workspaceLabel
-            self.showsMacSubtitle = app.hasSeveralMacs
             return
         }
         loaded = true
@@ -925,8 +923,6 @@ extension PhoneTerminalStore {
             guard request == requestID, !Task.isCancelled, let app, app.appIsActive else { return }
             device = app.pairedRecord?.deviceId
             pendingStart = device.flatMap { app.pendingTerminalStarts[$0] }
-            macName = app.workspaceLabel
-            showsMacSubtitle = app.hasSeveralMacs
             projects = list.projects.map { .init(id: $0.project, name: $0.name, commitShort: "", commitFull: "") }
             canStart = Set(list.projects.filter(\.start).map(\.project))
             startOnMac = Set(list.projects.filter { $0.control && !$0.start }.map(\.project))
@@ -1000,6 +996,7 @@ extension PhoneTerminalStore {
         let (client, generation) = try await connection()
         guard let app, current == life, app.pairedRecord?.deviceId == edit.device else { throw CancellationError() }
         if let approval = try await client.saveTerminalSettings(generation, edit: edit) {
+            try Task.checkCancellation()
             guard current == life, app.phoneTerminals === self else { throw CancellationError() }
             let proof = try await app.signTerminal(approval)
             try Task.checkCancellation()

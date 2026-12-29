@@ -327,6 +327,7 @@ actor FakeMac {
     private(set) var methods: [String] = []
     /// Each request's params as the Mac read them (values in words), in order.
     private(set) var params: [[String: String]] = []
+    private(set) var lastTerminalSave: Data?
     private(set) var events: [String] = []
     private(set) var msg2Sizes: [Int] = []
 
@@ -372,6 +373,7 @@ actor FakeMac {
             methods.append(method)
             var metadata = req["params"] as? [String: Any] ?? [:]
             if method == "chat.direct.secret" { metadata.removeValue(forKey: "secretValue") }
+            if method == "terminal.save.v1" { lastTerminalSave = try JSONSerialization.data(withJSONObject: metadata) }
             params.append(metadata.mapValues { "\($0)" })
             events.append(method)
             if pairing != nil {
@@ -391,7 +393,9 @@ actor FakeMac {
                 let paths = helloPaths.map { #","paths":\#($0)"# } ?? ""
                 let console = helloConsoleUrl.map { #","consoleUrl":"\#($0)""# } ?? ""
                 let offered = (req["params"] as? [String: [String]])?["features"]
-                let features = offered == ["terminals.v1", DirectChat.secretFeature] ? #","features":["terminals.v1"]"# :
+                let terminals = behaviors["terminal.settings.v1"] == nil
+                    ? #","features":["terminals.v1"]"# : #","features":["terminals.v1","terminal.settings.v1"]"#
+                let features = offered == ["terminals.v1", DirectChat.secretFeature] ? terminals :
                     offered == [DirectChat.secretFeature] && behaviors["chat.direct.secret"] != nil ? #","features":["chat.direct.secret.v1"]"# : ""
                 let hello = #"{"ok":true,"result":{"version":1,"workspaceId":"ws-1","workspaceLabel":"Studio Mac","account":"owner","deviceId":"\#(helloDeviceId)","toolroll":"0.9.130"\#(paths)\#(console)\#(features)}}"#
                 await push(CompanionFrame(type: .res, streamId: frame.streamId, seq: 0, payload: Data(hello.utf8)), socket)

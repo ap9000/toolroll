@@ -162,10 +162,10 @@ struct SettingsView: View {
             } else if let initialPage {
                 destination(SettingsLink(initialPage))
                     .toolbar { closeButton }
-                    .onChange(of: appState.chatScope) { _, _ in dismiss() }
             } else { settingsHome }
         }
         .themedSheetBackground()
+        .onChange(of: appState.chatScope) { _, _ in dismiss() }
     }
 
     private var settingsHome: some View {
@@ -210,7 +210,6 @@ struct SettingsView: View {
             .onDisappear { searching = false }
         }
         .presentationDetents([.large])
-        .onChange(of: appState.chatScope) { _, _ in dismiss() }
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()

@@ -16,7 +16,7 @@ the older format.
 
 ### Changed
 
-- **Terminals on iPhone.** Paired operator phones can watch by default. Saved choices still apply.
+- **Terminals on iPhone.** Watch is on by default for paired operator phones with no saved terminal choices.
   In Settings → Terminals, turn access off or use a passkey to allow typing.
 
 ### Fixed
