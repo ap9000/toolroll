@@ -49,7 +49,18 @@ new binding only when the Mac offers `passkey.session.v1`. No setting or grant m
 | Live for one act | Release terms anywhere, protected plans or results, exception accepts, merge anyway, second votes |
 | Live for one act | Secrets, keys, sign-in values, Toolroll updates and rollback, weaker rules, Fast approvals, passkey setup and pairing |
 
-The typed list is `PHONE_COVERAGE` in `src/companion/passkey-gate.ts`. Unknown acts require live proof.
+The daemon maps phone methods and card operations in `src/companion/phone-policy.ts` to
+`PHONE_COVERAGE` in `passkey-gate.ts`. It refuses unknown acts. A workflow with protected work,
+automatic merging or a new schedule requires a live passkey. Browser input needs an unlock.
+The Mac verifies ordinary text fields in the browser at insertion. Passwords and uncertain fields
+need a live passkey. A secret proof is spent with its write or durable claim after checking receipts.
+
+For controls without an existing challenge, `passkey.act.v1` binds one confirmation to a salted
+digest of the method and exact request. Ask every time uses this without opening a session.
+An older phone can still use its original approvals window for routine work, including previously
+available taps to pause a schedule, leave merging to a person or choose a reviewed option.
+Those taps cannot add powers or authorize a workflow decision. When the phone cannot supply
+a required proof, the Mac tells the person to update the iPhone app.
 A session never grants project or terminal access. The original domain gates check authority and
 the displayed revision, digest and target in the write. Publishing binds the receipt and destination
 at the durable publication request. Landing binds the plan key, branch and direction. Merge checks
@@ -66,7 +77,9 @@ act, terminal input or a foreground tap or scroll (at most one touch per minute)
 deadline. Reads, notifications, streams and reconnects do not.
 
 The daemon takes the earliest deadline, including two minutes from backgrounding or losing the
-last authenticated link. A timely return clears only the corresponding absence. End session on
+last authenticated link. During either absence the session cannot authorize work. A modern phone
+settles any owed lock before sending a foreground return. A backward clock step ends the session,
+and elapsed monotonic time bounds the remaining lifetime even between wall clock samples. End session on
 the Mac and Lock now on the phone clear authority immediately. Terminal input checks it per batch.
 The signed-in operator or the phone’s own account can end a session without another password.
 

@@ -147,6 +147,19 @@ public enum CompanionReconnectState: Equatable, Sendable {
 /// them back here to decrypt and dispatch by `streamId`. A generation number fences every task and timer of an older
 /// connection, so nothing from it can publish after a reconnect.
 public actor CompanionRelayClient {
+    public struct SignedAct: Encodable, Sendable {
+        let body: String, salt: String, challenge: String, assertion: WebAuthnAssertion
+        public init(body: String, salt: String, challenge: String, assertion: WebAuthnAssertion) {
+            self.body = body
+            self.salt = salt
+            self.challenge = challenge
+            self.assertion = assertion
+        }
+    }
+    public typealias Confirmation = @Sendable (String, String, Bool) async throws -> SignedAct?
+    private var confirmation: Confirmation?
+    public func setConfirmation(_ confirm: @escaping Confirmation) { confirmation = confirm }
+
     public struct Timing: Sendable {
         public var connect: Duration
         public var call: Duration
@@ -998,7 +1011,7 @@ public actor CompanionRelayClient {
         }
         let hello: DeviceHello
         do {
-            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature]
+            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature] + (confirmation == nil ? [] : ["passkey.act.v1"])
             hello = try await call("device.hello", params: ["features": features], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
             if directHelloPending == gen { directHelloPending = nil }
         } catch {
@@ -1133,6 +1146,25 @@ public actor CompanionRelayClient {
     }
 
     private func callRaw(
+        _ method: String, params: some Encodable & Sendable, timeout: Duration?, requireConfirmed: Bool
+    ) async throws -> Data {
+        let gen = generation
+        do { return try await sendRaw(method, params: params, timeout: timeout, requireConfirmed: requireConfirmed) }
+        catch let error as CompanionRPCError where requireConfirmed &&
+            (error.code == "phone_live_required" || error.code == "phone_session_required") {
+            guard generation == gen, let confirmation, liveSession?.hello.features?.contains("passkey.act.v1") == true else { throw error }
+            let body = String(decoding: try JSONEncoder().encode(params), as: UTF8.self)
+            let signed = try await confirmation(method, body, error.code == "phone_live_required")
+            guard gen == generation else { throw CompanionConnectionError.closed }
+            try Task.checkCancellation()
+            if let signed {
+                return try await sendRaw(method, params: ["phoneAct": signed], timeout: timeout, requireConfirmed: true)
+            }
+            return try await sendRaw(method, params: params, timeout: timeout, requireConfirmed: true)
+        }
+    }
+
+    private func sendRaw(
         _ method: String, params: some Encodable & Sendable, timeout: Duration?, requireConfirmed: Bool
     ) async throws -> Data {
         let gen = generation

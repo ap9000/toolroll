@@ -21,12 +21,13 @@
 import { TerminalRelayBudget } from "./terminal-stream.js";
 import { strictJsonParse } from "../converse.js";
 import { PHONE_QUEUE_BYTES } from "../live-terminal.js";
+import { phoneAct, phoneParams, PhoneProofRequired } from "./phone-policy.js";
 import { TerminalConnection, TERMINAL_FEATURE, TERMINAL_SETTINGS, TERMINAL_METHODS, type TerminalHandlers } from "./terminals.js";
 import { TerminalRefusal } from "./terminal-access.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { recordPhoneConnection } from "../mac-permission-status.js";
 import type { Store } from "../store.js";
-import { phoneActivity, clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { activePasskeyLease, observePhoneSessions, phoneActivity, clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
@@ -314,6 +315,11 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "harness_problem.dismiss",
 ]);
 
+export const PHONE_METHODS = new Set([PAIRED_DEVICE_GATE1_ROUTES, PAIRED_DEVICE_GATE2_ROUTES, PAIRED_DEVICE_CHAT_ROUTES,
+  PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES, PAIRED_DEVICE_CANVAS_ROUTES, PAIRED_DEVICE_ROADMAP_READ_ROUTES, PAIRED_DEVICE_ROADMAP_WRITE_ROUTES,
+  PAIRED_DEVICE_PUSH_ROUTES, PAIRED_DEVICE_UPDATE_ROUTES, PAIRED_DEVICE_BROWSER_ROUTES, PAIRED_DEVICE_WORK_ROUTES, DIRECT_ROUTES,
+  TERMINAL_METHODS, ["thread.opened", "appearance.read", "appearance.save", "team.leads.v1", "team.lead.create.v1"]].flatMap(group => [...group]));
+
 export interface CompanionReadHandlers {
   /** The Canvas reads (companion/canvas.ts); absent: PAIRED_DEVICE_CANVAS_ROUTES are refused. */
   canvas?: CompanionCanvasHandlers;
@@ -491,6 +497,7 @@ interface ActivePeerConn {
   watchStreams: Map<number, WatchEntry>;
   terminals?: TerminalConnection;
   secretCards?: boolean;
+  phoneActs?: boolean;
   terminalId?: number;
   terminalValid: Map<number, () => boolean>;
   /** Each open stream's access fingerprint when its read began (accessSignature). */
@@ -596,6 +603,7 @@ export interface CompanionDaemonOptions {
   helloDeadlineMs?: number;
   readyDeadlineMs?: number;
   nowMs?: () => number;
+  monotonicMs?: () => number;
   /** The ways a phone can reach this Mac (setPathsProvider replaces it). */
   paths?: () => CompanionPath[];
   /** This console's address for the phone's Handoff links (device.hello's `consoleUrl`), or null when unknown. */
@@ -648,6 +656,17 @@ export class CompanionDaemonEngine {
 
   constructor(opts: CompanionDaemonOptions) {
     this.store = opts.store;
+    observePhoneSessions(this.store, {
+      tick: opts.monotonicMs ?? (() => performance.now()),
+      locked: (account, device) => {
+        if (device) return this.phoneLocked(device);
+        const devices = new Set<string>();
+        for (const { principal } of this.peers.values()) {
+          if (principal && (!account || principal.accountName === account)) devices.add(principal.deviceId);
+        }
+        for (const id of devices) this.phoneLocked(id);
+      },
+    });
     this.handlers = opts.handlers;
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
@@ -1519,6 +1538,7 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      peer.phoneActs = Array.isArray(params.features) && params.features.includes("passkey.act.v1");
       peer.secretCards = this.directChat !== null && Array.isArray(params.features) && params.features.includes(SECRET_FEATURE);
       // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
       if (this.terminals && Array.isArray(params.features) && params.features.includes(TERMINAL_FEATURE) &&
@@ -1528,7 +1548,7 @@ export class CompanionDaemonEngine {
             !this.needsRekey(peer.session) && this.standingOf(peer, true) === null);
       }
       // Back within the grace: its approvals window stands (a network blip, the app switching paths).
-      phoneActivity(this.store, principal, new Date(this.nowMs()), "connected");
+      if (!peer.phoneActs) phoneActivity(this.store, principal, new Date(this.nowMs()), "connected");
       this.leaveLocks.get(principal.deviceId)?.();
       this.leaveLocks.delete(principal.deviceId);
       // One live session per phone: an older one (another path, a socket the phone gave up on) is closed.
@@ -1539,10 +1559,8 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
-    if (method === "passkey.lock") {
-      peer.terminals?.lock();
-      if (peer.principal) this.directChat?.lock?.(peer.principal.deviceId);
-    }
+    try { phoneAct(method, params); }
+    catch { this.sendRpcError(peer, frame.streamId, "route_not_allowed", "Not allowed."); return; }
     if (peer.terminals && TERMINAL_METHODS.has(method)) {
       await this.dispatchTerminal(peer, peer.terminals, frame.streamId, method, params);
       return;
@@ -1640,6 +1658,7 @@ export class CompanionDaemonEngine {
     // The account's access as the read begins: what it yields is delivered only while this still holds.
     if (this.handlers.accessSignature !== undefined) peer.streamAccess.set(streamId, this.handlers.accessSignature(principal));
     try {
+      params = phoneParams(method, params);
       if (method === "device.self.revoke") {
         this.sendRpcResult(peer, streamId, { ok: true, revoked: true });
         this.revokeDevice(principal.deviceId, "removed");
@@ -1772,8 +1791,18 @@ export class CompanionDaemonEngine {
     } catch (err) {
       // A read's own refusal keeps its code (not_found, invalid_params, invalid_cursor, standing_revoked); anything
       // else is a server failure the phone shows as "Couldn't load", without the internal message.
+      if (err instanceof PhoneProofRequired) {
+        if (peer.phoneActs) this.sendRpcError(peer, streamId, err.live ? "phone_live_required" : "phone_session_required", err.message);
+        else if (!err.live && err.legacy) this.sendRpcError(peer, streamId, err.code, err.message);
+        else this.sendRpcError(peer, streamId, "update_required", "Update the iPhone app to confirm this change.");
+        return;
+      }
       const raw = err instanceof Error ? (err as Error & { code?: unknown }).code : undefined;
       const code = typeof raw === "string" && /^[a-z_]{1,40}$/.test(raw) ? raw : "handler_error";
+      if (code === "passkey_step_up_required" && (err as Error).message.startsWith("Update the iPhone app")) {
+        this.sendRpcError(peer, streamId, "update_required", (err as Error).message);
+        return;
+      }
       const msg = code === "handler_error" ? "Something went wrong reading that on your Mac." : (err as Error).message;
       if (!gone?.aborted) this.sendRpcError(peer, streamId, code, msg);
       if (code === "standing_revoked" && this.peers.get(peer.key) === peer) this.refuseLive(peer, this.standingOf(peer, true) ?? "account_revoked");
@@ -1784,7 +1813,7 @@ export class CompanionDaemonEngine {
   private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
-    if (this.actions) features.push("passkey.session.v1");
+    if (this.actions) features.push("passkey.session.v1", "passkey.act.v1");
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (terminals?.offersSettings()) features.push(TERMINAL_SETTINGS);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
@@ -2037,6 +2066,7 @@ export class CompanionDaemonEngine {
       if (peer.state !== "authenticated" || peer.session === null) continue;
       const standing = this.standingOf(peer, true);
       if (standing !== null) { this.refuseLive(peer, standing); continue; }
+      if (peer.principal) activePasskeyLease(this.store, peer.principal.deviceId, peer.principal.accountName, new Date(this.nowMs()));
       if (this.needsRekey(peer.session)) { this.endForRekey(peer); continue; }
       for (const streamId of peer.streamGuard.expireAssemblies(now)) {
         this.sendRpcError(peer, streamId, "deadline_exceeded", "The request didn't arrive in time.");

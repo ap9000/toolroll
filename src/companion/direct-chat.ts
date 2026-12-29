@@ -1,3 +1,4 @@
+import { authorizePhoneChange, phoneAct, PhoneProofRequired, protectedProject } from "./phone-policy.js";
 import { openedSince } from "../thread-alerts.js";
 import { directOpening } from "../thread-opening.js";
 import { answerSecret, localItemFor, secretChoices, secretFallback, secretView } from "../agent-thread/secret-answer.js";
@@ -22,7 +23,7 @@ import type { LeadProposal } from "../store.js";
 import type { DirectChatQueue } from "../contracts/engine-api.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
-import { activePasskeyLease, verifyBoundPhoneAction, sessionRequested, provePhoneSecret, renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
+import { activePasskeyLease, verifyBoundPhoneAction, sessionRequested, provePhoneSecret, renewPasskeyLease } from "./passkey-gate.js";
 import { listActiveAccountPasskeys, savePasskeyChallenge, settleDeviceIdempotency } from "./store.js";
 import { digest, TerminalRefusal, type TerminalAccess } from "./terminal-access.js";
 import { buildActionChallenge, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "./webauthn.js";
@@ -315,10 +316,6 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
   }
   function take(p: Phone, from = limits) {
     if (from.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Too many requests. Wait a minute.");
-  }
-  function unlocked(p: Phone, repo: string) {
-    if (!verifyPasskeyLease(store, { verb: "direct", accountName: p.accountName, repo, proof: { kind: "lease", deviceId: p.deviceId }, now: clock() }).ok)
-      refuse("passkey_step_up_required", "Unlock approvals with your passkey, then try again.");
   }
   function receipt(turn: Record<string, unknown>) {
     switch (turn["status"]) {
@@ -624,14 +621,13 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     const challenge = stringOf(params, "challenge", true)!;
     if (!hex.test(operation) || !/^[0-9a-f]{64}$/.test(scopeDigest)) refuse("invalid_params", "Invalid terminal request.");
     const proof = sessionRequested(params) ? null : parseAssertion(params["assertion"]);
-    const sessionId = proof === null ? activePasskeyLease(store, p.deviceId, p.accountName, clock())?.id : undefined;
+    let sessionId: string | undefined;
     const wait = params["wait"] === true;
     const key = `${p.deviceId}:${operation}`;
     const review = pendingTerminalReviews.get(key);
     if (!review || review.accountName !== p.accountName || review.route !== route || review.challenge !== challenge || review.scopeDigest !== scopeDigest) {
       refuse("control_changed", "This confirmation expired. Review it again.");
     }
-    pendingTerminalReviews.delete(key);
     const grant = store.transact(() => {
       admit(p);
       const liveThread = thread(p, review.threadId);
@@ -652,17 +648,19 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const expectedBinding = {
         verb: "terminal" as const, action: "start-and-control" as const, operation: review.operation, terminal: `direct:${review.threadId}`, scopeDigest: expectedDigest,
       };
+      if (!proof) sessionId = activePasskeyLease(store, p.deviceId, p.accountName, now)?.id;
       const checked = verifyBoundPhoneAction(store, {
         accountName: p.accountName, repo: current.repo, verb: "terminal", expectedBinding, now,
-        proof: proof === null ? { kind: "lease", deviceId: p.deviceId, challenge } : { deviceId: p.deviceId, challenge: review.challenge, assertion: proof },
+        proof: proof === null ? { kind: "lease", deviceId: p.deviceId, sessionId: sessionId ?? "", challenge } : { deviceId: p.deviceId, challenge: review.challenge, assertion: proof },
       });
       if (!checked.ok) {
-        refuse("passkey_failed", "Couldn't verify your passkey.");
+        refuse(!proof ? "passkey_step_up_required" : "passkey_failed", "Couldn't verify your passkey.");
       }
       store.handle.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,?,?)")
         .run(p.accountName, p.deviceId, review.threadId, "start-direct-chat", review.operation, now.getTime(), null, "committed");
       return current;
     });
+    pendingTerminalReviews.delete(key);
     const stillAllowed = (): string | null => {
       if (proof === null && (!sessionId || activePasskeyLease(store, p.deviceId, p.accountName, clock())?.id !== sessionId)) return "Unlock again.";
       try {
@@ -715,6 +713,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
 
   async function call(p: Phone, method: string, params: Record<string, unknown>, route: string | null = null, connected?: () => boolean, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const who = admit(p);
+    phoneAct(method, params);
+    let use: ReturnType<typeof authorizePhoneChange>;
+    function authorize(repo: string, preview = false) {
+      use = authorizePhoneChange(store, p, method, params, repo, clock(), protectedProject(store, repo), undefined, preview);
+      return use;
+    }
     if (!DIRECT_ROUTES.has(method)) return unavailable();
     if (method === "chat.direct.list") {
       onlyKeys(params, []);
@@ -734,24 +738,26 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     }
     if (target && (method === "chat.direct.step" || method === "chat.direct.turbo")) {
       take(p);
-      const result = store.transact(() => {
+      const { use, result } = store.transact(() => {
         const actor = admit(p), current = thread(p,id);
+        const use = authorize(current.repo);
         if (method === "chat.direct.step") {
           onlyKeys(params,["threadId","step","digest","decision"]);
           const step = Number(params["step"]);
           if (!Number.isSafeInteger(step) || step < 1) refuse("invalid_params","Invalid step.");
           const decision = stringOf(params,"decision",true)!;
-          if (decision === "allow") unlocked(p,current.repo);
-          return decideStep(store,id,actor.name,step,stringOf(params,"digest",true)!,decision,clock());
+          const result = decideStep(store,id,actor.name,step,stringOf(params,"digest",true)!,decision,clock());
+          if (!result.ok) refuse("refused", result.error);
+          return { use, result };
         }
         onlyKeys(params,["threadId","action"]);
         const action = params["action"];
         if (action !== "pause" && action !== "resume") return refuse("invalid_params","Choose pause or resume.");
-        if (action === "resume") unlocked(p,current.repo);
-        return changeTurbo(store,current.repo,actor.name,clock(),{ action });
+        const result = changeTurbo(store,current.repo,actor.name,clock(),{ action });
+        if (!result.ok) refuse("refused", result.error);
+        return { result, use };
       });
-      if (!result.ok) return refuse("refused",result.error);
-      if (params.action === "resume" || params.decision === "allow") renewPasskeyLease(store, { ...p, now: clock() });
+      use?.committed(clock());
       host.notifyThreadChanged(id);
       onMutated();
       return result;
@@ -765,7 +771,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       const stands = provePhoneSecret(store, p, target.repo, method, params, clock());
       const check = () => {
         reachable();
-        if (!stands?.()) refuse("passkey_step_up_required", "Confirm this secret request with your passkey.");
+        if (!stands?.()) refuse("passkey_step_up_required", "Update the iPhone app to confirm this secret.");
       };
       check();
       const listing = method === "chat.direct.secret.choices";
@@ -774,7 +780,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       if (Object.keys(params).some(k => k !== "threadId" && k !== "secretProof" && !fields.includes(k))) refuse("invalid_params", "Use the card in this chat.");
       const form = new URLSearchParams();
       for (const field of fields) if (field in params) form.set(field, stringOf(params, field, true)!);
-      const card = { store, thread: target, turn: stringOf(params, "turn", true)!, clock,
+      const card = { store, spend: () => { check(); stands!.spend(clock()); }, thread: target, turn: stringOf(params, "turn", true)!, clock,
         allowed: () => { try { check(); return true; } catch { return false; } }, ...(signal && { signal }) };
       if (listing) {
         const found = await secretChoices({ ...card, root: host.stateRoot }, form);
@@ -787,12 +793,11 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       return result;
     }
     if (target && method === "chat.direct.queue") {
-      if (params.sendAnyway) refuse("passkey_step_up_required", "Use the secret card for this key.");
       onlyKeys(params, ["threadId", "act", "revision", "id", "text", "order", "askSecrets", "sendAnyway"]);
       const check = (phase?: "queued") => {
         admit(p);
         if (thread(p, id).repo !== target.repo) unavailable();
-        if (phase !== "queued") unlocked(p, target.repo);
+        if (phase !== "queued" && use && !use.valid(clock())) throw new PhoneProofRequired(true);
       };
       check();
       take(p, queueLimits);
@@ -801,12 +806,16 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       // Only an app that can ask about a key may be asked.
       const typed = params["askSecrets"] === true && connected?.() ? { asks: true, anyway: of("sendAnyway") } : undefined;
       if (!typed) noSecrets(text);
-      const done = host.changeQueue({ owner: who.name, threadId: id, act: of("act"), revision: of("revision"), id: of("id"), text, order, ...(typed ? { typed } : {}),
+      const [done, grant] = store.transact(() => {
+        const grant = authorize(target.repo);
+        const done = host.changeQueue({ owner: who.name, threadId: id, act: of("act"), revision: of("revision"), id: of("id"), text, order, ...(typed ? { typed } : {}),
         stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
+        return [done, grant] as const;
+      });
       check();
       if (!done.ok) return { ok: false, error: done.error, ...(done.code ? { code: done.code } : {}), ...(done.queue ? { queue: phoneQueue(done.queue) } : {}), ...(done.pastedSecret ? { pastedSecret: done.pastedSecret } : {}) };
       onMutated();
-      renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
+      grant?.committed(clock());
       return { ok: true, queue: phoneQueue(done.queue) };
     }
     if (target && !send) {
@@ -834,6 +843,16 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
     if (!typed) noSecrets(message);
     const stamp = start ? stringOf(params, "stamp", true) : null;
     const hash = sha256(JSON.stringify([method, id, message, cardId, stamp]));
+    const prior = receipts.replay(p, key, method, hash);
+    if (prior?.["threadId"]) return { ...prior, threadId: thread(p, String(prior["threadId"])).id, replayed: true };
+    if (prior?.["refused"]) refuse("refused", "The agent couldn't take this message.");
+    const active = inFlight.get(requestId);
+    if (active) {
+      const result = await active;
+      admit(p);
+      if (!canSee(p, repo)) unavailable();
+      return result;
+    }
     const secretStanding = typed?.anyway ? provePhoneSecret(store, p, repo, method, params, clock()) : null;
     function check(phase?: "queued") {
       admit(p);
@@ -846,20 +865,16 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         if (saved.state === "confirming" && !currentDirectCard(store, who, row.id, "confirming", clock())) unavailable();
       }
       if (typed?.anyway) {
-        if (!secretStanding?.()) refuse("passkey_step_up_required", "Confirm sending this key with your passkey.");
-      } else if (phase !== "queued") unlocked(p, repo);
+        if (!secretStanding?.()) refuse("passkey_step_up_required", "Update the iPhone app to send this key.");
+      } else if (phase !== "queued" && use && !use.valid(clock())) throw new PhoneProofRequired(true);
     }
     check();
-    const prior = receipts.replay(p, key, method, hash);
-    if (prior?.["threadId"]) return { ...prior, threadId: thread(p, String(prior["threadId"])).id, replayed: true };
-    if (prior?.["refused"]) refuse("refused", "The agent couldn't take this message.");
     const said = { owner: who.name, threadId: id, requestId, prompt: message, by: "person" as const, ...(typed ? { typed } : {}) };
     const asked = send ? host.secretRefusal(said) : null;
     // Nothing of the message is written down before its person answers.
+    if (asked && !secretStanding) authorize(repo, true);
     if (asked?.pastedSecret) return { ok: false, error: asked.error, pastedSecret: { ...asked.pastedSecret, start: asked.pastedSecret.start + written.length - written.trimStart().length } };
     if (asked) refuse("refused", asked.error);
-    const active = inFlight.get(requestId);
-    if (active) { const answer = await active; check(); return answer; }
     const dispatch = async () => {
       if (row?.state === "confirmed" && row.outcome?.["via"] === "phone" && row.outcome["request"] === requestId && prior) {
         const threadId = card(p, row)?.threadId ?? unavailable();
@@ -869,10 +884,17 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       take(p);
       // The durable receipt binds this key to one dispatch before any async work. A crash
       // replays that intent with the identical host request id, including a queued send.
-      if (!prior) receipts.claim(p, key, method, hash, () => { check(); return { pending: true }; });
+      const claim = () => {
+        check();
+        if (secretStanding) secretStanding.spend(clock());
+        else authorize(repo);
+        return { pending: true };
+      };
+      if (!prior) receipts.claim(p, key, method, hash, claim);
+      else store.transact(claim);
       check();
       const result = row && action
-        ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId }, requestId, null, check)
+        ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId, phoneChange: use }, requestId, null, check)
         : await host.sendMessage({ ...said, queueIfRunning: true,
           stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
       if (send && result.ok && "queued" in result && result.queued && result.queuedFollowUp && !host.queuedFollowUpShown(id)?.requestIds.length) {
@@ -898,7 +920,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
       // A card that couldn't be opened says why in fixed words of its own.
       if (!result.ok && secret && typed && "error" in result) refuse("refused", result.error);
       if (!result.ok) refuse("refused", start ? "The chat card couldn't be used. Refresh the conversation." : "The agent couldn't take this message.");
-      if (!secretStanding) renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
+      use?.committed(clock());
       return value;
     };
     const work = dispatch();

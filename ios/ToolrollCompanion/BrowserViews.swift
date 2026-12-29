@@ -524,7 +524,6 @@ struct BrowserSessionView: View {
     private func sendTypedText() {
         let value = inputText
         guard !value.isEmpty else { return }
-        inputText = ""
         send(.text(value, secure: secureInput))
     }
 
@@ -543,6 +542,7 @@ struct BrowserSessionView: View {
             guard await takeOverIfNeeded() else { return }
             do {
                 session = try await appState.browserFetch { try await $0.input(session: session.id, command: command) }
+                if case .text(let value, _) = command, value == inputText { inputText = "" }
                 if case .navigate = command { urlDraft = session.url }
                 try? await Task.sleep(for: .milliseconds(180))
                 await fetchOneFrame()

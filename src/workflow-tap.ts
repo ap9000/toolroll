@@ -1,3 +1,4 @@
+import { PhoneProofRequired } from "./companion/phone-policy.js";
 import type { SharedAction } from "./contracts/chat-actions.js";
 import type { VerifiedApprover } from "./principal.js";
 import type { Store } from "./store.js";
@@ -12,6 +13,7 @@ const live = new WeakSet<WorkflowTap>();
 export function withWorkflowTap<T>(store: Store, who: VerifiedApprover, repo: string, binding: WorkflowBinding,
   proof: PasskeyActionProof, now: Date, run: (tap: WorkflowTap) => T): T {
   const verified = verifyBoundPhoneAction(store, { accountName: who.name, repo, verb: "flow", expectedBinding: binding, proof, now });
+  if (!verified.ok && proof.kind === "lease") throw new PhoneProofRequired(true);
   if (!verified.ok) throw Error(verified.message);
   store.recordAction({ at: now.toISOString(), actor: who.name, repo, taskId: null, runId: null, action: "workflow confirmed", outcome: proof.kind === "lease" ? "passkey-fresh" : "passkey", source: "request",
     detail: passkeyProofDetail({ at: now, provedAtMs: verified.provedAtMs, generation: verified.accountGeneration, digest: binding.sawDigest, verb: "flow",

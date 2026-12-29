@@ -1,0 +1,157 @@
+import { EngineError } from "../engine-service.js";
+import { releaseCheckScope } from "../scope.js";
+import { belongsToRelease } from "../release-authority.js";
+import { createHash } from "node:crypto";
+import type { Store } from "../store.js";
+import type { PairedDevicePrincipal } from "./daemon.js";
+import { phoneStanding, activePasskeyLease, deviceApprovalWindowMinutes, PHONE_COVERAGE, renewPasskeyLease, checkPasskeyAction, verifyPasskeyAction, verifyPasskeyLease } from "./passkey-gate.js";
+import { canonicalJson, passkeyProofDetail, type WebAuthnAssertionPayload } from "./webauthn.js";
+
+type Params = Record<string, unknown>;
+type Act = keyof typeof PHONE_COVERAGE | "none";
+const routes = {
+  "device.hello": "none", "device.self.revoke": "none", "whats-new": "none", "thread.opened": "none",
+  "appearance.read": "none", "appearance.save": "none", "work.rows": "none", "decide.deck": "none",
+  "task.steps": "none", "task.diff": "none", "task.result": "none", "task.result.image": "none", "task.approval.read": "none",
+  "release.card": "none", "agents.live": "none", "run.diff": "none", "run.window.read": "none",
+  "run.watch.subscribe": "none", "workspace.events": "none", "push.register.v1": "none",
+  "passkey.status": "none", "passkey.activity": "none", "passkey.lock": "none", "passkey.unlock": "unlock",
+  "passkey.register.begin": "enroll", "passkey.register.finish": "enroll", "approval.challenge": "none",
+  "task.approve": "approve", "release.approve": "release", "task.accept": "accept", "task.land": "land",
+  "task.ship": "ship", "task.resume": "resume", "passkey.policy": "policy",
+  "models.read.v1": "none", "models.set.v1": "policy.models", "agents.check.v1": "none",
+  "update.status.v1": "none", "update.start.v1": "update.start", "update.cancel.v1": "update.cancel", "update.rollback.v1": "update.rollback",
+  "workflow.list": "none", "workflow.open": "none", "workflow.preview": "none", "workflow.confirm": "flow.workflow",
+  "workflow.change": "workflow", "workflow.say": "none", "workflow.adjust": "none", "workflow.presets": "none",
+  "workflow.skill.read": "none", "workflow.skill.act": "workflow", "flow.card.read": "none", "flow.card.decide": "flow.decide", "flow.card.choose": "flow.choose",
+  "chat.read": "none", "chat.send": "none", "chat.stop": "control", "chat.reorder": "control", "chat.queued.remove": "control",
+  "chat.new": "none", "chat.card.confirm": "lead", "chat.card.dismiss": "none", "chat.watch.subscribe": "none",
+  "chat.upload.begin": "none", "chat.upload.part": "none", "chat.upload.finish": "none", "chat.upload.cancel": "none",
+  "chat.attachment.read": "none", "team.leads.v1": "none", "team.lead.create.v1": "control",
+  "chat.direct.list": "none", "chat.direct.read": "none", "chat.direct.diff": "none", "chat.direct.start": "direct",
+  "chat.direct.send": "direct", "chat.direct.queue": "direct", "chat.direct.secret": "policy.secret",
+  "chat.direct.secret.choices": "policy.secret", "chat.direct.steps": "none", "chat.direct.step": "direct",
+  "chat.direct.turbo": "direct", "chat.direct.stop": "none", "chat.direct.terminal.challenge": "none",
+  "chat.direct.terminal.commit": "terminal.start-and-control", "chat.direct.terminal.close": "none",
+  "canvas.projects": "none", "canvas.list": "none", "canvas.screen.thumb": "none", "canvas.screen.image": "none",
+  "canvas.pins": "none", "canvas.pin.create": "none", "canvas.pin.task": "none", "canvas.pin.status": "none",
+  "canvas.capture.start": "none", "canvas.capture.status": "none", "canvas.pages.list": "none",
+  "canvas.page.read": "none", "canvas.page.choose": "none",
+  "roadmap.board": "none", "roadmap.column": "none", "roadmap.item": "none", "roadmap.events": "none", "roadmap.schema": "none",
+  "roadmap.views": "none", "roadmap.item.create": "none", "roadmap.item.update": "none", "roadmap.move": "none",
+  "roadmap.archive": "none", "roadmap.label": "none", "roadmap.dep": "none", "roadmap.comment": "none",
+  "roadmap.promote.preview": "none", "roadmap.promote": "none",
+  "task.projects": "none", "task.link.read": "none", "task.create": "none", "task.revise": "send-back",
+  "decision.answer": "answer", "list.preferences": "none", "list.set": "none", "task.archive": "restore",
+  "task.delete": "restore", "task.restore": "restore", "task.unhold": "unhold", "task.requeue": "retry",
+  "task.plan": "retry", "task.replan": "send-back", "task.decline": "stop", "task.steer": "none",
+  "task.stop": "stop", "task.pause": "none", "harness_problem.dismiss": "none",
+  "browser.profiles": "none", "browser.open": "none", "browser.frame": "none", "browser.input": "browser",
+  "browser.takeover": "none", "browser.credentials": "policy.secret", "browser.credential.fill": "policy.secret",
+  "terminal.settings.v1": "none", "terminal.save.v1": "terminal.access", "terminal.list.v1": "none",
+  "terminal.attach.v1": "none", "terminal.challenge.v1": "none", "terminal.commit.v1": "terminal.control", "terminal.operation.v1": "none",
+} as const satisfies Record<string, Act>;
+
+export const cardActs = {
+  stop: "stop", retry: "retry", plan: "retry", wait_for: "none", stop_waiting: "none",
+  run_checks: "none", run_full_checks: "none", add_tests: "none",
+  finding_send: "none", finding_resend: "none", memory_decide: "control", lead_about_you: "control",
+  lead_identity: "control", task_archive: "restore", task_restore: "restore", suggestion_not_now: "none",
+  trial_stop: "stop", mode_revoke: "none", flow_unattended_off: "none", flow_browser_off: "none",
+  flow_trigger_pause: "workflow", flow_archive: "workflow", decision_record: "answer", worker_note: "none",
+  subagent_note: "none", subagent_ask: "none", subagent_answer: "answer",
+} as const satisfies Record<string, Act>;
+
+export function cardAct(kind: string, operation: unknown): Act {
+  if (kind === "steer" && operation === "resume") return "lead";
+  if (kind === "answer") return "answer";
+  if (kind === "task_action" || kind === "action") {
+    if (typeof operation !== "string" || !Object.hasOwn(cardActs, operation)) throw Error("Unknown card.");
+    return cardActs[operation as keyof typeof cardActs];
+  }
+  if (["task", "next", "reserve", "hold", "steer"].includes(kind)) return "none";
+  throw Error("Unknown card.");
+}
+
+export function phoneAct(method: string, params: Params): Act {
+  if (!Object.hasOwn(routes, method)) throw Object.assign(Error("Not allowed."), { code: "route_not_allowed" });
+  if (method === "workflow.change") {
+    const change = params.change as Params | undefined;
+    if (change && (change.act === "option" || change.act === "pause" || change.act === "wait-to-merge")) return "workflow.tap";
+  }
+  if (method === "task.pause" && params.mode === "resume") return "resume";
+  if (method === "task.accept" && params.publish === true) return "publish";
+  if (method === "task.ship" && params.anyway === true) return "exception";
+  if (method === "chat.direct.turbo" && params.action === "pause" || method === "chat.direct.step" && params.decision === "deny") return "none";
+  if ((method === "chat.direct.send" || method === "chat.direct.queue") && params.sendAnyway) return "policy.secret";
+  return routes[method as keyof typeof routes];
+}
+
+const signed = Symbol("signed phone change");
+type Signed = { digest: string; challenge: string; assertion: WebAuthnAssertionPayload };
+export function phoneParams(method: string, params: Params): Params {
+  phoneAct(method, params);
+  if (!Object.hasOwn(params, "phoneAct")) return params;
+  const { body, salt, challenge, assertion } = params.phoneAct as Params;
+  if (Object.keys(params).length !== 1 || typeof body !== "string" || typeof salt !== "string" || salt.length < 32 || salt.includes("\n") || typeof challenge !== "string")
+    throw Object.assign(Error("Invalid confirmation."), { code: "invalid_params" });
+  const target = JSON.parse(body);
+  if (!target || typeof target !== "object" || Array.isArray(target)) throw Error("Invalid request.");
+  const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
+  return Object.defineProperty(target, signed, { value: { digest, challenge, assertion } });
+}
+
+export function signedPhoneAct(params: Params) { return Object.hasOwn(params, signed); }
+
+export class PhoneProofRequired extends EngineError {
+  constructor(readonly live: boolean, readonly legacy = false) { super("passkey_step_up_required", live ? "Confirm this change with your passkey." : "Unlock changes with your passkey."); }
+}
+
+export function protectedProject(store: Store, repo: string) {
+  const rules = store.approvalRules(repo);
+  return rules.protectProject || rules.protectedPaths.length > 0;
+}
+
+export function taskNeedsLive(store: Store, task: string, repo = store.lookupRef(task)?.repo) {
+  if (repo && protectedProject(store, repo)) return true;
+  const ancestry = store.revisionAncestryStatus(task);
+  return ancestry.problem !== null || ancestry.chain.some(id => releaseCheckScope(store.getScope(id)) || belongsToRelease(store, id));
+}
+
+export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, method: string, params: Params, repo: string | null, now: Date, sensitive = false, card?: Act, preview = false) {
+  const route = phoneAct(method, params);
+  const verb = route === "lead" && card ? card : route;
+  if (verb === "none" && !sensitive) return;
+  const { accountName, deviceId } = p;
+  const scope = { accountName, repo, ...(repo === null && { anyProject: true as const }), now };
+  const once = (params as { [signed]?: Signed })[signed];
+  const live = sensitive || verb === "none" || PHONE_COVERAGE[verb] === "live" || !deviceApprovalWindowMinutes(store, deviceId);
+  const sessionId = once || live ? undefined : activePasskeyLease(store, deviceId, accountName, now)?.id;
+  const result = once ? (preview ? checkPasskeyAction : verifyPasskeyAction)(store, { ...scope, verb: "policy",
+    expectedBinding: { verb: "policy", action: "phone", digest: once.digest }, proof: { deviceId, challenge: once.challenge, assertion: once.assertion } })
+    : verb !== "none" && sessionId && verifyPasskeyLease(store, { ...scope, verb, proof: { kind: "lease", deviceId, sessionId } });
+  if (!result || !result.ok) throw new PhoneProofRequired(live || !!once, verb !== "none" && PHONE_COVERAGE[verb] === "routine");
+  if (preview) return;
+  store.recordAction({ at: now.toISOString(), actor: accountName, repo, taskId: null, runId: null, source: "request",
+    action: method + " proved", outcome: once ? "passkey" : "passkey-fresh",
+    detail: passkeyProofDetail({ ...result, at: now, generation: result.accountGeneration, pairedDeviceId: deviceId, verb: "policy",
+      digest: once?.digest ?? createHash("sha256").update(canonicalJson(params)).digest("hex") }) });
+  const stands = phoneStanding(store, result, repo);
+  return {
+    live: !!once,
+    valid: (at: Date) => stands() && (!sessionId || activePasskeyLease(store, deviceId, accountName, at)?.id === sessionId),
+    committed: (at: Date) => { if (sessionId) renewPasskeyLease(store, { deviceId, accountName, id: sessionId, now: at }); },
+  };
+}
+
+export function workflowNeedsLive(store: Store, repo: string, terms: unknown): boolean {
+  function sensitive(value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    const row = value as Params;
+    if (row.kind === "schedule" || row.kind === "release") return true;
+    return Object.entries(row).some(([key, item]) =>
+      (["merge", "schedule", "release", "anyway", "secret", "secrets"].includes(key) &&
+        !!item && (!Array.isArray(item) || item.length > 0)) || sensitive(item));
+  }
+  return protectedProject(store, repo) || sensitive(terms);
+}

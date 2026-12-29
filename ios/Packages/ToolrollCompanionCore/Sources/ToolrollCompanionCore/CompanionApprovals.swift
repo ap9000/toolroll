@@ -181,7 +181,7 @@ public enum ApprovalRunner {
                 // key: the Mac settled the first one with the step-up refusal, and re-sending it would replay that.
                 let key = keys.rotate(for: intent)
                 let live = try await requestChallenge(intent, source: source, forceFresh: true)
-                let assertion = try await confirm(live)
+                let assertion = try await confirm(live.requiringLiveProof)
                 return try await send(intent, source: source, keys: keys, key: key, challenge: live.challenge, assertion: assertion)
             }
         }
@@ -210,7 +210,7 @@ public enum ApprovalRunner {
             let key = keys.rotate(for: intent)
             let live = try await requestChallenge(intent, source: source, forceFresh: true)
             let checked = try PreparedCardApproval.make(card: prepared.card, act: prepared.act, challenge: live, alwaysAsk: true)
-            let assertion = try await confirm(checked.challenge)
+            let assertion = try await confirm(checked.challenge.requiringLiveProof)
             return try await send(intent, source: source, keys: keys, key: key, challenge: checked.challenge.challenge, assertion: assertion)
         }
         if !prepared.asksPasskey {
@@ -220,7 +220,7 @@ public enum ApprovalRunner {
                 let key = keys.rotate(for: intent)
                 let live = try await requestChallenge(intent, source: source, forceFresh: true)
                 let checked = try PreparedCardApproval.make(card: prepared.card, act: prepared.act, challenge: live, alwaysAsk: true)
-                let assertion = try await confirm(checked.challenge)
+                let assertion = try await confirm(checked.challenge.requiringLiveProof)
                 return try await send(intent, source: source, keys: keys, key: key, challenge: checked.challenge.challenge, assertion: assertion)
             }
         }
@@ -236,7 +236,7 @@ public enum ApprovalRunner {
         } catch let rpc as CompanionRPCError where proof == .session && rpc.code == ApprovalCopy.stepUpRequired {
             // Only a definite refusal can be retried. Keep the exact terms on screen.
             let next = keys.rotate(for: intent)
-            let renewed = try await confirm(challenge)
+            let renewed = try await confirm(challenge.requiringLiveProof)
             return try await send(intent, source: source, keys: keys, key: next, challenge: challenge.challenge, assertion: renewed)
         }
     }

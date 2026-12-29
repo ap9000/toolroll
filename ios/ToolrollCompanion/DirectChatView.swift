@@ -931,7 +931,11 @@ struct DirectChatView: View {
                 }, unlock: {
                     try validate()
                     guard let session else { throw CompanionMacRoutingError.notActive }
-                    try await app.unlockApprovalsNow(ticket: mac, session: session)
+                    if app.supportsPhoneActs {
+                        guard await app.windowSafe(session) else { throw CancellationError() }
+                    } else {
+                        try await app.unlockApprovalsNow(ticket: mac, session: session)
+                    }
                 }, send: { answer in
                     try validate()
                     if demo {
@@ -1365,9 +1369,10 @@ private struct DirectTerminalStartSheet: View {
                 await loadChallenge()
                 return
             }
-            let assertion = try await app.signTerminal(review)
-            let result = try await app.chatFetch(scope: scope) {
-                try await $0.directTerminalCommit(review: review, assertion: assertion, wait: false)
+            let result = try await PhoneWriteGate.submit(review.approval, confirm: { try await app.signTerminal($0) }) { assertion in
+                try await app.chatFetch(scope: scope) {
+                    try await $0.directTerminalCommit(review: review, assertion: assertion, wait: false)
+                }
             }
             if result.waiting == true {
                 onDone(.waiting)

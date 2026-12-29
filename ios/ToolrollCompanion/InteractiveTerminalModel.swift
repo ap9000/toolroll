@@ -998,11 +998,12 @@ extension PhoneTerminalStore {
         if let approval = try await client.saveTerminalSettings(generation, edit: edit) {
             try Task.checkCancellation()
             guard current == life, app.phoneTerminals === self else { throw CancellationError() }
-            let proof = try await app.signTerminal(approval)
-            try Task.checkCancellation()
-            guard current == life, app.appIsActive, app.phoneTerminals === self,
-                  app.currentSession(app.sessionTicket())?.client === client else { throw CancellationError() }
-            _ = try await client.saveTerminalSettings(generation, edit: edit, challenge: approval.challenge, assertion: proof)
+            _ = try await PhoneWriteGate.submit(approval, confirm: { try await app.signTerminal($0) }) { proof in
+                try Task.checkCancellation()
+                guard current == life, app.appIsActive, app.phoneTerminals === self,
+                      app.currentSession(app.sessionTicket())?.client === client else { throw CancellationError() }
+                return try await client.saveTerminalSettings(generation, edit: edit, challenge: approval.challenge, assertion: proof)
+            }
         }
         guard current == life else { return }
         await refresh()
@@ -1058,7 +1059,13 @@ extension PhoneTerminalStore {
         let receipt: PhoneTerminalReceipt
         var direct = true
         do {
-            receipt = try await context.client.terminalCommit(context.generation, review: review, assertion: proof)
+            do {
+                receipt = try await context.client.terminalCommit(context.generation, review: review, assertion: proof)
+            } catch let error as CompanionRPCError where proof == .session && error.code == ApprovalCopy.stepUpRequired {
+                let live = try await app.signTerminal(review.approval.requiringLiveProof)
+                guard context.life == life, app.appIsActive, app.currentSession(app.sessionTicket())?.client === context.client else { throw CancellationError() }
+                receipt = try await context.client.terminalCommit(context.generation, review: review, assertion: live)
+            }
         } catch {
             guard life == context.life else { throw CancellationError() }
             if let code = (error as? CompanionRPCError)?.code, ["passkey_failed","control_changed","commit_changed","local_confirmation"].contains(code) {

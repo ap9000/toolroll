@@ -184,7 +184,12 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
     public let wording: String
     public let expiresAt: String
     public let freshApproved: Bool?
-    public let sessionEligible: Bool?
+    public private(set) var sessionEligible: Bool?
+    public var requiringLiveProof: Self {
+        var copy = self
+        copy.sessionEligible = false
+        return copy
+    }
     public let freshUntil: String?
     /// Exactly what the challenge binds (the Mac's own derivation): a landing's plan key, a merge's pull request, head and
     /// method. The phone acts on these values, never on what it read earlier.

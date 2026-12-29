@@ -1,3 +1,4 @@
+import { cardAct as cardPolicy, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
 /**
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): read a thread, send a message, watch a reply being written.
  *
@@ -759,7 +760,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const projects = phoneProjects(runtime, principal);
     const repos = (asked as string[]).map(id => projects.find(one => one.id === id)?.repo);
     if (repos.some(repo => repo === undefined)) throw new CompanionChatError("not_found", "One of those projects isn't available.");
+    const use = store.transact(() => authorizePhoneChange(store, principal, "team.lead.create.v1", params, null, runtime.clock(),
+      repos.some(repo => !!repo && protectedProject(store, repo))));
     const reply = await team(actor, { operation: "create-lead", args: { name, instructions: "", projects: [...new Set(repos as string[])], requestId: `phone:${principal.deviceId}:${params["idempotencyKey"] as string}` } });
+    if (reply.ok) use?.committed(runtime.clock());
     if (!reply.ok) throw new CompanionChatError(reply.code === "read-only" ? "forbidden" : "refused", reply.message);
     deps.onMutated?.();
     const result = reply.result !== null && typeof reply.result === "object" ? reply.result as Record<string, unknown> : {};
@@ -1220,10 +1224,18 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const act = proposal === null ? null : phoneCardActOf(proposal);
     // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
     // only settles a card whose exact proof exists.
+    const shared = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
+    const task = shared?.state.task ?? proposal?.payload.task;
+    const repo = shared?.repo ?? (typeof task === "string" ? store.lookupRef(task)?.repo ?? null : null);
+    const ours = proposal && store.getLeadThread(proposal.thread)?.approver === who.name;
+    const phoneChange = ours && act?.kind === "tap" ? authorizePhoneChange(store, principal, "chat.card.confirm", params, repo, now,
+      typeof task === "string" ? taskNeedsLive(store, task, repo) : !!repo && protectedProject(store, repo),
+      cardPolicy(proposal.kind, shared?.operation ?? proposal.payload.operation ?? proposal.payload.mode)) : undefined;
+    if (phoneChange) defer(() => phoneChange.committed(runtime.clock()));
     const outcome = act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")
       ? settleProvedCard(store, who, cardId, now)
       : confirmLeadProposal(store, who, cardId, now, {
-        authority: "full", via: "phone", deviceId: principal.deviceId, deferSignal: defer,
+        authority: "full", via: "phone", deviceId: principal.deviceId, deferSignal: defer, phoneChange,
         ...(deps.evidenceRoot === undefined ? {} : { evidenceRoot: deps.evidenceRoot }),
       });
     if (!outcome.ok) {
@@ -1274,37 +1286,48 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       return { ok: true, past: started.closed };
     },
     chatReorder: (principal, params) => {
+      let use: ReturnType<typeof authorizePhoneChange> = undefined;
       const ok = store.transact(() => {
         admit(principal);
         const who = approverOf(principal);
         const { scope } = resolveThread(principal, threadParam(params));
+        const repo = scope.kind === "project" ? scope.key : scope.kind === "task" ? store.lookupRef(scope.key)?.repo ?? null : null;
+        use = authorizePhoneChange(store, principal, "chat.reorder", params, repo, runtime.clock(), scope.kind === "task" && taskNeedsLive(store, scope.key, repo));
         const thread = store.liveLeadThreadFor(who.name, scope);
         return !!thread && who.acceptsHistory(thread.ceilingDigest) && sendProblem(who, scope) === null &&
           deps.queue.queue.reorder(who, thread.id, params["expected"], params["order"]);
       });
+      if (ok) (use as ReturnType<typeof authorizePhoneChange>)?.committed(runtime.clock());
       if (ok) deps.onMutated?.();
       return ok;
     },
     chatQueuedRemove: (principal, params) => {
       onlyKeys(params, ["thread", "message"]);
       const message = params["message"];
+      let use: ReturnType<typeof authorizePhoneChange> = undefined;
       const ok = store.transact(() => {
         admit(principal);
         const who = approverOf(principal);
         const { scope } = resolveThread(principal, threadParam(params));
+        const repo = scope.kind === "project" ? scope.key : scope.kind === "task" ? store.lookupRef(scope.key)?.repo ?? null : null;
+        use = authorizePhoneChange(store, principal, "chat.queued.remove", params, repo, runtime.clock(), scope.kind === "task" && taskNeedsLive(store, scope.key, repo));
         const thread = store.liveLeadThreadFor(who.name, scope);
         return typeof message === "number" && Number.isSafeInteger(message) && !!thread && who.acceptsHistory(thread.ceilingDigest) &&
           deps.queue.queue.get(message)?.thread === thread.id && deps.queue.queue.remove(who.name, message, runtime.clock()) === "removed";
       });
+      if (ok) (use as ReturnType<typeof authorizePhoneChange>)?.committed(runtime.clock());
       if (ok) deps.onMutated?.();
       return ok;
     },
     chatStop: (principal, params) => {
       let stoppedTurnId: number | null = null;
+      let use: ReturnType<typeof authorizePhoneChange> = undefined;
       const stopped = store.transact(() => {
         admit(principal);
         const who = approverOf(principal);
         const { scope } = resolveThread(principal, threadParam(params));
+        const repo = scope.kind === "project" ? scope.key : scope.kind === "task" ? store.lookupRef(scope.key)?.repo ?? null : null;
+        use = authorizePhoneChange(store, principal, "chat.stop", params, repo, runtime.clock(), scope.kind === "task" && taskNeedsLive(store, scope.key, repo));
         const thread = store.liveLeadThreadFor(who.name, scope);
         const live = store.liveLeadTurnFor(who.name);
         if (!thread || !who.acceptsHistory(thread.ceilingDigest) || !live || live.thread !== thread.id ||
@@ -1319,6 +1342,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         if (ok) stoppedTurnId = live.id;
         return ok;
       });
+      if (stopped) (use as ReturnType<typeof authorizePhoneChange>)?.committed(runtime.clock());
       if (stopped) {
         if (stoppedTurnId !== null) abortRunningLeadTurn(stoppedTurnId);
         deps.queue.kick();

@@ -330,6 +330,7 @@ export function consumePasskeyAction(
       session: checked.verb === "unlock" && JSON.parse(checked.bindingJson).coverage === 1,
       identity: getPairedDevice(store.handle, checked.deviceId)!.phoneStaticPub.toString("base64url"),
       id: checked.challenge,
+      tick: hosts.get(store)?.tick(),
       deviceId: checked.deviceId,
       accountName: checked.accountName,
       credentialId: checked.credentialId,
@@ -379,6 +380,9 @@ interface PasskeyLease {
   id: string;
   identity: string;
   session: boolean;
+  highWater?: number;
+  tick: number | undefined;
+  elapsed?: number;
   background?: number;
   disconnected?: number;
   touched?: number;
@@ -396,6 +400,10 @@ interface PasskeyLease {
   be: boolean;
   bs: boolean;
 }
+
+type SessionHost = { tick: () => number; locked: (account?: string, device?: string) => void };
+const hosts = new WeakMap<Store, SessionHost>();
+export function observePhoneSessions(store: Store, host: SessionHost) { hosts.set(store, host); }
 
 const LEASES = new WeakMap<Store, Map<string, PasskeyLease>>();
 /** Window grants parked by a consumption, by challenge, until `startPasskeyLease` sees that consumption committed. */
@@ -433,36 +441,49 @@ export function startPasskeyLease(store: Store, input: { deviceId: string; accou
 /** The device's approvals window, if it still stands now: window setting above zero (and never longer than it now
  * allows), same recovery and account generations, and the account, device and credential all still standing. */
 export function activePasskeyLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
+  const lease = standingLease(store, deviceId, accountName, now);
+  return lease && lease.background === undefined && lease.disconnected === undefined ? lease : null;
+}
+
+function standingLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
   const leases = registry(LEASES, store);
   const key = leaseKey(deviceId, accountName);
   const lease = leases.get(key);
   if (lease === undefined) return null;
   const windowMinutes = deviceApprovalWindowMinutes(store, deviceId);
-  const expiresAtMs = leaseEnd(lease, windowMinutes);
+  const tick = hosts.get(store)?.tick();
+  const last = lease.highWater ?? lease.provedAtMs;
+  const elapsed = Math.max(now.getTime(), (lease.elapsed ?? last) + (tick !== undefined && lease.tick !== undefined ? tick - lease.tick : 0));
+  const expiresAtMs = leaseEnd(lease, windowMinutes) - Math.floor(elapsed - now.getTime());
   const standing = standingProblem(store, { accountName, repo: null, anyProject: true, deviceId, credentialId: lease.credentialId });
   if (
     windowMinutes <= 0 ||
-    !(now.getTime() >= lease.provedAtMs && now.getTime() < expiresAtMs) ||
+    !(now.getTime() >= (lease.highWater ?? lease.provedAtMs) && now.getTime() < expiresAtMs) ||
     lease.identity !== getPairedDevice(store.handle, deviceId)?.phoneStaticPub.toString("base64url") ||
     lease.recoveryGeneration !== store.workspaceIdentity().recoveryGeneration ||
     !("account" in standing) ||
     standing.account.generation !== lease.accountGeneration
   ) {
     leases.delete(key);
+    hosts.get(store)?.locked(accountName, deviceId);
     return null;
   }
+  lease.highWater = now.getTime();
+  lease.elapsed = elapsed;
+  lease.tick = tick;
   return { ...lease, expiresAtMs };
 }
 
 type Act<B> = B extends { verb: infer V extends string; action: infer A extends string } ? `${V}.${A}` : never;
 type PhoneAct = PasskeyVerb | Act<VerbChallengeBinding> | "lead" | "answer" | "unhold" | "restore" | "direct" |
-  "release" | "publish" | "protected" | "exception" | "vote" | "pair" | "enroll" | "stop" | "retry" | "send-back";
+  "browser" | "workflow" | "workflow.tap" | "control" | "release" | "publish" | "protected" | "exception" | "vote" | "pair" | "enroll" | "stop" | "retry" | "send-back";
 export const PHONE_COVERAGE = {
   approve: "routine", accept: "routine", resume: "routine", lead: "routine", answer: "routine",
   unhold: "routine", restore: "routine", direct: "routine", stop: "session", retry: "session", "send-back": "session",
   flow: "live", "flow.workflow": "session", "flow.decide": "session", "flow.choose": "session",
   terminal: "live", "terminal.control": "session", "terminal.start-and-control": "session", "terminal.access": "session",
-  policy: "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live",
+  browser: "session", workflow: "session", "workflow.tap": "routine", control: "session",
+  policy: "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live",
   update: "live", "update.start": "live", "update.cancel": "live", "update.rollback": "live",
   unlock: "live", ship: "session", land: "session", release: "live", publish: "session", protected: "live",
   exception: "live", vote: "live", pair: "live", enroll: "live",
@@ -481,24 +502,44 @@ export function phoneSecretDigest(salt: string, method: string, params: Record<s
   return createHash("sha256").update(JSON.stringify([salt, method, ...fields.map(key => params[key] ?? null)])).digest("hex");
 }
 
+export function phoneStanding(store: Store, result: Extract<PasskeyGateResult, { ok: true }>, repo: string | null) {
+  const identity = store.workspaceIdentity();
+  const key = () => getPairedDevice(store.handle, result.deviceId)?.phoneStaticPub.toString("base64url");
+  const device = key();
+  return () => {
+    const current = standingProblem(store, { ...result, repo, ...(repo === null && { anyProject: true as const }) });
+    return !!device && key() === device && identity.id === store.workspaceIdentity().id &&
+      identity.recoveryGeneration === store.workspaceIdentity().recoveryGeneration &&
+      "account" in current && current.account.generation === result.accountGeneration;
+  };
+}
+
 export function provePhoneSecret(store: Store, p: { deviceId: string; accountName: string }, repo: string | null,
-  method: string, params: Record<string, unknown>, now: Date): (() => boolean) | null {
+  method: string, params: Record<string, unknown>, now: Date) {
   if (sessionRequested(params) || typeof params.secretProof !== "string") return null;
   let proof;
   try { proof = JSON.parse(params.secretProof); } catch { return null; }
   if (typeof proof?.salt !== "string" || proof.salt.length < 32 || typeof proof.challenge !== "string") return null;
   // The random salt travels only inside Noise so the saved challenge cannot serve as a password verifier.
   const digest = phoneSecretDigest(proof.salt, method, params);
-  const result = store.transact(() => verifyPasskeyAction(store, {
-    accountName: p.accountName, repo, ...(repo === null ? { anyProject: true as const } : {}), now, verb: "policy",
+  const scope = { repo, ...(repo === null ? { anyProject: true as const } : {}) };
+  const result = checkPasskeyAction(store, {
+    accountName: p.accountName, ...scope, now, verb: "policy",
     expectedBinding: { verb: "policy", action: "secret", digest },
     proof: { deviceId: p.deviceId, challenge: proof.challenge, assertion: proof.assertion },
-  }));
+  });
   if (!result.ok) return null;
-  return () => {
-    const current = standingProblem(store, { ...result, repo, ...(repo === null ? { anyProject: true as const } : {}) });
-    return "account" in current && current.account.generation === result.accountGeneration;
-  };
+  const valid = phoneStanding(store, result, repo);
+  let spent = false;
+  const stands = () => valid() && (spent || getPasskeyChallenge(store.handle, result.challenge)?.consumedAt === null);
+  return Object.assign(stands, { spend(at: Date) {
+    if (!(store.handle as { isTransaction?: boolean }).isTransaction || spent || !stands() || !consumePasskeyAction(store, result, { ...scope, now: at }).ok)
+      throw Error("Confirm this secret again.");
+    spent = true;
+    store.recordAction({ at: at.toISOString(), actor: p.accountName, repo, taskId: null, runId: null,
+      action: method + " proved", outcome: "passkey", source: "request",
+      detail: passkeyProofDetail({ ...result, at, generation: result.accountGeneration, digest, verb: "policy", pairedDeviceId: p.deviceId }) });
+  } });
 }
 
 export function sessionRequested(params: Record<string, unknown>) {
@@ -532,7 +573,7 @@ export function verifyPasskeyLease(store: Store, input: { accountName: string; r
   const lease = activePasskeyLease(store, input.proof.deviceId, input.accountName, input.now);
   const coverage = input.binding ? (input.binding.verb === input.verb ? coverageOf(input.binding) : "live")
     : input.verb && Object.hasOwn(PHONE_COVERAGE, input.verb) ? PHONE_COVERAGE[input.verb] : "live";
-  if (!lease || (input.proof.sessionId !== undefined && input.proof.sessionId !== lease.id) || lease.background !== undefined || lease.disconnected !== undefined ||
+  if (!lease || (input.proof.sessionId !== undefined && input.proof.sessionId !== lease.id) ||
       !(coverage === "routine" || (coverage === "session" && lease.session))) {
     return { ok: false, code: "step_up_required", message: "Confirm with your passkey." };
   }
@@ -559,6 +600,7 @@ export function clearPasskeyLeases(store: Store, accountName?: string, deviceId?
       if ((accountName === undefined || lease.accountName === accountName) && (deviceId === undefined || lease.deviceId === deviceId)) map.delete(k);
     }
   }
+  hosts.get(store)?.locked(accountName, deviceId);
 }
 
 /**
@@ -690,21 +732,24 @@ function leaseEnd(lease: PasskeyLease, minutes: number): number {
 
 export function phoneActivity(store: Store, p: { deviceId: string; accountName: string }, now: Date,
   event: "background" | "foreground" | "touch" | "connected" | "disconnected", grace = 120_000) {
-  const lease = activePasskeyLease(store, p.deviceId, p.accountName, now);
+  const lease = standingLease(store, p.deviceId, p.accountName, now);
+  if (event === "background" || event === "disconnected") hosts.get(store)?.locked(p.accountName, p.deviceId);
   if (!lease) return;
   const stored = registry(LEASES, store).get(leaseKey(p.deviceId, p.accountName))!;
-  if (event === "background" || event === "disconnected") stored[event] ??= now.getTime() + grace;
+  if (event === "background" || event === "disconnected") {
+    stored[event] ??= now.getTime() + grace;
+  }
   if (event === "foreground") delete stored.background;
-  if (event === "connected") delete stored.disconnected;
+  if (event === "connected" || event === "foreground") delete stored.disconnected;
   if (event === "touch" && lease.session && !lease.background && !lease.disconnected && now.getTime() - (lease.touched ?? -Infinity) >= 60_000) {
     stored.touched = now.getTime();
     stored.renewedAtMs = now.getTime();
   }
 }
 
-export function renewPasskeyLease(store: Store, input: { deviceId: string; accountName: string; now: Date; id?: string }): void {
+export function renewPasskeyLease(store: Store, input: { deviceId: string; accountName: string; now: Date; id: string }): void {
   const lease = activePasskeyLease(store, input.deviceId, input.accountName, input.now);
-  if (!lease || lease.background || lease.disconnected || (input.id && lease.id !== input.id)) return;
+  if (!lease || lease.id !== input.id) return;
   if (!lease.session && phoneApprovalPolicyOf(store, input.deviceId).source !== "phone") return;
   registry(LEASES, store).get(leaseKey(input.deviceId, input.accountName))!.renewedAtMs = input.now.getTime();
 }

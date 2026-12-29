@@ -193,7 +193,6 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       clearPasskeyLeases(store, phone.accountName, device);
       return true;
     });
-    if (saved && device) deps.access.service()?.engine.phoneLocked(device);
     if (ctx.request.headers.accept === "application/json") return respond(ctx.response, saved ? 200 : 409, "application/json", JSON.stringify({ saved }));
     if (!saved) return render(ctx.response, 409, who, { problem: "That session changed. Check the list again." });
     return redirect(ctx.response, "/settings/phone#phone-devices");
@@ -544,7 +543,6 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     });
     if (saved === "missing") return render(ctx.response, 404, who, { problem: "That phone isn't paired." });
     if (saved === "password") return render(ctx.response, 403, who, { problem: passwordProblem(who) });
-    if (saved === "changed") deps.access.service()?.engine.phoneLocked(deviceId);
     return redirect(ctx.response, "/settings/phone#phone-devices");
   }
 

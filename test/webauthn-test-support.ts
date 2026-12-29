@@ -3,7 +3,10 @@
  * keys. Test-only; production code only ever decodes CBOR (webauthn.ts).
  */
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
-import { PASSKEY_ORIGIN, PASSKEY_RP_ID, type CborValue, type WebAuthnAssertionPayload } from "../src/companion/webauthn.js";
+import type { PairedDevicePrincipal } from "../src/companion/daemon.js";
+import type { CompanionReadRuntime } from "../src/companion/reads.js";
+import type { Store } from "../src/store.js";
+import { derivePasskeyUserHandle, PASSKEY_ORIGIN, PASSKEY_RP_ID, type CborValue, type WebAuthnAssertionPayload } from "../src/companion/webauthn.js";
 
 /** Minimal CBOR encoder for fixture attestationObjects / COSE keys. */
 export function encodeCbor(value: CborValue): Buffer {
@@ -80,11 +83,19 @@ export async function enrollAndUnlock(actions: {
   passkeyRegisterFinish: (p: never, params: Record<string, unknown>) => unknown;
   approvalChallenge: (p: never, params: Record<string, unknown>) => unknown;
   passkeyUnlock: (p: never, params: Record<string, unknown>) => unknown;
-}, principal: { deviceId: string; accountName: string; workspaceId: string }, key: SimulatedPasskey, userHandle: Buffer, options: { unlock?: boolean } = {}): Promise<void> {
+}, principal: { deviceId: string; accountName: string; workspaceId: string }, key: SimulatedPasskey, userHandle: Buffer, options: { unlock?: boolean; coverage?: 1 } = {}): Promise<void> {
   actions.openEnrollmentWindow(principal.accountName, principal.deviceId);
   const begin = await actions.passkeyRegisterBegin(principal as never, {}) as { challenge: string };
   await actions.passkeyRegisterFinish(principal as never, { challenge: begin.challenge, ...registrationPayload(key, begin.challenge), label: "iPhone" });
   if (options.unlock === false) return;
-  const asked = await actions.approvalChallenge(principal as never, { verb: "unlock" }) as { challenge: string };
-  await actions.passkeyUnlock(principal as never, { challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, userHandle) });
+  const coverage = options.coverage ? { coverage: options.coverage } : {};
+  const asked = await actions.approvalChallenge(principal as never, { verb: "unlock", ...coverage }) as { challenge: string };
+  await actions.passkeyUnlock(principal as never, { ...coverage, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, userHandle) });
+}
+
+export async function unlockPhone(store: Store, clock: () => Date, phone: PairedDevicePrincipal) {
+  const { createCompanionActions } = await import("../src/companion/actions.js");
+  const actions = createCompanionActions({ runtime: { store, clock, visible: () => true } as unknown as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+  await enrollAndUnlock(actions, phone, simulatedPasskey(), derivePasskeyUserHandle(phone.workspaceId, phone.accountName), { coverage: 1 });
+  return phone;
 }
