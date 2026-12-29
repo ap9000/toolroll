@@ -224,7 +224,8 @@ export async function runOracle(input: { databaseFile?: string | null; caseDir: 
   child.stdin.end(`${JSON.stringify({ databaseFile: input.databaseFile, caseDir: input.caseDir, version: input.version, inputDir: input.inputDir, timeoutMs: input.timeoutMs, deny: input.deny ?? [] })}\n`);
   const code = await new Promise<number | null>(done => {
     const timer = setTimeout(() => {
-      try { process.kill(-(child.pid ?? 0), "SIGKILL"); } catch { /* gone */ }
+      // Without a pid there is nothing to end: group 0 would be Toolroll's own.
+      if (child.pid !== undefined) { try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone */ } }
       // Settled shortly after the kill even if "close" never comes.
       const last = setTimeout(() => done(null), 5_000);
       last.unref?.();

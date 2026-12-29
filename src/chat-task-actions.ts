@@ -97,10 +97,22 @@ export function applyChatTaskAction(store: Store, who: VerifiedApprover, payload
     if (web) authorizePlanUnderMode(store, task, who.name, now);
     return { ok: true, taskId: task, said: "Plan requested. Building still requires approval." };
   }
+  if (!mayChangeDependency(store, who.name, operation)) return { ok: false, message: operatorRequired };
   const other = payload["dependency"];
   const otherRef = typeof other === "string" ? store.lookupRef(other) : null;
   if (!otherRef?.repo || !who.repos.includes(otherRef.repo)) return { ok: false, message: "That dependency is not in your projects." };
   const result = operation === "wait_for" ? store.addEdge(task, other as string) : store.removeEdge(task, other as string);
   return result.ok ? { ok: true, taskId: task, said: operation === "wait_for" ? "Dependency added." : "Dependency removed." }
     : { ok: false, message: "The dependency could not be changed. Review the current task." };
+}
+
+export const operatorRequired = "Only an instance operator can remove a dependency.";
+
+export function mayChangeDependency(store: Store, by: string, operation: unknown) {
+  return (operation !== "stop_waiting" && operation !== "unlink" && operation !== "replace") || store.isInstanceOperator(by);
+}
+
+export function visibleProposal(store: Store, by: string, proposal: { state: string; kind: string; payload: Record<string, unknown> }) {
+  return proposal.state !== "pending" || (proposal.kind !== "task_action" && proposal.kind !== "repair")
+    || mayChangeDependency(store, by, proposal.payload["operation"]);
 }

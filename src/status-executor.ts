@@ -15,6 +15,7 @@ import { BACKGROUND_STATUS_TIMEOUT_MS, statusInputs } from "./status-probe.js";
 type StatusSource = {
   database: string | null;
   identity: string | null;
+  schema: number;
   extra: string[];
   env: Record<string, string>;
   deadline: number;
@@ -31,7 +32,7 @@ function extraFolders(store: Store, repos: () => string[]): string[] {
 }
 
 export function statusSource(store: Store, repos: () => string[], env: NodeJS.ProcessEnv, deadline: number): StatusSource {
-  return { database: store.databaseFile(), identity: store.openedFileIdentity, extra: extraFolders(store, repos),
+  return { database: store.databaseFile(), identity: store.openedFileIdentity, schema: store.schemaVersion(), extra: extraFolders(store, repos),
     env: statusInputs(env), deadline };
 }
 

@@ -1,5 +1,6 @@
 import struct ToolrollShared.TaskRecovery
 import Foundation
+import struct ToolrollShared.FeedbackNote
 
 /// Starting work and sending a result back from the phone (`work.v1`, src/companion/work.ts). Both end at a person's
 /// approval on the Mac's terms: a new task waits for its plan's yes, and a send-back files one revision that plans
@@ -15,7 +16,7 @@ public enum WorkLimits {
     /// The description (the goal; TEXT_LIMITS.goal).
     public static let descriptionChars = 8_000
     /// One comment or the overall note (TEXT_LIMITS.note).
-    public static let noteChars = 4_000
+    public static let noteChars = FeedbackNote.limit
     /// Comments one send-back carries.
     public static let comments = 50
     /// Lines one "show more" asks for (DIFF_CONTEXT_MAX).
@@ -159,6 +160,19 @@ public struct ReviseComment: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+public struct FindingPin: Codable, Equatable, Sendable {
+    let finding, round: Int
+    let head, digest: String
+
+    public init?(_ request: StepRecovery) {
+        guard let finding = request.finding, let round = request.round, let head = request.head, let digest = request.digest else { return nil }
+        self.finding = finding
+        self.round = round
+        self.head = head
+        self.digest = digest
+    }
+}
+
 public struct TaskReviseRequest: Codable, Equatable, Sendable {
     public let task: String
     public let run: Int
@@ -168,7 +182,10 @@ public struct TaskReviseRequest: Codable, Equatable, Sendable {
     public let note: String?
     public let idempotencyKey: String
 
-    public init(task: String, run: Int, source: String, comments: [ReviseComment], note: String?, idempotencyKey: String) {
+    public let decision: FindingPin?
+
+    public init(task: String, run: Int, source: String, comments: [ReviseComment], note: String?, idempotencyKey: String, decision: FindingPin? = nil) {
+        self.decision = decision
         self.task = task
         self.run = run
         self.source = source
@@ -178,7 +195,7 @@ public struct TaskReviseRequest: Codable, Equatable, Sendable {
     }
 
     public func with(key: String) -> TaskReviseRequest {
-        TaskReviseRequest(task: task, run: run, source: source, comments: comments, note: note, idempotencyKey: key)
+        TaskReviseRequest(task: task, run: run, source: source, comments: comments, note: note, idempotencyKey: key, decision: decision)
     }
 
     public func sameAsk(_ other: TaskReviseRequest) -> Bool { with(key: "") == other.with(key: "") }
@@ -476,6 +493,7 @@ public enum WorkAction: Hashable, Sendable {
     case archiveListItem(String)
     case unhold(task: String, hold: Int?)
     case recover(TaskRecovery)
+    case resultRetry(task: String, run: Int, kind: String, ask: ResultAsk)
     case requeue(task: String, run: Int?, digest: String?, note: String?)
     case plan(task: String, incident: Int)
     case replan(task: String, note: String?)
@@ -570,7 +588,7 @@ public extension WorkAction {
     var ridesApprovalsWindow: Bool {
         switch self {
         case .recover(let edit): return edit.request.kind != "plan"
-        case .unhold, .filing: return true
+        case .unhold, .filing, .resultRetry: return true
         case .answer(_, _, _, let confirm): return confirm
         default: return false
         }

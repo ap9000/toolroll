@@ -11,6 +11,7 @@
  * output) is an ink note on its own row with one action; the exact
  * technical reason stays one tap away in `why`. */
 import { VOCABULARY } from "./design/vocabulary.js";
+import { reviewSizeProblem, reviewValue } from "./review-words.js";
 import { DEFAULT_LEAD_NAME } from "./lead-identity.js";
 import { html, type Html } from "./html.js";
 import type { AssignmentSnapshot } from "./assignment.js";
@@ -142,7 +143,7 @@ export type CompletionBlocker = { key: "check-failed" | "check-missing" | "crite
 /** Minimal shape of `CandidateReviewStanding` consumed by the shared standing gate (`reviewStandingBlockers`). */
 export type ReviewStandingInput = {
   reviewState: "none" | "pending" | "reviewed" | "not-reviewed";
-  primary: { state: "pending" | "reviewed" | "not-reviewed" } | null;
+  primary: { state: "pending" | "reviewed" | "not-reviewed"; reason?: string | null } | null;
   final: { state: "pending" | "reviewed" | "not-reviewed"; reason?: string | null } | null;
   sentBackAs: string | null;
   unresolvedBlockers: readonly unknown[];
@@ -190,9 +191,10 @@ export function reviewStandingBlockers(
   }
 
   if (standing.sentBackAs !== null) {
+    const revision = reviewValue(standing.sentBackAs);
     blockers.push({
       key: "review-standing",
-      message: `This build was sent back for revision (${standing.sentBackAs}). Review the revision instead.`,
+      message: revision ? `This build was sent back for revision (${revision}). Review the revision instead.` : "This build was sent back. Open the task to check the revision.",
     });
   }
 
@@ -239,7 +241,7 @@ export function reviewStandingBlockers(
       message: "The required final review pass is still running. Wait for it to finish before accepting.",
     });
   } else if (standing.finalPassBlocker === "blocked") {
-    const detail = standing.final?.reason?.trim();
+    const detail = reviewValue(standing.final?.reason);
     blockers.push({
       key: "review-final",
       message: detail && detail.length > 0
@@ -249,18 +251,18 @@ export function reviewStandingBlockers(
   } else if (standing.finalPassBlocker === "not-reviewed") {
     blockers.push({
       key: "review-final",
-      message: standing.finalRetriesExhausted === true
+      message: reviewSizeProblem(standing.final?.reason) ?? (standing.finalRetriesExhausted === true
         ? "The required final review pass did not finish after retrying. Send it back to rebuild before accepting."
-        : "The required final review pass did not finish. Retry the final review before accepting.",
+        : "The required final review pass did not finish. Retry the final review before accepting."),
     });
   }
 
   if (blockers.length === 0 && !standing.passed && (requireReview || hasPass || standing.reviewState !== "none")) {
     blockers.push({
       key: "review-standing",
-      message: standing.primaryRetriesExhausted === true
+      message: reviewSizeProblem(standing.primary?.reason) ?? (standing.primaryRetriesExhausted === true
         ? "The automatic review did not finish after retrying. Send it back to rebuild before accepting."
-        : "This result's review standing did not pass. Review it again before accepting.",
+        : "This result's review standing did not pass. Review it again before accepting."),
     });
   }
 

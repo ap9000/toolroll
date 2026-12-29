@@ -214,7 +214,7 @@ export const CONSOLE_FORMS = {
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
   // switch; the digest is what the page showed, and the change digest what the preview showed.
-  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "scope", "digest", "lead", "lead-effort", "change", "switch", "to", "reroute",
+  modelsChange: formContract("POST /settings/models/agent, /settings/models/apply", ["password", "new-task", "scope", "digest", "lead", "lead-effort", "change", "switch", "to", "reroute",
     "plan", "plan-strong", "build-light", "build", "build-strong", "repair", "repair-strong", "review", "review-strong",
     "plan-effort", "plan-strong-effort", "build-light-effort", "build-effort", "build-strong-effort", "repair-effort", "repair-strong-effort", "review-effort", "review-strong-effort"]),
   // Settings → Models → Suggested (results routing): the project, a suggestion's id or a rule's number, and the step-up
@@ -363,15 +363,16 @@ export const CONSOLE_FORMS = {
 
   // A task's verbs (/t/<task>/<verb>), one body each.
   taskSteer: formContract("POST /t/<task>/steer", ["note", "return", "run", "key", "after", "request"]),
-  taskReply: formContract("POST /t/<task>/reply", ["question", "answer"]),
+  resumeTasks: formContract("POST /providers/<provider>/resume", ["task", "shown"]),
+  taskReply: formContract("POST /t/<task>/reply", ["question", "answer", "shown"]),
   taskHold: formContract("POST /t/<task>/hold", ["reason"]),
-  taskUnhold: formContract("POST /t/<task>/unhold", ["hold"]),
+  taskUnhold: formContract("POST /t/<task>/unhold", ["hold", "shown"]),
   taskBlock: formContract("POST /t/<task>/block|unblock", ["on"]),
-  taskRepairDependency: formContract("POST /t/<task>/repair-dependency", ["blocker", "operation", "replacement"]),
+  taskRepairDependency: formContract("POST /t/<task>/repair-dependency", ["blocker", "operation", "replacement", "shown"]),
   taskNext: formContract("POST /t/<task>/next", ["undo"]),
   taskReopen: formContract("POST /t/<task>/reopen", ["token"]),
   // Local-owner slice 3: the build and approved plan the page read (`run`, `digest`), read only for the laptop's local owner.
-  taskRequeue: formContract("POST /t/<task>/requeue", ["context", "note", "return", "run", "digest"]),
+  taskRequeue: formContract("POST /t/<task>/requeue", ["context", "note", "return", "run", "digest", "shown"]),
   // Local-owner slice 2: the planning source the page read (planner-source.ts), read only for the laptop's local owner.
   // `note`: optional guidance from the decision card ("Plan it differently") to restart planning on an unapproved draft;
   // `digest`: the approval-form digest of the draft that card showed, refused when the current draft differs.
@@ -380,7 +381,8 @@ export const CONSOLE_FORMS = {
   taskPlanEdit: formContract("POST /t/<task>/plan-edit", ["saw-plan", "plan-document"]),
   taskRevision: formContract("POST /t/<task>/accept-revision|reject-revision", ["revision-id", "token"]),
   taskCancel: formContract("POST /t/<task>/cancel", ["reason", "state", "run"]),
-  taskRoute: formContract("POST /t/<task>/route", ["size", "risky", "phase", "clear-phase", "agent", "provider", "model", "sawDigest", "when", "return"]),
+  taskPlace: formContract("POST /t/<task>/place", ["shown", "project"]),
+  taskRoute: formContract("POST /t/<task>/route", ["shown", "size", "risky", "phase", "clear-phase", "agent", "provider", "model", "sawDigest", "when", "return"]),
   taskScope: formContract("POST /t/<task>/scope", ["sawDigest", "permission-mode", "quality-mode", "budget-usd", "budget-microusd", "requirement", "requirement-new", "requirement-how", "requirement-new-how", "goal-brief", "goal", "not", "touches", "acceptance"]),
   taskApprove: formContract("POST /t/<task>/approve", ["return", "digest", "token", "nonce", "rebuild", "sheet", "passkey", "note"]),
   releasePasskeyChallenge: formContract("POST /t/<task>/release/passkey/challenge", ["digest"]),
@@ -426,7 +428,6 @@ export const BODILESS_POSTS = [
   "POST /settings/backups/now",
   "POST /mode/revoke",
   "POST /settings/telegram/retry",
-  "POST /providers/<provider>/resume",
   "POST /logout",
   "POST /t/<task>/stop-carrying",
   // Check now and its kin (docs/plans/get-side-effects.md): the form token only, no fields read.

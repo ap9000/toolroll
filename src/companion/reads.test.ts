@@ -12,13 +12,14 @@ import { liveDir, liveLogPath, liveSubLogPath } from "../live.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import { taskChangeBinding } from "./task-change.js";
 import { acquire } from "../claim.js";
 import { register } from "../runner.js";
 import { decisionsFlow } from "../../test/flow-decisions.js";
 import { serverRequest } from "../../test/server-request.js";
 import { PersistentSessions, SESSION_COOKIE } from "../server/session.js";
 import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
-import { addApprover, propose } from "../scope.js";
+import { addApprover, approve, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
 import { decideDeckSchema, taskResultSchema, type ResultEvidenceSummary, type StepCards, type WorkRows } from "../contracts/engine-api.js";
 import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
@@ -33,6 +34,8 @@ import { budgetedStatJson, parseNumstat, storeEvidence, verifiedBytesForTests } 
 import { resultEvidenceOf } from "../engine-reads.js";
 import { assignmentOf } from "../assignment.js";
 import { RUN_LEVEL_ACTION } from "../check-levels.js";
+import { changedReference } from "./result-step.js";
+import { sendFinding, escalateFindingToPerson, getFinding } from "../findings.js";
 import { saveEvidencePair } from "../evidence-pair.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { boundedContext } from "./diff-parts.js";
@@ -114,6 +117,49 @@ describe("the phone's reads, as its account", () => {
     expect(next.cards?.find(one => one.key === "approve")?.terms?.decision?.waiting).toEqual({ index: 2, total: 3 });
   });
 
+  test("a personal decision needs an applicable finding and a stamped build at the exact commit", async () => {
+    for (const phase of ["build", "plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "ops", T0);
+    for (const kind of ["unscoped", "base-only", "missing-stamp", "other-run"]) {
+      const task = "pin-" + kind, ref = place(task, repo);
+      const run = runOf(ref, kind);
+      if (kind !== "unscoped") propose(store, { taskId: task, goal: "Check totals", touches: ["src/"],
+        acceptance: [{ id: "c1", statement: "Tax is included", how: null, evidence: ["manual-review"] }], now: T0 });
+      store.stampRun(run, { baseRevision: "a".repeat(40), ...(kind === "missing-stamp" || kind === "unscoped" ? {} : { scopeDigest: store.getScope(task)!.digest }) });
+      if (kind !== "base-only") store.recordOutcomeFacts(run, { headRevision: "b".repeat(40) });
+      store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+      store.setTaskState(task, "done", T0);
+      const sent = sendFinding(store, { taskId: task, by: "bea", summary: "Check totals.", source: kind === "other-run" || kind === "unscoped" ? "person" : "build-review",
+        run: kind === "other-run" ? visibleRun : run }, T0);
+      if (!sent.ok) throw Error(sent.message);
+      expect(escalateFindingToPerson(store, sent.id, "bea", "Check tax.", T0).ok).toBe(true);
+      const cards = await reads.taskSteps(principal, { task }, true) as StepCards & { resultAsk?: { act: string } };
+      expect.soft(cards.recovery, kind).toBeUndefined();
+      expect.soft(cards.resultAsk?.act, kind).toBe("mac");
+    }
+  });
+
+  test("a family link binds an unbuilt personal finding to its owner and cannot decide a result", () => {
+    store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState("t-mine", "done", T0);
+    const child = place("revision", repo);
+    const brief = store.saveArtifact({ run: visibleRun, kind: "revision-brief", key: "brief", bytesOriginal: 1,
+      bytesStored: 1, truncated: false, sha256: "a".repeat(64), capture: "fixture" }, T0);
+    store.markRevision(child, "t-mine", brief);
+    const sent = sendFinding(store, { taskId: "revision", by: "bea", source: "person", summary: "Check totals." }, T0);
+    if (!sent.ok) throw Error(sent.message);
+    expect(escalateFindingToPerson(store, sent.id, "bea", "Check tax.", T0).ok).toBe(true);
+    const bind = (account = "bea", patch = {}) => taskChangeBinding(store, evidenceRoot, "finding.close", "t-mine",
+      { finding: sent.id, round: sent.round, note: "Checked.", ...patch }, account);
+    expect(bind().taskId).toBe("revision");
+    expect(() => bind("alex")).toThrow(expect.objectContaining({ code: "not_found" }));
+    expect(() => bind("bea", { run: visibleRun })).toThrow(expect.objectContaining({ code: "stale_task" }));
+    const run = runOf(child, "revision");
+    expect(() => bind()).toThrow(expect.objectContaining({ code: "stale_task" }));
+    store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState("revision", "done", T0);
+    expect(() => bind()).toThrow(expect.objectContaining({ code: "stale_task" }));
+  });
+
   test("only complete checkpoint states leave the Mac", () => {
     const snapshot = (states: string[]) => JSON.stringify({ milestones: states.map(state => ({ state, id: "private", note: "/private/path" })) });
     expect(checkpointStates(snapshot(["completed", "current", "pending"]))).toEqual(["completed", "in_progress", "pending"]);
@@ -154,7 +200,7 @@ describe("the phone's reads, as its account", () => {
       { status: "needs-decision", key: "lock", question },
       { status: "needs-decision", key: "scope", question: "Include archives?" },
     ] }, T0);
-    const read = async () => await reads.taskSteps(principal, { task }) as { agentQuestion: { id: number; digest: string } };
+    const read = async () => await reads.taskSteps(principal, { task }, true) as { agentQuestion: { id: number; digest: string } };
     const ask = (await read()).agentQuestion;
     expect(ask).toMatchObject({ text: question, run, closed: null });
     const params = { action: "task-reply", task, run, target: ask.id, digest: ask.digest, note: "Keep the lock." };
@@ -174,13 +220,18 @@ describe("the phone's reads, as its account", () => {
     closeRunQuestions(store, run, T0);
     expect(await refusal(() => act(late))).toMatchObject({ code: "changed" });
     expect((await read()).agentQuestion).toMatchObject({ id: next.id, closed: expect.any(String) });
+    place("waiting", repo);
+    place("cancelled", repo);
+    expect(store.addEdge("waiting", "cancelled").ok).toBe(true);
+    store.setTaskState("cancelled", "cancelled", T0);
+    expect(await reads.taskSteps(principal, { task: "waiting" }, true)).not.toHaveProperty("recovery");
     const ref = place("t-held", repo);
     store.hold(ref, "Waiting for confirmation", null, T0);
-    const held = await reads.taskSteps(principal, { task: "t-held" }) as { releasable: { id: number; digest: string } };
+    const held = await reads.taskSteps(principal, { task: "t-held" }, true) as { releasable: { id: number; digest: string } };
     const release = await sign({ action: "release-hold", task: "t-held", target: held.releasable.id, digest: held.releasable.digest });
     store.holdOwned({ taskRef: ref, ownerKind: "backoff", ownerId: `launch:${ref}`, reason: "Launch stopped.", until: null }, T0);
     expect(await refusal(() => act(release))).toMatchObject({ code: "changed" });
-    const both = await reads.taskSteps(principal, { task: "t-held" }) as typeof held;
+    const both = await reads.taskSteps(principal, { task: "t-held" }, true) as typeof held;
     expect(both.releasable).toMatchObject({ reason: "Waiting for confirmation\nLaunch stopped." });
     const fresh = await sign({ action: "release-hold", task: "t-held", target: both.releasable.id, digest: both.releasable.digest });
     const session = { ...fresh, assertion: { useFreshSession: true } };
@@ -548,6 +599,7 @@ describe("the phone's reads, as its account", () => {
     const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8",
       env: { PATH: process.env["PATH"] ?? "/usr/bin:/bin", HOME: repo, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
     mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src/unused.ts"), "export const rate = 1;");
     const total = (second: string) => ["export function total(items) {", second, "}", "", "export function tax(items) {", "  return sum(items) * 0.2;", "}", ""].join("\n");
     // Control characters JSON-escape to six bytes each: sent as they are, 100 lines of 2,000 would make 1.2 MB.
     const wide = (last: string) => [...Array.from({ length: 99 }, () => "\u0001".repeat(2_000)), last, ""].join("\n");
@@ -555,12 +607,37 @@ describe("the phone's reads, as its account", () => {
     writeFileSync(join(repo, "src/wide.txt"), wide("before"));
     git("add", "."); git("commit", "-q", "-m", "base");
     const base = git("rev-parse", "HEAD");
+    rmSync(join(repo, "src/unused.ts"));
     writeFileSync(join(repo, "src/total.ts"), total("  return sum(items) + tax(items);"));
     writeFileSync(join(repo, "src/wide.txt"), wide("after"));
     git("add", "."); git("commit", "-q", "-m", "head");
     const head = git("rev-parse", "HEAD");
+    const task = "t-mine";
+    for (const phase of ["build", "plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "ops", T0);
+    propose(store, { taskId: task, goal: "Update totals", touches: ["src/"], acceptance: [{ id: "c1", statement: "Add tax", how: null, evidence: ["manual-review"] }], now: T0 });
+    const digest = store.getScope(task)!.digest;
+    expect(approve(store, task, "alex", T0, digest, operatorToken)).toMatchObject({ ok: true });
+    store.stampRun(visibleRun, { scopeDigest: digest });
     store.recordOutcomeFacts(visibleRun, { headRevision: head });
     store.finishRun(visibleRun, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState(task, "done", T0);
+    const step = async () => (await reads.taskSteps(principal, { task }, true) as { resultAsk: { act: string } }).resultAsk;
+    expect(await step()).toMatchObject({ act: "accept", label: "Accept result" });
+    for (const by of ["bea", "alex"]) {
+      const sent = sendFinding(store, { taskId: task, source: "person", by, summary: "Check " + by, revision: base, file: "src/unused.ts", line: 1 }, T0);
+      if (!sent.ok) throw Error(sent.message);
+      expect(escalateFindingToPerson(store, sent.id, by, "Check totals.", T0).ok).toBe(true);
+      const one = { ...getFinding(store, sent.id)!, file: "src/total.ts", line: 2 };
+      expect(changedReference(store, one, repo, head)).toContain("changed");
+      expect(changedReference(store, { ...one, excerpt: "return sum(items);" }, repo, head)).toContain("quoted lines changed");
+      expect(changedReference(store, { ...one, line: 1 }, repo, head)).toBeUndefined();
+      expect(changedReference(store, one, repo, "d".repeat(40))).toBeUndefined();
+    }
+    const steps = await reads.taskSteps(principal, { task }, true);
+    expect(steps).toMatchObject({ earlier: [expect.any(Number), expect.any(Number)], review: { run: visibleRun }, recovery: { run: visibleRun, head, digest },
+      resultAsk: { act: "decide", label: "Decide", sentence: expect.stringContaining("decide"), changed: expect.stringContaining("gone") }, 
+      // Bea decides Bea's own. A teammate's is there to read, and asks nothing of Bea.
+      findings: [{ summary: "Check bea", state: "with-person" }, { summary: "Check alex", state: "open" }] });
     storeEvidence(store, evidenceRoot, visibleRun, "terminal-diff", "diff.patch", Buffer.from(git("diff", "-U1", base, head) + "\n"), "git diff (exit 0)", T0, { captureStatus: "ok" });
     storeEvidence(store, evidenceRoot, visibleRun, "diff-stat", "stat.json", budgetedStatJson(parseNumstat(execFileSync("git", ["diff", "--numstat", "-z", base, head], { cwd: repo, encoding: "utf8" }), base, head)), "git diff --numstat (exit 0)", T0, { captureStatus: "ok" });
     const files = (await reads.taskDiff(principal, { task: "t-mine" }) as { files: Array<{ file: number; path: string }> }).files;
@@ -622,6 +699,7 @@ describe("the phone's reads, as its account", () => {
     expect(shown).toEqual(JSON.parse(readFileSync(fixture, "utf8")));
 
     // The larger screenshot in pieces joins back to its stored bytes, and every piece fits the unary frame.
+    const hashed = verifiedBytesForTests().hashed;
     const pieces: Buffer[] = [];
     for (let offset = 0; ;) {
       const piece = await reads.taskResultImage!(principal, { task: "t-mine", run: String(visibleRun), artifact: beforeId, offset }) as { data: string; length: number; total: number; digest: string };
@@ -632,6 +710,18 @@ describe("the phone's reads, as its account", () => {
     }
     expect(pieces.length).toBeGreaterThan(1);
     expect(Buffer.concat(pieces).equals(before)).toBe(true);
+    expect(verifiedBytesForTests().hashed - hashed).toBe(1);
+    const params = { task: "t-mine", run: String(visibleRun), artifact: beforeId };
+    const path = join(evidenceRoot, store.artifactForRun(visibleRun, beforeId)!.key);
+    writeFileSync(path, png(3, 300_000));
+    for (const fields of [{ offset: 256 * 1024 }, { thumbnail: true }]) {
+      expect(await refusal(() => reads.taskResultImage!(principal, { ...params, ...fields }))).toMatchObject({ code: "not_found" });
+    }
+    const sample = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const artifact = shotOf(visibleRun, "small", sample);
+    const thumb = await reads.taskResultImage!(principal, { ...params, artifact, thumbnail: true }) as { data: string; digest: string };
+    expect(thumb.digest).toBe(createHash("sha256").update(Buffer.from(thumb.data, "base64")).digest("hex"));
+    expect(await reads.taskResultImage!(principal, { ...params, artifact })).toMatchObject({ data: sample.toString("base64") });
 
     // Another run's screenshot, a non-screenshot artifact of this run, and an unseen task all read as missing.
     const otherRun = runOf(place("t-other", repo), "c");
@@ -894,6 +984,13 @@ test("Archived returns only put-away tasks in scope and a restore stamp", async 
   }
   const archived = await reads.workRows(principal, { view: "archived" }) as WorkRows;
   expect(archived.rows[0]).not.toHaveProperty("seen");
+  place("cancelled", repo);
+  store.setTaskState("cancelled", "cancelled", T0);
+  for (const task of ["later", "cancelled"]) {
+    store.handle.prepare("UPDATE task_ref SET revision_of = 'missing-parent' WHERE external_id = ?").run(task);
+    expect(store.taskFamilyOf(task, [repo], false)?.problem).not.toBeNull();
+    expect.soft(await reads.taskSteps(principal, { task }, true)).not.toHaveProperty("resultAsk");
+  }
   expect(archived).toMatchObject({ rows: [{ id: "later", archived: { reason: "Later" }, familyStamp: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
 });
 

@@ -257,7 +257,7 @@ public enum ChatAttachmentDownload {
         var offset = 0
         var expected: (sha: String, bytes: Int, mime: String)?
         repeat {
-            let next = try await piece(offset)
+            let next = try await PictureReads.retry { try await piece(offset) }
             guard next.offset == offset, let chunk = Data(base64Encoded: next.data), chunk.count == next.length else {
                 throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "That attachment didn't arrive intact.")
             }
@@ -422,5 +422,56 @@ public actor ChatUploadCanceller {
             if await cancel(next) { ledger.confirmed(next) } else { failed.append(next) }
         }
         return failed
+    }
+}
+
+@MainActor
+public final class AttachmentReads {
+    private struct Flight {
+        let id: UUID
+        let task: Task<Data?, Never>
+        var readers: Int
+    }
+
+    private var flights: [String: Flight] = [:]
+    public init() {}
+
+    func readers(_ key: String) -> Int { flights[key]?.readers ?? 0 }
+
+    public func load(_ key: String, read: @escaping @Sendable () async -> Data?) async -> Data? {
+        guard !Task.isCancelled else { return nil }
+        let flight: Flight
+        if let running = flights[key] {
+            flight = running
+            flights[key]?.readers += 1
+        } else {
+            let id = UUID()
+            let task = Task {
+                let result = await read()
+                if flights[key]?.id == id { flights[key] = nil }
+                return result
+            }
+            flight = Flight(id: id, task: task, readers: 1)
+            flights[key] = flight
+        }
+        return await withTaskCancellationHandler {
+            let result = await flight.task.value
+            return Task.isCancelled ? nil : result
+        } onCancel: {
+            Task { @MainActor in
+                guard self.flights[key]?.id == flight.id else { return }
+                self.flights[key]?.readers -= 1
+                if self.readers(key) == 0 {
+                    self.flights[key] = nil
+                    flight.task.cancel()
+                }
+            }
+        }
+    }
+
+    public func cancelAll() {
+        let old = flights
+        flights.removeAll()
+        for flight in old.values { flight.task.cancel() }
     }
 }

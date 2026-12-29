@@ -1,6 +1,6 @@
 /** npm run check:push [-- --plan] [-- --base <ref>]. Compare the whole working tree with the fork. */
-import { spawn } from "node:child_process";
-import { closeSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { runLogged } from "./check-part.mjs";
+import { lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -89,17 +89,10 @@ export function pushPlan(root, ref = "") {
 export async function runParts(dir, parts, print = console.log) {
   const results = await Promise.all(parts.map(async ([label, command, ...args]) => {
     const log = join(dir, label + ".log");
-    const fd = openSync(log, "w");
     const start = performance.now();
     let failure;
-    try {
-      failure = await new Promise((resolve, reject) => {
-        const child = spawn(command, args, { stdio: ["ignore", fd, fd] });
-        child.once("error", reject);
-        child.once("close", (code, signal) => resolve(code === 0 ? "" : signal ?? `exit ${code}`));
-      });
-    } catch (error) { failure = error.message; }
-    finally { closeSync(fd); }
+    try { failure = await runLogged(log, command, args); }
+    catch (error) { failure = error.message; }
     const seconds = ((performance.now() - start) / 1000).toFixed(1);
     print(`${failure ? "FAIL" : "PASS"} ${label} (${seconds}s)${failure ? ` ${failure} — ${log}` : ""}`);
     return !failure;

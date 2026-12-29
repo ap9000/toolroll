@@ -200,3 +200,12 @@ export function protectTree(root: string): void {
   };
   walk(root);
 }
+
+/** An agent install that fails its trust check, in one sentence with its repair (status-probe.ts statusBinaryDiagnosis). */
+export function agentTrustWords(diagnosis: { why: string; repair: TrustRepair | null } | null): string | null {
+  if (diagnosis === null) return null;
+  const commands = diagnosis.repair?.commands ?? [];
+  const fix = commands.length > 0 ? ` Fix it: run ${commands.map(one => `\`${one}\``).join(", then ")}, then \`toolroll agents\` to check again.`
+    : " Reinstall it into a folder only you can change.";
+  return shownText(`Toolroll won't run its sign-in check: ${diagnosis.why}.${fix}`);
+}

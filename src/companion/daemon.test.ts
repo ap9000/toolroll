@@ -185,6 +185,7 @@ describe("streams and links (L3–L6)", () => {
 
 test("a paired phone can read What's new when advertised", async () => {
   const { engine, pair } = engineOf({
+    taskSteps: (_p, _params, recovery) => ({ recovery: recovery === true }),
     whatsNew: (p, params) => ({ kind: p.kind, before: params["before"] }),
     runWatchSubscribe: () => ({ ok: true, unsubscribe: () => {} }),
   });
@@ -192,6 +193,10 @@ test("a paired phone can read What's new when advertised", async () => {
   const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
   expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["watches.v2", "whats-new.v1"] } });
   expect(await s.call("whats-new", { before: "0.9.202" })).toMatchObject({ ok: true, result: { kind: "paired-device", before: "0.9.202" } });
+  expect(await s.call("task.steps")).toMatchObject({ result: { recovery: false } });
+  const upgraded = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+  expect(await upgraded.call("device.hello", { features: ["task.recovery.v1"] })).toMatchObject({ result: { features: expect.arrayContaining(["task.recovery.v1"]) } });
+  expect(await upgraded.call("task.steps")).toMatchObject({ result: { recovery: true } });
 });
 
 describe("lead chat routes (ADR 0006)", () => {
@@ -387,10 +392,10 @@ describe("work routes (New task, send back: companion/work.ts)", () => {
     } } });
     const phone = await on.pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(on.engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2", "lists.v1", "roadmap.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2", "new-task.v1", "lists.v1", "roadmap.v1"] } });
     expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
     expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
-    const methods = ["task.replan", "task.decline", "list.preferences", "list.set", "task.archive", "task.delete", "task.restore"];
+    const methods = ["task.workflows", "task.workflows.save", "task.replan", "task.decline", "list.preferences", "list.set", "task.archive", "task.delete", "task.restore"];
     for (const method of methods) {
       expect(await s.call(method, { task: "t-plan", note: "Please reconsider.", idempotencyKey: "00000000-0000-4000-8000-000000000001" }))
         .toMatchObject({ ok: true, result: { ok: method } });

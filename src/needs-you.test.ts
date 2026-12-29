@@ -543,9 +543,9 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
   });
 });
 
-test("a blocker's reason that already says what to do is said once (never \"Fix or remove it…\" twice)", () => {
-  const once = "design-tokens was cancelled before it finished. Fix or remove it so this one can start.";
-  expect(needSentence("fix-dependency", once)).toBe(once);
+test("shared dependency notices keep the failure without offering operator actions", () => {
+  const once = "design-tokens was cancelled before it finished.";
+  expect(needSentence("fix-dependency", once + " Fix or remove it so this one can start.")).toBe(once);
   expect(needSentence("fix-dependency", "design-tokens was cancelled before it finished")).toBe(once);
 });
 

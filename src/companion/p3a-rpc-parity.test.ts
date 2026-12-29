@@ -446,6 +446,15 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     expect(steps.findings).toEqual([{ id: (sent as { id: number }).id, source: "person", from: "a person", severity: "HIGH", file: "src/item.ts", line: 12, summary: "Handle null case", state: expect.any(String) }]);
     expect(steps.stopped).toBeUndefined();
 
+    // A finding that waits on its sender is shown to a teammate, who isn't asked to decide it.
+    const waitingOn = async (sender: string) => {
+      store.handle.prepare("UPDATE finding SET state='with-person', escalation='person', sent_by=? WHERE id=?").run(sender, (sent as { id: number }).id);
+      return (await reads.taskSteps(beaPrincipal, { task: "t-vis" }) as Steps).findings?.map(one => one.state);
+    };
+    expect(await waitingOn("alex")).toEqual(["open"]);
+    expect(await waitingOn("bea")).toEqual(["with-person"]);
+    store.handle.prepare("UPDATE finding SET state='open', escalation=NULL, sent_by='alex' WHERE id=?").run((sent as { id: number }).id);
+
     const stopRun = startRun("t-stop", repoA, repoA);
     expect(requestTaskStop(store, { taskId: "t-stop", runId: stopRun, by: "alex", via: "web" }, clock()).ok).toBe(true);
     store.finishRun(stopRun, { outcome: "failed", reason: "interrupted", committed: false, now: clock() });
@@ -539,6 +548,11 @@ test("paired model settings use the console roles and exact single-use passkey, 
     expect(checked).toMatchObject({ ok: true, result: { agents: expect.arrayContaining([
       expect.objectContaining({ id: "claude", logo: "claude", state: "not-installed" }),
     ]) } });
+    // Codex isn't installed here, so nothing offers a sign-in and nothing starts one.
+    expect(await session.call("agents.signin.read.v1", { provider: "codex" })).toMatchObject({ ok: true, result: { provider: "codex", state: "none" } });
+    expect(await session.call("agents.signin.start.v1", { provider: "codex" })).toMatchObject({ ok: false, code: "passkey_required" });
+    expect(await session.call("agents.signin.start.v1", { provider: "codex", assertion: { useFreshSession: true }, challenge: "any" }))
+      .toMatchObject({ ok: false, code: "passkey_step_up_required" });
     const initial = await read("all");
     const model = initial.catalog.find(group => group.provider === "claude")!.options[0]!.value;
     const plan = { project: "all", digest: initial.digest, role: "plan", provider: "claude", model };

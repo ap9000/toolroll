@@ -128,12 +128,15 @@ struct FlowDecisionSheet: View {
         switch card.ask {
         case .decide:
             noteField(placeholder: "Note for the workflow (optional)")
+            let feedback = FeedbackNote(note)
+            FeedbackCount(feedback)
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Send back") { send { await store.decideFlow(session, decision: .sendBack, note: note, draft: nil, from: $0) } }
                     .buttonStyle(KitButtonStyle(.ghost))
+                    .disabled(feedback.tooLong)
                 Button("Approve") {
                     let edited = card.draft != nil && draft != card.draft?.text ? draft : nil
                     send { await store.decideFlow(session, decision: .approve, note: note, draft: edited, from: $0) }
@@ -141,6 +144,7 @@ struct FlowDecisionSheet: View {
                 .buttonStyle(KitButtonStyle(.primary))
                 .accessibilityIdentifier("flow.approve")
                 .keyboardShortcut(.defaultAction)
+                .disabled(feedback.tooLong)
             }
         case .choose(let choose):
             VStack(alignment: .leading, spacing: 8) {
@@ -201,14 +205,16 @@ struct FlowDecisionSheet: View {
     private func replyRow(_ choose: FlowDecisionCard.Choose) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             noteField(placeholder: choose.options.isEmpty ? "Your reply" : "Or reply in your own words")
+            let feedback = FeedbackNote(note)
+            FeedbackCount(feedback)
             HStack {
                 Button("Cancel") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: note, from: $0) } }
+                Button("Send") { send { await store.chooseFlow(session, entry: choose.entry, option: nil, reply: feedback.text, from: $0) } }
                     .buttonStyle(KitButtonStyle(.primary))
                     .keyboardShortcut(.defaultAction)
-                    .disabled(note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!feedback.canSend)
             }
         }
     }

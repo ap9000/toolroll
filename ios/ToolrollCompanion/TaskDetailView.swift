@@ -2,10 +2,13 @@ import SwiftUI
 import enum ToolrollShared.EngineLink
 import ToolrollCompanionCore
 import ToolrollSharedUI
+import struct ToolrollShared.FeedbackNote
 
 struct TaskDetailView: View {
     let appState: CompanionAppState
     let taskId: String
+    var linkedRun: Int?
+    @State private var resultSelection = LinkedResultSelection.loading
     @State private var loadedTask: String?
     private var visibleOpening: String? {
         guard loadedTask == taskId, steps.phase == .loaded, steps.failure == nil, liveSheet == nil, finishItem == nil, exceptionTarget == nil,
@@ -41,6 +44,9 @@ struct TaskDetailView: View {
     @State private var showReleaseChanges = false
     /// The result a Send back was opened for (its run and revision source, pinned at the tap).
     @State private var sendBackTarget: SendBackTarget?
+    @State private var deciding: StepRecovery?
+    @State private var answered = 0
+    @State private var decisionReason = ""
     /// The current result's saved evidence, as its section loaded it: the failure above it is said from the same read.
     @State private var resultEvidence: TaskResultEvidence?
     @State private var showHandoff = false
@@ -73,6 +79,7 @@ struct TaskDetailView: View {
     struct SendBackTarget: Identifiable {
         let run: Int
         let source: String
+        var decision: StepRecovery?
         var id: Int { run }
     }
 
@@ -92,6 +99,15 @@ struct TaskDetailView: View {
             && (row?.need?.question == nil || row?.need?.question?.id == acceptedAnswer?.id)
         return NextStep(row: stale ? nil : row, steps: steps.value, diff: diff.value, supportsWorkV2: appState.supportsWorkV2,
                         stepsCurrent: steps.failure == nil)
+    }
+
+    /// True from the list row alone, so the shelf doesn't open and then close while the steps load.
+    private var asksSomething: Bool {
+        switch next {
+        case .approvePlan, .answerQuestion, .reviewChanges, .unblockTask: true
+        case .watchLive, .viewChanges: false
+        case .none: steps.value == nil && row?.need != nil
+        }
     }
 
     private var showsProgress: Bool {
@@ -146,6 +162,35 @@ struct TaskDetailView: View {
             DebugScrollBenchMetrics.mark("TaskDetailView.body")
             #endif
         }()
+        if let run = linkedRun, resultSelection == .loading {
+            ProgressView("Loading result…").task {
+                let scope = appState.chatScope
+                await appState.loadResult(taskId)
+                guard !Task.isCancelled, scope == appState.chatScope else { return }
+                let result = appState.result(taskId)
+                resultSelection.resolve(run: run, latest: result.value?.run, failed: result.failure != nil)
+            }
+        } else if let run = linkedRun, resultSelection == .historical {
+            ScrollView {
+                VStack(alignment: .leading, spacing: DesignTokens.spaceLg) {
+                    Text("Build #\(run)").font(DesignTokens.typeTitle2)
+                    if appState.supportsResultEvidence {
+                        ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: nil, onDemand: true)
+                    } else {
+                        Text("This Mac can’t show earlier builds here.")
+                    }
+                    Button("Open current task") { resultSelection = .current }
+                        .frame(minHeight: DesignTokens.targetTouch)
+                }
+                .padding(DesignTokens.phoneGutter)
+            }
+            .phoneTitle("Result")
+        } else {
+            currentTask
+        }
+    }
+
+    private var currentTask: some View {
         ScrollViewReader { proxy in
             ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -153,7 +198,11 @@ struct TaskDetailView: View {
                         Text(verbatim: title).font(.callout).foregroundStyle(Color.primary.opacity(0.74))
                             .fixedSize(horizontal: false, vertical: true)
                     } else if !hasDecisionCard {
-                        statusLine
+                        if let ask = steps.value?.resultAsk, ask.act != "task" || steps.value?.retry != nil {
+                            Text(verbatim: ask.sentence).font(DesignTokens.typeHeadline)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("result.ask")
+                        } else { statusLine }
                         Text(isRelease ? (releaseCard?.title ?? title) : title)
                             .font(.title2.bold())
                             .foregroundStyle(ToolrollTheme.ink)
@@ -210,7 +259,8 @@ struct TaskDetailView: View {
             .scrollPauseGate(appState.scrollGate, surface: "task:\(taskId)")
             .composerBar {
                 VStack(spacing: 6) {
-                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan)).equatable()
+                    PhoneLiveShelf(app: appState, decision: pinDecisionActions && (waitingForAnswer || next == .approvePlan),
+                                   folded: asksSomething).equatable()
                         .frame(maxWidth: 680)
                         .padding(.horizontal, 12)
                     if let target = sendBackTarget {
@@ -238,12 +288,6 @@ struct TaskDetailView: View {
                         ThreadBreadcrumbView(project: headerProject, title: title,
                                              subtitle: steps.value?.latestRun.map { "#\($0)" }, compact: true)
                     }
-                }
-            }
-            if handoffURL != nil, !waitingForAnswer, next != .unblockTask, closedAsk == nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
-                        .accessibilityLabel("Open on Mac")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { AskLeadButton(appState: appState, taskId: taskId, title: title) }
@@ -288,7 +332,10 @@ struct TaskDetailView: View {
             }
         }
         .onDisappear { appState.unfocusLiveTask(taskId) }
-        .sheet(isPresented: Binding(get: { recoverySettings != nil }, set: { if !$0 { recoverySettings = nil } })) {
+        .cancelAlertOnPresentation(deciding != nil || sendBackTarget != nil || recoverySettings != nil || writingRetry)
+        .sheet(isPresented: Binding(get: { recoverySettings != nil }, set: { if !$0 { recoverySettings = nil } }), onDismiss: {
+            Task { await appState.loadTask(taskId, quiet: true) }
+        }) {
             SettingsView(appState: appState, initialPage: recoverySettings)
         }
         .onChange(of: liveAsk?.id, initial: true) { _, id in
@@ -306,6 +353,11 @@ struct TaskDetailView: View {
             confirmIrreversibleOption = nil
         }
         .onChange(of: appState.chatScope) { _, _ in
+            deciding = nil
+            decisionReason = ""
+            exceptionTarget = nil
+            resultEvidence = nil
+            sendBackTarget = nil
             acceptedAnswer = nil
             sendingQuestion = nil
             liveDraft = ""
@@ -313,7 +365,20 @@ struct TaskDetailView: View {
             answerNote = ""
             confirmIrreversibleOption = nil
         }
+        .sheet(isPresented: Binding(get: { deciding != nil }, set: { if !$0 { deciding = nil } })) {
+            NavigationStack {
+                if let request = deciding, let cards = steps.value, cards.recovery == request, cards.resultAsk?.act == "decide",
+                   let one = cards.decisions.first(where: { $0.id == request.finding }) {
+                    decisionSheet(cards, request, one).id(one.id)
+                } else {
+                    ContentUnavailableView("This finding changed", systemImage: "arrow.clockwise", description: Text("Close this sheet and review the latest result."))
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { deciding = nil } } }
+                }
+            }
+            .presentationDragIndicator(.visible)
+        }
         .onChange(of: taskId) { _, _ in
+            deciding = nil
             acceptedAnswer = nil
             sendingQuestion = nil
             liveDraft = ""
@@ -825,8 +890,10 @@ struct TaskDetailView: View {
         }
 
         if !isDemoDone {
+            let feedback = FeedbackNote(decisionNote)
+            let decline = cards.liveRun == nil ? "Decline (up to \(FeedbackNote.declineLimit) characters)" : "Decline"
             let more = CardMenu(label: "More choices") {
-                Button("Decline", systemImage: "xmark", role: .destructive) {
+                Button(decline, systemImage: "xmark", role: .destructive) {
                     let note = decisionNote
                     Task {
                         if await appState.declineDecision(
@@ -841,6 +908,7 @@ struct TaskDetailView: View {
                         }
                     }
                 }
+                .disabled(cards.liveRun == nil && !feedback.fitsDecline)
                 .accessibilityHint("Declines or stops this task")
             }
             .disabled(appState.actionInFlight || !appState.canRunActions)
@@ -858,6 +926,7 @@ struct TaskDetailView: View {
                     .accessibilityLabel("Anything to add?")
                     .accessibilityHint("Optional note sent with the button you press")
             }
+            FeedbackCount(feedback)
 
             if appState.isOffline {
                 pausedBar
@@ -905,6 +974,7 @@ struct TaskDetailView: View {
 
 
                 CardActionRow { approve; replan; more }
+                    .disabled(feedback.tooLong)
             }
         }
     }
@@ -1209,7 +1279,7 @@ struct TaskDetailView: View {
         if let reason = cards.acceptAlwaysAsks, reason == .protectedWork {
             RiskBanner(reason: reason, paths: cards.passkey?.protectedPaths ?? [], verb: "Accepting")
         }
-        let blockers = cards.review?.accept?.blockers ?? []
+        let blockers = (cards.review?.accept?.blockers ?? []).filter { $0 != cards.resultAsk?.sentence }
         // "All 42 checks passed": with a result run, the evidence section says it (openable once the check's output
         // arrives), so it shows once.
         let passed = cards.passedChecks
@@ -1240,8 +1310,8 @@ struct TaskDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
         }
-        if let run = cards.review?.run {
-            ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: cards.latestRun, passedSummary: passed,
+        if cards.review != nil || cards.resultAsk != nil {
+            ResultEvidenceSection(appState: appState, task: taskId, run: cards.review?.run ?? cards.resultAsk?.run, latestRun: cards.latestRun, passedSummary: passed,
                                   failureSaid: cards.review?.checksFailed == true) { resultEvidence = $0 }
         }
     }
@@ -1405,34 +1475,124 @@ struct TaskDetailView: View {
         Text(text).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
     }
 
-    /// The findings sent to this task (`task.steps` findings, newest first): severity, where, what, and where it stands.
     @ViewBuilder
     private func findingsSection(_ cards: StepCards) -> some View {
         if let findings = cards.findings, !findings.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
-                SectionLabel(findings.count == 1 ? "1 finding" : "\(findings.count) findings")
-                ForEach(findings, id: \.id) { finding in
-                    HStack(alignment: .top, spacing: 10) {
-                        if let severity = finding.severity { StatusLabel(word: severity, tone: severity == "HIGH" ? .failed : .needs) }
-                        VStack(alignment: .leading, spacing: 3) {
-                            if let file = finding.file {
-                                Text(verbatim: finding.line.map { "\(file):\($0)" } ?? file)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(ToolrollTheme.muted)
-                                    .lineLimit(1)
-                                    .truncationMode(.head)
-                            }
-                            Text(verbatim: finding.summary).font(.subheadline).foregroundStyle(ToolrollTheme.ink).fixedSize(horizontal: false, vertical: true)
-                            Text(findingStateWord(finding.state)).font(.caption).foregroundStyle(ToolrollTheme.muted)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
+            let earlier = Set(cards.earlier ?? [])
+            let current = findings.filter { $0.state == "with-person" || (!earlier.contains($0.id) && $0.state != "closed" && $0.state != "accepted") }
+            let history = findings.filter { !current.contains($0) }
+            let groups = FindingGroup.groups(current)
+            VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+                if !groups.isEmpty {
+                    SectionLabel(groups.count == 1 ? "1 open finding" : "\(groups.count) open findings")
+                    findingRows(groups)
+                }
+                if !history.isEmpty {
+                    DisclosureGroup("Earlier and resolved findings") { findingRows(FindingGroup.groups(history)) }
+                        .frame(minHeight: DesignTokens.targetTouch)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(DesignTokens.spaceLg)
             .frame(maxWidth: .infinity, alignment: .leading)
             .card()
+        }
+    }
+
+    private func findingRows(_ groups: [FindingGroup]) -> some View {
+        ForEach(groups) { group in
+            let one = group.representative
+            VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                if let file = one.file { Text(verbatim: file + (one.line.map { ":\($0)" } ?? "")).font(.caption.monospaced()) }
+                Text(verbatim: one.summary).font(DesignTokens.typeCallout)
+                Text([group.severity, findingStateWord(one.state), group.count > 1 ? "Reported \(group.count) times" : nil]
+                    .compactMap { $0 }.joined(separator: " · ")).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        }
+    }
+
+    private func revisionTarget(_ cards: StepCards) -> SendBackTarget? {
+        guard canSendBack else { return nil }
+        if let review = cards.review { return SendBackTarget(run: review.run, source: review.source) }
+        guard let run = cards.resultAsk?.run, let source = cards.resultAsk?.source else { return nil }
+        return SendBackTarget(run: run, source: source)
+    }
+
+    private func decisionSheet(_ cards: StepCards, _ request: StepRecovery, _ one: StepFinding) -> some View {
+        let changed = cards.resultAsk?.changed
+        let count = answered + cards.decisions.count
+        let reason = decisionReason.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Form {
+            Section {
+                if let file = one.file {
+                    Text(verbatim: file + (one.line.map { ":\($0)" } ?? "")).font(.footnote.monospaced())
+                }
+                if let changed { Label(changed, systemImage: "clock.arrow.circlepath").font(DesignTokens.typeHeadline) }
+                sideOfFinding(one.source == "build-review" ? "Reviewer" : one.from, one.summary)
+                sideOfFinding("Builder", cards.resultAsk?.reply ?? "No reply was saved for this round.")
+                DisclosureGroup("Finding details") {
+                    Text("Finding #\(one.id) · Round \(request.round ?? 0)")
+                    if let head = request.head { Text(verbatim: head).textSelection(.enabled) }
+                    Text(verbatim: request.summary)
+                }
+            } header: {
+                Text([one.severity, request.run.map { "Build #\($0)" }].compactMap { $0 }.joined(separator: " · "))
+            }
+            Section {
+                if let review = revisionTarget(cards), review.run == request.run {
+                    Button("Send back to fix") {
+                        let draft = DiffReviews.shared.review(task: taskId, run: review.run, app: appState)
+                        let note = "Fix finding #\(one.id): \(one.summary)"
+                        if !draft.overallNote.contains(note) { draft.overallNote += (draft.overallNote.isEmpty ? "" : "\n") + note }
+                        deciding = nil
+                        sendBackTarget = SendBackTarget(run: review.run, source: review.source, decision: request)
+                    }
+                    .buttonStyle(ThemeButtonStyle(.secondary))
+                    .accessibilityHint("Opens a draft with this finding.")
+                }
+                TextField("Reason for closing", text: $decisionReason, axis: .vertical)
+                    .accessibilityIdentifier("finding.reason")
+                Button(changed == nil ? "Close as is" : "Close as outdated") {
+                    var edit = TaskRecovery(request)
+                    edit.note = reason
+                    let scope = appState.chatScope
+                    Task {
+                        guard scope == appState.chatScope, deciding == request else { return }
+                        let saved = await appState.recoverTask(edit, on: taskId)
+                        guard scope == appState.chatScope, deciding == request else { return }
+                        if saved {
+                            answered += 1
+                            if let next = steps.value?.recovery, next.kind == "finding", next.finding != request.finding,
+                               next.run == request.run, next.head == request.head, next.digest == request.digest {
+                                decisionReason = steps.value?.resultAsk?.changed ?? ""
+                                deciding = next
+                            } else { deciding = nil }
+                        } else {
+                            deciding = nil
+                            await appState.loadSteps(taskId, quiet: true)
+                        }
+                    }
+                }
+                .buttonStyle(ThemeButtonStyle(changed == nil ? .secondary : .primary))
+                .disabled(reason.isEmpty)
+            } footer: {
+                Text("Closing keeps this version and resolves this finding.")
+            }
+            .disabled(appState.actionInFlight || !appState.canRunActions || steps.failure != nil)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle(count > 1 ? "Decision \(answered + 1) of \(count)" : "Does this need a fix?")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { deciding = nil } } }
+    }
+
+    private func sideOfFinding(_ name: String, _ words: String) -> some View {
+        let sentences = words.components(separatedBy: ". ")
+        let short = sentences.prefix(2).joined(separator: ". ")
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(name).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+            Text(verbatim: String(short.prefix(280)) + (words.count > min(short.count, 280) ? "…" : ""))
         }
     }
 
@@ -1836,6 +1996,7 @@ struct TaskDetailView: View {
                     if let finishOffer { finishDock(finishOffer) }
                 }
             }
+            .frame(maxWidth: .infinity)
             .padding(.horizontal, 16)
             .padding(.top, 12)
             .padding(.bottom, 8)
@@ -2082,6 +2243,10 @@ struct TaskDetailView: View {
             pausedBar
         } else if steps.failure != nil {
             recoveryAction
+        } else if let request = cards.recovery, request.choices?.isEmpty == true {
+            Button(request.kind == "route" ? "Set up agents" : "Open projects") {
+                recoverySettings = request.kind == "route" ? .agents : .projects
+            }.buttonStyle(ThemeButtonStyle())
         } else if let request = cards.recovery, request.kind != "plan" && needsPasskeySetup {
             ApprovalsNeedPasskeyCard(appState: appState)
         } else if let request = cards.recovery {
@@ -2108,7 +2273,7 @@ struct TaskDetailView: View {
                 }
                 .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
-                caption("Picks up where the stopped attempt left off.")
+                if cards.resultAsk == nil { caption("Picks up where the stopped attempt left off.") }
             }
         } else if !appState.supportsWorkV2 {
             recoveryAction
@@ -2164,7 +2329,7 @@ struct TaskDetailView: View {
                 .disabled(appState.actionInFlight || !appState.canRunActions)
             }
             .fixedSize(horizontal: false, vertical: true)
-            caption("Queues another attempt under the same approved plan.")
+            if cards.resultAsk == nil { caption("Queues another attempt under the same approved plan.") }
         } else {
             recoveryAction
         }
@@ -2341,101 +2506,93 @@ struct TaskDetailView: View {
     private func reviewDock(proxy: ScrollViewProxy) -> some View {
         let alwaysAsks = steps.value?.acceptAlwaysAsks
         let until = unlockedUntil(alwaysAsks: alwaysAsks)
-        let cannotAccept = steps.value?.review?.cannotAccept == true
-        // No passkey yet: say how to finish instead of an Accept that would fail.
-        let setupFirst = !isDemoDone && steps.value?.review != nil && !cannotAccept && !appState.isOffline && needsPasskeySetup
-        if setupFirst { ApprovalsNeedPasskeyCard(appState: appState) }
-        CardActionRow(stacked: dynamicTypeSize >= .xLarge || alwaysAsks != nil) {
-            Group {
-                if let first = firstFileRoute {
-                    Button("Review diff") { openRoute(.diff(first)) }
-                        .buttonStyle(ThemeButtonStyle(.secondary))
-                } else {
-                    Button("Review diff") { jumpToChanges(proxy) }
-                        .buttonStyle(ThemeButtonStyle(.secondary))
-                        .disabled(diff.value?.files.isEmpty ?? true)
-                }
-            }
-            if isDemoDone || setupFirst {
-                EmptyView()
-            } else if let review = steps.value?.review {
-                if appState.isOffline {
-                    pausedBar
-                } else if review.cannotAccept {
-                    if canSendBack && closedAsk == nil { sendBackButton(review) }
-                } else {
-                    Button {
-                        if alwaysAsks == .exception {
-                            exceptionTarget = ExceptionTarget(pin: PinnedResult(review))
-                        } else {
-                            Task {
-                                let intent = ApprovalIntent.accept(task: taskId, runId: review.run, receiptDigest: review.receipt, note: nil, publish: false)
-                                if await appState.perform(intent) {
-                                    actionSuccessCount += 1
-                                    doneToast = "Accepted"
-                                    withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
-                                    try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 900))
-                                    approvedFlash = false
-                                }
-                            }
-                        }
-                    } label: {
-                        actionLabel(alwaysAsks != nil ? "Accept with passkey" : "Accept result", glyph: until == nil)
-                    }
-                    .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
-                    .accessibilityIdentifier("task.complete")
-                    .disabled(appState.actionInFlight || !appState.canRunActions)
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-        let prOffer: (String, FinishRequest)? = {
-            guard !isDemoDone, !appState.isOffline, !setupFirst, !cannotAccept,
-                  case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request else { return nil }
-            return (label, request)
-        }()
-        let showCaption = !isDemoDone && steps.value?.review != nil && !appState.isOffline && !setupFirst
-        if showCaption || canSendBack || prOffer != nil {
-            HStack(alignment: .center, spacing: 8) {
-                if showCaption {
-                    caption(cannotAccept ? (canSendBack ? "Goes back to the agent with your note." : "Send back needs a newer version of Toolroll.")
-                        : alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
+        let ask = steps.value?.resultAsk
+        let review = steps.value?.review
+        let act = ask?.act ?? (review?.checksFailed == true ? "fix" : review?.cannotAccept == true ? "wait" : "accept")
+        let revision = steps.value.flatMap { revisionTarget($0) }
+        if !isDemoDone, let cards = steps.value {
+            if appState.isOffline { pausedBar }
+            else if steps.failure != nil { recoveryAction }
+            else if needsPasskeySetup && ResultAsk.requiresPasskeySetup(act) {
+                ApprovalsNeedPasskeyCard(appState: appState)
+            } else {
+                if ask == nil, let line = review?.accept?.blockers.first {
+                    caption(line).accessibilityIdentifier("review.effect")
+                } else if act == "accept", let review, !review.cannotAccept {
+                    caption(alwaysAsks?.caption ?? "Marks the task complete without publishing.")
                         .accessibilityIdentifier("review.effect")
                 }
-                Spacer(minLength: 0)
-                if (canSendBack && closedAsk == nil && steps.value?.review != nil && !cannotAccept) || prOffer != nil {
-                    CardMenu(label: "More choices") {
-                        if canSendBack, closedAsk == nil, !cannotAccept, let review = steps.value?.review {
+                HStack(spacing: DesignTokens.spaceSm) {
+                    Button {
+                        if let first = firstFileRoute { openRoute(.diff(first)) } else { jumpToChanges(proxy) }
+                    } label: { Image(systemName: "doc.text.magnifyingglass") }
+                    .accessibilityLabel("Review diff")
+                    .buttonStyle(RoundIconButtonStyle())
+                    .disabled(firstFileRoute == nil && (diff.value?.files.isEmpty ?? true))
+                    if act == "accept", let review, !review.cannotAccept {
+                        Button {
+                            if alwaysAsks == .exception {
+                                exceptionTarget = ExceptionTarget(pin: PinnedResult(review))
+                            } else {
+                                Task {
+                                    let intent = ApprovalIntent.accept(task: taskId, runId: review.run, receiptDigest: review.receipt, note: nil, publish: false)
+                                    if await appState.perform(intent) {
+                                        actionSuccessCount += 1
+                                        doneToast = "Accepted"
+                                        withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
+                                        try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 900))
+                                        approvedFlash = false
+                                    }
+                                }
+                            }
+                        } label: {
+                            actionLabel(ask?.label ?? (alwaysAsks != nil ? "Accept with passkey" : "Accept result"), glyph: until == nil)
+                        }
+                        .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
+                        .accessibilityIdentifier("task.complete")
+                        .disabled(appState.actionInFlight || !appState.canRunActions)
+                    } else if act == "wait" {
+                        Spacer()
+                        if let run = cards.liveRun { Button("Watch live output") { liveSheet = LiveSheet(run: run) } }
+                    } else if act == "fix", let review = revision {
+                        Button("Send back to fix") { sendBackTarget = SendBackTarget(run: review.run, source: review.source) }
+                            .buttonStyle(ThemeButtonStyle())
+                    } else if act == "decide", let request = cards.recovery {
+                        Button("Decide") {
+                            answered = 0
+                            decisionReason = ask?.changed ?? ""
+                            deciding = request
+                        }
+                        .buttonStyle(ThemeButtonStyle())
+                    } else if let ask, ["review", "checks"].contains(act) {
+                        Button(ask.label) {
+                            let scope = appState.chatScope
+                            Task {
+                                guard scope == appState.chatScope else { return }
+                                await appState.retryResult(cards, on: taskId)
+                            }
+                        }
+                            .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
+                    } else if act == "models" {
+                        Button("Choose review model") { recoverySettings = .agents }.buttonStyle(ThemeButtonStyle())
+                    } else if act == "mac" {
+                        recoveryAction
+                    }
+                    if act != "fix", closedAsk == nil, let review = revision {
+                        CardMenu(label: "More choices") {
                             Button("Send back", systemImage: "arrow.uturn.backward") {
                                 sendBackTarget = SendBackTarget(run: review.run, source: review.source)
                             }
-                            .accessibilityHint("Sends this result back with your note, as one revision")
-                        }
-                        if let prOffer {
-                            Button(prOffer.0, systemImage: "arrow.triangle.pull") {
-                                dismissKeyboard(); finishItem = FinishSheetItem(request: prOffer.1)
+                            if act == "accept", case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
+                                Button(label, systemImage: "arrow.triangle.pull") { finishItem = FinishSheetItem(request: request) }
                             }
                         }
                     }
-                    .disabled(appState.actionInFlight || !appState.canRunActions)
                 }
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-    }
-
-    /// The act for a result that can't be accepted: the main one when its checks failed, quiet while they run or wait.
-    @ViewBuilder
-    private func sendBackButton(_ review: StepReview) -> some View {
-        Button {
-            sendBackTarget = SendBackTarget(run: review.run, source: review.source)
-        } label: {
-            Text(review.checksFailed ? "Send back to fix" : "Send back")
-                .font(.body.weight(.semibold))
-                .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(ThemeButtonStyle(review.checksFailed ? .primary : .secondary))
-        .disabled(appState.actionInFlight || !appState.canRunActions)
-        .accessibilityHint("Sends this result back with your note, as one revision")
     }
 
     /// Send back goes to a Mac that takes it (work.v1), never offline; the demo refuses it in plain words when sent.
@@ -2474,18 +2631,21 @@ struct TaskDetailView: View {
     }
 
     private func isCurrent(_ target: SendBackTarget) -> Bool {
-        guard let review = steps.value?.review else { return false }
+        guard let cards = steps.value, let review = revisionTarget(cards) else { return false }
+        if let pin = target.decision, cards.resultAsk?.act != "decide" || cards.recovery != pin || FindingPin(pin) == nil { return false }
         return review.run == target.run && review.source == target.source
     }
 
     private func sendBack(_ target: SendBackTarget) async {
         guard isCurrent(target) else { return }
+        let scope = appState.chatScope
         let review = DiffReviews.shared.review(task: taskId, run: target.run, app: appState)
-        guard let result = await review.sendBack(source: target.source, app: appState) else { return }
+        guard let result = await review.sendBack(source: target.source, app: appState, decision: target.decision.flatMap { FindingPin($0) }),
+              scope == appState.chatScope else { return }
         sendBackTarget = nil
         actionSuccessCount += 1
         await appState.loadTask(taskId, quiet: true)
-        if result.task != taskId { replaceTaskRoute(result.task) }
+        if scope == appState.chatScope, result.task != taskId { replaceTaskRoute(result.task) }
     }
 
     /// Update and check again: the same send back, with the Mac's own note about the branch, on the exact result shown.
@@ -2494,6 +2654,10 @@ struct TaskDetailView: View {
         let review = DiffReviews.shared.review(task: taskId, run: behind.run, app: appState)
         if !review.overallNote.contains(behind.note) {
             review.overallNote = [behind.note, review.overallNote].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        guard review.canSend else {
+            sendBackTarget = SendBackTarget(run: behind.run, source: behind.source)
+            return
         }
         guard let result = await review.sendBack(source: behind.source, app: appState) else {
             updateProblem = review.sendProblem
@@ -3007,8 +3171,9 @@ struct ResultEvidenceSection: View {
     var onDemand = false
     var loaded: ((TaskResultEvidence?) -> Void)?
 
-    @State private var evidence: TaskResultEvidence?
+    @State private var evidence: CachedTaskEvidence?
     @State private var viewing: ResultScreenshot?
+    @State private var previews: [Int: Bool] = [:]
     @State private var expanded = false
     @State private var failed = false
     @State private var retry = 0
@@ -3020,7 +3185,7 @@ struct ResultEvidenceSection: View {
     }
 
     private var displayedEvidence: TaskResultEvidence? {
-        if let evidence { return evidence }
+        if let evidence, evidence.key == evidenceLoadKey { return evidence.evidence }
         let cached = appState.taskBox(task).cachedEvidence
         return cached?.key == evidenceLoadKey ? cached?.evidence : nil
     }
@@ -3086,30 +3251,36 @@ struct ResultEvidenceSection: View {
                 }
             } else if onDemand { Text("No evidence saved") }
         }
+        .id(evidenceLoadKey)
         .task(id: evidenceLoadKey + "#\(retry)") {
             let key = evidenceLoadKey
+            if evidence?.key != key {
+                viewing = nil
+                previews.removeAll()
+            }
             let cached = appState.taskBox(task).cachedEvidence
             if let cached, cached.key == key {
-                evidence = cached.evidence
+                evidence = cached
                 loaded?(cached.evidence)
-            } else {
+            } else if evidence?.key != key {
                 // Another result or scope: nothing of the last one stays on screen while this one loads.
                 evidence = nil
                 loaded?(nil)
-                viewing = nil
             }
-            guard appState.supportsResultEvidence else { return }
             failed = false
+            guard appState.supportsResultEvidence else { return }
             let read = try? await appState.resultEvidence(task: task, run: run, scope: scope)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, key == evidenceLoadKey else { return }
             guard let read, run == nil || read.run == run else {
                 failed = true
                 return
             }
-            if evidence != read { evidence = read }
-            _ = appState.taskBox(task).setCachedEvidence(CachedTaskEvidence(key: key, evidence: read))
+            let next = CachedTaskEvidence(key: key, evidence: read)
+            if evidence != next { evidence = next }
+            _ = appState.taskBox(task).setCachedEvidence(next)
             loaded?(read)
         }
+        .cancelAlertOnPresentation(viewing != nil)
         .fullScreenCover(item: $viewing) { shot in
             if let shown = displayedEvidence?.run {
                 ResultScreenshotViewer(appState: appState, task: task, run: shown, scope: scope, shots: displayedEvidence?.screenshots ?? [shot], start: shot)
@@ -3128,14 +3299,15 @@ struct ResultEvidenceSection: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionLabel("Screenshots")
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
+                LazyHStack(alignment: .top, spacing: 10) {
                     ForEach(shots) { shot in
+                        let state = previews[shot.artifact]
                         Button { viewing = shot } label: {
                             VStack(alignment: .leading, spacing: 6) {
-                                ResultShotImage(appState: appState, task: task, run: evidence?.run ?? run ?? 0, scope: scope, shot: shot, fit: .fill)
+                                ResultShotImage(appState: appState, task: task, run: displayedEvidence?.run ?? run ?? 0, scope: scope,
+                                                shot: shot, fit: .fill, onLoad: { previews[shot.artifact] = $0 })
                                     .frame(width: 132, height: 200, alignment: .top)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
                                 Text(verbatim: shot.title)
                                     .font(.caption)
                                     .foregroundStyle(ToolrollTheme.muted)
@@ -3148,6 +3320,7 @@ struct ResultEvidenceSection: View {
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Screenshot: \(shot.title)")
+                        .accessibilityValue(state == false ? "Unavailable" : state == true ? "Loaded" : "Loading")
                         .accessibilityHint("Opens it full screen")
                         .accessibilityAddTraits(.isImage)
                     }
@@ -3166,12 +3339,15 @@ struct ResultShotImage: View {
     let scope: String?
     let shot: ResultScreenshot
     var fit: ContentMode = .fit
+    var onLoad: ((Bool) -> Void)?
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var image: ProofImage?
     @State private var failed = false
     @State private var attempt = 0
 
     /// The row's are small; full screen they can be zoomed.
+    @State private var visible = false
     private var detail: ProofDetail { fit == .fill ? .row : .full }
     private var key: String { ResultImages.key(scope: scope, task: task, run: run, artifact: shot.artifact) }
 
@@ -3185,23 +3361,42 @@ struct ResultShotImage: View {
                     Color.clear.overlay(alignment: .top) { image.resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
                 } else {
                     image.resizable().aspectRatio(contentMode: fit)
+                        .accessibilityElement().accessibilityLabel("Full screenshot").accessibilityIdentifier("picture.full")
                 }
             } else if failed {
-                Button { failed = false; attempt += 1 } label: {
-                    Label("Try again", systemImage: "arrow.clockwise").font(.caption)
+                if fit == .fill {
+                    Label("Open full image", systemImage: "photo").font(.caption)
+                } else {
+                    Button { failed = false; attempt += 1 } label: { Label("Try again", systemImage: "arrow.clockwise").font(.caption) }
+                        .accessibilityLabel("Couldn't load this screenshot. Try again")
                 }
-                .foregroundStyle(ToolrollTheme.muted)
-                .accessibilityLabel("Couldn't load this screenshot. Try again")
             } else {
+                if fit == .fit, let preview = ResultImages.shared.picture(key, .row) {
+                    Image(decorative: preview.image, scale: 1).resizable().scaledToFit()
+                }
                 ProgressView()
             }
         }
-        .task(id: "\(key)#\(attempt)") {
+        .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: image != nil)
+        .onChange(of: appState.pictureReachable) {
+            if failed { failed = false; attempt += 1 }
+        }
+        .onChange(of: image != nil) { _, ready in if ready { onLoad?(true) } }
+        .onGeometryChange(for: Bool.self) { proxy in
+            let frame = CGRect(origin: .zero, size: proxy.size)
+            let across = proxy.bounds(of: .scrollView(axis: .horizontal)) ?? frame
+            let down = proxy.bounds(of: .scrollView(axis: .vertical)) ?? frame
+            return across.maxX > 0 && across.minX < frame.maxX && down.maxY > 0 && down.minY < frame.maxY
+        } action: { visible = $0 }
+        .task(id: "\(key)#\(attempt)#\(visible || fit == .fit)") {
+            guard !failed, fit == .fit || visible else { return }
+            image = ResultImages.shared.picture(key, detail)
             guard image == nil else { return }
+            failed = false
             do {
                 image = try await ResultImages.shared.load(shot, detail, run: run, appState: appState, task: task, scope: scope)
             } catch {
-                if !(error is CancellationError) { failed = true }
+                if !Task.isCancelled { failed = true; onLoad?(false) }
             }
         }
     }
@@ -3225,7 +3420,9 @@ struct ResultScreenshotViewer: View {
                 ForEach(shots) { shot in
                     VStack(spacing: 12) {
                         ZoomableShot {
-                            ResultShotImage(appState: appState, task: task, run: run, scope: scope, shot: shot)
+                            if current == shot.artifact {
+                                ResultShotImage(appState: appState, task: task, run: run, scope: scope, shot: shot)
+                            } else { ToolrollTheme.raised }
                         }
                         Text(verbatim: shot.title)
                             .font(.footnote)
@@ -3352,7 +3549,7 @@ private struct ResultFailureCard: View {
                 Text(verbatim: reason).font(.subheadline).foregroundStyle(ToolrollTheme.body)
             }
             if failure?.timedOut == true {
-                Text("A busy Mac can cause this, so the work may be fine. You can run the checks again in Toolroll on your Mac.")
+                Text("A busy Mac can cause a timeout. Ask the lead to run the checks again.")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.body)
                     .padding(.top, 2)

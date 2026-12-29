@@ -1,3 +1,4 @@
+import { visibleProposal } from "./chat-task-actions.js";
 import { projectReplyPages } from "./lead-pages.js";
 import { CHAT_PAGE_MESSAGES, replyTaskStatus, replyTurns, taskHeadlines } from "./lead-reply-status.js";
 import { secretFolder } from "./tool-secret-store.js";
@@ -189,6 +190,8 @@ import { detectAgents,type AgentDetection } from "./agent-detect.js";
 import { acpCheckedHere, acpCheckEvidenceHere, acpModelsHere, firstTaskRouted } from "./welcome-facts.js";
 import { detectedFillPicks, fillFirstDetected, firstRunAgentDecision, pathFactsFromDetection, readinessSnapshot, type AgentReadiness } from "./first-run-detect.js";
 import { givenRepos } from "./status-probe.js";
+import { startAgentPty } from "./agent-pty.js";
+import { loadPtySpawn } from "./live-terminal.js";
 import { StatusExecutor } from "./status-executor.js";
 import { ALL_CREDENTIAL_ENV,type ProviderId } from "./provider.js";
 import { fastTransportOf as classifyFastTransport, hstsFor, LOOPBACK_PEERS, plainHttpRefusal, requestFromThisComputer, tailnetInterfaceAddresses, transportOf, type FastOwnerTransport } from "./public-access.js";
@@ -233,6 +236,7 @@ import { canvasServerFence } from './invoke.js';
 import { withCompanionCanvas } from './companion/canvas.js';
 import { leadConfigFor } from './project-lead.js';
 import { createCompanionAgents } from './companion/agents.js';
+import { createAgentSignIn } from './companion/agent-sign-in.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
@@ -1889,7 +1893,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // A visit never starts or replaces a conversation.
     const found = store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject));
     const thread = found !== null && principal.acceptsHistory(found.ceilingDigest) ? found : null;
-    const proposals = thread === null ? [] : store.listLeadProposals(thread.id);
+    const proposals = thread === null ? [] : store.listLeadProposals(thread.id).filter(p => visibleProposal(store, who.name, p));
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
     const live = store.liveLeadTurnFor(who.name);
@@ -2965,6 +2969,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const closeServer = server.close.bind(server);
   server.close = ((callback?: (error?: Error) => void) => {
     leadClosing = true;
+    const signInStopped = agentSignIn.close();
     try { requestBudget.flush(); } catch { /* saved again on the close event when it can be */ }
     flowRooms.close();
     taskRooms.close();
@@ -2976,7 +2981,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     liveFollower.close();
     if (libraryFirst !== null) { clearTimeout(libraryFirst); libraryFirst = null; }
     looksStop.abort();
-    void Promise.all([stopLibraryIndexing(), bounded(Promise.allSettled(looks)), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(signInChecks?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
+    void Promise.all([stopLibraryIndexing(), bounded(Promise.allSettled(looks)), bounded(signInStopped), status.close(), captures.close(), closeCoding(), terminalClosing.close?.().then(problem => { terminalClosing.problem = problem; }), bounded(team.close()), bounded(personalQueue.close()), bounded(leadFollowWake?.stop()), bounded(leadMaintenance?.stop()), bounded(signInChecks?.stop()), bounded(backgroundChecks?.stop()), bounded((snapshots?.close(), reads?.close())), bounded(engineHandlers.close()), bounded(phoneAccessRef?.stop())])
       // The server always closes; a terminal whose processes couldn't be proved stopped is the close's error.
       // Every live stream and handler is closed by now, so the sockets left are idle keep-alives (kept 65 s, above) or
       // streams their clients already dropped: close them all, so they never hold the shutdown open.
@@ -3053,8 +3058,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const engineHandlers = createEngineHandlers(handlerRuntime);
   const settingsHandlers = createSettingsHandlers(handlerRuntime);
   const phoneChanged = () => liveBus.publish({ revision: `phone:${Date.now()}` });
+  // Codex's code sign-in for a paired phone starts the same way the Agents screen starts one: agent-pty.ts.
+  const agentSignIn = createAgentSignIn(handlerRuntime, (program, pane, admit, stop) => startAgentPty(store, givenRepos(options),
+    options.agentCommandEnv ?? (() => process.env), program, pane, options.agentSignInSpawn ?? null, admit, stop),
+    () => options.agentSignInSpawn !== undefined || loadPtySpawn() !== null, phoneChanged);
   const companionActions = createCompanionActions({ runtime: handlerRuntime, phoneMerge: true, workspaceLabel: workspaceLabelOf,
-    agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged),
+    agents: createCompanionAgents(handlerRuntime, settingsHandlers, engineHandlers.checkAgents, phoneChanged, agentSignIn),
     onMutated: phoneChanged });
   phoneReadsByServer.set(server, companionReads);
   phoneActionsByServer.set(server, companionActions);

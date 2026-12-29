@@ -238,6 +238,10 @@ fn a_key_the_contract_does_not_name_is_caught() {
     assert!(serde_json::from_value::<WorkRows>(rows).is_err());
 
     let mut steps = read("step-cards-just-code.json");
+    steps["recovery"] = serde_json::json!({
+        "kind": "route", "task": "t-7", "summary": "Choose a builder", "future": true
+    });
+    assert!(serde_json::from_value::<StepCards>(steps.clone()).is_ok());
     steps["surprise"] = Value::Bool(true);
     assert!(serde_json::from_value::<StepCards>(steps).is_err());
 }

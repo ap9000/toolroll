@@ -55,6 +55,7 @@ const DESCRIPTION_CHANGES: Record<string, string> = {
   get_person: "D5: the people index calls teammates subagents",
   get_subagents: "D5: describe the renamed tool and field",
   propose_subagent: "D5: describe the renamed tool and the new ask operation",
+  propose_dependency_repair: "0.9.264: only instance operators replace or remove a dependency; everyone else can retry it",
   get_task: "v120: get_task says whether the agent has read the operator's notes",
   propose_steer: "v120: a running build's agent reads guidance when it next checks for notes, not only the next attempt",
   search_project_memory: "lead voice: name a decision by what it settled; ids when asked",

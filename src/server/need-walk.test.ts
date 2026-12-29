@@ -1,6 +1,6 @@
 import { makeTurnSpec } from "../../test/claude-chat.js";
 import paths from "../../test/need-walk.json" with {type: "json"};
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,8 +23,9 @@ const { recordHarnessProblems }: typeof import("../harness-problems.js") = built
 const { addApprover, approve, propose }: typeof import("../scope.js") = built("./scope.js");
 const { openStore }: typeof import("../store.js") = built("./store.js");
 const { createDecisionServer, phoneActionsOf, phoneDirectChatOf, phoneReadsOf }: typeof import("../serve.js") = built("./serve.js");
-const { activatePendingDevice, savePendingDevice }: typeof import("../companion/store.js") = built("./companion/store.js");
+const { activatePendingDevice, getDeviceIdempotency, savePendingDevice }: typeof import("../companion/store.js") = built("./companion/store.js");
 const { derivePasskeyUserHandle }: typeof import("../companion/webauthn.js") = built("./companion/webauthn.js");
+const { phoneParams }: typeof import("../companion/phone-policy.js") = built("./companion/phone-policy.js");
 const { createCompanionWork }: typeof import("../companion/work.js") = built("./companion/work.js");
 const { register }: typeof import("../runner.js") = built("./runner.js");
 const { NEEDS, STORAGE_HOLD_PREFIX }: typeof import("../needs-you.js") = built("./needs-you.js");
@@ -107,13 +108,13 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     const work = createCompanionWork({
       runtime: {
         store, clock, evidenceRoot, managedRepos: () => [repo],
-        visible: path => path === repo, familyOf: task => store.taskFamilyOf(task, [repo], false),
+        visible: path => path === repo || (path === null && store.isInstanceOperator(name)), familyOf: task => store.taskFamilyOf(task, [repo], false),
         runVisible: run => store.refById(run.taskRef)?.repo === repo
       }, nowMs: () => tapTime
     });
     const headers = { ...(terminal ? { "x-toolroll-key": mutation, "x-toolroll-client": "terminal" } : {}), host, origin: "http://" + host, cookie: SESSION_COOKIE + "=" + id };
     const get = async (path: string) => {
-      const res = await serverRequest(server, path, headers);
+      const res = await serverRequest(server, path, path.endsWith("/steps") ? { ...headers, "x-toolroll-features": "task.recovery.v1" } : headers);
       expect(res.status, path + res.headers.get("location") + res.body.slice(0, 120)).toBe(200);
       return res.body;
     };
@@ -259,6 +260,8 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     else expect(await post(harness.post.replace(":id", String(issue.id)), {})).toBe(303);
     for (const page of [await list(), await inbox()]) expect(asksFor(page, issueId)).toEqual([]);
     expect(store.notificationById(issue.id)?.resolvedAt).toBeTruthy();
+    store.createTask({ id: "hidden", title: "A private task" }, now);
+    store.placeTask(store.lookupRef("hidden")!.id, join(root, "private"), {}, now);
     const resolved = new Map<string, boolean>();
     for (const [task, spec] of Object.entries(walk)) {
       if (task === "card" || task === "questions") continue;
@@ -268,6 +271,12 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       if (task === "start-builder" || task === "choose-project") register(store, { name: task, host: "fixture", capacity: 4, repos: [repo], now: task === "start-builder" ? new Date(now.getTime() - 86400000) : now, newToken: () => task });
       tapTime += 20_000;
       seed(task);
+      if (task === "storage" || task === "launch") {
+        const taskRef = store.lookupRef(task)!.id;
+        const kind = spec.alerts![0]!;
+        store.enqueueNotification({ source: { taskRef }, kind, dedupeKey: `${kind}:${taskRef}:${now.toISOString()}`,
+          pushClass: "attention", link: "/t/" + task, subject: "Try again", body: "" }, now);
+      }
       const rootId = task === "earlier-version" ? "prior" : task;
       const row = (client === "phone" ? await inbox() : await list()).rows.find(r => r.id === rootId);
       expect(diagnoseTaskDispatch(store, task, now)?.code, label).toBe(spec.code);
@@ -278,7 +287,27 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       expect(demo.row?.href, label).toBe(path);
       if (task === "agent-question") expect(row?.need?.action?.href, label).toMatch(/^\/agents\?run=\d+$/);
       else expect(row?.need?.action?.label, label).toBe(NEEDS[["rebuild", "replan", "other"].includes(task) ? "review-result" : task as NeedKey].action.label);
-      const steps = (client === "phone" ? await reads.taskSteps(phone, { task: rootId }) : JSON.parse(await get(path + "/steps"))) as StepCards;
+      const readSteps = async () => (client === "phone" ? await reads.taskSteps(phone, { task: rootId }, true) : JSON.parse(await get(path + "/steps"))) as StepCards;
+      let steps = await readSteps();
+      if (client !== "web" && ["choose-agent", "fix-dependency", "vanished", "finding", "launch", "rebuild", "other"].includes(task)) {
+        const legacy = client === "phone" ? await reads.taskSteps(phone, { task: rootId })
+          : JSON.parse((await serverRequest(server, path + "/steps", headers)).body);
+        for (const key of ["recovery", "taskReplies", "agentQuestion", "releasable"]) expect.soft(legacy, label).not.toHaveProperty(key);
+        if (task === "vanished") expect.soft(legacy.liveRun).toBe(steps.latestRun);
+        if (task === "rebuild") expect.soft(legacy.retry).toBeNull();
+        if (task === "other") expect.soft(legacy.held).toBeNull();
+      }
+      if (client !== "web" && task === "choose-agent") {
+        expect(steps.recovery, label).toMatchObject({ kind: "route", choices: [] });
+        store.setPhaseConfig("installation", "build", "claude", "sonnet", name, now);
+        expect.soft((await readSteps()).recovery?.choices).toEqual([]);
+        for (const phase of ["plan", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", name, now);
+        const ref = store.lookupRef(task)!.id;
+        store.setPlanPins(ref, "claude", null, now);
+        expect.soft((await readSteps()).recovery?.choices).toEqual([]);
+        store.setPlanPins(ref, "claude", "sonnet", now);
+        steps = await readSteps();
+      }
       type PhoneSteps = StepCards & {
         question?: { id: number }, agentQuestion?: { id: number, digest: string, run: number, closed: string | null }, releasable?: { id: number, digest: string }
       };
@@ -303,6 +332,13 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       const diff = terminal && steps.review ? JSON.parse(await get(path + "/diff")) : null;
       demos[task] = terminal ? { ...demo, steps, card: card ? { ...card, nonce: "demo" } : null, overview, result, diff } : { ...demo, steps };
       const recovery = steps.recovery;
+      const kind = ({ "choose-agent": "route", "choose-project": "place", vanished: "retry", "fix-dependency": "unlink", "stop-unproven": "recheck", "sign-in": "resume", "define-task": "initial",
+        ...(terminal && { "agent-question": "reply", launch: "unhold", storage: "unhold" }) } as Record<string, string>)[task];
+      if (client !== "web" && kind) expect(recovery, label).toMatchObject({ kind, task, digest: expect.any(String) });
+      if (client !== "web" && kind === "retry") expect(steps.liveRun).toBeNull();
+      if (task === "sign-in") expect(store.listNotifications().find(n => n.kind === "auth-expired" && n.recipient === name)?.link)
+        .toBe("/n/" + store.lookupRef(task)!.id);
+      if (client !== "web" && (kind === "place" || kind === "route")) expect(recovery!.choices?.length, label).toBeGreaterThan(0);
       if (["history", "earlier-version", "finding", "fix-request"].includes(task)) {
         expect(recovery, label).toMatchObject({ kind: task === "finding" ? "finding" : how, task: rootId });
       }
@@ -368,8 +404,62 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
             expect(store.notificationById(alert!.id)?.resolvedAt).toBeNull();
             status = await change(spec.rpc, fields); break;
           }
+          case "task.recover": {
+            const method = spec.rpc;
+            const fields = { task, action: kind, digest: recovery!.digest, target: recovery!.choices?.[0]?.id ?? recovery!.target, idempotencyKey: randomUUID() };
+            const signAct = async (params: typeof fields) => {
+              if (kind !== "unlink" && kind !== "resume" && kind !== "place") return params;
+              const body = JSON.stringify(params), salt = randomUUID();
+              const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
+              const { challenge } = await sign("policy", { action: "phone", digest });
+              return phoneParams(method, { phoneAct: { body, salt, challenge, assertion: assertionPayload(key, challenge, handle) } });
+            };
+            await expect(work.call({ ...phone, accountName: "sam" }, method, fields)).rejects.toMatchObject({ code: "standing_revoked" });
+            await expect(work.call(phone, method, { ...fields, task: "hidden" })).rejects.toMatchObject({ code: "not_found" });
+            if (kind === "unlink" || kind === "resume" || kind === "place")
+              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ live: true });
+            await expect(work.call(phone, method, await signAct({ ...fields, digest: "stale" }))).rejects.toMatchObject({ code: "stale_task" });
+            if (kind === "place" || kind === "route") {
+              await expect(work.call(phone, method, await signAct({ ...fields, target: "other" }))).rejects.toMatchObject({ code: "stale_task" });
+            }
+            if (kind === "route") {
+              const ref = store.lookupRef(task)!.id;
+              store.setPlanPins(ref, "claude", null, now);
+              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ code: "stale_task" });
+              expect(store.lookupRef(task)?.routeOverrides ?? []).toEqual([]);
+              store.setPlanPins(ref, "claude", "sonnet", now);
+            }
+            if (kind === "retry") {
+              store.reserveRunProcess(recovery!.run!, now);
+              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ code: "stale_task" });
+              expect(store.getRun(recovery!.run!)?.outcome).toBeNull();
+              store.handle.prepare("DELETE FROM run_process WHERE run=?").run(recovery!.run!);
+            }
+            if (kind === "recheck") {
+              const recoveries = () => store.actionLedger({ repos: null, limit: 100 }).filter(one => one.taskId === task && one.action === "task recovery");
+              expect(recoveries()).toEqual([]);
+              await expect(work.call(phone, method, fields)).rejects.toMatchObject({ code: "refused" });
+              expect.soft(getDeviceIdempotency(store.handle, phone.deviceId, fields.idempotencyKey)).toBeNull();
+              expect.soft(recoveries()).toEqual([]);
+              rmSync(join(root, task, MARKER), { recursive: true });
+            }
+            const request = await signAct(fields);
+            status = await work.call(phone, method, request);
+            if (kind === "recheck") expect.soft(status).toMatchObject({ replayed: false });
+            expect(await work.call(phone, method, request)).toMatchObject({ replayed: true });
+            break;
+          }
           case "task.requeue": status = await work.call(phone, spec.rpc, { task, ...mobile.retry!, idempotencyKey: randomUUID() }); break;
-          case "task.plan": if (recovery?.kind === "plan") {
+          case "task.plan": if (kind === "initial") {
+            const request = { task, digest: recovery!.digest, idempotencyKey: randomUUID() };
+            await expect(work.call({ ...phone, accountName: "sam" }, spec.rpc, request)).rejects.toMatchObject({ code: "standing_revoked" });
+            await expect(work.call(phone, spec.rpc, { ...request, task: "hidden" })).rejects.toMatchObject({ code: "not_found" });
+            await expect(work.call(phone, spec.rpc, { ...request, digest: "old" })).rejects.toMatchObject({ code: "stale_task" });
+            status = await work.call(phone, spec.rpc, request);
+            expect(await work.call(phone, spec.rpc, request)).toMatchObject({ replayed: true });
+            break;
+          }
+            if (recovery?.kind === "plan") {
             status = await work.call(phone, spec.rpc, { task: recovery.task, source: recovery.source, idempotencyKey: randomUUID() }); break;
           }
             if (!mobile.planStopped) throw Error(label);
@@ -383,7 +473,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           }
           default: throw Error(label);
         }
-        expect(status, label).toEqual(expect.objectContaining(how === "requeue" ? { requeued: true } : how === "answer" ? { choice: "No" } : how === "plan" ? { planned: true } : { ok: true }));
+        expect(status, label).toEqual(expect.objectContaining(spec.rpc === "task.requeue" ? { requeued: true } : how === "answer" ? { choice: "No" } : how === "plan" ? { planned: true } : { ok: true }));
       } else {
         const param = (field: string) => value(how, field);
         if (how === "archive") expect(recovery?.version).toBeTruthy();
@@ -391,19 +481,23 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
         if (how === "approve") Object.assign(fields, { digest: card?.digest ?? param("digest"), nonce: card?.nonce ?? param("nonce"), token },
           !terminal && task === "replan" ? { rebuild: param("rebuild") } : {});
         if (how === "complete") Object.assign(fields, { run: String(steps.review!.run), receipt: steps.review!.receipt });
-        if (how === "unhold" && terminal) fields.hold = String(steps.held!.id);
+        if (terminal && kind && kind !== "initial" && kind !== "recheck") fields.shown = recovery!.digest!;
+        if (how === "route") Object.assign(fields, { sawDigest: recovery!.source, phase: "build", agent: recovery!.choices![0]!.id });
+        if (how === "place") fields.project = recovery!.choices![0]!.id;
+        if (how === "unhold" && terminal) fields.hold = recovery?.target ?? String(steps.held!.id);
+        if (how === "resume" && terminal) fields.task = task;
         if (how === "answer") Object.assign(fields, { choice: "No", return: "next" });
-        if (how === "reply") Object.assign(fields, { question: param("question"), answer: "Include shipping." });
+        if (how === "reply") Object.assign(fields, { question: terminal ? recovery!.target : param("question"), answer: "Include shipping." });
         if (how === "archive") fields.version = terminal ? recovery!.version! : param("version");
-        if (how === "requeue") Object.assign(fields, terminal ? { run: String(steps.retry!.run), digest: steps.retry!.digest } : { run: param("run"), digest: param("digest") });
+        if (how === "requeue" && kind !== "retry") Object.assign(fields, terminal ? { run: String(steps.retry!.run), digest: steps.retry!.digest } : { run: param("run"), digest: param("digest") });
         if (how === "follow-through") Object.assign(fields, { act: "close", finding: String(recovery!.finding), round: String(recovery!.round), note: "We agreed to round down." });
-        if (how === "repair-dependency") Object.assign(fields, { blocker: "rates", operation: "unlink" });
+        if (how === "repair-dependency") Object.assign(fields, { blocker: terminal ? recovery!.target : "rates", operation: "unlink" });
         if (how === "plan") {
           fields.source = client === "web" ? param("source") : recovery?.source ?? steps.planStopped?.again?.source ?? steps.plan!.source;
           if (steps.planStopped) fields.incident = String(steps.planStopped.incident);
         }
         if (how === "recheck-stopped") {
-          fields.run = param("run");
+          fields.run = terminal ? String(recovery!.run) : param("run");
           rmSync(join(root, task, MARKER), { recursive: true });
         }
         if (how === "scope") Object.assign(fields, terminal
@@ -429,16 +523,41 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: "Sign in with your password to do this." });
           headers.cookie = SESSION_COOKIE + "=" + id;
         }
+        if (terminal && how === "route") {
+          expect(await post(target, { ...fields, sawDigest: "old" })).toBe(409);
+          const ref = store.lookupRef(task)!.id;
+          store.setPlanPins(ref, "claude", null, now);
+          expect(await post(target, fields)).toBe(409);
+          expect(store.lookupRef(task)?.routeOverrides ?? []).toEqual([]);
+          store.setPlanPins(ref, "claude", "sonnet", now);
+        }
+        if (fields.shown) {
+          expect(await post(target, { ...fields, shown: "old" }), label).toBe(409);
+        }
         status = await post(target, fields);
         expect(status, label).toBe(303);
       }
+      if (task === "choose-agent") {
+        expect(diagnoseTaskDispatch(store, task, now)?.code).toBe("needs-approval");
+        for (const page of [await list(), await inbox()]) {
+          expect(page.rows.find(row => row.id === task)?.need?.action?.label).toBe(NEEDS.approval.action.label);
+        }
+        continue;
+      }
+      if (task === "choose-project") {
+        expect(store.lookupRef(task)?.repo).toBe(repo);
+        const initial = (await readSteps()).recovery!;
+        expect(initial.kind).toBe("initial");
+        if (terminal) expect(await post(path + "/plan", { source: initial.source! })).toBe(303);
+        else expect(await work.call(phone, "task.plan", { task, digest: initial.digest, idempotencyKey: randomUUID() })).toMatchObject({ planned: true });
+      }
       if (task === "replan" && client !== "web") {
-        const again = (terminal ? JSON.parse(await get(path + "/steps")) : await reads.taskSteps(phone, { task })) as StepCards;
+        const again = (terminal ? JSON.parse(await get(path + "/steps")) : await reads.taskSteps(phone, { task }, true)) as StepCards;
         expect(again.retry, label).toBeTruthy();
         if (terminal) expect(await post(path + "/requeue", { run: String(again.retry!.run), digest: again.retry!.digest })).toBe(303);
         else expect(await work.call(phone, "task.requeue", { task, ...again.retry, idempotencyKey: randomUUID() })).toMatchObject({ requeued: true });
       }
-      const next = await reads.taskSteps(phone, { task: rootId }) as PhoneSteps;
+      const next = await reads.taskSteps(phone, { task: rootId }, true) as PhoneSteps;
       const remaining = ["stop-unproven", "other"].includes(task);
       if (task === "earlier-version") expect(store.lookupRef(rootId)?.plan).toBe("requested");
       if (task === "fix-request") expect(store.getScope(task)?.touches).toEqual(["src/"]);
@@ -454,6 +573,11 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       expect(next.question ?? next.releasable, label).toBeFalsy();
       expect(next.agentQuestion?.closed === null, label).toBe(false);
       if (alert) expect(store.notificationById(alert.id)?.resolvedAt, label).toBeTruthy();
+      if (task === "sign-in") expect(store.listNotifications().filter(n => n.kind === "auth-expired" && n.recipient === name)).toEqual([]);
+      if (task === "vanished") {
+        expect(store.getTask(task)?.state).toBe("queued");
+        expect(store.handle.prepare("SELECT retries FROM retry_episode WHERE task_ref=?").get(store.lookupRef(task)!.id)?.["retries"]).toBe(1);
+      }
       if (task === "history") expect(next.headline).toBe("Archived");
       if (task === "replan" || task === "rebuild") expect(store.getTask(task)?.state).toBe("queued");
       if (task === "fix-request") expect(diagnoseTaskDispatch(store, task, now)?.code).toBe("planning-ready");
@@ -478,7 +602,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
       expect(page.alertBadge).toBe(waiting.alertBadge! + 1);
     }
     store.setTaskState("prior", "done", now);
-    for (const view of [JSON.parse(await get("/t/prior/steps")), await reads.taskSteps(phone, { task: "prior" })] as StepCards[]) {
+    for (const view of [JSON.parse(await get("/t/prior/steps")), await reads.taskSteps(phone, { task: "prior" }, true)] as StepCards[]) {
       expect(view.recovery).toBeUndefined();
       expect(view.review?.run).toBe(store.lastBuilderRun(store.lookupRef("earlier-version")!.id)?.id);
     }
@@ -558,7 +682,7 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
     const alerts = kinds.map(kind => insert(kind, "/t/" + task, true));
     for (const alert of alerts) expect(alertLineOf(alert, null).url, alert.kind).toBe("/n/" + taskRef);
     if (client === "phone") {
-      const { opening } = await reads.taskSteps(phone, { task }) as StepCards;
+      const { opening } = await reads.taskSteps(phone, { task }, true) as StepCards;
       expect(await reads.threadOpened!(phone, { opening })).toMatchObject({ ok: true });
     } else {
       const { opening } = JSON.parse(await get("/t/" + task + "/steps"));
@@ -580,6 +704,19 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
         expect(destination, kind).toBe(opens ? "/?alert=" + saved.id : notice.delivered);
         expect(!opens && destination !== notice.link, kind).toBe("gap" in notice);
       }
+    }
+    if (client !== "phone") {
+      const path = "/t/" + task, limited = "e".repeat(64);
+      expect(store.addEdge(task, "rates").ok).toBe(true);
+      expect(JSON.parse(await get(path + "/steps")).recovery).toMatchObject({ kind: "unlink" });
+      expect(store.setAccountProjects("bea", [repo], name, now).ok).toBe(true);
+      store.saveWebSession({ ...store.webSession(PersistentSessions.hash(id))!, account: "bea",
+        generation: store.approverGeneration("bea")!, idHash: PersistentSessions.hash(limited) });
+      headers.cookie = SESSION_COOKIE + "=" + limited;
+      expect(JSON.parse(await get(path + "/steps"))).not.toHaveProperty("recovery");
+      if (!terminal) expect(await get(path)).not.toContain('action="' + path + '/repair-dependency"');
+      expect(await post(path + "/repair-dependency", { blocker: "rates", operation: "unlink" })).toBe(403);
+      expect(store.blockers(task)).toEqual(["rates"]);
     }
     if (client !== "web") writeFileSync(join(out, client + ".json"), JSON.stringify(demos));
   } finally {

@@ -177,7 +177,7 @@ public enum DecideDeckPolicy {
                 return .passkey(choice, reason: choice.reason ?? "Needs your passkey — release to open the passkey prompt.")
             }
             if choice.blockCode == "auth-required", choice.opensPrompt == "card" {
-                return .openCard(href: card.href, reason: choice.reason ?? "Open this card on your Mac to confirm.")
+                return .openCard(href: card.href, reason: choice.reason ?? "Open this card to confirm.")
             }
             return .blocked(
                 reason: choice.reason ?? card.reason ?? "This choice can't be decided by swipe. Open the card.",

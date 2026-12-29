@@ -1,5 +1,6 @@
 import struct ToolrollShared.AlertTarget
 import Foundation
+import struct ToolrollShared.FeedbackNote
 
 public struct FlowDecisionView: Decodable, Equatable, Sendable {
     public struct Flow: Decodable, Equatable, Sendable {
@@ -104,7 +105,7 @@ extension ToolrollClient {
     public func decideFlowCard(flowId: Int, cardId: Int, entry: Int?, decision: FlowDecision, note: String?, draft: String?) async throws -> String {
         var fields: [(String, String)] = [("decision", decision.rawValue)]
         if let entry { fields.append(("entry", String(entry))) }
-        if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields.append(("note", note)) }
+        if let note = FeedbackNote(note ?? "").optionalText { fields.append(("note", note)) }
         if let draft { fields.append(("draft", draft)) }
         return try await sendFormAct(path: "/flows/\(flowId)/cards/\(cardId)/decide", fields: fields,
                                      defaultDone: decision == .approve ? "Approved." : "Sent back.")
@@ -116,7 +117,7 @@ extension ToolrollClient {
             fields.append(("choice", String(option.choice)))
             fields.append(("label", option.label))
         } else if let reply {
-            fields.append(("note", reply))
+            fields.append(("note", FeedbackNote(reply).text))
         }
         return try await sendFormAct(path: "/flows/\(flowId)/cards/\(cardId)/choose", fields: fields, defaultDone: "Sent.")
     }

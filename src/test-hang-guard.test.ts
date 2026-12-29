@@ -18,6 +18,7 @@ import {
   formatOpenHandles,
   SLOW_FILE_TIMEOUT_MS,
 } from "../test/hang-guard.js";
+import { refuseWideKills } from "../test/no-wide-kill.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const VITEST_BIN = resolve(REPO_ROOT, "node_modules", "vitest", "vitest.mjs");
@@ -218,4 +219,17 @@ test("freezes fake timers and never resolves", async () => {
     expect(res.output).toContain("[test-hang-guard]");
     expect(res.output).toContain("deliberate-faketimer-hang.test.mjs");
   });
+});
+
+test("a test can't signal its own group or every process of the user, whatever empty text its number came from", () => {
+  const sent: unknown[] = [];
+  const target = { kill: ((pid: number, signal?: string | number) => { sent.push([pid, signal]); return true; }) as NodeJS.Process["kill"] };
+  refuseWideKills(target);
+  for (const pid of [0, -0, Number(""), -1]) expect(() => target.kill(pid, "SIGKILL")).toThrow(/a test asked to signal/);
+  expect(sent).toEqual([]);
+  target.kill(0, 0);
+  target.kill(-4242, "SIGTERM");
+  expect(sent).toEqual([[0, 0], [-4242, "SIGTERM"]]);
+  // Every test file runs with it, this one included.
+  expect(() => process.kill(0, "SIGKILL")).toThrow(/a test asked to signal/);
 });

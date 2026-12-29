@@ -18,6 +18,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { stubReviewRemote } from "../test/review-remotes.js";
+import { assignmentCardOf } from "./assignment-presentation.js";
+import { stepCardsOf } from "./engine-reads.js";
+import { resultStep } from "./companion/result-step.js";
 import { assignmentOf } from "./assignment.js";
 import { buildReviewOf, buildReviewPass, finalReviewDisagreementOf, selectIndependentFinalReviewer } from "./build-review.js";
 import type { Runner } from "./builder.js";
@@ -383,6 +386,13 @@ describe("rm-86: independent final review pass", () => {
     expect(notif).toBeDefined();
     expect(notif!.body).toMatch(/config set review/);
 
+    const cards = stepCardsOf({ store, family: store.taskFamilyOf("blocked-final", [REPO], false)!, now: now(),
+      access: { principal: "operator", repos: [REPO] }, evidenceRoot: root, viewer: "alex" });
+    const status = assignmentCardOf(snap).status;
+    const canAct = (id: number) => id === run;
+    const ask = () => resultStep(store, cards, status, snap, REPO, canAct);
+    expect(ask()).toMatchObject({ act: "models" });
+
     // Retrying before configuring a second model is refused without burning an attempt.
     store.close();
     const retryRefusedLines: string[] = [];
@@ -393,6 +403,15 @@ describe("rm-86: independent final review pass", () => {
     // Once an independent review model is configured, retrying queues and completes the final pass on that different model.
     store = openStore(db);
     store.setPhaseTierConfig("installation", "review", "strong", "codex", "gpt-5.4", "alex", now());
+    expect.soft(ask()).toMatchObject({ act: "review", pass: "final", attempt: 1, head: HEAD_1 });
+    expect(resultStep(store, cards, status, snap, REPO, () => false)?.act).toBe("mac");
+    for (const bad of [{ head: null }, { scopeDigest: null }, { head: BASE }, { scopeDigest: "another" }]) {
+      const wrong = { ...snap, receipt: { ...snap.receipt!, ...bad } };
+      expect.soft(resultStep(store, cards, status, wrong, REPO, canAct)?.act).toBe("mac");
+      const checks = { ...cards, runChecks: { level: "full" as const, run } };
+      expect.soft(resultStep(store, checks, { ...status, check: "stale" },
+        { ...wrong, readiness: { ...snap.readiness!, blockers: [] } }, REPO, canAct)?.act).toBe("mac");
+    }
     store.close();
 
     const retryOkLines: string[] = [];

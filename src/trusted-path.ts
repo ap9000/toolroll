@@ -21,9 +21,13 @@ const ACL_CHANGE: ReadonlySet<string> = new Set(["write", "append", "add_file", 
 const ACL_RIGHTS: ReadonlySet<string> = new Set([...ACL_CHANGE, "read", "execute", "readattr", "readextattr", "readsecurity", "list", "search", "file_inherit", "directory_inherit", "limit_inherit", "only_inherit"]);
 const ACL_READ_MS = 3_000;
 
-export type AclVerdict = { ok: true } | { ok: false; why: string };
+/** `late`: refused only because the time to read it ran out. */
+export type AclVerdict = { ok: true } | { ok: false; why: string; late?: true };
 export type AclReader = (path: string) => AclVerdict;
-type Verdict = { ok: true } | { ok: false; why: string };
+type Verdict = AclVerdict;
+/** A refusal over an ACL answer, late when that answer was. */
+const refusedBy = (acl: { why: string; late?: true }, what: string): { ok: false; why: string; late?: true } =>
+  ({ ok: false, why: `${what} ${acl.why}`, ...(acl.late ? { late: true } : {}) });
 
 /** This platform's ACL reader: macOS's `ls -lde`; none elsewhere (the mode bits carry a POSIX ACL's write). */
 export const platformAcl = (): AclReader | null => (process.platform === "darwin" ? macAcl : null);
@@ -40,7 +44,7 @@ export function boundedAcl(deadline: number, read: ((path: string, ms: number) =
     let verdict = seen.get(path);
     if (verdict === undefined) {
       const left = deadline - Date.now();
-      verdict = left <= 0 ? { ok: false, why: "can't be read in time" } : read(path, Math.min(left, ACL_READ_MS));
+      verdict = left <= 0 ? { ok: false, why: "can't be read in time", late: true } : read(path, Math.min(left, ACL_READ_MS));
       seen.set(path, verdict);
     }
     return verdict;
@@ -70,7 +74,7 @@ export function trustedFolders(folder: string, uid: number, acl: AclReader | nul
         return { ok: false, why: `others can change ${folder} (group- or world-writable)` };
       }
       const dirAcl = acl?.(folder);
-      if (dirAcl !== undefined && !dirAcl.ok) return { ok: false, why: `the ACL of ${folder} ${dirAcl.why}` };
+      if (dirAcl !== undefined && !dirAcl.ok) return refusedBy(dirAcl, `the ACL of ${folder}`);
       const up = dirname(folder);
       if (up === folder) return { ok: true };
       folder = up;
@@ -84,7 +88,7 @@ export function trustedFolders(folder: string, uid: number, acl: AclReader | nul
  * Whether `path` may be started: its real path is a regular file owned by `uid` or root and not group- or
  * world-writable, and so is every folder above it (an ancestor may instead be a sticky folder). The real path, or why not.
  */
-export function trustedBinary(path: string, uid: number | undefined, acl: AclReader | null = platformAcl()): { ok: true; real: string } | { ok: false; why: string } {
+export function trustedBinary(path: string, uid: number | undefined, acl: AclReader | null = platformAcl()): { ok: true; real: string } | { ok: false; why: string; late?: true } {
   if (!isAbsolute(path)) return { ok: false, why: "it isn't an absolute path" };
   if (uid === undefined) return { ok: false, why: "who owns it can't be checked on this system" };
   let real: string;
@@ -95,7 +99,7 @@ export function trustedBinary(path: string, uid: number | undefined, acl: AclRea
     if (file.uid !== uid && file.uid !== 0) return { ok: false, why: "it is owned by another user" };
     if ((file.mode & 0o022) !== 0) return { ok: false, why: "others can change it (group- or world-writable)" };
     const fileAcl = acl?.(real);
-    if (fileAcl !== undefined && !fileAcl.ok) return { ok: false, why: `its ACL ${fileAcl.why}` };
+    if (fileAcl !== undefined && !fileAcl.ok) return refusedBy(fileAcl, "its ACL");
   } catch (error) {
     return { ok: false, why: `it can't be checked (${(error as NodeJS.ErrnoException).code ?? "unreadable"})` };
   }
@@ -179,6 +183,8 @@ function macAclWithin(path: string, ms: number): AclVerdict {
   // A name with a control character could forge an entry line: refused before asking.
   if (/[\u0000-\u001f\u007f]/.test(path)) return { ok: false, why: "can't be read (a control character in the path)" };
   const ran = spawnSync("/bin/ls", ["-lde", "--", path], { encoding: "utf8", timeout: Math.max(1, Math.floor(ms)), env: { LC_ALL: "C", PATH: "/usr/bin:/bin" }, stdio: ["ignore", "pipe", "ignore"] });
-  if (ran.status !== 0 || typeof ran.stdout !== "string") return { ok: false, why: "can't be read" };
+  if (ran.status !== 0 || typeof ran.stdout !== "string") {
+    return { ok: false, why: "can't be read", ...((ran.error as NodeJS.ErrnoException | undefined)?.code === "ETIMEDOUT" ? { late: true as const } : {}) };
+  }
   return aclVerdictOf(ran.stdout);
 }

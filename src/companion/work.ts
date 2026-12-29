@@ -38,15 +38,16 @@ import { fileReadGithubItem, parseGithubRef, readGithubItem, type ImportDeps } f
 import type { VerifiedApprover } from "../principal.js";
 import { projectName } from "../project.js";
 import { fileTaskProposal } from "../proposal.js";
-import { startPresetWorkflow } from "../flow-engine.js";
-import { workflowPresetOf } from "../workflow-presets.js";
+import { newTaskWorkflows, saveTaskWorkflows, startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
 import { createResultRevision } from "../result-actions.js";
 import { planSourceOf } from "../local-owner-acts.js";
 import { requirementsFromEditor } from "../task-projection.js";
 import { CONSOLE_FORMS, readForm } from "../contracts/console-api.js";
 import { plannerSourceProblemOf } from "../planner-source.js";
 import { familyInWebReach, familyRootOf, getFinding } from "../findings.js";
-import { closeFinding } from "../task-recovery.js";
+import { applyRecovery, changedRequest, placeUnassigned, recoveryOffer } from "../native-recovery.js";
+import { proveRunStopped } from "../stop-proof.js";
+import { closeFinding, resultPins } from "../task-recovery.js";
 import { levelOfProfile } from "../policy.js";
 import { approvalOf, proposeGuarded } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
@@ -62,8 +63,10 @@ import { requestTaskStop } from "../task-control.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { isTaskChange, taskChangeBinding } from "./task-change.js";
-import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive } from "./phone-policy.js";
+import { canRetryBuildReview, retryBuildReview } from "../build-review.js";
+import { requestFollowUpChecks } from "../result-follow-ups.js";
+import { currentFinding, isTaskChange, taskChangeBinding } from "./task-change.js";
+import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive, workflowNeedsLive } from "./phone-policy.js";
 import { parseRoadmapPromoteFields } from "./roadmap-promote-input.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
 
@@ -145,7 +148,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   function authorize(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, repo: string | null,
     task: string, defer: (signal: () => void) => void, run?: number) {
-    const live = isTaskChange(method) ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params)
+    const live = isTaskChange(method) ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params, principal.accountName)
       : taskNeedsLive(store, task, repo) || (run !== undefined && store.proofAcceptance(run)?.note != null);
     const use = authorizePhoneChange(store, principal, method, params, repo, runtime.clock(), live);
     if (use) defer(() => use.committed(runtime.clock()));
@@ -227,7 +230,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const planFirst = params["planFirst"];
     if (typeof planFirst !== "boolean") refuse("invalid_params", "planFirst must be true or false");
     const presetRaw = stringOf(params, "preset", false);
-    const preset = presetRaw !== null && presetRaw.trim() !== "" ? workflowPresetOf(presetRaw.trim()) : null;
+    const preset = presetRaw !== null && presetRaw.trim() !== "" ? taskPreset(presetRaw.trim()) : null;
     if (presetRaw !== null && presetRaw.trim() !== "" && preset === null) refuse("invalid_params", "Unknown workflow preset.");
     const linkRaw = params["link"];
     let link: { url: string; head: string | null } | null = null;
@@ -260,7 +263,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     admit(principal);
     approverOf(principal);
     const repo = projectNamed(principal, projectId);
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.id ?? null, link }));
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.create", repo, title, description, planFirst, preset: preset?.start ?? null, link }));
     // 3. The receipt: the same key and request is the same task.
     const replay = receiptOf(principal, key, "task.create", hash);
     if (replay !== null) return replay;
@@ -287,13 +290,16 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       });
     }
 
-    return claimAndFile(principal, key, "task.create", hash, () => {
-      approverOf(principal);
+    return claimAndFile(principal, key, "task.create", hash, defer => {
+      const who = approverOf(principal);
       if (!canSee(principal, repo)) refuse("not_found", "No such project.");
       const now = runtime.clock();
       if (preset !== null) {
         // Its own steps file the work, so no task is filed beside it.
-        const started = startPresetWorkflow(store, { repo, preset, title, description: description || null }, actor, now);
+        const started = startTaskWorkflow(store, who, repo, preset, title, description, now, terms => {
+          const use = authorizePhoneChange(store, principal, "task.create", params, repo, now, workflowNeedsLive(store, repo, terms));
+          if (use) defer(() => use.committed(runtime.clock()));
+        });
         if (!started.ok) return refuse("not_filed", started.message);
         store.recordAction({ at: now.toISOString(), actor, repo, taskId: null, runId: null, action: "workflow started from iPhone", outcome: "started", source: "work",
           detail: `device ${principal.deviceId} · preset ${preset.id} flow #${started.flowId} card #${started.cardId}` });
@@ -346,7 +352,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   function revise(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     // 1. Parameters and words.
-    onlyKeys(params, ["task", "run", "source", "comments", "note", "idempotencyKey"]);
+    onlyKeys(params, ["task", "run", "source", "comments", "note", "idempotencyKey", "decision"]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
@@ -367,7 +373,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const results = resultRunsOf(store, family!).filter(one => runtime.runVisible(one));
     const result = results.find(one => one.id === run);
     if (result === undefined) return refuse("not_found", "No such result.");
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.revise", root: family!.root.id, run, source, comments, note: overall !== null && overall.ok ? overall.note : null }));
+    const decision = params.decision;
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.revise", decision, root: family!.root.id, run, source, comments, note: overall !== null && overall.ok ? overall.note : null }));
     // 3. The receipt.
     const replay = receiptOf(principal, key, "task.revise", hash);
     if (replay !== null) return replay;
@@ -376,6 +383,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const currentProblem = (): void => {
       const now = asAccount(principal, () => runtime.familyOf(task));
       if (now === null || now.problem !== null || !canSee(principal, now.current.repo) || !canSee(principal, now.root.repo)) refuse("not_found", NO_TASK);
+      if (decision !== undefined) {
+        if (!decision || typeof decision !== "object" || Array.isArray(decision)) return refuse("invalid_params", "Name the finding.");
+        const pins = decision as Record<string, unknown>;
+        onlyKeys(pins, ["finding", "round", "head", "digest"]);
+        currentFinding(store, now!.current.id, { ...pins, run }, who.name);
+        if (!familyInWebReach(store, who, task, repo => canSee(principal, repo))) refuse("not_found", NO_TASK);
+      }
       const latest = resultRunsOf(store, now!).filter(one => runtime.runVisible(one))[0];
       const runTask = store.externalIdFor(result.taskRef);
       if (runTask === null || now!.current.id !== runTask || latest?.id !== run) {
@@ -504,8 +518,15 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
    * order); then the device, the approver, no demo, the task in view; the receipt; the write limits; then, in one
    * transaction with the receipt, the same approver and the task in view again, and the act.
    */
+  type TaskAct = (done: { who: VerifiedApprover; task: string; ref: TaskRef & { repo: string }; now: Date; key: string; defer: (signal: () => void) => void }) => Record<string, unknown>;
+
   function taskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
-    parse: () => Record<string, unknown>, act: (done: { who: VerifiedApprover; task: string; ref: TaskRef & { repo: string }; now: Date; key: string; defer: (signal: () => void) => void }) => Record<string, unknown>): Record<string, unknown> {
+    parse: () => Record<string, unknown>, act: TaskAct): Record<string, unknown> {
+    return prepareTaskControl(principal, params, method, keys, parse).commit(act);
+  }
+
+  function prepareTaskControl(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: string, keys: readonly string[],
+    parse: () => Record<string, unknown>) {
     onlyKeys(params, ["task", ...keys, "idempotencyKey", ...(isTaskChange(method) ? ["challenge", "assertion", "useFreshSession"] : [])]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
@@ -518,12 +539,11 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       const ref = store.lookupRef(task);
       return ref === null || ref.repo === null || !canSee(principal, ref.repo) ? refuse("not_found", NO_TASK) : ref as TaskRef & { repo: string };
     };
-    inView();
+    const ref = inView();
     const hash = sha256(JSON.stringify({ v: 1, method, task, ...fields }));
     const replay = receiptOf(principal, key, method, hash);
-    if (replay !== null) return replay;
-    take(method === "task.archive" || method === "task.delete" ? filingLimits : writeLimits, principal);
-    return claimAndFile(principal, key, method, hash, defer => {
+    if (replay === null) take(method === "task.archive" || method === "task.delete" ? filingLimits : writeLimits, principal);
+    const commit = (act: TaskAct) => replay ?? claimAndFile(principal, key, method, hash, defer => {
       sameApprover(principal, who);
       const ref = inView();
       // Family changes authorize once the archive guard has the full set of affected projects.
@@ -532,6 +552,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         authorize(principal, method, params, ref.repo, task, defer);
       return act({ who, task, ref, now: runtime.clock(), key, defer });
     });
+    return { task, ref, who, replay, commit };
   }
 
   function changeFamily(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: "task.archive" | "task.delete" | "task.restore") {
@@ -544,7 +565,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         for (const repo of repos) {
           if (!canSee(principal, repo) || approverStandsNow(store, who.name, repo)) refuse("not_found", NO_TASK);
         }
-        const live = method === "task.archive" ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params)
+        const live = method === "task.archive" ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params, principal.accountName)
           : familyNeedsLive(store, task, who.name, linked);
         const use = authorizePhoneChange(store, principal, method, params, ref.repo, now, live);
         if (use) defer(() => use.committed(runtime.clock()));
@@ -595,6 +616,29 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: pins.run, action: "retried from iPhone", outcome: "requeued", source: "work", detail: `device ${principal.deviceId}` });
         return { task, requeued: true, noteFiled };
       });
+    },
+    "task.result.retry": (principal, params) => {
+      const run = idOf(params, "run", "Name the build."), kind = stringOf(params, "kind", true);
+      const { head, digest, attempt, pass } = params;
+      if (!["review", "quick", "full"].includes(kind!) || typeof head !== "string" || typeof digest !== "string")
+        return refuse("invalid_params", "Name the review or check on this result.");
+      return taskControl(principal, params, "task.result.retry", ["run", "kind", "head", "digest", "attempt", "pass"],
+        () => ({ run, kind, head, digest, attempt, pass }), ({ who, task, ref, now }) => {
+          const family = asAccount(principal, () => runtime.familyOf(task));
+          const pins = resultPins(store, task, ref.id);
+          const current = store.getRun(run);
+          if (!family || family.problem || family.current.id !== task || family.current.state !== "done" ||
+              !pins || pins.run !== run || pins.head !== head || pins.digest !== digest ||
+              !current || !asAccount(principal, () => runtime.runVisible(current)) ||
+              !familyInWebReach(store, who, task, repo => canSee(principal, repo))) return refuse("stale_task", "Refresh the result.");
+          const retry = kind === "review" ? canRetryBuildReview(store, run) : null;
+          if (kind === "review" && (!retry || retry.attempts !== attempt || retry.passKind !== pass))
+            return refuse("stale_task", "This review changed. Refresh the result.");
+          const result = kind === "review" ? retryBuildReview(store, { runId: run, taskId: task, by: verifiedAuthor(who.name), now })
+            : requestFollowUpChecks(store, { runId: run, level: kind === "quick" ? "quick" : "full", actor: who.name }, now);
+          if (!result.ok) return refuse("refused", result.message);
+          return { ok: true };
+        });
     },
     "finding.close": (principal, params) => {
       const finding = idOf(params, "finding", "Name the finding.");
@@ -647,6 +691,14 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         });
     },
     "task.plan": (principal, params) => {
+      if (params["digest"] !== undefined) {
+        const digest = stringOf(params, "digest", true)!;
+        return taskControl(principal, params, "task.plan", ["digest"], () => ({ digest }), ({ who, task, now }) => {
+          if (!applyRecovery(store, task, who.name, now, "initial", digest, repo => canSee(principal, repo)))
+            refuse("stale_task", changedRequest);
+          return { task, planned: true };
+        });
+      }
       if (params["source"] !== undefined) {
         const source = stringOf(params, "source", true)!;
         return taskControl(principal, params, "task.plan", ["source"], () => ({ source }), ({ task, ref, now }) => {
@@ -822,6 +874,52 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
   };
 
   const methods: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown> = {
+    "task.recover": async (principal, params) => {
+      const action = stringOf(params, "action", true)!, digest = stringOf(params, "digest", true)!;
+      const target = stringOf(params, "target", false) ?? undefined;
+      if (action === "place") {
+        onlyKeys(params, ["task", "action", "digest", "target", "idempotencyKey"]);
+        const key = keyOf(params), task = stringOf(params, "task", true)!;
+        admit(principal);
+        const who = approverOf(principal);
+        if (!target || !TASK_ID.test(task) || store.isDemo() || !store.isInstanceOperator(who.name)) return refuse("not_found", NO_TASK);
+        const hash = sha256(JSON.stringify({ task, action, digest, target }));
+        const ref = store.lookupRef(task);
+        if (!ref || (ref.repo !== null && !canSee(principal, ref.repo))) return refuse("not_found", NO_TASK);
+        const replay = receiptOf(principal, key, "task.recover", hash);
+        if (replay) return replay;
+        take(writeLimits, principal);
+        return claimAndFile(principal, key, "task.recover", hash, defer => {
+          sameApprover(principal, who);
+          const placed = asAccount(principal, () => placeUnassigned(store, task, who.name, runtime.clock(), runtime, digest, target,
+            repo => authorize(principal, "task.recover", params, repo, task, defer)));
+          if (!placed) refuse("stale_task", changedRequest);
+          return { ok: true };
+        });
+      }
+      if (!["retry", "unlink", "resume", "recheck", "route"].includes(action)) refuse("invalid_params", changedRequest);
+      const control = prepareTaskControl(principal, params, "task.recover", ["action", "digest", "target"],
+        () => ({ action, digest, target }));
+      if (action === "recheck" && !control.replay) {
+        const { task, ref, who } = control;
+        const now = runtime.clock();
+        authorizePhoneChange(store, principal, "task.recover", params, ref.repo, now, taskNeedsLive(store, task, ref.repo), undefined, true);
+        const offer = recoveryOffer(store, task, who.name, now, action, repo => canSee(principal, repo));
+        if (!offer?.run || offer.digest !== digest || target !== undefined) return refuse("stale_task", changedRequest);
+        const row = store.getRun(offer.run);
+        if (!row || !asAccount(principal, () => runtime.runVisible(row))) return refuse("not_found", NO_TASK);
+        await proveRunStopped(store, offer.run, runtime.clock);
+        admit(principal);
+        if (store.stopQuiescenceFact(offer.run)) refuse("refused", "The build may still be running. Close anything using its folder and check again.");
+      }
+      const receipt = control.commit(({ who, task, now }) => {
+        const offer = applyRecovery(store, task, who.name, now, action, digest, repo => canSee(principal, repo), target);
+        if (!offer) return refuse("stale_task", changedRequest);
+        return { ok: !offer.problem, run: offer.run, problem: offer.problem };
+      });
+      if (typeof receipt["problem"] === "string") refuse("refused", receipt["problem"]);
+      return receipt;
+    },
     "list.preferences": (principal, params) => {
       onlyKeys(params, []);
       admit(principal);
@@ -840,6 +938,29 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       return claimAndFile(principal, key, "list.set", hash, () => {
         setListPreference(store, principal.accountName, item, state);
         return { ok: true };
+      });
+    },
+    "task.workflows": (p, params) => {
+      onlyKeys(params, ["project", "before"]);
+      admit(p);
+      const repo = projectNamed(p, stringOf(params, "project", true));
+      return newTaskWorkflows(store, approverOf(p), repo, params.before);
+    },
+    "task.workflows.save": (p, params) => {
+      onlyKeys(params, ["project", "all", "digest", "starts", "idempotencyKey"]);
+      admit(p);
+      const key = keyOf(params), method = "task.workflows.save";
+      const hash = sha256(JSON.stringify([method, params.project, params.all, params.digest, params.starts]));
+      const replay = receiptOf(p, key, method, hash);
+      if (replay) return replay;
+      take(filingLimits, p);
+      return claimAndFile(p, key, method, hash, defer => {
+        const repo = projectNamed(p, stringOf(params, "project", true)), now = runtime.clock();
+        const who = approverOf(p);
+        if (!store.isInstanceOperator(who.name)) refuse("not_operator", "Only a workspace operator can change New task.");
+        const use = authorizePhoneChange(store, p, method, params, params.all === true ? null : repo, now);
+        if (use) defer(() => use.committed(runtime.clock()));
+        return saveTaskWorkflows(store, who, repo, params.all, params.digest, params.starts, now);
       });
     },
     "task.projects": projects, "task.link.read": linkRead, "task.create": create, "task.revise": revise, "decision.answer": answerDecision, ...controls,

@@ -37,7 +37,7 @@ import { resolveExecutable } from "./attest.js";
 import type { ProviderId } from "./contracts/provider.js";
 import { excludedFolders, statusBinaryDiagnosis, statusProbe, STATUS_TIMEOUT_MS, type StatusProbeOptions } from "./status-probe.js";
 import { platformAcl } from "./trusted-path.js";
-import { shownText } from "./shown-text.js";
+import { agentTrustWords } from "./trust-repair.js";
 import { keyStatus, OWN_KEY_ENV, readAuthMode } from "./keys.js";
 import { createConnectionChecker, type ConnectionChecker, type ProviderConnection } from "./provider-connection.js";
 
@@ -469,14 +469,7 @@ export function npmRegistryOf(home: string, pkg: string): { url: string | null; 
   return { url: `${url.protocol}//${url.host}${url.pathname}`.replace(/[\u0000-\u001f\u007f]/g, ""), unsure };
 }
 
-/** An agent install that fails its trust check, in one sentence with its repair (status-probe.ts statusBinaryDiagnosis). */
-export function agentTrustWords(diagnosis: { why: string; repair: import("./trust-repair.js").TrustRepair | null } | null): string | null {
-  if (diagnosis === null) return null;
-  const commands = diagnosis.repair?.commands ?? [];
-  const fix = commands.length > 0 ? ` Fix it: run ${commands.map(one => `\`${one}\``).join(", then ")}, then \`toolroll agents\` to check again.`
-    : " Reinstall it into a folder only you can change.";
-  return shownText(`Toolroll won't run its sign-in check: ${diagnosis.why}.${fix}`);
-}
+export { agentTrustWords };
 
 /** An agent's name as a person reads it (Gemini, never the harness that runs it); the id itself when unknown. */
 export function agentNameOf(provider: string): string {

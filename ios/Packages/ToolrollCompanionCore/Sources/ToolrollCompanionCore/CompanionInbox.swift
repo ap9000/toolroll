@@ -1,6 +1,16 @@
 import Foundation
 
 public extension NeedRow {
+    var linkedTaskID: String? {
+        for path in [action?.href, href].compactMap({ $0 }) {
+            switch PhoneChatDestination.legacy(path) {
+            case .task(let id), .result(let id, _): return id
+            default: continue
+            }
+        }
+        return nil
+    }
+
     // A later visit to the same flow is a new request.
     var listKey: String { "ask:" + id + ":" + (at ?? "") }
 }

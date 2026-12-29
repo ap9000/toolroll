@@ -499,6 +499,7 @@ struct RoadmapAndDeckTests {
     }
 
     @Test("Decide Deck Send back always submits approve=0 with a 32-char hex request token and refuses when saved notes wait")
+    @MainActor
     func decideSendBackNeverApprovesRebuild() async throws {
         let server = StubServer { _, _ in
             StubReply(
@@ -510,23 +511,6 @@ struct RoadmapAndDeckTests {
         let port = StubRegistry.register(server)
         let client = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
 
-        let resultCard = DecideCard(
-            id: "task:t-res-1",
-            kind: "result",
-            source: "needs-you",
-            title: "Result ready",
-            age: "2m",
-            href: "/t/t-res-1",
-            chip: "Ready",
-            chipTone: "needs",
-            swipeAllowed: true,
-            requiresAuth: "none",
-            taskId: "t-res-1",
-            isPaid: false,
-            hasSecurityFinding: false,
-            alreadyAnswered: false,
-            hasUnansweredRequiredQuestion: false
-        )
         let sendBack = DecideChoice(
             id: "send-back",
             label: "Send back",
@@ -544,7 +528,41 @@ struct RoadmapAndDeckTests {
             withAcceptance: false
         )
 
-        let res = try await client.executeDecideChoice(card: resultCard, choice: sendBack, note: "Add timeout coverage")
+        let resultCard = DecideCard(
+            id: "task:t-res-1",
+            kind: "result",
+            source: "needs-you",
+            title: "Result ready",
+            age: "2m",
+            href: "/t/t-res-1",
+            chip: "Ready",
+            chipTone: "needs",
+            swipeAllowed: true,
+            requiresAuth: "none",
+            otherChoices: [sendBack],
+            taskId: "t-res-1",
+            isPaid: false,
+            hasSecurityFinding: false,
+            alreadyAnswered: false,
+            hasUnansweredRequiredQuestion: false
+        )
+        let suite = "com.toolroll.tests.feedback.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let deck = DecideDeckController(defaults: defaults)
+        deck.cards = [resultCard]
+        deck.chooseOtherOption(sendBack, autoFlush: false)
+        let prompt = try #require(deck.notePrompt)
+        let note = String(repeating: "🌱", count: 2_000)
+        deck.submitNotePrompt(note: note + "!", autoFlush: false)
+        #expect(deck.notePrompt == prompt)
+        #expect(deck.pendingCommits.isEmpty)
+        deck.submitNotePrompt(note: note, autoFlush: false)
+        #expect(deck.pendingCommits.first?.note == note)
+        #expect(deck.undoHeldCommit())
+        #expect(deck.draft(for: prompt) == note)
+
+        let res = try await client.executeDecideChoice(card: resultCard, choice: sendBack, note: "\u{FEFF} Add timeout coverage ")
         #expect(res.ok == true)
         let req = try #require(server.requests.first)
         #expect(req.method == "POST")
