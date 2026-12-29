@@ -2028,7 +2028,10 @@ await journey("lead", SCRIPTED, "Pages in Lead replies open and return to the sa
       await page.goBack();
       await until("Back restores the same card, scroll and focus", async () => !await pane.count() &&
         await card.evaluate((el, before) => el === document.activeElement &&
-          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top));
+          Math.abs(el.closest(".lc-scroll-body").scrollTop - before) < 2, top), {
+        seen: () => page.evaluate(before => { const box = document.querySelector(".lc-scroll-body"), on = document.activeElement;
+          return `scroll ${box?.scrollTop} of ${box && box.scrollHeight - box.clientHeight} (was ${before}); focus on ${on?.tagName} ${on?.getAttribute("data-page-ref") ?? on?.id ?? ""}; cards ${
+            [...document.querySelectorAll(".lc-page")].map(one => one.dataset.pageRef).join(", ")}`; }, top) });
     }
     await page.setViewportSize({ width: 1280, height: 800 });
     const second = page.locator('.lc-page[data-canvas-card="refund-checks"]');
