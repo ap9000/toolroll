@@ -732,11 +732,13 @@ func quietChatWatch() {
 
 @Test("A navigation card shares its task action, while distinct actions and other tasks keep their identities")
 func taskNavigationCard() throws {
-    let data = Data(#"{"id":12,"role":"assistant","text":"Saved","automatic":true,"details":["Read"],"cards":[{"id":1,"kind":"control","task":"a","state":"pending","label":"Task A","lines":["Task A"]},{"id":2,"kind":"task_action","task":"a","state":"pending","label":"Retry","canConfirm":true},{"id":3,"kind":"control","task":"b","state":"pending","label":"Task B"},{"id":4,"kind":"task_action","task":"a","state":"pending","label":"Stop","canConfirm":true}]}"#.utf8)
+    let data = Data(#"{"id":12,"role":"assistant","text":"Saved","automatic":true,"details":["Read"],"cards":[{"id":1,"kind":"control","task":"a","state":"pending","label":"Task A","lines":["Task A"]},{"id":2,"kind":"task_action","task":"a","state":"pending","label":"Retry","canConfirm":true},{"id":3,"kind":"control","task":"b","state":"pending","label":"Task B"},{"id":4,"kind":"task_action","task":"a","state":"pending","label":"Stop","canConfirm":true},{"id":5,"kind":"control","task":"b","state":"pending","label":"Task B"}]}"#.utf8)
     let message = try JSONDecoder().decode(PhoneChatMessage.self, from: data)
     #expect(message.automatic == true && message.details == ["Read"])
-    #expect(message.visibleCards.map(\.id) == [2, 3, 4])
-    #expect(message.cards.count == 4)
+    #expect(message.visibleCards.map(\.id) == [2, 3, 4, 5])
+    #expect(message.cards.count == 5)
+    // Its findings and its result open the same page, so the task is one row.
+    #expect(message.taskShortcuts.map(\.id) == [3])
 }
 
 @Test("Older chat data decodes without offering a cost review")

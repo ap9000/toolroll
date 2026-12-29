@@ -493,6 +493,12 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let automatic: Bool?
     public let details: [String]?
 
+    /// The Lead can point at one task twice (its findings and its result); here both open the same page.
+    public var taskShortcuts: [PhoneChatCard] {
+        var listed = Set<String?>()
+        return visibleCards.filter { $0.opensTask && listed.insert($0.task).inserted }
+    }
+
     /// Keep every actionable proposal. A plain navigation card to the exact
     /// same task is redundant with the task action’s Open task and Mac menu.
     public var visibleCards: [PhoneChatCard] {

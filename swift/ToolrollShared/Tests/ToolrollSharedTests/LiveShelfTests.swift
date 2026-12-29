@@ -67,6 +67,12 @@ final class LiveShelfTests: XCTestCase {
         let single = LiveShelfModel([other])
         XCTAssertEqual(single.summary, "1 live · 1 project")
         XCTAssertEqual(single.projects.first?.detail, "Reading logs")
+        // One thread: its own name leads, with the project and step under it. Several: the project leads.
+        XCTAssertEqual(single.projects.first?.heading, other.title)
+        XCTAssertEqual(single.projects.first?.subheading, "\(other.project) · Reading logs")
+        XCTAssertEqual(project.lanes.count, 2)
+        XCTAssertEqual(project.heading, project.name)
+        XCTAssertEqual(project.subheading, project.detail)
     }
 
     func testOnlyLiveProjectsCountTowardTheSummary() {

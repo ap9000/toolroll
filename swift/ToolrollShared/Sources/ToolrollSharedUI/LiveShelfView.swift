@@ -241,7 +241,7 @@ public struct LiveShelfView: View {
     }
 
     private var contents: some View {
-        let pinnedTabs = !large && (project?.lanes.count ?? 0) > 1 && limit > target * 3
+        let pinnedTabs = !large && project != nil && limit > target * 3
         return VStack(spacing: 0) {
             if !scrollingHeader { Divider() }
             if pinnedTabs, let project, let lane { tabs(project, lane).fixedSize(horizontal: false, vertical: true) }
@@ -255,7 +255,7 @@ public struct LiveShelfView: View {
                 VStack(spacing: 0) {
                     if scrollingHeader { header; Divider() }
                     if let project, let lane {
-                        if !pinnedTabs && project.lanes.count > 1 { tabs(project, lane) }
+                        if !pinnedTabs { tabs(project, lane) }
                         steps(lane)
                     } else {
                         let groups = selection.projects(in: model)
@@ -365,8 +365,8 @@ public struct LiveShelfView: View {
                     : AnyLayout(HStackLayout(spacing: 12))
                 layout {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(verbatim: group.name).fontWeight(.medium).foregroundStyle(primary)
-                        Text(verbatim: group.detail).font(DesignTokens.typeFootnote)
+                        Text(verbatim: group.heading).fontWeight(.medium).foregroundStyle(primary)
+                        Text(verbatim: group.subheading).font(DesignTokens.typeFootnote)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Text(verbatim: group.count).font(DesignTokens.typeFootnote).monospacedDigit().layoutPriority(1)
@@ -377,7 +377,7 @@ public struct LiveShelfView: View {
             .frame(minHeight: rowHeight).contentShape(Rectangle())
         }
         .accessibilityIdentifier("shelf.project.\(group.id)")
-        .accessibilityLabel(Text(verbatim: "\(group.name), \(group.detail), \(group.count)"))
+        .accessibilityLabel(Text(verbatim: "\(group.heading), \(group.subheading), \(group.count)"))
     }
 
     private func tabs(_ group: LiveShelfModel.Project, _ lane: LiveShelfModel.Lane) -> some View {

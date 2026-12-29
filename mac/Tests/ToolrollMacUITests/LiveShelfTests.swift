@@ -59,9 +59,9 @@ private func checkShelfJourney(animated: Bool) async throws {
     let summary = "3 live · 2 projects"
     #expect(!store.primaryShelf.selection.expanded)
     try await press(summary)
-    try await until("the unseen waiting project") { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("the unseen waiting project") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
-    try await until("the waiting project after opening it") { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("the waiting project after opening it") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Review the plan, 1 waiting", in: screen.window.contentView) != nil }
     #expect(!MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     #expect(store.primaryShelf.selection.project == "toolroll")
@@ -108,9 +108,9 @@ private func checkShelfJourney(animated: Bool) async throws {
     #expect(!MacLiveShelf(store: store).model.needsYou)
     store.demoShelfSeen = false
     try await press(summary)
-    try await until("a new unseen question after sending") { shelfFrame("agent-clubhouse, Needs you, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("a new unseen question after sending") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Needs you, 1 waiting", in: screen.window.contentView) != nil }
     store.demoShelfSeen = true
-    try await until("the new question after opening it") { shelfFrame("agent-clubhouse, Review the plan, 1 waiting", in: screen.window.contentView) != nil }
+    try await until("the new question after opening it") { shelfFrame("Make the refresh cookie strict, agent-clubhouse · Review the plan, 1 waiting", in: screen.window.contentView) != nil }
     #expect(!MacLiveShelf(store: store).model.needsYou)
     try await press("toolroll, Start workflow on preset task creation")
     try await press("Modular Workflow Step")
@@ -128,7 +128,7 @@ private func checkShelfJourney(animated: Bool) async throws {
     try await until("both shelf views to be mounted") { other.mounts.count == 2 }
     #expect(!other.selection.expanded && !store.ownsEscape(store.primaryShelf))
     try await until("the split pane to open its projects") { split.press(summary) }
-    try await until("the split pane to open cadence") { split.press("cadence, Running tests") }
+    try await until("the split pane to open cadence") { split.press("Check the build, cadence · Running tests") }
     outgoing.window.contentView = nil
     try await until("the outgoing shelf to unmount") { other.mounts.count == 1 }
     #expect(store.ownsEscape(other) && other.capturesEscape && other.selection.project == "cadence")

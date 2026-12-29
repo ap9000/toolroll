@@ -231,7 +231,7 @@ struct ChatMessageRow: View, Equatable {
         ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
             proposal(card)
         }
-        let shortcuts = message.visibleCards.filter(\.opensTask)
+        let shortcuts = message.taskShortcuts
         if !shortcuts.isEmpty {
             ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
         }
