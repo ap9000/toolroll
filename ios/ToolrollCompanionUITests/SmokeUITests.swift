@@ -38,11 +38,15 @@ final class SmokeUITests: XCTestCase {
             (right ? left : end).press(forDuration: 0.05, thenDragTo: right ? end : left)
         }
         swipe(task, right: true)
-        XCTAssertTrue(app.staticTexts["Pinned"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertLessThan(task.frame.minY, first.frame.minY)
+        let pinned = app.staticTexts["Pinned"].firstMatch
+        XCTAssertTrue(pinned.waitForExistence(timeout: 5))
+        XCTAssertLessThan(first.frame.maxY, pinned.frame.minY)
+        XCTAssertLessThanOrEqual(pinned.frame.maxY, task.frame.minY)
         keep(app, "demo-work-pinned")
         keep(app, "swipe-right-pinned")
         task.press(forDuration: 0.8)
+        XCTAssertTrue(app.navigationBars["1 selected"].waitForExistence(timeout: 5))
+        app.buttons["More"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
         keep(app, "long-press-menu")
         app.buttons["Delete"].firstMatch.tap()
@@ -89,6 +93,168 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 5))
         app.segmentedControls.firstMatch.buttons["Needs you"].tap()
         XCTAssertTrue(first.waitForExistence(timeout: 5))
+    }
+
+    func testPhoneSelectionKeepsScrolledRowAndPicksRequest() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        let all = app.segmentedControls.firstMatch.buttons["All"]
+        XCTAssertTrue(all.waitForExistence(timeout: 15))
+        all.tap()
+        let elements = app.descendants(matching: .any)
+        XCTAssertTrue(elements["work.task.t-live-watch"].firstMatch.waitForExistence(timeout: 10))
+        let row = elements["work.task.t-frame-limits"].firstMatch
+        let original = row.frame.midY
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.63))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -148)),
+                    withVelocity: .slow, thenHoldForDuration: 0.1)
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let height = row.frame.midY
+        XCTAssertLessThan(height, original - 100)
+        let selected = app.navigationBars["1 selected"]
+        func checkPosition() {
+            XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(row.frame.midY, height, accuracy: 44)
+        }
+        row.press(forDuration: 0.8)
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        checkPosition()
+        keep(app, "select-scrolled")
+        app.navigationBars.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(selected.waitForNonExistence(timeout: 5))
+        checkPosition()
+        keep(app, "select-cancelled")
+
+        row.press(forDuration: 0.8)
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        row.tap()
+        XCTAssertTrue(app.navigationBars["Select threads"].waitForExistence(timeout: 5))
+        let request = elements["work.request.flow:6"].firstMatch
+        if !request.isHittable { app.swipeDown() }
+        XCTAssertTrue(request.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        request.tap()
+        XCTAssertTrue(selected.waitForExistence(timeout: 5))
+        app.buttons["More"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["Open"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Pin"].firstMatch.exists)
+    }
+
+    func testPhoneArchiveSeveralThreads() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let saved = device.appearance
+        defer { device.appearance = saved }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            let suffix = appearance == .dark ? "-dark" : "-light"
+            let app = XCUIApplication()
+            let elements = app.descendants(matching: .any)
+            let first = elements["work.task.t-auth-refresh"].firstMatch
+            let second = elements["work.task.t-frame-limits"].firstMatch
+            let tabs = app.tabBars.firstMatch
+            func tap(_ label: String) {
+                let button = app.buttons[label].firstMatch
+                XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                button.tap()
+            }
+            func menu(_ label: String) {
+                tap("More")
+                if app.menuItems[label].exists { app.menuItems[label].tap() } else { tap(label) }
+            }
+            func selected(_ count: Int) {
+                XCTAssertTrue(app.navigationBars["\(count) selected"].waitForExistence(timeout: 5))
+            }
+            func start() {
+                app.launch()
+                XCTAssertTrue(tabs.waitForExistence(timeout: 15))
+                if !tabs.buttons["For you"].isSelected { tabs.buttons["For you"].tap() }
+                XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 15))
+                first.press(forDuration: 0.8)
+                selected(1)
+                if !second.isHittable { app.swipeUp() }
+                XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                second.tap()
+                selected(2)
+            }
+            app.launchArguments = ["--demo"]
+            start()
+            keep(app, "select-foryou" + suffix)
+            second.tap()
+            selected(1)
+            tap("Select All")
+            tap("Deselect All")
+            let archive = app.buttons["Archive (0)"]
+            XCTAssertTrue(archive.waitForExistence(timeout: 5))
+            XCTAssertFalse(archive.isEnabled)
+            XCTAssertGreaterThan(archive.frame.width, 60)
+            keep(app, "select-none" + suffix)
+            if !first.isHittable { app.swipeDown() }
+            first.tap()
+            selected(1)
+            if !second.isHittable { app.swipeUp() }
+            second.tap()
+            selected(2)
+            let two = app.buttons.matching(NSPredicate(format: "label == %@", "Archive (2)")).firstMatch
+            XCTAssertTrue(two.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertEqual(two.label, "Archive (2)")
+            // The icon-only toolbar item has the same accessibility label but a single icon's width.
+            XCTAssertGreaterThan(two.frame.width, 60)
+            two.tap()
+            XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+            XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+            menu("Archived")
+            XCTAssertTrue(first.waitForExistence(timeout: 5))
+            XCTAssertTrue(second.waitForExistence(timeout: 5))
+
+            tabs.buttons["Threads"].tap()
+            let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settled,")).firstMatch
+            XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 5))
+            let asking = elements["direct:deca0000000000000000000000000001"].firstMatch
+            XCTAssertTrue(asking.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            menu("Select")
+            let none = app.navigationBars["Select threads"]
+            XCTAssertTrue(none.waitForExistence(timeout: 5))
+            asking.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertTrue(none.exists)
+            XCTAssertFalse(app.buttons["Archive (0)"].isEnabled)
+            tap("Select All")
+            selected(1)
+            tap("Cancel")
+            if !settled.isHittable { app.swipeUp() }
+            XCTAssertTrue(settled.wait(for: \.isHittable, toEqual: true, timeout: 10))
+            settled.tap()
+            let chat = elements["direct:c1d2e3f4a5b6c1d2e3f4a5b6c1d2e3f4"].firstMatch
+            if !chat.isHittable { app.swipeUp() }
+            XCTAssertTrue(chat.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            chat.press(forDuration: 0.8)
+            selected(1)
+            keep(app, "select-threads" + suffix)
+            tap("Archive (1)")
+            XCTAssertTrue(chat.waitForNonExistence(timeout: 5))
+            menu("Show archived")
+            XCTAssertTrue(chat.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            let right = chat.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+            right.press(forDuration: 0.05, thenDragTo: chat.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)))
+            XCTAssertTrue(app.staticTexts["No archived chats"].waitForExistence(timeout: 5))
+            tap("Done")
+            XCTAssertTrue(chat.waitForExistence(timeout: 5))
+            app.terminate()
+
+            app.launchArguments = ["--demo", "--fail-one-archive"]
+            start()
+            tap("Archive (2)")
+            XCTAssertTrue(app.alerts["Couldn’t archive 1 of 2"].waitForExistence(timeout: 5))
+            keep(app, "select-failed" + suffix)
+            tap("Try again")
+            XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+            app.terminate()
+        }
     }
 
     func testPhoneForYouComposerWhileScrollingAndEditing() throws {

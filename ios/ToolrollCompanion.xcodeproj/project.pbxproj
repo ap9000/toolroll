@@ -38,6 +38,7 @@
 		AADC00340000000000000001 /* ThreadViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00340000000000000001 /* ThreadViews.swift */; };
 		AAF400010000000000000001 /* ForYouRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBF400010000000000000001 /* ForYouRows.swift */; };
 		AA00AF330000000000000001 /* ListActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF330000000000000001 /* ListActions.swift */; };
+		AA00AF3300000000000000A1 /* ThreadSelectionBars.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF3300000000000000A1 /* ThreadSelectionBars.swift */; };
 		AA0000F50000000000000001 /* VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F50000000000000001 /* VoiceInputController.swift */; };
 		AA0000360000000000000001 /* ChatAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000360000000000000001 /* ChatAttachments.swift */; };
 		AA0000370000000000000001 /* AttachmentViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000370000000000000001 /* AttachmentViewer.swift */; };
@@ -165,6 +166,7 @@
 		BBDC00340000000000000001 /* ThreadViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadViews.swift; sourceTree = "<group>"; };
 		BBF400010000000000000001 /* ForYouRows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ForYouRows.swift; sourceTree = "<group>"; };
 		BB00AF330000000000000001 /* ListActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListActions.swift; sourceTree = "<group>"; };
+		BB00AF3300000000000000A1 /* ThreadSelectionBars.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadSelectionBars.swift; sourceTree = "<group>"; };
 		BB0000F50000000000000001 /* VoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputController.swift; sourceTree = "<group>"; };
 		BB0000360000000000000001 /* ChatAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachments.swift; sourceTree = "<group>"; };
 		BB0000370000000000000001 /* AttachmentViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AttachmentViewer.swift; sourceTree = "<group>"; };
@@ -309,6 +311,7 @@
 				BBDC00340000000000000001 /* ThreadViews.swift */,
 				BBF400010000000000000001 /* ForYouRows.swift */,
 				BB00AF330000000000000001 /* ListActions.swift */,
+				BB00AF3300000000000000A1 /* ThreadSelectionBars.swift */,
 				BB0000F50000000000000001 /* VoiceInputController.swift */,
 				BB0000360000000000000001 /* ChatAttachments.swift */,
 				BB0000370000000000000001 /* AttachmentViewer.swift */,
@@ -602,6 +605,7 @@
 				AADC00340000000000000001 /* ThreadViews.swift in Sources */,
 				AAF400010000000000000001 /* ForYouRows.swift in Sources */,
 				AA00AF330000000000000001 /* ListActions.swift in Sources */,
+				AA00AF3300000000000000A1 /* ThreadSelectionBars.swift in Sources */,
 				AA0000F50000000000000001 /* VoiceInputController.swift in Sources */,
 				AA0000360000000000000001 /* ChatAttachments.swift in Sources */,
 				AA0000370000000000000001 /* AttachmentViewer.swift in Sources */,

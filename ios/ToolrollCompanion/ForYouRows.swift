@@ -22,6 +22,7 @@ struct HoldWhileScrolling: ViewModifier {
 struct GroupedRowActions: ViewModifier {
     let app: CompanionAppState
     let row: WorkRow?
+    let select: ((String) -> Void)?
     let open: (String) -> Void
     let watch: (WorkRow, Int) -> Void
 
@@ -29,7 +30,8 @@ struct GroupedRowActions: ViewModifier {
         if let row {
             content.modifier(WorkRowPeekContextMenu(
                 appState: app, row: row, steps: app.steps(row.id).value, liveTile: app.liveTile(for: row.id),
-                onOpen: { open(row.id) }, onWatchLive: { watch(row, $0) }
+                onOpen: { open(row.id) }, onWatchLive: { watch(row, $0) },
+                select: select.map { enter in { enter(row.id) } }
             ))
         } else {
             content

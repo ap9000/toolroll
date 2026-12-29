@@ -294,6 +294,8 @@ final class CompanionAppState {
     var workProject: WorkProject? {
         didSet {
             guard workProject != oldValue else { return }
+            archiveVisibility.changeProject()
+            archiveFailure = nil
             cache.inbox = [:]
             cache.inboxUpdatedAt = [:]
             cache.alertBadge = nil
@@ -329,6 +331,12 @@ final class CompanionAppState {
     var canRunActions: Bool { !isOffline && (isDemoMode || connection == .connected) }
 
     private var listRevision = 0
+    private(set) var archiveVisibility = ArchiveVisibility()
+    @ObservationIgnored private var archiveWorkChanged = false
+    var archiveFailure: ArchiveBatch?
+    #if DEBUG
+    private var failDemoArchive = ProcessInfo.processInfo.arguments.contains("--fail-one-archive")
+    #endif
     private var demoCache = CompanionCache()
     private var liveCache = CompanionCache()
 
@@ -369,6 +377,8 @@ final class CompanionAppState {
     /// Bumped whenever a mode or pairing changes: work started under an older one never publishes.
     @ObservationIgnored private var epoch = 0 {
         didSet {
+            archiveVisibility = ArchiveVisibility()
+            archiveFailure = nil
             lastPages = nil
             liveFleetAgain = []
             shelfFeed.reset()
@@ -1862,7 +1872,7 @@ final class CompanionAppState {
     }
 
     private func inboxTicket(_ view: WorkView) -> InboxTicket {
-        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id)
+        InboxTicket(view: view, epoch: epoch, demo: isDemoMode, order: needsOrder, project: workProject?.id, archiveRevision: archiveVisibility.revision)
     }
 
     @ObservationIgnored private lazy var liveInboxReads = LiveInboxReads { [weak self] view in
@@ -2157,6 +2167,11 @@ final class CompanionAppState {
     /// A pushed event: read again only what it names.
     private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
         guard !Task.isCancelled, gen == epoch, isActive else { return }
+        // Every receipt can push another workspace change. One read after the last act covers them all.
+        if target == .work, !archiveVisibility.pending.isEmpty {
+            archiveWorkChanged = true
+            return
+        }
         if target.refreshesFleet(inChat: hasShelfHost) {
             if case .run(let id) = target { liveFleetAgain.insert(id) }
             shelfFeed.fleet(pushed: true) { [weak self] usage in await self?.readFleet(usage: usage) }
@@ -4764,16 +4779,17 @@ extension CompanionAppState {
     var supportsLists: Bool { usesDemoData || macFeatures?.contains("lists.v1") == true }
     var lists: ListPreferences { cache.lists }
 
-    func loadLists() async {
+    func loadLists(quiet: Bool = false) async {
         guard supportsLists, !usesDemoData, canRunActions else { return }
         listRevision += 1
         let scope = canvasSession, ticket = listRevision
         do {
             let saved = try await fetch { try await $0.listPreferences() }
             guard scope == canvasSession, ticket == listRevision else { return }
+            actOwner()?.workKeys.settleArchivedItems(in: saved)
             if cache.lists != saved { cache.lists = saved; scheduleSnapshot() }
         } catch {
-            guard scope == canvasSession, !Task.isCancelled else { return }
+            guard !quiet, scope == canvasSession, !Task.isCancelled else { return }
             notice = loadFailureMessage(error)
         }
     }
@@ -4782,11 +4798,129 @@ extension CompanionAppState {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
         if owner.session != nil {
             try await owner.source.setListItem(id, state: state, key: UUID().uuidString.lowercased())
-            guard owns(owner.ticket, owner.session) else { return }
         }
+        owner.workKeys.settle(.archiveListItem(id), error: nil)
+        guard owns(owner.ticket, owner.session) else { return }
         listRevision += 1
         cache.lists[id] = state
         scheduleSnapshot()
+    }
+
+    var canSelectThreads: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone && canRunActions && supportsLists && !archiveVisibility.running && lockState == .open
+    }
+
+    func archiveThreads(_ items: [ArchiveItem]) {
+        guard canSelectThreads, !items.isEmpty, let owner = actOwner() else { return }
+        let scope = canvasSession, life = lifecycle, generation = connectionGeneration, ask = alwaysAsk
+        archiveWorkChanged = false
+        listRevision += 1
+        archiveVisibility.begin(items)
+        // Like archiving one task: until the last one is sent, and locked again, nothing else can use its unlock.
+        let exclusive = archiveVisibility.hasTasks
+        var holding = false
+        let release: @MainActor () -> Void = {
+            if holding { holding = false; self.actionInFlight = false }
+        }
+        let batch = archiveVisibility.batch
+        let current: @MainActor () -> Bool = {
+            self.canvasSession == scope && self.archiveVisibility.batch == batch && self.owns(owner.ticket, owner.session)
+        }
+        let connected: @MainActor () -> Bool = {
+            self.canRunActions && self.lockState == .open && self.isActive &&
+                life == self.lifecycle && generation == self.connectionGeneration && ask == self.alwaysAsk
+        }
+        let available: @MainActor () -> Bool = { connected() && !self.archiveVisibility.projectChanged }
+        Task {
+            while exclusive && actionInFlight && current() && available() { try? await Task.sleep(for: .milliseconds(50)) }
+            if exclusive, current(), available() { (holding, actionInFlight) = (true, true) }
+            defer { release() }
+            let result = await ArchiveBatch.run(items, keys: owner.workKeys, owns: current, available: available,
+                latest: { item in
+                    if case .list(let key) = item, key.hasPrefix("direct:") {
+                        let id = String(key.dropFirst("direct:".count))
+                        guard let chat = self.leadChat.directList?.first(where: { $0.id == id }), chat.threadStatus.canArchiveChat,
+                              self.inbox(.all).value?.otherNeeds.contains(where: { $0.turboThread == id }) != true else { return nil }
+                    }
+                    guard case .task(let id, _) = item else { return item }
+                    guard let row = self.row(id), row.archived == nil, let stamp = row.familyStamp, !stamp.isEmpty else { return nil }
+                    return .task(id, stamp: stamp)
+                }, alwaysAsk: ask, windowSafe: { await self.windowSafe(owner.session) }, unlock: {
+                    guard let session = owner.session else { throw CancellationError() }
+                    try await self.unlockApprovalsNow(ticket: owner.ticket, session: session)
+                }, relock: {
+                    if let session = owner.session { self.closeAskedWindow(session, ticket: owner.ticket) }
+                }, send: { item, key in
+                    guard current(), available() else { throw CancellationError() }
+                    guard owner.session != nil else {
+                        #if DEBUG
+                        if self.isDemoMode && self.failDemoArchive {
+                            self.failDemoArchive = false
+                            throw CompanionRPCError(code: "stale_task", message: "The task changed. Refresh For you and try again.")
+                        }
+                        #endif
+                        return
+                    }
+                    switch item {
+                    case .task(let task, let stamp):
+                        try await owner.source.fileTask(task, stamp: stamp, operation: .archive, key: key)
+                    case .list(let id):
+                        try await owner.source.setListItem(id, state: .archived, key: key)
+                    }
+                }, reload: { result in
+                    release()
+                    let tasks = self.archiveVisibility.hasTasks
+                    self.listRevision += 1
+                    var updated = self.cache
+                    for item in result.items where result.archived.contains(item.id) {
+                        if case .list(let id) = item { updated.lists[id] = .archived }
+                    }
+                    for view in WorkView.allCases where tasks {
+                        if view != .archived { updated.inbox[view]?.value?.removeArchived(result.archived) }
+                        if updated.inbox[view]?.phase == .loading {
+                            let loaded = updated.inbox[view]?.value != nil
+                            updated.inbox[view]?.phase = loaded ? .loaded : .idle
+                        }
+                    }
+                    self.cache = updated
+                    self.archiveVisibility.reconcile()
+                    defer {
+                        if current(), tasks {
+                            for view in WorkView.allCases where updated.inbox[view]?.phase == .idle && self.cache.inbox[view]?.phase == .idle {
+                                self.cache.inbox[view]?.phase = .failed("Couldn’t refresh. Try again.")
+                            }
+                        }
+                    }
+                    guard owner.session != nil else { return }
+                    self.scheduleSnapshot()
+                    guard connected() else { return }
+                    let project = self.workProject?.id
+                    let reads = ArchiveVisibility.inboxReads(requested: Set(updated.inbox.keys),
+                        loaded: Set(updated.inbox.compactMap { view, page in page.value == nil ? nil : view }))
+                    for read in reads where tasks && !read.quiet {
+                        guard current(), connected(), project == self.workProject?.id else { return }
+                        await self.readInbox(read.view, quiet: false)
+                    }
+                    guard current(), connected() else { return }
+                    await self.loadLists(quiet: true)
+                    guard current(), tasks || self.archiveWorkChanged else { return }
+                    for read in reads where !tasks || read.quiet {
+                        guard current(), connected(), project == self.workProject?.id else { return }
+                        await self.readInbox(read.view, quiet: read.quiet)
+                    }
+                    if current(), connected() { await self.loadLiveFleet(afterAction: true) }
+                    if tasks, current(), connected() { await self.refreshPasskeyStatus() }
+                })
+            guard current() else { return }
+            archiveVisibility.finishRefresh()
+            guard !archiveVisibility.projectChanged else { return }
+            if result.failed.isEmpty {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIAccessibility.post(notification: .announcement, argument: "Archived \(items.count)")
+            } else {
+                archiveFailure = result
+            }
+        }
     }
 
     func fileTask(_ task: String, stamp: String?, operation: TaskFiling) async throws {

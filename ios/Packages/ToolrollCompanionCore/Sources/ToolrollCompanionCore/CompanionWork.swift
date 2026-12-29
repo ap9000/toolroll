@@ -472,6 +472,7 @@ public struct TaskStopResult: Codable, Equatable, Sendable {
 public enum WorkAction: Hashable, Sendable {
     case answer(decision: Int, choice: String, note: String?, confirm: Bool)
     case filing(task: String, stamp: String, operation: TaskFiling)
+    case archiveListItem(String)
     case unhold(task: String, hold: Int?)
     case requeue(task: String, run: Int?, digest: String?, note: String?)
     case plan(task: String, incident: Int)
@@ -522,6 +523,14 @@ public final class ActionKeyLedger<Action: Hashable & Sendable> {
     public func settle(_ action: Action, error: Error?) {
         if let error, !(error is CancellationError), ApprovalKeyLedger.outcomeUnknownToPhone(error) { return }
         keys[action] = nil
+    }
+}
+
+public extension ActionKeyLedger where Action == WorkAction {
+    func settleArchivedItems(in lists: ListPreferences) {
+        for case .archiveListItem(let id) in keys.keys where lists[id] == .archived {
+            settle(.archiveListItem(id), error: nil)
+        }
     }
 }
 
