@@ -66,11 +66,11 @@ function expectHostHidden(session: SessionInfo) {
 
 test("only an operator on the runner's computer can read its folder and process list", async () => {
   const { store, get, info, signIn, alex, remote, server } = await world();
-  const { runId } = liveBuild(store, new Date(start), { worktree: "/Users/person/Toolroll/work" });
+  const { runId } = liveBuild(store, new Date(start), { worktree: "/Users/someone/Toolroll/work" });
   const path = `/agents/live/run/${runId}?session=1`;
   const insert = store.handle.prepare("INSERT INTO run_process(run, pid, host, process_group, observed_at) VALUES (?, ?, 'here', 1, ?)");
   for (let i = 0; i < 17; i++) insert.run(runId, fakePid(i), start);
-  expect(await info(path)).toMatchObject({ folder: "/Users/person/Toolroll/work", moreProcesses: true });
+  expect(await info(path)).toMatchObject({ folder: "/Users/someone/Toolroll/work", moreProcesses: true });
   expectHostHidden(await info(path, remote));
   const token = mintApiToken();
   store.createApiToken({ id: token.id, account: "alex", name: "remote", secretHash: token.hash, access: "read",

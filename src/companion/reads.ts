@@ -605,7 +605,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const family = familyInView(params);
       const { results, run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
       if (fileRaw === undefined) {
-        const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run, { family, access: runtime.workAccess(), now: runtime.clock() });
+        const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run);
         // The phone's own addition (not the Engine API's): the terms this list was read against, which a send-back
         // (companion/work.ts task.revise) names so a change of terms since is refused, as the result page's form does.
         const runTask = run === null ? null : store.externalIdFor(run.taskRef);

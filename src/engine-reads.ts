@@ -605,21 +605,16 @@ export function resultEvidenceOf(store: Store, root: string, run: Run, assignmen
 
 /** A result's changed files with their counts, from its sealed patch (counted from the patch itself, so the list and the
  * hunks read the same bytes), and the saved stat's totals where it verified. */
-export function resultDiffOf(store: Store, evidenceRoot: string, taskId: string, run: Run | null, read?: ReviewRead): ResultDiff {
+export function resultDiffOf(store: Store, evidenceRoot: string, taskId: string, run: Run | null): ResultDiff {
   const empty = (problem: string): ResultDiff => ({ version: ENGINE_API_VERSION, task: taskId, run: run?.id ?? null, totals: null, files: [], patchTruncated: false, problem });
   if (run === null) return empty("No result yet.");
-  const review = reviewFor(store, evidenceRoot, run, read);
-  const artifacts = store.artifactsFor(run.id);
-  const view = forDisplay(() => terminalDiffView(artifacts, evidenceRoot));
-  const source = diffSourceOf(store, evidenceRoot, run, view);
-  if (!source.ok) return { ...empty(source.problem), ...resultEvidenceOf(store, evidenceRoot, run, review, read?.now, { artifacts, view }) };
-  const index = patchIndex(source.patch);
-  const { files } = index;
+  const source = diffSourceOf(store, evidenceRoot, run);
+  if (!source.ok) return empty(source.problem);
+  const { files } = patchIndex(source.patch);
   const stat = source.stat?.stat;
   const totals = stat == null || "problem" in stat ? null
     : { files: stat.fileCount, additions: stat.additions, deletions: stat.deletions, binary: stat.binaryCount, filesTruncated: stat.filesTruncated };
-  return { version: ENGINE_API_VERSION, task: taskId, run: run.id, totals, files, patchTruncated: source.truncated, problem: null,
-    ...resultEvidenceOf(store, evidenceRoot, run, review, read?.now, { artifacts, view, index }) };
+  return { version: ENGINE_API_VERSION, task: taskId, run: run.id, totals, files, patchTruncated: source.truncated, problem: null };
 }
 
 /** A patch's file as the list shows it: its counts read from its own lines, its names as `shown` says them. */

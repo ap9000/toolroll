@@ -44,7 +44,6 @@ impl LiveRunDiff {
                 run,
                 totals: self.totals,
                 files: self.files,
-                evidence: None,
                 patch_truncated: self.patch_truncated,
                 problem: self.problem,
             },

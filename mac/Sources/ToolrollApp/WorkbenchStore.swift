@@ -2182,7 +2182,6 @@ public final class WorkbenchStore {
     }
     public var runningRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { !$0.isWaiting && $0.status == .queued } }
-    /// The sidebar's rows top to bottom, without a group that is closed.
     var visibleRows: [WorkRow] {
         needsRows + runningRows + (isWaitingExpanded ? queuedRows : []) + (isSettledExpanded ? settledRows : [])
     }
