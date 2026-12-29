@@ -12,7 +12,7 @@ the older format.
 - **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
   Current viewers show a plain message without running the app.
-- **Result evidence.** Result, diff and decision reads now include check outcomes, screenshots and a short diff.
+- **Result evidence.** Result and decision reads now include check outcomes, screenshots and a short diff.
 - **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
   Remote requests omit folders and process details.
 
