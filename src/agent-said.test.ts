@@ -104,6 +104,12 @@ describe("the agent's last words, kept short and safe", () => {
     const line = `${"a".repeat(170)} https://x.example/p?token=1 and more after it`;
     const once = agentSaidTail(line);
     expect(agentSaidTail(once.join("\n"))).toEqual(once);
+    // What was no path before the cut isn't made one by it.
+    for (const [end, left] of [["/#.) more", ""], ["see /a/) more", "see"], ["%2Fa%2F) more", ""]] as const) {
+      const cut = end.indexOf(")"), kept = agentSaidTail(`${"!".repeat(AGENT_SAID_CHARS - 2 - cut)} ${end}`);
+      expect(kept).toEqual([`${"!".repeat(AGENT_SAID_CHARS - 2 - cut)}${left === "" ? "" : ` ${left}`}…`]);
+      expect(agentSaidTail(kept.join("\n"))).toEqual(kept);
+    }
     expect(agentSaidTail(`${"a".repeat(198)}\u{1f600}\u{1f600} more`)[0]!.isWellFormed()).toBe(true);
     expect(agentSaidTail("left\u061cright")).toEqual(["leftright"]);
   });

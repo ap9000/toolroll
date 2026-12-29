@@ -343,6 +343,17 @@ export function WorkView({ view, DecideDeck, ForYou, workspace }: { view: Browse
   // Rows acted on here leave at once; Work's own re-read then agrees (or puts one back if it still waits).
   const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
   const [departing, setDeparting] = useState<Item | null>(null);
+  // Rows still on their way out. Leaving the page ends them; only Work's re-read still happens, at once.
+  const leaves = useRef(new Set<number>());
+  useEffect(() => {
+    const timers = leaves.current;
+    return () => {
+      if (timers.size === 0) return;
+      for (const timer of timers) window.clearTimeout(timer);
+      timers.clear();
+      nudge();
+    };
+  }, []);
   const [said, setSaid] = useState<Said>(null);
   useLayoutEffect(() => {
     const { homeApproval, ...state } = window.history.state ?? {};
@@ -506,11 +517,13 @@ export function WorkView({ view, DecideDeck, ForYou, workspace }: { view: Browse
     setDeparting(handled ?? null);
     // Work re-reads only once the row has gone: a read that landed first would clear `gone` and the row would then stay
     // hidden even where the task still waits on the person for something else.
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      leaves.current.delete(timer);
       if (!handled || stillListed(latestSections.current, handled)) setGone(previous => new Set([...previous, id]));
       setDeparting(current => current === handled ? null : current);
       nudge();
     }, reducedMotion() ? 0 : LEAVE_MS);
+    leaves.current.add(timer);
   };
   const settled = (title: string, words: string) => { setSaid({ title, words }); };
   const move = (step: number) => {

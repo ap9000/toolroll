@@ -127,8 +127,15 @@ const URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s?#"'`<>]*)[?#][^\s"'`<>]*/gi;
 /** A web address and its query or fragment (the second group), as the cleaning above leaves them. */
 const ADDRESS_QUERY = /\b[a-z][a-z0-9+.-]*:\/\/[^\s?#"'`<>]*([?#][^\s"'`<>]*)?/gi;
 
+/** Every folder in a line said as "[path]". A network address is never a folder on this computer: kept whole (its secrets
+ * hidden before) while paths are said as [path]. It ends where its query does (a space, a quote or an angle bracket),
+ * so a path written right after it is still a path. Any other scheme's address is path-checked. */
+const withoutPaths = (line: string): string => line.replace(OTHER_ADDRESS, otherAddress).split(NETWORK)
+  .map((part, at) => at % 2 === 1 ? part : hidePaths(encodedWords(part))).join("");
+
 /** A line cut to AGENT_SAID_CHARS with "…": never inside a web address's hidden query (cleaning the result again would
- * take the "…" for part of it), and never between the two halves of a character outside the BMP. */
+ * take the "…" for part of it), never between the two halves of a character outside the BMP, and never where the "…"
+ * itself would make a path of what is left ("/a/)" cut to "/a/…"). */
 function shortened(line: string): string {
   if (line.length <= AGENT_SAID_CHARS) return line;
   let end = AGENT_SAID_CHARS - 1;
@@ -137,7 +144,13 @@ function shortened(line: string): string {
   // A web address's query reaching the cut (cut inside it, or the cut's space trimmed): the cut moves before it.
   const last = [...kept.matchAll(ADDRESS_QUERY)].at(-1);
   if (last?.[1] !== undefined && last.index + last[0].length === kept.length) kept = kept.slice(0, kept.length - last[1].length).trimEnd();
-  return `${kept}…`;
+  for (;;) {
+    const cut = `${kept}…`, cleaned = withoutPaths(cut);
+    if (cleaned === cut) return cut;
+    let same = 0;
+    while (same < kept.length - 1 && cleaned[same] === cut[same]) same++;
+    kept = kept.slice(0, same).trimEnd();
+  }
 }
 
 /** The cleaned tail of an agent's output: [] when nothing is left to say. */
@@ -156,11 +169,7 @@ export function agentSaidTail(text: string | null | undefined): string[] {
   const reading = said.replace(URL_USERINFO, "$1[hidden]@").replace(URL_QUERY, "$1?[hidden]");
   const redacted = hiddenByAny(said, { reading, apart: [...inAddresses(URL_USERINFO, "[hidden]@"), ...inAddresses(URL_QUERY, "?[hidden]")] });
   const lines = redacted.split("\n")
-    // A network address is never a folder on this computer: kept whole (its secrets hidden above) while paths are said
-    // as [path]. It ends where its query does (a space, a quote or an angle bracket), so a path written right after it
-    // is still a path. Any other scheme's address is path-checked.
-    .map(line => line.replace(OTHER_ADDRESS, otherAddress).split(NETWORK)
-      .map((part, at) => at % 2 === 1 ? part : hidePaths(encodedWords(part))).join(""))
+    .map(withoutPaths)
     .map(line => line.replace(/\s+/g, " ").trim()).filter(line => line !== "");
   return lines
     .map(withoutKeys)

@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, test } from "vitest";
-import { AGENT_CLIS, childEnv, ENV_ALLOWED, preflightOf, requiredOf, whereIn } from "../scripts/tui-e2e.mjs";
+import { AGENT_CLIS, childEnv, ENV_ALLOWED, preflightOf, requiredOf, whereIn, writeProfiles } from "../scripts/tui-e2e.mjs";
 
 type Env = Record<string, string>;
 type Preflight = { ok: boolean; home_is_throwaway: boolean; agents: Record<string, string | null>; problems?: string[] };
@@ -76,9 +76,14 @@ describe("the pre-flight", () => {
   });
 
   test.skipIf(process.platform === "win32")("the real lookup runs a shell with exactly that environment", () => {
-    stand(AGENT_CLIS as string[]);
+    // git: a program every computer has in a system folder, as some have a real claude in one.
+    stand([...AGENT_CLIS as string[], "git"]);
     const env = build();
-    expect(whereIn(env, "claude", bin)).toBe(join(bin, "claude"));
+    mkdirSync(home, { recursive: true });
+    // Without the home's own profiles, a Mac's login shell finds the computer's program first (path_helper).
+    if (process.platform === "darwin") expect(whereIn(env, "git", bin)).toMatch(/^\/(?:usr|opt)\/(?:.*\/)?bin\/git$/);
+    writeProfiles(env as { HOME: string; PATH: string });
+    for (const name of ["claude", "git"]) expect(whereIn(env, name, bin)).toBe(join(bin, name));
     expect(whereIn(env, "no-such-tool-anywhere")).toBe("");
     const verdict = preflightOf(env, { bin, realHome: REAL_HOME }) as Preflight;
     expect(verdict.ok, JSON.stringify(verdict.problems)).toBe(true);

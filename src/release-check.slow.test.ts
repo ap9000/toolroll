@@ -10,6 +10,7 @@ import { openGate, providerCap } from "../scripts/provider-gate.mjs";
 import { CI_PART_EVIDENCE, ciCoverage, ciJobNames, ciSucceeded, codexUnitFiles, macUnitFiles, passedCandidateProofs } from "../scripts/release-check-ci.mjs";
 import { parse as parseYaml } from "yaml";
 import { fakePid } from "../test/fake-pid.js";
+import { fillExpressions } from "../test/workflow-expression.js";
 
 import { gitIn, repoWith, script, LOCAL_TAGS } from "../test/release-check-fixture.js";
 
@@ -757,7 +758,7 @@ describe("release check speed without weakening checks", () => {
           rows = rows.flatMap(row => values.map(value => ({ ...row, [axis]: value })));
         }
         for (const row of rows) {
-          const expand = (s: string) => s.replace(/\$\{\{\s*matrix\.(\w+)\s*\}\}/g, (_, k: string) => String(row[k]));
+          const expand = (s: string) => s.replace(/\$\{\{.*?\}\}/g, one => one.includes("matrix.") ? fillExpressions(one, { matrix: row }) : one);
           const jobName = expand(job.name ?? id);
           const stepNames = new Set<string>();
           for (const step of job.steps ?? []) {
@@ -812,7 +813,7 @@ describe("release check speed without weakening checks", () => {
 
     const expected = ciJobNames(ciText);
     expect(() => ciJobNames(ciText.replace("'[1,2,3]'", "'[1,2]'"))).toThrow(/Unknown CI matrix/);
-    expect(() => ciJobNames(ciText.replace("&& 5 || 3", "&& 5 || 2"))).toThrow(/Unknown CI matrix/);
+    expect(() => ciJobNames(ciText.replace("&& 6 || 3", "&& 6 || 2"))).toThrow(/Unknown CI matrix/);
     expect(expected).toContain("node 24 · ubuntu-latest");
     expect(expected).toContain("node 24 · macos-latest");
     // Without execution jobs/steps, coverage stays completely false (fail closed).

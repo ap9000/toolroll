@@ -14,11 +14,12 @@ import { lookup } from "node:dns/promises";
 import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "esbuild";
+import { run } from "./exec.js";
 import { PLAYWRIGHT_MCP_CONFIG_PATH } from "./chrome-launch.js";
 import { readReportImage, scoutBrowserLaunch, scoutProxyEnv } from "./scout.js";
 import { startScoutProxy, type ScoutProxy } from "./scout-net.js";
 import { installDenied, linuxFenceAvailable, macosFenceAvailable, NO_GRANTS, sandboxedSpawn } from "./agent-fence.js";
-import { ownNpm, SCOUT_BROWSER_ENV, scoutBrowserTool, startContractedBrowser, startScoutBrowser, type BrowserLaunch, type ScoutBrowserServer } from "./scout-browser.js";
+import { ownNpm, SCOUT_BROWSER_ENV, scoutBrowserHelper, scoutBrowserTool, startContractedBrowser, startScoutBrowser, type BrowserLaunch, type ScoutBrowserServer } from "./scout-browser.js";
 
 describe("a browser that can't start", () => {
   let folder = "";
@@ -69,17 +70,41 @@ const why =
   : null;
 if (why !== null) console.warn(`The scout's real browser tests are skipped: ${why}.`);
 
+/** For a failure only: this session, then the pinned Chrome started by itself, as the scout starts it and without one
+ * part at a time (the product keeps one line). Which of them start says what this machine refuses it. */
+async function launchLog(helpers: string, timeoutMs: number): Promise<string> {
+  const { folder, browsers } = scoutBrowserHelper(helpers);
+  const script = `
+    const { chromium } = require(${JSON.stringify(join(folder, "node_modules", "playwright"))});
+    const said = (file, ...args) => { const ran = require("node:child_process").spawnSync(file, args, { encoding: "utf8", timeout: 5000 }); return ((ran.stdout ?? "") + (ran.stderr ?? "")).trim(); };
+    const start = async (name, options, lines) => {
+      try { const one = await chromium.launch({ chromiumSandbox: true, timeout: 8000, ...options }); console.log(name + ": starts, " + one.version()); await one.close(); }
+      catch (error) { console.log(name + ": " + String(error.message).split("\\n").filter(line => /\\[err\\]|did exit|Timeout/.test(line)).map(line => line.replace(/^[ -]+/, "").slice(0, 240)).filter((line, at, all) => all.lastIndexOf(line) === at).slice(-lines).join("\\n  ")); }
+    };
+    (async () => {
+      console.log("macOS " + said("/usr/bin/sw_vers", "-productVersion") + ", " + said("/bin/launchctl", "managername") + " session, uid " + process.getuid());
+      for (const name of ["DARWIN_USER_CACHE_DIR", "DARWIN_USER_TEMP_DIR"]) console.log(name + " " + said("/usr/bin/getconf", name));
+      await start("no sandbox", { chromiumSandbox: false }, 3);
+      await start("GPU in the browser's process", { args: ["--in-process-gpu"] }, 3);
+      await start("network in the browser's process", { args: ["--enable-features=NetworkServiceInProcess2"] }, 3);
+      await start("full Chrome", { channel: "chromium" }, 3);
+      await start("as the scout starts it", { args: ["--enable-logging=stderr", "--v=1"] }, 25);
+    })();`;
+  const ran = await run(process.execPath, ["-e", script], { env: { PATH: "/usr/bin:/bin", HOME: homedir(), TMPDIR: tmpdir(), PLAYWRIGHT_BROWSERS_PATH: browsers }, envAllowlist: [], timeoutMs });
+  return `${ran.stdout}\n${ran.stderr}`.trim().slice(0, 9_000);
+}
+
 describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (skipped: ${why})`}`, () => {
   let root = "";
   let folder = "";
   let proxy: ScoutProxy;
   let server: ScoutBrowserServer | null = null;
-  const refused: string[] = [];
+  const refused: string[] = [], refusals: string[] = [];
 
   beforeAll(async () => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "toolroll-scout-browser-")));
     folder = mkdtempSync(join(root, "images-"));
-    proxy = await startScoutProxy({ refused: target => refused.push(target) });
+    proxy = await startScoutProxy({ refused: (target, why) => { refused.push(target); refusals.push(`${target}: ${why}`); } });
   });
   afterAll(async () => {
     await server?.close();
@@ -88,6 +113,7 @@ describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (
   });
 
   test("starts outside the fence and passes its preflight through the proxy within a minute", async () => {
+    const began = Date.now();
     // A test-only helpers folder, kept between runs (the pinned tool and its Chrome are a large download).
     const helpers = join(tmpdir(), `toolroll-test-scout-helpers-${process.getuid?.() ?? "user"}`);
     mkdirSync(helpers, { recursive: true, mode: 0o700 });
@@ -101,7 +127,7 @@ describe.skipIf(why !== null)(`the scout's real browser${why === null ? "" : ` (
     await startContractedBrowser({ command: "/bin/false", args: [] }, { env, folder, contract });
     const at = Date.now();
     const started = await startContractedBrowser(launch, { env, folder, contract });
-    expect(started).toMatchObject({ ok: true, server: { url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/) } });
+    expect(started, started.ok ? "" : [started.reason, ...refusals, await launchLog(helpers, Math.max(1_000, began + 85_000 - Date.now()))].join("\n")).toMatchObject({ ok: true, server: { url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/) } });
     expect(Date.now() - at).toBeLessThan(65_000);
     server = started.ok ? started.server : null;
     // The preflight's own screenshot and notes are gone: the folder is the scout's.

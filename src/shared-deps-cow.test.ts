@@ -234,6 +234,7 @@ describe("shared-deps copy-on-write, integrity manifest and CoW caches", () => {
     expect(promoteCheckoutCache(sharedNpm, seedSrc)).toBe(true);
     // Shared baseline cache is read-only.
     expect(() => writeFileSync(join(sharedNpm, "_cacache", "entry.json"), "poisoned")).toThrow();
+    expect(() => writeFileSync(join(sharedNpm, "extra.json"), "poisoned")).toThrow();
 
     const cacheA = join(root, "checkout-a-cache");
     const cacheB = join(root, "checkout-b-cache");
