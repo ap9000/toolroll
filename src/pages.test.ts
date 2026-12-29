@@ -13,7 +13,7 @@ import {
 } from "./pages.js";
 import { historyReader, pageProjectId } from "./page-history.js";
 import { gitIn } from "../test/warm-pool.js";
-import { applyLine, pageParts, plainPreview } from "./contracts/canvas-page.js";
+import { applyLine, pageParts, plainPreview, PAGE_APP_FALLBACK } from "./contracts/canvas-page.js";
 import { libraryActor } from "./library/access.js";
 import { indexLibrary } from "./library/indexer.js";
 import { libraryList } from "./library/search.js";
@@ -450,7 +450,7 @@ describe("Pages attached to threads and tasks, A/B/C options", () => {
   });
 });
 
-test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink", "oversized", "invalid UTF-8"])("Page at HEAD — %s", async mode => {
+test.each(["committed", "app", "subfolder", "uncommitted", "unborn", "no git", "symlink", "oversized", "invalid UTF-8"])("Page at HEAD — %s", async mode => {
   const { repo, store } = world();
   store.close();
   const project = mode === "subfolder" ? join(repo, "packages", "site [one]") : repo;
@@ -458,7 +458,9 @@ test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink
   if (mode === "no git") rmSync(join(repo, ".git"), { recursive: true });
   else gitIn(repo, "init", "-q", "-b", "main");
   const path = join(project, "docs", "pages", "notes.md");
-  createPage(project, "notes", { ...who, body: "Original\n" });
+  createPage(project, "notes", mode === "app"
+    ? { ...who, genre: "app", body: "<html><script>parent.document.write('hidden')</script></html>" }
+    : { ...who, body: "Original\n" });
   if (mode === "symlink") {
     rmSync(path);
     symlinkSync("../../README.md", path);
@@ -479,7 +481,9 @@ test.each(["committed", "subfolder", "uncommitted", "unborn", "no git", "symlink
       : { state: mode === "unborn" ? "unborn" : "no-git" });
   }
   const base = await pageBase(project, "notes");
-  if (mode === "committed" || mode === "subfolder") {
+  if (mode === "app") {
+    expect(base).toMatchObject({ state: "ok", body: PAGE_APP_FALLBACK });
+  } else if (mode === "committed" || mode === "subfolder") {
     expect(base).toEqual({ state: "ok", commit: gitIn(repo, "rev-parse", "HEAD"), committedAt: gitIn(repo, "log", "-1", "--format=%cI"), body: "Original\n" });
   } else expect(base).toEqual({ state: mode === "uncommitted" || mode === "no git" || mode === "unborn" ? "none" : "unreadable" });
 });

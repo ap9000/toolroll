@@ -9,6 +9,8 @@ the older format.
 
 ### New
 
+- **Interactive app files.** The Lead can save a self-contained HTML app in Canvas Pages.
+  Current viewers show a plain message without running the app.
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
 - **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
   GPT-6.3 Astra offers Persistent when Codex lists it.

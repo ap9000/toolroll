@@ -14,7 +14,7 @@ import { replyPageIds, replyPages, undoReplyPage } from "../lead-pages.js";
 import { createHash } from "node:crypto";
 import {
   attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, pageSlugProblem, readPage,
-  pageBase, pageBlocksRequest, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, pageLinks, roadmapItemBacklinks, updatePage,
+  pageBase, pageAppDigest, readPageApp, pageBlocksRequest, pageFileStands, pageDraftScope, pageProjectId, pageThread, pageTask, pageView, resolvePageDataBinding, pageLinks, roadmapItemBacklinks, updatePage,
   type PageDataBinding, type PageDataSource, type PageListFilter, type PageRecord, type PageWrite,
 } from "../pages.js";
 import { projectRowKnown } from "../store.js";
@@ -119,6 +119,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     }
     const parts = tailOf(ctx.url.pathname);
     const fields = write ? body : Object.fromEntries(ctx.url.searchParams);
+    const app = pageAppDigest(fields);
+    if (fields.app !== undefined && (write || ctx.route.id !== "engine.canvas.pages.read" ||
+        ctx.url.searchParams.size !== 3 || !app)) {
+      return json(400, { ok: false, error: "bad-request", message: "Check the app request." });
+    }
     if (!write && fields.replies !== undefined) {
       const ids = replyPageIds(fields.replies);
       if (!ids || ctx.url.searchParams.size !== 1 || actionOf(ctx.route.id) !== "list") return json(400, { ok: false });
@@ -133,7 +138,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
     if (fields.blocks !== undefined && (!live || write || actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3)) {
       return json(400, { ok: false, error: "bad-request", message: "Check the page blocks request." });
     }
-    const browsing = !write && !live && (fields.evidence !== undefined || fields.history !== undefined || fields.digest !== undefined);
+    const browsing = !write && !live && !app && (fields.evidence !== undefined || fields.history !== undefined || fields.digest !== undefined);
     if (browsing && (actionOf(ctx.route.id) !== "read" || ctx.url.searchParams.size !== 3 ||
         typeof fields.project !== "string" || !/^[a-f0-9]{64}$/.test(fields.project) || !(historyRequest(fields) || citationRequest(fields)))) {
       return json(400, { ok: false, error: "bad-request", message: "Check the page request." });
@@ -202,7 +207,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         ...(taskIds !== undefined ? { taskIds: strings(taskIds)! } : {}),
         ...(chosen !== undefined ? { chosenOption: chosen as string | null } : {}),
         ...(typeof body["expectedDigest"] === "string" ? { expectedDigest: body["expectedDigest"] } : {}),
-        decision: { store, repo: project, project: found.project.id },
+        textOnly: true, decision: { store, repo: project, project: found.project.id },
         allowed: () => writableProjects().includes(project),
         actor: who.person, rationale: typeof body["rationale"] === "string" ? body["rationale"] : "", now: ctx.now,
       };
@@ -273,6 +278,11 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
             throw Error("Page unavailable");
           }
         };
+        if (app) {
+          const result = readPageApp(project, slug, app);
+          try { recheck(); } catch { return missing(); }
+          return result ? json(200, result) : missing();
+        }
         if (live) {
           const folder = pageFolderId(project);
           if (!folder) return missing();
@@ -316,7 +326,7 @@ export function canvasPagesHandlers(runtime: ServerRuntime) {
         const checked = base ? locate(current, fields, filter) : found;
         if (checked?.repo !== project || checked.project.id !== found.project.id) return missing();
         const view = pageView(store, project, checked.project, slug, current, ctx.now);
-        return view.ok ? json(200, { ...view, ...access(current), base }) : json(view.status, view);
+        return view.ok ? json(200, { ...view, ...(view.page.frontmatter.genre === "app" ? {} : access(current)), base }) : json(view.status, view);
       }
       const got = input();
       if ("bad" in got) return json(400, { ok: false, error: "bad-request", message: got.bad });

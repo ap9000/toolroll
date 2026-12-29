@@ -231,6 +231,28 @@ test("committed Page references survive stop and failure, collapse across window
   expect(replyPages(store, name, [repo], [ref], new Date("2027-02-01"))[0]?.undone).toBeUndefined();
   rmSync(join(repo, "docs/pages/pricing.md"));
   expect(replyPages(store, name, [repo], ids)[0]).toMatchObject({ deleted: true });
+
+  const app = "estimator", source = "<html><script>let price = 10</script></html>";
+  const made = createPage(repo, app, { now, actor: name, rationale: "Estimate", genre: "app", body: source });
+  if (!made.ok) throw Error(made.message);
+  const revise = (body: string) => {
+    expect(executeLeadTool(edit.ctx, "page_read", { slug: app }).ok).toBe(true);
+    expect(executeLeadTool(edit.ctx, "page_write", {
+      slug: app, body, expected_digest: digest(repo, app), rationale: "Update the estimate",
+    }).ok).toBe(true);
+  };
+  revise(source.replace("10", "20"));
+  const appRef = pageRefsFor(store, name, [repo], [edit.id]).get(edit.id)!.find(one => one.id !== ref)!;
+  const appCard = () => replyPages(store, name, [repo], [appRef.id], now)[0]!;
+  const earlier = appCard().undo;
+  expect(earlier).toBeTruthy();
+  revise(source.replace("10", "30"));
+  const latest = appCard();
+  expect(JSON.stringify(latest)).not.toContain("price");
+  expect(latest.digest).toBe(digest(repo, app));
+  expect(undoReplyPage(store, name, () => [repo], project, app, String(appRef.id), earlier, undoneAt).ok).toBe(false);
+  expect(undoReplyPage(store, name, () => [repo], project, app, String(appRef.id), latest.undo, undoneAt).ok).toBe(true);
+  expect(readFileSync(join(repo, made.page.path), "utf8").endsWith(source)).toBe(true);
   store.close();
 });
 

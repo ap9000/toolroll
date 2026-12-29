@@ -1,7 +1,7 @@
 import { scanForSecrets } from "./evidence.js";
 import { intent, journal, restore, revision } from "./page-journal.js";
 import { pageSections } from "./page-sections.js";
-import { replaceLockedPage, withPageLock, pageOptions, pageProjectId, readPage, type PageRecord } from "./pages.js";
+import { replaceLockedPage, withPageLock, pageSource, pageOptions, pageProjectId, readPage, type PageRecord } from "./pages.js";
 import { historyIncludesProject } from "./principal.js";
 import type { LeadPageRef } from "./contracts/engine-api.js";
 import type { LeadMessage, Store } from "./store.js";
@@ -30,8 +30,10 @@ function changes(before: PageRecord | null, after: PageRecord) {
 
 /** Only the file writer has both the checked preimage and the actual bytes it published. */
 export function recordReplyPage(store: Store, turn: number, repo: string, project: string, before: PageRecord | null, page: PageRecord, attach: boolean, at = page.frontmatter.updated_at, pending = false) {
-  const content = ({ body, frontmatter: { title, genre, status, links, thread_ids, task_ids, chosen_option } }: PageRecord) =>
-    JSON.stringify([body, title, genre, status, links, thread_ids, task_ids, chosen_option]);
+  const content = (record: PageRecord) => {
+    const { title, genre, status, links, thread_ids, task_ids, chosen_option } = record.frontmatter;
+    return JSON.stringify([pageSource(record), title, genre, status, links, thread_ids, task_ids, chosen_option]);
+  };
   if (before && content(before) === content(page)) return;
   const action = attach ? "Attached" : changes(before, page);
   const row = store.handle.prepare(`INSERT INTO lead_turn_page_ref(turn, thread, repo, project, slug, action, actor, at, digest, options)

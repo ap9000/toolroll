@@ -79,6 +79,12 @@ extension ToolrollClient {
         return try await pageRead(detail, field: "evidence", reference: reference)
     }
 
+    public func canvasPageApp(_ detail: CanvasPageDetail) async throws -> CanvasPageApp {
+        guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil else { throw CanvasPageConflict() }
+        let reply: CanvasPageApp.Reply = try await pageRead(detail, field: "app", reference: "1")
+        return try CanvasPageApp(reply, for: detail)
+    }
+
     public func canvasPageBlocks(_ detail: CanvasPageDetail, reference: String) async throws -> PageBlocksReply {
         guard detail.page.digest.wholeMatch(of: /[a-f0-9]{64}/) != nil,
               reference.wholeMatch(of: /capabilities|(?:dashboard:)?[0-5](?:,[0-5]){0,5}/) != nil

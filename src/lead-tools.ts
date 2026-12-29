@@ -85,7 +85,8 @@ import { fence } from "./brief-fence.js";
 import { parseRoadmapLabel } from "./contracts/roadmap.js";
 import { prepareReplyPage, recordReplyPage } from "./lead-pages.js";
 import { pageSections, uniqueSection } from "./page-sections.js";
-import { pageProjectId, stableHeader, type PageRecord, type PageWrite, attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, pageLinks, updatePage } from "./pages.js";
+import { maskClosingTags } from "./page-app.js";
+import { pageProjectId, pageSource, stableHeader, type PageRecord, type PageWrite, attachPage, createPage, linkPage, listPages, pageBacklinks, pageOptions, pageReturns, readPage, pageLinks, updatePage } from "./pages.js";
 import { readRoadmapBoard, readRoadmapItemDetail, readRoadmapRankedQueue, readRoadmapSchema } from "./roadmap-reads.js";
 import { evaluateRoadmapBatchCard, evaluateRoadmapChangeCard } from "./decide-deck.js";
 import { jsonSchemaForRoadmapDef } from "./roadmap-schemas.js";
@@ -996,6 +997,10 @@ function pageReadKey(repo: string, slug: string) {
 
 function pageChanged() {
   return { ok: false as const, message: "The page changed or wasn’t read. Read it again with page_read and tell the person what changed." };
+}
+
+function leadPageBody(page: PageRecord): string {
+  return page.frontmatter.genre === "app" ? maskClosingTags(pageSource(page)) : page.body;
 }
 
 function hiddenPageText(ctx: LeadToolContext, text: string) {
@@ -3299,7 +3304,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
     },
   },
   page_create: {
-    description: "The whole call must fit in 32 KB. For longer pages, add sections with page_edit. Create a Page (docs/pages/<slug>.md) as note, spec, roadmap, user-journey, design, ab-decision or deck. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
+    description: "32 KB per call. Create a Page (docs/pages/<slug>.md). For app, send one offline <html>...</html> body with inline scripts and styles. No links, forms, external files or live data. Replace it whole with page_write. For longer text pages use page_edit. For slides use ## headings and open Present on the Page. For saved screens open Screens on a design, spec or user-journey Page. Pass thread_id or task_id to attach it to that Direct Chat thread or task. For a dashboard use the blocks in page_write. To export, open the Page card and choose More, then Save HTML or PDF. Say why in rationale; you are recorded as its writer. Chat shows the Page card. Don’t paste its text or path.",
     handle: (ctx, args) => {
       const project = pageProjectOf(ctx, args.repo);
       if (project === null) return PAGE_REPO_REFUSAL;
@@ -3332,7 +3337,7 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         const read = ctx.readPages?.get(pageReadKey(project, args.slug));
         if (!read?.shown || read.page.digest !== args.expected_digest || (args.body !== undefined && read.shown !== "all")) return pageChanged();
         const seen = read.page;
-        if ((args.body !== undefined && hiddenPageText(ctx, seen.body)) ||
+        if ((args.body !== undefined && hiddenPageText(ctx, leadPageBody(seen))) ||
             (args.title !== undefined && hiddenPageText(ctx, seen.frontmatter.title))) return hiddenWords;
       }
       const saved = updatePage(project, args.slug, { ...pageFields(args),
@@ -4114,9 +4119,13 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     type Read = { page: Partial<PageRecord> & { digest: string }; section?: string; nextOffset?: number;
       sections: { sectionId: string; sectionDigest: string }[]; links: unknown[]; backlinks: unknown[]; options: unknown[]; returns: unknown[]; truncated?: boolean };
     const raw = result.body as Read & { page: PageRecord };
-    const { body, ...details } = raw.page;
+    const { body: _preview, ...details } = raw.page;
+    const body = pageSource(raw.page);
     const full = raw.section === undefined && raw.nextOffset === undefined && !args.offset && Buffer.byteLength(body) <= LEAD_TOOL_RESULT_CAP_BYTES;
-    const shown: Read = resultView(ctx, name, full ? raw : { ...raw, page: details }, scrub);
+    const app = raw.page.frontmatter.genre === "app";
+    const visible = full && (!app || scanForSecrets(body).length === 0);
+    const shown: Read = resultView(ctx, name, { ...raw, page: visible ? { ...details, body: leadPageBody(raw.page) } : details }, scrub);
+    if (app && shown.page.body !== undefined) shown.page.body = shown.page.body.replaceAll("\0", "/");
     shown.page.digest = raw.page.digest;
     shown.sections.forEach((section, i) => {
       section.sectionId = raw.sections[i]!.sectionId;
@@ -4136,7 +4145,7 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
     if (!fits()) return { ok: false, message: "The page details are too large to read in chat. Open it in Canvas." };
     // Only the text that survived the final wire budget grants an edit. An index grants none.
     for (const read of ctx.readPages!.values()) if (read.page === raw.page) {
-      if (shown.page.body !== undefined) read.shown = "all";
+      if (shown.page.body !== undefined && (!app || shown.page.body === body)) read.shown = "all";
       read.shown ??= new Set<string>();
       if (shown.section !== undefined && read.shown !== "all") read.shown.add(shown.sections[0]!.sectionId);
     }

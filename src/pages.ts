@@ -8,9 +8,9 @@ import { pageReferences, roadmapEmbed } from "./contracts/page-blocks.js";
 import { homedir } from "node:os";
 import { ensureGitViewsRoot, gitViewsRoot } from "./git-views.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
+import { validPageApp } from "./page-app.js";
 import { pageDecision } from "./page-decision.js";
 import { changeSection } from "./page-sections.js";
-import type { SectionChange } from "./contracts/canvas-page.js";
 import { isUtf8 } from "node:buffer";
 import { isDeepStrictEqual } from "node:util";
 import { createHash, randomBytes } from "node:crypto";
@@ -18,7 +18,8 @@ import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, unlink
 import { join } from "node:path";
 import { isMap, isNode, isScalar, parseDocument } from "yaml";
 export { pageBase, pageProjectId } from "./page-history.js";
-import { MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBlocksRequest, type PageFailure, type PageFrontmatter,
+import { PAGE_APP_CSP, PAGE_APP_FALLBACK, type PageApp, type SectionChange,
+  MAX_PAGE_BYTES, PAGE_TOO_LARGE, PAGE_GENRES, PAGE_STATUSES, pageParts, plainPreview, type Backlink, type PageBlocksRequest, type PageFailure, type PageFrontmatter,
   type PageGenre, type PageOption, type PageProject, type PageRead, type PageRecord, type PageReturn, type PageStatus,
   type PageSummary, type ResolvedLink } from "./contracts/canvas-page.js";
 import { readPageRoadmap, readRoadmapBoard, repoVisibleTo, type RoadmapViewerAccess } from "./roadmap-reads.js";
@@ -52,6 +53,7 @@ export function isPageGenre(value: unknown): value is PageGenre {
 }
 
 const TEMPLATES: Record<PageGenre, string> = {
+  app: "",
   note: "# {{title}}\n\n",
   spec: "# {{title}}\n\n## Goal\n\n## Requirements\n\n## Out of scope\n\n## Open questions\n",
   roadmap: "# {{title}}\n\n[[roadmap:board=global view=board]]\n",
@@ -91,6 +93,17 @@ export function pageDraftScope(store: Store, person: string): string {
 
 // Never expose unrecognized YAML or its raw spelling on a read response.
 const headers = new WeakMap<PageRecord, string>();
+// Keep source out of every serializable Page, including cached previews, Git
+// history, live block scans, Library search and the input to static exports.
+const apps = new WeakMap<PageRecord, string>();
+
+export function pageSource(page: PageRecord): string {
+  if (page.frontmatter.genre !== "app") return page.body;
+  const source = apps.get(page);
+  if (source === undefined) throw Error("Read this app again.");
+  return source;
+}
+
 export function pageHeader(page: PageRecord): string {
   const header = headers.get(page);
   if (header === undefined) throw Error("Read this page again.");
@@ -124,10 +137,18 @@ export function parsePage(slug: string, text: string): Result<{ page: PageRecord
   const ids = (key: string, shape: RegExp) => (Array.isArray(data[key])
     ? [...new Set(data[key].filter((one): one is string => typeof one === "string" && shape.test(one)))].slice(0, MAX_ATTACHMENTS) : []);
   const chosen = typeof data["chosen_option"] === "string" && OPTION_KEY.test(data["chosen_option"]) ? data["chosen_option"] : null;
-  const page: PageRecord = { slug, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: match[2] ?? "",
+  const body = match[2] ?? "";
+  if (genre === "app") {
+    if (Buffer.byteLength(text) > MAX_PAGE_BYTES) return pageTooLarge();
+    if (!validPageApp(body) || chosen !== null) {
+      return fail(422, "bad-app", "Use one offline HTML document with <html> and </html>. Keep scripts and styles inline and remove links and forms.");
+    }
+  }
+  const page: PageRecord = { slug, path: "docs/pages/" + slug + ".md", digest: digestOf(text), body: genre === "app" ? PAGE_APP_FALLBACK : body,
     frontmatter: { title, genre, status: status as PageStatus, updated_at: updatedAt, updated_by: str("updated_by"), rationale: str("rationale"), links,
       thread_ids: ids("thread_ids", THREAD_ID), task_ids: ids("task_ids", TASK_ID), chosen_option: chosen } };
-  headers.set(page, text.slice(0, text.length - page.body.length));
+  if (genre === "app") apps.set(page, body);
+  headers.set(page, text.slice(0, text.length - body.length));
   return { ok: true, page };
 }
 
@@ -301,6 +322,19 @@ export function readPage(project: string, slug: unknown): ParsedPage {
   return entry ? entry.parsed : fail(404, "not-found", "No such page in this project.");
 }
 
+export function pageAppDigest(fields: Record<string, unknown>): string | null {
+  return fields.app === "1" && typeof fields.digest === "string" && /^[a-f0-9]{64}$/.test(fields.digest)
+    && typeof fields.project === "string" && /^[a-f0-9]{64}$/.test(fields.project) ? fields.digest : null;
+}
+
+// Base64 keeps even a document full of JSON control characters within a phone
+// frame and prevents an HTML parser from interpreting the response as markup.
+export function readPageApp(repo: string, slug: string, digest: string): PageApp | null {
+  const read = readPage(repo, slug);
+  if (!read.ok || read.page.digest !== digest || read.page.frontmatter.genre !== "app") return null;
+  return { digest, htmlBase64: Buffer.from(pageSource(read.page)).toString("base64"), csp: PAGE_APP_CSP };
+}
+
 function allPages(project: string): PageRecord[] {
   const out: PageRecord[] = [];
   for (const { entry } of scanPages(project)) if (entry?.parsed.ok) out.push(entry.parsed.page);
@@ -309,11 +343,12 @@ function allPages(project: string): PageRecord[] {
 
 export function pageOptions(body: string, genre?: string): PageOption[] {
   // "## A: ..." in a deck is a slide, never a choice to record.
-  if (genre === "deck") return [];
+  if (genre === "deck" || genre === "app") return [];
   return pageParts(body).options.map(({ key, title }) => ({ key, title }));
 }
 
 export type PageWrite = {
+  textOnly?: boolean;
   allowed?: () => boolean;
   prepare?: (before: PageRecord, after: PageRecord) => () => void;
   section?: { change: SectionChange; header: string };
@@ -330,6 +365,7 @@ export type PageWrite = {
 };
 
 function checkWrite(input: PageWrite): PageFailure | null {
+  if (input.textOnly && input.genre === "app") return denied();
   if (typeof input.actor !== "string" || input.actor.trim() === "") return fail(400, "actor-required", "A write names its actor.");
   if (typeof input.rationale !== "string" || input.rationale.trim() === "" || input.rationale.length > 500) return fail(400, "rationale-required", "A write needs a rationale of 1 to 500 characters.");
   if (input.title !== undefined && (typeof input.title !== "string" || input.title.trim() === "" || input.title.length > 200)) return fail(400, "bad-title", "title must be 1 to 200 characters.");
@@ -512,7 +548,7 @@ export function stableHeader(page: PageRecord) {
 }
 
 export function pageContentDigest(page: PageRecord) {
-  return digestOf(JSON.stringify([stableHeader(page), page.body]));
+  return digestOf(JSON.stringify([stableHeader(page), pageSource(page)]));
 }
 
 /** Called only inside withPageLock. Undo publishes the restored content as a new save too. */
@@ -534,6 +570,13 @@ function updateLocked(project: string, slug: string, input: PageWrite): ParsedPa
   const current = readPage(project, slug);
   if (!current.ok) return current;
   const page = current.page, f = page.frontmatter, header = pageHeader(page);
+  if (f.genre === "app" || input.genre === "app") {
+    if (input.textOnly) return denied();
+    if (f.genre !== "app" || (input.genre !== undefined && input.genre !== "app")) {
+      return fail(400, "bad-genre", "Create a separate page to change between text and an app.");
+    }
+    if (input.section || (input.body !== undefined && !input.expectedDigest)) return stale();
+  }
   if (input.section) {
     if (!input.expectedDigest || stableHeader(page) !== input.section.header) return stale();
     const body = changeSection(page.body, input.section.change);
@@ -542,7 +585,7 @@ function updateLocked(project: string, slug: string, input: PageWrite): ParsedPa
     return replaceLockedPage(project, page, { header, body }, input);
   }
   if (input.expectedDigest !== undefined && input.expectedDigest !== page.digest) return stale();
-  const body = input.body ?? page.body;
+  const source = pageSource(page), body = input.body ?? source;
   if (input.chosenOption != null && !pageOptions(body, input.genre ?? f.genre).some(o => o.key === input.chosenOption)) {
     return fail(400, "unknown-option", "Choose an option on this page.");
   }
@@ -554,7 +597,7 @@ function updateLocked(project: string, slug: string, input: PageWrite): ParsedPa
     if (next === undefined || JSON.stringify(next) === JSON.stringify(f[key as keyof typeof fields])) continue;
     changes[key] = Array.isArray(next) && !next.length && key.endsWith("_ids") ? null : next;
   }
-  if (!Object.keys(changes).length && body === page.body) return current;
+  if (!Object.keys(changes).length && body === source) return current;
   return replaceLockedPage(project, page, { header, body }, input, changes);
 }
 
@@ -710,7 +753,7 @@ export function pageView(store: Store, repo: string, project: PageProject, slug:
   if (!read.ok) return read;
   const { page } = read;
   const pages = allPages(repo);
-  return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo(), page, options: pageOptions(page.body, page.frontmatter.genre),
+  return { ok: true, repo, project, canEdit: access.canEdit && !store.isDemo() && page.frontmatter.genre !== "app", page, options: pageOptions(page.body, page.frontmatter.genre),
     returns: pageReturns(store, repo, page, access.person, access.includeUnscoped === true),
     ...pageLinks(store, repo, page, access, now, pages), backlinks: pageBacklinks(repo, slug, pages) };
 }
