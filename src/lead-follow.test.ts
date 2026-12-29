@@ -1,4 +1,5 @@
 import { raceWrite } from "../test/writer-race.js";
+import { subscriptionCredentialKey } from "./converse.js";
 import { historyFor } from "./lead.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -221,6 +222,40 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const sizes = asked.map(one => (JSON.parse(one.context.split("\n")[1]!) as { task: string }[]));
     expect(sizes.map(one => one.length)).toEqual([40, 5]);
     expect(new Set(sizes.flat().map(one => one.task)).size).toBe(45);
+  });
+
+  test("the actual crew turn keeps its task handle, and a title-only change makes no second post or alert", async () => {
+    session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, t0);
+    follow(t0);
+    const id = "build-repo-guard", prompts: string[] = [];
+    const check = (now: Date) => {
+      store.touchRunner("builder-1", now);
+      return runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+        provider: () => ({ config: { provider: "claude-subscription", model: "opus", dailyTurns: 50, weeklyCeilingMicrousd: 0,
+          priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: t0.toISOString(), updatedBy: "operator" }, key: null }),
+        subscriptionRunner: async request => {
+          prompts.push(request.history.filter(m => m.role === "operator").at(-1)?.text ?? "");
+          return { ok: true, answer: { calls: [], text: "Nothing needs you right now.", tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+        },
+      });
+    };
+    file(id, at(1));
+    store.setTaskState(id, "failed", at(1));
+    await check(at(1));
+    await check(at(2));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('"task":"build-repo-guard","active":"build-repo-guard"');
+    expect(prompts[0]).toContain('"title":"Fix build-[path]-guard"');
+    const posted = store.listLeadMessages(thread, 10);
+    expect(posted).toHaveLength(2);
+    expect(notifications()).toHaveLength(1);
+    store.handle.prepare("UPDATE task SET title=?, updated_at=? WHERE id=?").run("A new title", at(3).toISOString(), id);
+    await check(at(3));
+    await check(at(4));
+    expect(prompts).toHaveLength(2);
+    expect(store.listLeadMessages(thread, 10)).toEqual(posted);
+    expect(notifications()).toHaveLength(1);
   });
 
   test("a stall takes the backlog at twenty seconds, urgent first, with one alert", async () => {

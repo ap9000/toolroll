@@ -2394,7 +2394,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(Number(store.handle.prepare("SELECT COUNT(*) AS n FROM lead_turn_evidence").get()?.["n"])).toBe(0);
       expect(parts()).toEqual([]);
       expect(script.documents()).toHaveLength(0);
-      expect(script.texts().at(-1)).toBe(LEAD_FAILURE_COPY.signIn);
+      expect(script.texts().at(-1)).toBe(LEAD_FAILURE_COPY.providerFailed);
       // The same ask, answered: the model is told which records cannot travel and why; only the verified image is sent.
       askForImages(run, "One screenshot follows; five saved captures could not be verified.");
       expect(await pass()).toMatchObject({ ok: true, report: { chatAnswered: 1, problems: [] } });

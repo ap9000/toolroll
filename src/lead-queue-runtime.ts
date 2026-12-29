@@ -7,6 +7,7 @@
  */
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
+import { taskComposerContext } from "./lead-context.js";
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from "./lead.js";
 import { cancelFallenJoinedPhoneWork, livePersonalTurnFor, onLeadQueueMessagesLeft, turnAnsweredMessage, waitingDetailForRow, WILL_BE_READ_NEXT } from "./lead-join.js";
 import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQueueRow } from "./lead-queue.js";
@@ -25,16 +26,15 @@ type ComposerModes = Readonly<Record<string, string>>;
 
 /** The context a lead turn is given for what the person was looking at: the same words for a message sent now and one
  * that waited. Null when the message was sent from the lead's own chat. */
-function leadTurnContext(store: Store, context: LeadQueueContext | null, names: { project: (path: string) => string; modes: ComposerModes }): string | undefined {
-  if (context === null) return undefined;
+function leadTurnContext(store: Store, context: LeadQueueContext | null, names: { project: (path: string) => string; modes: ComposerModes }): Pick<LeadTurnInput, "context" | "contextView"> {
+  if (context === null) return {};
   if (context.task !== undefined) {
     const viewed = context.result === undefined ? null : store.getRun(context.result);
-    const result = viewed === null ? "" : ` The operator is viewing result #${viewed.id} from execution ${store.externalIdFor(viewed.taskRef)}. Use get_result for that exact execution and run when responding to feedback; do not substitute another result.`;
     const mode = context.mode === undefined ? "" : ` ${names.modes[context.mode] ?? ""}`;
-    return `Current task: ${context.task}. Read it with get_task before answering or proposing changes. Read its currentExecution next and bind new actions to that exact execution. Never replace the target of a prior proposal with a newer revision. Keep this turn about that task unless the operator explicitly asks to broaden it.${result}${mode}`;
+    return taskComposerContext(context.task, mode, viewed === null ? null : { run: viewed.id, execution: store.externalIdFor(viewed.taskRef) });
   }
-  if (context.project !== undefined) return `Current project: ${names.project(context.project)} (${context.project}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.`;
-  return undefined;
+  if (context.project !== undefined) return { context: `Current project: ${names.project(context.project)} (${context.project}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` };
+  return {};
 }
 
 /** Refusals before admission that wait (with their words) rather than end the message: what wakes each one is in its
@@ -191,7 +191,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
           if (!queue.bindTurn(claim, turn)) throw new Error("The queued message changed before admission.");
           progress = options.live?.begin(claim.thread, claim.text, turn);
         },
-        ...(context === undefined ? {} : { context }), channel: "console", clock, evidenceRoot: options.evidenceRoot,
+        ...context, channel: "console", clock, evidenceRoot: options.evidenceRoot,
         ...(options.live === undefined ? {} : { onProgress: (event: LeadProgress) => progress?.(event) }),
         // Before every step: still this claim, still this person at this generation and session, still the same projects.
         revalidate: async () => {

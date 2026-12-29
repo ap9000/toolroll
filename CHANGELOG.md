@@ -14,6 +14,8 @@ the older format.
 
 ### Fixed
 
+- **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages and continues after a bad tool call.
+  Automatic crew updates stay quiet when there’s nothing new to report.
 - **Project reads in Lead chat.** If a project folder misses a check, Lead tries again once and tells you if the folder still doesn't answer.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.

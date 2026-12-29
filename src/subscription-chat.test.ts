@@ -54,6 +54,15 @@ describe("subscription chat's isolated harness adapter", () => {
     }
   });
 
+  test("only the provider's own authentication error asks the person to sign in", async () => {
+    const run = (result: string, extra = {}) => performSubscriptionLeadRequest(request("claude-subscription"), async () => ({
+      code: 1, stdout: JSON.stringify({ type: "result", is_error: true, result, ...extra }), stderr: "", timedOut: false, notFound: false,
+    }));
+    expect(await run("Not logged in. Please run /login")).toEqual({ ok: false, problem: "sign-in" });
+    expect(await run("Not logged in.", { parent_tool_use_id: "child" })).toEqual({ ok: false, problem: "status-1" });
+    expect(await run("The login test failed.")).toEqual({ ok: false, problem: "status-1" });
+  });
+
   test("the prompt gives the harness no ambient-state authority", () => {
     const prompt = composeSubscriptionLeadPrompt(request("codex-subscription"));
     expect(prompt).toContain("Do not use any harness tools or inspect the computer");
@@ -95,7 +104,18 @@ describe("subscription chat's isolated harness adapter", () => {
     if (valid.ok) expect(valid.answer.calls).toEqual([{ id: "c1", name: "recap", args: {} }]);
     expect(parseSubscriptionLeadAnswer('{"text":"a","text":"b","calls":[]}')).toMatchObject({ ok: false, problem: "duplicate-key" });
     expect(parseSubscriptionLeadAnswer('{"text":"a","calls":[],"extra":true}')).toMatchObject({ ok: false, problem: "wrong-shape" });
-    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "a", calls: [{ id: "c", name: "recap", argumentsJson: "[]" }] }))).toMatchObject({ ok: false, problem: "bad-tool-call" });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "a", calls: [{ id: "c", name: "recap", argumentsJson: "[]" }] }))).toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.any(String), args: {} }] } });
+    const page = (name: string, length: number) => ({ id: name, name, argumentsJson: JSON.stringify({ body: "a".repeat(length) }) });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [
+      page("page_create", 8901), page("page_write", 8901), page("page_edit", 8901), page("show_control", 8901),
+    ] }))).toMatchObject({ ok: true, answer: { calls: [
+      { args: { body: "a".repeat(8901) } }, { args: { body: "a".repeat(8901) } },
+      { refusal: expect.stringContaining("8 KB"), args: {} }, { refusal: expect.stringContaining("8 KB"), args: {} },
+    ] } });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 33000)] })))
+      .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringMatching(/32 KB.*page_edit/), args: {} }] } });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 65536)] })))
+      .toMatchObject({ ok: false, problem: "over-size" });
   });
 
   test("Codex runs ephemerally in a deleted empty directory with tools, web, apps, rules, and credential env disabled", async () => {

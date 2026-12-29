@@ -13,6 +13,7 @@ import { answeredMessagesInWork, isStrictlyFullerWork, readLeadWork, WAITING_FOR
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { leadConfigFor } from "./project-lead.js";
 import {
+  AUTOMATIC_LEAD_WORK,
   LEAD_FOLLOW_MESSAGE,
   LEAD_JOIN_PENDING_PREFIX,
   LEAD_JOIN_SENT_PREFIX,
@@ -202,9 +203,9 @@ function runningTurnMetaOf(store: Store, turn: LeadTurn): RunningTurnJoinMeta {
   if (live !== undefined && live.generation === turn.generation) return live;
   const session = store.getLeadSession(turn.session);
   const thread = store.getLeadThread(turn.thread);
-  const automatic = store.handle.prepare(
-    "SELECT 1 FROM lead_message WHERE turn = ? AND role = 'operator' AND activity = 'Automatic update' LIMIT 1",
-  ).get(turn.id) !== undefined;
+  const automatic = store.handle.prepare("SELECT 1 FROM mate_turn WHERE id=? AND work=?").get(turn.id, AUTOMATIC_LEAD_WORK) !== undefined
+    || store.handle.prepare("SELECT 1 FROM lead_message WHERE thread=? AND turn=? AND role='operator' AND activity='Automatic update' LIMIT 1")
+      .get(turn.thread, turn.id) !== undefined;
   const step = store.handle.prepare(
     "SELECT provider, model FROM chat_turn WHERE mate_turn = ? ORDER BY id DESC LIMIT 1",
   ).get(turn.id) as { provider?: unknown; model?: unknown } | undefined;
@@ -424,13 +425,14 @@ export function takeJoinableMessages(
   const taken = store.transact(() => {
     const db = store.handle;
     // 1. Fresh turn check: still running at this exact generation, same approver/session/thread, not a team thread.
-    const turnRow = db.prepare(`SELECT id, approver, session, thread, state, generation FROM mate_turn
+    const turnRow = db.prepare(`SELECT id, approver, session, thread, state, generation, work FROM mate_turn
       WHERE id = ? AND generation = ? AND state = 'running'
         AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = mate_turn.thread)`).get(meta.turnId, meta.generation) as Record<string, unknown> | undefined;
     if (turnRow === undefined) return [];
     if (String(turnRow["approver"]) !== who.name || Number(turnRow["session"]) !== meta.session || Number(turnRow["thread"]) !== meta.thread) return [];
     // Belt and suspenders: never join into an automatic update turn.
-    if (db.prepare("SELECT 1 FROM lead_message WHERE turn = ? AND role = 'operator' AND activity = 'Automatic update' LIMIT 1").get(meta.turnId) !== undefined) return [];
+    if (turnRow["work"] === AUTOMATIC_LEAD_WORK || db.prepare("SELECT 1 FROM lead_message WHERE thread=? AND turn=? AND role='operator' AND activity='Automatic update' LIMIT 1")
+      .get(meta.thread, meta.turnId) !== undefined) return [];
 
     // 2. Fresh principal, session, and thread checks.
     if (!reproveApprover(store, who).ok) return [];

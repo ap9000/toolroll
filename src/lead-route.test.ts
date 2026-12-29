@@ -397,13 +397,18 @@ describe("a failed reply saves its exact cause (v158)", () => {
 
   test.each([
     [{ ok: false as const, problem: "not-found" }, "provider-error", "not-installed", LEAD_FAILURE_COPY.notInstalled],
-    [{ ok: false as const, problem: "status-1" }, "provider-error", "sign-in", LEAD_FAILURE_COPY.signIn],
+    [{ ok: false as const, problem: "sign-in" }, "provider-error", "sign-in", LEAD_FAILURE_COPY.signIn],
+    [{ ok: false as const, problem: "status-1" }, "provider-error", null, LEAD_FAILURE_COPY.providerFailed],
+    [{ ok: false as const, problem: "session-crashed" }, "provider-error", null, LEAD_FAILURE_COPY.providerFailed],
+    [{ ok: false as const, problem: "bad-tool-call" }, "malformed-reply", null, LEAD_FAILURE_COPY.unreadable],
+    [{ ok: false as const, problem: "not-json" }, "malformed-reply", null, LEAD_FAILURE_COPY.unreadable],
     [{ ok: false as const, problem: "malformed-reply" }, "malformed-reply", null, LEAD_FAILURE_COPY.unreadable],
     [{ ok: false as const, problem: "timeout", quiet: true }, "timeout", "timeout-silent", LEAD_FAILURE_COPY.tooLong],
     [{ ok: false as const, problem: "timeout", quiet: false }, "timeout", "timeout-output", LEAD_FAILURE_COPY.tooLong],
     [{ ok: false as const, problem: "timeout" }, "timeout", null, LEAD_FAILURE_COPY.tooLong],
   ])("%j → %s / %s", async (problem, reason, detail, words) => {
-    const { turn, step } = await fails(problem);
+    const { turn, step, live } = await fails(problem);
+    expect(live).toBe(words);
     expect(turn.failureReason).toBe(reason);
     expect(turn.failureDetail).toBe(detail);
     expect(step).toBe(detail);
@@ -411,9 +416,22 @@ describe("a failed reply saves its exact cause (v158)", () => {
     expect(leadFailureText(turn.failureReason, turn.failureDetail ?? null)).toBe(words);
   });
 
-  test("a turn saved before v158 (no detail) reads as it did", () => {
-    expect(leadFailureText("provider-error")).toBe(LEAD_FAILURE_COPY.refused);
-    expect(leadFailureText("provider-error", null)).toBe(LEAD_FAILURE_COPY.refused);
+  test("subscription diagnostics keep only the fixed problem code", async () => {
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await fails({ ok: false, problem: "bad-tool-call" });
+      await fails({ ok: false, problem: "status-1 /Users/private/credentials" });
+      const lines = log.mock.calls.map(([line]) => String(line)).filter(line => line.includes("lead.subscription-failed"));
+      expect(lines).toEqual([expect.stringMatching(/problem=bad-tool-call\s*$/), expect.stringMatching(/problem=unknown\s*$/)]);
+      expect(lines.join("")).not.toContain("private");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("a failure without a saved detail makes no sign-in claim", () => {
+    expect(leadFailureText("provider-error")).toBe(LEAD_FAILURE_COPY.providerFailed);
+    expect(leadFailureText("provider-error", null)).toBe(LEAD_FAILURE_COPY.providerFailed);
   });
 });
 

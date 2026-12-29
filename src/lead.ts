@@ -1,4 +1,5 @@
 import { chatMicrousd } from "./reported-usage.js";
+import { crewChanges, type CrewFact } from "./lead-crew.js";
 import { automaticTitle } from "./lead-display.js";
 /**
  * The lead's turn engine (mate arc §3): one reservation for the whole
@@ -36,6 +37,7 @@ import {
   type JoinedQueueMessage,
   type RunningTurnJoinMeta,
 } from "./lead-join.js";
+import { logEvent } from "./log.js";
 import { LEAD_FAILURE_COPY, leadFailureText } from "./lead-failure-copy.js";
 import { createLeadWorkLog, type LeadWorkSeed } from "./lead-work.js";
 import { readLeadWork, type LeadWorkPart } from "./lead-work-read.js";
@@ -44,7 +46,7 @@ import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
 import { writerFree } from "./loop-yield.js";
 import { writeOrWait } from "./busy-retry.js";
-import { briefly, isDatabaseBusy, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
+import { briefly, isDatabaseBusy, AUTOMATIC_LEAD_WORK, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
 import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
@@ -81,7 +83,7 @@ import { scanForSecrets } from "./evidence.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
 import { livePin, reconcileStaleChatPricePin } from "./model-catalog.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
-import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, isLeadTool, leadViewContextFor, projectLabelForLead, redactForLead } from "./lead-tools.js";
+import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, isLeadTool, leadTaskIdentifier, leadViewContextFor, projectLabelForLead, redactForLead } from "./lead-tools.js";
 import {
   composeSubscriptionFollowUpMessage,
   composeSubscriptionLeadPrompt,
@@ -94,7 +96,7 @@ import {
   type SubscriptionLeadSession,
   type SubscriptionLeadSessionFactory,
 } from "./subscription-chat.js";
-import { LEAD_REPLY_LIMITS, leadContextData, leadContextDelta, localTimeOf, type LeadChannel } from './lead-context.js';
+import { LEAD_REPLY_LIMITS, leadContextData, leadContextDelta, localTimeOf, type ContextView, type LeadChannel } from './lead-context.js';
 import type { LeadContextBundle } from './contracts/lead-context.js';
 import { autoResolveHarnessProblemsOnSuccess } from "./harness-problems.js";
 import { formatLiveBudgetStatus } from "./agent-limits.js";
@@ -158,6 +160,8 @@ const LEAD_HISTORY_MAX_MESSAGES = 40;
 
 export type LeadTurnInput = {
   automatic?: true;
+  crewFacts?: readonly CrewFact[];
+  metCommitment?: true;
   /** Roots in this follow delivery. Ordinary replies retain the full catch-up. */
   updateTasks?: readonly string[];
   /** The stuck ones among them, which the lead may set going once more (lead-unstick.ts). */
@@ -188,6 +192,7 @@ export type LeadTurnInput = {
    * visible thread so a task-scoped composer still reads like a normal
    * conversation. */
   context?: string;
+  contextView?: ContextView;
   /** Exact image from the transport record of the message being answered. */
   replyImage?: import("./result-review.js").FeedbackImage;
   fetcher?: typeof fetch;
@@ -644,6 +649,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   try {
 
   const message = input.message.trim();
+  const crew = input.automatic === true && message.startsWith("Automatic crew update") && input.queuedMessageId === undefined;
+  const lastAct = crew ? Number(store.handle.prepare("SELECT MAX(id) AS id FROM task_act").get()?.["id"] ?? 0) : 0;
   if (message === "" || message.length > LEAD_MESSAGE_MAX_CHARS) return refuse("empty-message");
   // Secrets refuse BEFORE any row or request exists — nothing stored, nothing sent.
   if (scanForSecrets(message).length > 0) return refuse("secret-in-message");
@@ -718,7 +725,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     provider: config.provider,
     mainModel: config.model,
     message,
-    hasContext: input.context !== undefined,
+    hasContext: crew || input.context !== undefined,
     hasReplyImage: input.replyImage !== undefined || (input.images !== undefined && input.images.length > 0),
     askOpen: quickOn && leadAskAwaitsAnswer(store, thread.id, clock()),
     quickModel,
@@ -736,12 +743,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   store.sweepStaleLeadTurns(now);
 
   const view = leadViewContextFor(store, who);
+  const taskIdentifier = (id: string) => leadTaskIdentifier(store, view, id);
   const buildContextSnapshot = (at: Date, excludeMemoryMessageId?: number) => leadContextData(store, who.repos, at, {
     owner: who.name,
     projectOnly: who.scope === "restricted",
     thread: thread.id,
     ...(input.updateTasks ? { updateTasks: input.updateTasks } : { query: message }),
     ...(excludeMemoryMessageId === undefined ? {} : { excludeMemoryMessageId }),
+    taskIdentifier,
     redact: text => redactForLead(text, view),
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
     ...(input.integrations === undefined ? {} : { integrations: input.integrations }),
@@ -763,7 +772,17 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
   // A team room names who wrote each message; a person's own queued message is just theirs.
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
-  const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
+  const context = () => {
+    const redact = (text: string) => redactForLead(text, view);
+    if (input.contextView) return input.contextView(redact, taskIdentifier);
+    const raw = input.context ?? "";
+    if (liveThread.scope.kind === "task") {
+      const prefix = "Current task: " + liveThread.scope.key + ".";
+      if (raw.startsWith(prefix)) return "Current task: " + taskIdentifier(liveThread.scope.key) + "." + redact(raw.slice(prefix.length));
+    }
+    return redact(raw);
+  };
+  const historyMessage = input.context === undefined ? authoredMessage : context() + "\n\n" + authoredMessage;
   const turnImages = input.images !== undefined && input.images.length > 0 ? input.images : undefined;
   const rawHistory: LeadHistoryMessage[] = carryQuickState
     ? [...handoff.carriedHistory]
@@ -1001,6 +1020,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         if (Number(reboundReceipt.changes) !== 1) throw new Error("The request receipt changed before handoff.");
       }
       messageId = handoff.operatorMessageId;
+    } else if (crew) {
+      // Even an internal prompt advances thread position and the phone's last-message cursor.
+      // Keep it off the timeline until there is a reply to pair it with.
+      store.saveLeadTurnWork(turnId, started.generation, AUTOMATIC_LEAD_WORK);
+      messageId = 0;
     } else if (input.queuedMessageId === undefined) {
       messageId = store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: input.queuedText ?? message, ...(input.automatic ? { activity: "Automatic update" } : message === LEAD_FOLLOW_MESSAGE ? { activity: "Person" } : {}) }, now);
     } else {
@@ -1011,7 +1035,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       messageId = input.queuedMessageId;
     }
     if (handoff === undefined) {
-      input.onAdmitted?.(turnId, messageId);
+      input.onAdmitted?.(turnId, crew ? undefined : messageId);
       if (request !== undefined) store.replay({ idempotencyKey: `mate-send:${session.id}:${request}`, actor: who.name, at: now }, "mate-send", () => ({ digest, turn: turnId }));
     }
     return { ok: true as const, turnId, messageId, generation: started.generation };
@@ -1107,7 +1131,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
   };
   try {
-  const progress = (event: LeadProgress): void => { work.push(event); try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
+  const progress = (event: LeadProgress): void => { work.push(event); if (crew && event.kind === "text") return; try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
   progress({ kind: "started", turn: turnId });
   /** Text that looked like a secret was held back: every preview closes, once (responsive-chat.md §2.1). */
   let blockedSaid = false;
@@ -1634,21 +1658,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       if (!direct) {
         // The exact cause, saved (v158): what a later reader shows, and what the next timeout diagnosis reads.
         const quiet = "quiet" in result ? result.quiet : undefined;
-        const detail: LeadFailureDetail | null = result.problem === "timeout" ? (quiet === true ? "timeout-silent" : quiet === false ? "timeout-output" : null)
-          : result.problem === "not-found" ? "not-installed" : result.problem === "malformed-reply" ? null : "sign-in";
-        const unknown = result.problem === "timeout" && subscriptionProvider === "gemini-subscription" && !keyFreeGemini;
-        finishStep({ state: "failed", failureReason: result.problem === "timeout" ? "timeout" : result.problem === "malformed-reply" ? "malformed-reply" : "provider-error", settledMicrousd: unknown ? null : 0, unknownSpend: unknown, failureDetail: detail });
+        const problem = result.problem;
+        const unreadable = ["malformed-reply", "bad-tool-call", "over-size", "not-utf8", "too-deep", "duplicate-key",
+          "not-json", "not-an-object", "wrong-shape", "over-cap"].includes(problem);
+        const known = unreadable || ["timeout", "not-found", "sign-in", "session-error", "session-crashed",
+          "session-closed", "status-eval-dispatch-limit", "codex-home-failed", "no-thread-id", "no-conversation-id"].includes(problem)
+          || /^status--?[0-9]{1,3}$/.test(problem);
+        logEvent("warn", "lead.subscription-failed", { problem: known ? problem : "unknown" }, { now: clock() });
+        const detail: LeadFailureDetail | null = problem === "timeout" ? (quiet === true ? "timeout-silent" : quiet === false ? "timeout-output" : null)
+          : problem === "not-found" ? "not-installed" : problem === "sign-in" ? "sign-in" : null;
+        const unknown = problem === "timeout" && subscriptionProvider === "gemini-subscription" && !keyFreeGemini;
+        const reason = unreadable ? "malformed-reply" : "provider-error";
+        finishStep({ state: "failed", failureReason: problem === "timeout" ? "timeout" : reason, settledMicrousd: unknown ? null : 0, unknownSpend: unknown, failureDetail: detail });
         queueStepLedger(null);
-        const message =
-          result.problem === "not-found"
-            ? LEAD_FAILURE_COPY.notInstalled
-            : result.problem === "timeout"
-              ? LEAD_FAILURE_COPY.tooLong
-              : result.problem === "malformed-reply"
-                ? LEAD_FAILURE_COPY.unreadable
-                : LEAD_FAILURE_COPY.signIn;
-        if (result.problem === "timeout") return timedOut(unknown, detail);
-        return fail(result.problem === "malformed-reply" ? "malformed-reply" : "provider-error", message, false, detail);
+        if (problem === "timeout") return timedOut(unknown, detail);
+        return fail(reason, leadFailureText(reason, detail), false, detail);
       }
       if (result.problem.startsWith("status-")) {
         // The provider ANSWERED with an error: nothing billed for this step.
@@ -1671,7 +1695,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const answer: LeadProviderAnswer = { ...result.answer, calls: result.answer.calls.map(one => {
       const meant = unwrapLeadCall(one);
       // A name that is no tool stays a `use_tool` call, which the dispatcher refuses and the model can correct.
-      return isLeadTool(meant.name) ? meant : one;
+      return isLeadTool(meant.name) ? meant : one.name === LEAD_USE_TOOL.name ? one
+        : { id: one.id, name: LEAD_USE_TOOL.name, args: {}, refusal: "That tool isn't available. Use find_tools to check the name." };
     }) };
     const halted = answer.stopReason === "refusal" || answer.stopReason === "max_tokens" || answer.stopReason === "schema_enforcement_failed";
     // The streamed reply's finished narration beside tool calls, once, secret-checked whole.
@@ -1844,9 +1869,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       break;
     }
     if (answer.calls.length > LEAD_MAX_CALLS_PER_STEP) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
-    for (const call of answer.calls) {
-      if (!isLeadTool(call.name) && call.name !== LEAD_USE_TOOL.name) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
-    }
     history.push(assistantEntry(answer.calls));
     const foundBeforeStep = direct ? new Set(findTools.found) : null;
     for (const [index, call] of answer.calls.entries()) {
@@ -1906,7 +1928,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const activity = `${activitySummary(totalReads(), proposals, totalSteps(), cacheKnown && tokensIn > 0 ? Math.min(1, cacheRead / tokensIn) : null)}${routed === null ? "" : ` · ${routed}`}`;
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
   const said = { text: reply, activity: withDetails(activity), work: savedWork() };
-  const finalized = await writeOrWait(store, () => store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: said }, now), deadlineLeft());
+  const outcome = { state: "answered" as const, settledMicrousd: settled, tokensIn, tokensOut };
+  const postAnswer = () => store.finalizeLeadTurn(turnId, started.generation, { ...outcome, message: said }, now);
+  const postCrewUpdate = () => store.transact(() => {
+    const news = crewChanges(store, thread.id, who.name, who.repos, input.crewFacts, lastDeliveredContextData, lastAct);
+    const post = input.metCommitment || proposals || news.acted || news.changed.length || dispatcher.changed()
+      || store.handle.prepare("SELECT 1 FROM lead_ask WHERE turn=?").get(turnId)
+      || store.handle.prepare("SELECT 1 FROM lead_turn_page_ref WHERE turn=? LIMIT 1").get(turnId);
+    if (!post) return store.finalizeLeadTurn(turnId, started.generation, { ...outcome, quietWork: checkpointWork() }, now);
+    if (!stillOurs()) return false;
+    store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: message, activity: automaticTitle() }, now);
+    if (!postAnswer()) throw Error("Crew update lost its turn.");
+    for (const change of news.changed) store.recordAction({ ...change, at: now.toISOString(), source: "work" });
+    return true;
+  });
+  const finalized = await writeOrWait(store, crew ? postCrewUpdate : postAnswer, deadlineLeft());
   if (!finalized) return interruptedFor(turnId);
   if (joinedPhoneMessages.length > 0) {
     try { notifyPhoneAnswersForTurn(store, turnId, now); } catch { /* notification is advisory */ }

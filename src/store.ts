@@ -295,6 +295,7 @@ export type LeadAsk = { turn: number; thread: number; question: string; options:
 export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
+export const AUTOMATIC_LEAD_WORK = JSON.stringify({ v: 1, ms: 0, parts: [], automatic: true });
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
 export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
 /** Earlier automatic crew-update prompt text, kept so older rows are still excluded as owner answers (leadAskState). */
@@ -7188,7 +7189,7 @@ export class Store {
 
   /** Group and filter BEFORE the family limit; hydrate only that page's
    * exact versions, never all tasks followed by a JavaScript slice. */
-  taskFamiliesAdmitted(admitted: readonly string[] | null, includeUnplaced: boolean, options: { limit?: number; states?: readonly TaskState[]; order?: "created" | "updated" } = {}): TaskFamily[] {
+  taskFamiliesAdmitted(admitted: readonly string[] | null, includeUnplaced: boolean, options: { limit?: number; offset?: number; states?: readonly TaskState[]; order?: "created" | "updated" } = {}): TaskFamily[] {
     const projection = this.taskFamilyProjection(admitted, includeUnplaced);
     const order = options.order === "updated" ? "updated_at" : "created_at";
     const rows = this.getAll(`${projection.sql}, selected AS MATERIALIZED (
@@ -7196,11 +7197,11 @@ export class Store {
           -- A put-away family (v145) is out of every list, before the page is cut.
           AND NOT EXISTS (SELECT 1 FROM task_archive WHERE task_archive.task_ref = ordered.ref_id)
           ${options.states === undefined ? "" : `AND state IN (${options.states.map(() => "?").join(",")})`}
-        ORDER BY ${order} DESC, ref_id DESC LIMIT ?
+        ORDER BY ${order} DESC, ref_id DESC LIMIT ? OFFSET ?
       ) SELECT task.*, members.repo, members.ref_id, members.root_ref, members.broken
       FROM selected JOIN members ON members.root_ref = selected.root_ref
       JOIN task ON task.id = members.id
-      ORDER BY selected.${order} DESC, selected.ref_id DESC, members.ref_id`, ...projection.params, ...(options.states ?? []), Math.max(1, Math.floor(options.limit ?? 201)));
+      ORDER BY selected.${order} DESC, selected.ref_id DESC, members.ref_id`, ...projection.params, ...(options.states ?? []), Math.max(1, Math.floor(options.limit ?? 201)), Math.max(0, Math.floor(options.offset ?? 0)));
     const grouped = new Map<number, Record<string, unknown>[]>();
     for (const row of rows) {
       const root = Number(row["root_ref"]);
@@ -13256,7 +13257,7 @@ export class Store {
           AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at OR
             (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
         ORDER BY m.id DESC LIMIT 1`, message.thread);
-      if (previous) {
+      if (previous && (previous["turn"] === null || this.leadAskOpen(Number(previous["turn"]), now) === null)) {
         // Keep the owning turns of unresolved proposals even when the older
         // message later falls outside a client's bounded history window.
         const carried = /^earlier=\d+,([\d,]+)$/.exec(String(previous["activity"]).split("\n", 2)[1] ?? "");
@@ -13591,6 +13592,7 @@ export class Store {
       failureMessage?: string;
       /** Answered turns: the assistant row, written in the same transaction as the promotion. A timed-out or failed turn's saved notice. */
       message?: { text: string; activity: string; work?: string | null };
+      quietWork?: string;
       /** A timed-out turn keeps what its completed, validated tool calls proposed (its drafts go pending with its notice). */
       keepProposals?: boolean;
       /** Atomic quick-to-main handoff: skip queue settlement because the caller rebinds all rows to main in the same transaction. */
@@ -13603,7 +13605,7 @@ export class Store {
       const before = this.getOne("SELECT reserved_microusd AS reserved, session, thread, work FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')", id, generation);
       if (before === undefined) return false;
       const settled = outcome.unknownSpend === true ? Math.max(Number(before["reserved"]), outcome.settledMicrousd) : outcome.settledMicrousd;
-      const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ?, work = NULL WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), id, generation);
+      const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ?, work = ? WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), outcome.quietWork ?? null, id, generation);
       if (Number(changed.changes) !== 1) return false;
       this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", settled, Number(before["session"]));
       if (outcome.state === "answered") {
@@ -13765,7 +13767,7 @@ export class Store {
         this.settleLeadQueueForTurn(id, "failed", "crashed", null, now, optStr(row["work"]), null);
         const open = this.exists("SELECT 1 AS hit FROM lead_thread WHERE id = ? AND closed_at IS NULL", Number(row["thread"]));
         if (open) {
-          const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
+          const automatic = row["work"] === AUTOMATIC_LEAD_WORK || this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
           if (!automatic || kept) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
             text: leadTimeoutNotice(kept > 0), activity: automatic ? "Automatic update" : null, work: automatic ? null : optStr(row["work"]) }, now);
         }

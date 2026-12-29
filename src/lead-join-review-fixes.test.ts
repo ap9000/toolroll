@@ -258,11 +258,11 @@ describe("review1 joined-message and Stop fixes", () => {
     expect(savedWork!.parts.map(p => p.kind)).toEqual(["say", "message"]);
     expect(savedWork!.parts[1]).toMatchObject({ kind: "message", message: msgBId, text: "Now verify rollback steps" });
     // True failure reason stays on the assistant row below B.
-    expect(assistant!.text).toBe(LEAD_FAILURE_COPY.signIn);
+    expect(assistant!.text).toBe(LEAD_FAILURE_COPY.providerFailed);
 
     // Opening A got its answer -> answered; joined B got NO answer -> failed (delivered with no answer, NEVER answered, NEVER not_sent!).
     expect(queue.get(sentA.message)).toMatchObject({ status: "answered", error: null });
-    expect(queue.get(msgBId)).toMatchObject({ status: "failed", error: LEAD_FAILURE_COPY.signIn });
+    expect(queue.get(msgBId)).toMatchObject({ status: "failed", error: LEAD_FAILURE_COPY.providerFailed });
     expect(queue.get(msgBId)!.turnId).not.toBeNull();
 
     // iPhone chatRead reflects exact truthful delivery for both A and B, and preserves full 2,806-char answer.
@@ -273,7 +273,7 @@ describe("review1 joined-message and Stop fixes", () => {
     const phoneB = phoneRead.messages.find(m => m.id === msgBId);
     expect(phoneB?.delivery?.state).not.toBe("answered");
     expect(phoneB?.delivery?.state).not.toBe("not_sent");
-    expect(phoneB?.delivery?.detail).toContain(LEAD_FAILURE_COPY.signIn);
+    expect(phoneB?.delivery?.detail).toContain(LEAD_FAILURE_COPY.providerFailed);
     const phoneAsst = phoneRead.messages.find(m => m.role === "assistant")!;
     expect(phoneAsst.work?.parts[0]?.text).toBe(longAnswer);
 
@@ -296,7 +296,7 @@ describe("review1 joined-message and Stop fixes", () => {
     const engineB = engineView.queued.find(q => q.id === msgBId);
     expect(engineB).toBeDefined();
     expect(engineB!.status).not.toBe("failed");
-    expect(engineB!.detail).toBe(LEAD_FAILURE_COPY.signIn);
+    expect(engineB!.detail).toBe(LEAD_FAILURE_COPY.providerFailed);
 
     // Never auto-resends B on subsequent drains!
     await runtime.drain();
@@ -308,7 +308,7 @@ describe("review1 joined-message and Stop fixes", () => {
       { role: "operator", text: "Write the full 2,806-char audit" },
       { role: "assistant", text: longAnswer, calls: [] },
       { role: "operator", text: "Now verify rollback steps" },
-      { role: "assistant", text: LEAD_FAILURE_COPY.signIn, calls: [] },
+      { role: "assistant", text: LEAD_FAILURE_COPY.providerFailed, calls: [] },
     ]);
 
     chat.chatSend(phone, { thread: { kind: "lead" }, text: "Now verify rollback steps", idempotencyKey: UUID(3) });

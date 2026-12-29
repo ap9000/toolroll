@@ -23,7 +23,7 @@ import { StringDecoder } from "node:string_decoder";
 import {
   LEAD_MAX_CALLS_PER_STEP,
   LEAD_STEP_TEXT_CAP_BYTES,
-  LEAD_TOOL_CALL_CAP_BYTES,
+  LEAD_TOOL_CALL_CAP_BYTES, LEAD_PAGE_CALL_BYTES, LEAD_CALLS_BYTES, readLeadCall,
   LEAD_TOOL_CALL_ID_CAP_BYTES,
   strictJsonParse,
   tokenCount,
@@ -34,7 +34,7 @@ import {
   type LeadToolSchema,
 } from "./converse.js";
 import { resolveChildEnv, run } from "./exec.js";
-import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_SIGNED_OUT, claudeModelArgs, ensureFixedEmptyDir, ensureStaticPromptFile, type CommandRunner } from "./claude-print.js";
+import { CLAUDE_NO_TOOLS_ARGS, claudeModelArgs, ensureFixedEmptyDir, ensureStaticPromptFile, type CommandRunner } from "./claude-print.js";
 import { claudeStreamReader, geminiStreamReader } from "./lead-progress.js";
 import { resolveExecutable } from "./attest.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
@@ -101,7 +101,11 @@ export type SubscriptionLeadRunner = (
 ) => Promise<{ ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string; quiet?: boolean }>;
 
 
-const RESPONSE_CAP_BYTES = 65_536;
+const SIGNED_OUT = /\b(?:not (?:logged|signed) in|please (?:run \/login|log in|sign in)|(?:access|refresh) token (?:has )?expired|authentication failed|authentication_error)\b/i;
+const exitProblem = (code: number | null, stderr: string) =>
+  SIGNED_OUT.test(stderr) ? "sign-in" : code === null ? "session-crashed" : "status-" + code;
+
+const RESPONSE_CAP_BYTES = LEAD_CALLS_BYTES;
 
 export function subscriptionLeadOutputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown> {
   return {
@@ -118,7 +122,8 @@ export function subscriptionLeadOutputSchema(tools: readonly LeadToolSchema[]): 
           properties: {
             id: { type: "string", minLength: 1, maxLength: LEAD_TOOL_CALL_ID_CAP_BYTES },
             name: { type: "string", enum: tools.map(tool => tool.name).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)) },
-            argumentsJson: { type: "string", maxLength: LEAD_TOOL_CALL_CAP_BYTES },
+            argumentsJson: { type: "string", maxLength: tools.some(tool => tool.name === "page_create" || tool.name === "page_write")
+              ? LEAD_PAGE_CALL_BYTES : LEAD_TOOL_CALL_CAP_BYTES },
           },
           required: ["id", "name", "argumentsJson"],
           additionalProperties: false,
@@ -264,22 +269,9 @@ export function parseSubscriptionLeadAnswer(
   }
   const calls: LeadToolCall[] = [];
   for (const raw of body["calls"]) {
-    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return { ok: false, problem: "bad-tool-call" };
-    const call = raw as Record<string, unknown>;
-    if (!exactKeys(call, ["id", "name", "argumentsJson"])) return { ok: false, problem: "bad-tool-call" };
-    if (typeof call["id"] !== "string" || call["id"] === "" || Buffer.byteLength(call["id"], "utf8") > LEAD_TOOL_CALL_ID_CAP_BYTES) {
-      return { ok: false, problem: "bad-tool-call" };
-    }
-    if (typeof call["name"] !== "string" || call["name"] === "" || call["name"].length > 64 || typeof call["argumentsJson"] !== "string") {
-      return { ok: false, problem: "bad-tool-call" };
-    }
-    const argumentsBytes = Buffer.from(call["argumentsJson"], "utf8");
-    if (argumentsBytes.byteLength > LEAD_TOOL_CALL_CAP_BYTES) return { ok: false, problem: "bad-tool-call" };
-    const args = strictJsonParse(argumentsBytes, LEAD_TOOL_CALL_CAP_BYTES, 6);
-    if (!args.ok || typeof args.value !== "object" || args.value === null || Array.isArray(args.value)) return { ok: false, problem: "bad-tool-call" };
-    const normalized = { id: call["id"], name: call["name"], args: args.value as Record<string, unknown> };
-    if (Buffer.byteLength(JSON.stringify(normalized), "utf8") > LEAD_TOOL_CALL_CAP_BYTES) return { ok: false, problem: "bad-tool-call" };
-    calls.push(normalized);
+    const call = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+    const valid = exactKeys(call, ["id", "name", "argumentsJson"]) && typeof call["argumentsJson"] === "string";
+    calls.push(readLeadCall(calls, call["id"], call["name"], valid ? call["argumentsJson"] : null));
   }
   const tokensIn = typeof usage.tokensIn === "number" && tokenCount(usage.tokensIn) ? usage.tokensIn : 0;
   const tokensOut = typeof usage.tokensOut === "number" && tokenCount(usage.tokensOut) ? usage.tokensOut : 0;
@@ -658,12 +650,22 @@ export async function performSubscriptionLeadRequest(
       if (billing !== null) noteLimits({ provider: "claude", plan: null, windows: [], partial: true, billing });
       billingReported = billing;
     }
-    if (result.code !== 0) return { ok: false, problem: `status-${result.code}` };
+    const resultText = command === "claude" && streaming ? lastResultLine(result.stdout) : result.stdout;
+    if (command === "claude" && SIGNED_OUT.test(resultText)) {
+      const event = strictJsonParse(Buffer.from(resultText), RESPONSE_CAP_BYTES, 12);
+      if (event.ok && event.value && typeof event.value === "object") {
+        const body = event.value as Record<string, unknown>;
+        if (primaryResultEvent(body) && body["is_error"] === true && typeof body["result"] === "string" && SIGNED_OUT.test(body["result"])) {
+          return { ok: false, problem: "sign-in" };
+        }
+      }
+    }
+    if (result.code !== 0) return { ok: false, problem: exitProblem(result.code, result.stderr) };
     const output = request.provider === "codex-subscription"
       ? codexOutput(result.stdout)
       : request.provider === "gemini-subscription" || request.provider === "grok-subscription"
         ? (geminiPreview ? (command === "gemini" ? geminiCliOutput(result.stdout) : genericJsonOutputWithConversation(result.stdout, true)) : genericJsonOutput(result.stdout))
-        : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
+        : claudeOutput(resultText, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
     const effectiveReport: ProviderReport | null = output.report === null
       ? null
@@ -945,9 +947,9 @@ function createClaudeStreamSession(
 
     if (event["is_error"] === true) {
       const errText = typeof event["result"] === "string" ? event["result"] : "";
-      if (current.stepNumber === 1 && CLAUDE_SIGNED_OUT.test(errText)) {
+      if (SIGNED_OUT.test(errText)) {
         broken = true;
-        failActive({ ok: false, problem: "status-1", fallbackEligible: false });
+        failActive({ ok: false, problem: "sign-in", fallbackEligible: false });
         void teardownChild();
         return;
       }
@@ -970,7 +972,7 @@ function createClaudeStreamSession(
         : output.report;
     const parsed = parseSubscriptionLeadAnswer(output.text, { ...output, report: effectiveReport });
     if (!parsed.ok) {
-      failActive({ ok: false, problem: "malformed-reply", fallbackEligible: false });
+      failActive({ ok: false, problem: parsed.problem, fallbackEligible: false });
       return;
     }
     failActive({ ok: true, answer: { ...parsed.answer, billingReported: billing } });
@@ -1249,7 +1251,7 @@ function createCodexResumeSession(
       if (result.notFound) return { ok: false, problem: "not-found", fallbackEligible: false };
       if (result.code !== 0) {
         broken = true;
-        return { ok: false, problem: `status-${result.code}`, fallbackEligible: resuming };
+        return { ok: false, problem: exitProblem(result.code, result.stderr), fallbackEligible: resuming };
       }
       const output = codexOutputWithThread(result.stdout);
       if (output.threadId !== null) threadId = output.threadId;
@@ -1336,7 +1338,7 @@ function createAgyConversationSession(
       if (result.notFound) return { ok: false, problem: "not-found", fallbackEligible: false };
       if (result.code !== 0) {
         broken = true;
-        return { ok: false, problem: `status-${result.code}`, fallbackEligible: resuming };
+        return { ok: false, problem: exitProblem(result.code, result.stderr), fallbackEligible: resuming };
       }
       const output = genericJsonOutputWithConversation(result.stdout, stepInput.request.onText !== undefined);
       if (output.conversationId !== null) conversationId = output.conversationId;

@@ -69,12 +69,13 @@ type LeadDispatcher<Ended> = {
   /** One call, start to finish: what the model reads back, or how the turn ended while it waited. */
   call: (call: LeadDispatchCall, at: { step: number; index: number; advertised: ReadonlySet<string> }) => Promise<{ result: string } | { ended: Ended }>;
   reads: () => number;
+  changed: () => boolean;
   /** A page shown this turn (show_control): a reply may say it links one. */
   shownControl: () => boolean;
   finished: readonly LeadLiveTool[];
 };
 
-type LeadDispatchCall = { name: string; args: Record<string, unknown> };
+type LeadDispatchCall = { refusal?: string; name: string; args: Record<string, unknown> };
 
 export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): LeadDispatcher<Ended> {
   const { turn: turnId, view, clock, progress } = turn;
@@ -118,6 +119,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     return retry();
   }
   let reads = 0;
+  let changedWork = false;
   let shownControl = false;
   const call: LeadDispatcher<Ended>["call"] = async (call, { step, index, advertised }) => {
     // Position within this turn is unique even if a provider reuses call ids.
@@ -137,6 +139,12 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       }
     }
     progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: { ...callWords(call.name, projectName), ...thing } });
+    if (call.refusal) {
+      const outcome = { state: "failed" as const, reason: "The tool call was too large or invalid." };
+      if (turn.watched) finished.push({ id: progressId, label, ...outcome });
+      progress({ kind: "tool-result", turn: turnId, step, id: progressId, label, outcome });
+      return { result: capped({ ok: false, message: call.refusal }) };
+    }
     // A registered tool this request did not advertise is refused before it is read or run (the only production
     // caller of executeLeadTool). It loads for the next step, as if find_tools had been asked for it, and the reply goes on.
     const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults, readPages });
@@ -289,6 +297,10 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       if ("ended" in retried) return retried;
       outcome = retried;
     }
+    if (outcome.ok && (["try_stuck_again", "commit_to", "release_commitment", "manage_direct_chat",
+      "toolroll_view_set", "roadmap_add", "roadmap_update"].includes(call.name)
+      || (call.name === "manage_standing_directions" && call.args["action"] === "add")
+      || (call.name === "offer_approval" && (outcome.body as { offered: boolean }).offered))) changedWork = true;
     let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
     if (
       outcome.ok
@@ -342,5 +354,5 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     }
     return { result: capped(toolPayload) };
   };
-  return { call, reads: () => reads, shownControl: () => shownControl, finished };
+  return { call, changed: () => changedWork, reads: () => reads, shownControl: () => shownControl, finished };
 }

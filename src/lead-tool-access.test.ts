@@ -19,7 +19,8 @@ import { LEAD_TOOL_CALL_DEPTH, parseLeadProviderWrapper, unwrapLeadCall } from "
 import { createLeadDispatcher } from "./lead-dispatch.js";
 import { leadToolLabel } from "./lead-progress.js";
 import { QUICK_READ_TOOLS } from "./lead-route.js";
-import { findLeadTools, leadViewContextFor, LEAD_CORE_TOOLS, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
+import { fileTaskProposal } from "./proposal.js";
+import { executeLeadTool, findLeadTools, leadViewContextFor, LEAD_CORE_TOOLS, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { callWords } from "./lead-words.js";
 import { verifyApproverByPassword, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { addApprover } from "./scope.js";
@@ -240,6 +241,45 @@ test("unexpected failures log one bounded diagnostic without arguments, secrets 
   }
 });
 
+test("only admitted IDs survive the filter, never a lookalike title, account, credential or foreign task", () => {
+  const secret = "AKIAABCDEFGHIJKLMNOP";
+  const outside = "foreign-unlisted-id";
+  for (const id of ["build-alpha-a", "build-alex-stage", "task-" + secret, outside]) {
+    const repo = id === outside ? "/repo/other" : "/repo/alpha";
+    expect(fileTaskProposal(store, { id, title: "build-alpha-a /Users/person/file alex", repo, filedVia: "cli" }, NOW).ok).toBe(true);
+  }
+  expect(store.addEdge("build-alpha-a", outside)).toEqual({ ok: true });
+  store.handle.prepare("UPDATE task SET title=? WHERE id=?").run("Danger " + secret, "task-" + secret);
+  store.recordAction({ taskId: "/Users/person/file", repo: "/repo/alpha", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
+  store.recordAction({ taskId: outside, repo: "/repo/other", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
+  const ctx = { store, who, step: 1, now: NOW, readDecisions: new Map(), draft: () => null };
+  const list = executeLeadTool(ctx, "list_tasks", {});
+  expect(list).toMatchObject({ ok: true, body: { tasks: expect.arrayContaining([
+    expect.objectContaining({ task: "build-alpha-a", title: "build-[path]-a [path] [approver]" }),
+  ]) } });
+  for (const response of [list, executeLeadTool(ctx, "get_recent_updates", {}), executeLeadTool(ctx, "queue", { repo: "r1" }),
+    executeLeadTool(ctx, "get_task", { task: "build-alpha-a" }), executeLeadTool(ctx, "get_task", { task: outside })]) {
+    const sent = JSON.stringify(response);
+    for (const denied of [outside, secret, "alex", "/Users/person"]) expect(sent).not.toContain(denied);
+  }
+});
+
+test("a control ignores only an admitted extra project and task agents accept both separators under the same rules", () => {
+  const saved: Record<string, unknown>[] = [];
+  const ctx = { store, who, step: 1, now: NOW, readDecisions: new Map(), draft: (_: string, row: Record<string, unknown>) => saved.push(row) };
+  expect(executeLeadTool(ctx, "show_control", { control: "projects", repo: "r1" }).ok).toBe(true);
+  expect(saved[0]).not.toHaveProperty("project");
+  expect(executeLeadTool(ctx, "show_control", { control: "projects", repo: "r2" }).ok).toBe(false);
+  store.setPhaseConfig("installation", "build", "claude", "sonnet", "ops", NOW);
+  const propose = (builder: string) => executeLeadTool(ctx, "propose_task", { repo: "r1", builder, title: "Check invoices", goal: "Check invoices",
+    acceptance: [{ id: "c1", statement: "Totals agree", evidence: ["manual-review"] }] });
+  expect(propose("claude/sonnet")).toMatchObject({ ok: true });
+  expect(propose("claude:sonnet")).toMatchObject({ ok: true });
+  expect(saved[1]).toEqual(saved[2]);
+  expect(propose("codex/gpt-6-astra")).toMatchObject({ ok: false, message: expect.stringMatching(/claude\/sonnet.*Settings/) });
+  expect(saved).toHaveLength(3);
+});
+
 test("the list is the same 103 tools with the same access; only what a reply starts with is smaller", () => {
   expect([...ALL].sort()).toEqual(Object.values(BEFORE).flatMap(one => [...words(one.read), ...words(one.act)]).sort());
   expect(ALL).toHaveLength(103);
@@ -280,6 +320,7 @@ function received(provider: "anthropic-api" | "openrouter-api", name: string, in
     : { choices: [{ message: { content: null, tool_calls: [{ id: "c1", type: "function", function: { name, arguments: JSON.stringify(input) } }] } }], usage: { prompt_tokens: 1, completion_tokens: 1 } };
   const read = parseLeadProviderWrapper(provider, Buffer.from(JSON.stringify(body)));
   if (!read.ok) return read.problem;
+  if (read.answer.calls[0]!.refusal) return "refused";
   const { name: tool, args } = unwrapLeadCall(read.answer.calls[0]!);
   return { tool, args };
 }
@@ -302,9 +343,17 @@ test.each([
 
 test("a call's own input keeps one depth limit, wrapped or not", () => {
   for (const provider of PROVIDERS) {
+    const input = { body: "t".repeat(8901) };
+    for (const tool of ["page_create", "page_write"]) {
+      expect(received(provider, tool, input)).toEqual({ tool, args: input });
+      expect(received(provider, "use_tool", { name: tool, input })).toEqual({ tool, args: input });
+      expect(received(provider, tool, { body: "t".repeat(33000) })).toBe("refused");
+    }
+    expect(received(provider, "page_edit", input)).toBe("refused");
+    expect(received(provider, "use_tool", { name: "list_tasks" })).toBe("refused");
     expect(received(provider, "use_tool", { name: "show_card", input: nested(LEAD_TOOL_CALL_DEPTH) })).toEqual({ tool: "show_card", args: nested(LEAD_TOOL_CALL_DEPTH) });
-    expect(received(provider, "show_card", nested(LEAD_TOOL_CALL_DEPTH + 1))).toBe("bad-tool-call");
-    expect(received(provider, "use_tool", { name: "show_card", input: nested(LEAD_TOOL_CALL_DEPTH + 1) })).toBe("bad-tool-call");
+    expect(received(provider, "show_card", nested(LEAD_TOOL_CALL_DEPTH + 1))).toBe("refused");
+    expect(received(provider, "use_tool", { name: "show_card", input: nested(LEAD_TOOL_CALL_DEPTH + 1) })).toBe("refused");
   }
 });
 
