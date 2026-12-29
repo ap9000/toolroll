@@ -26,6 +26,11 @@ the older format.
 
 ### Fixed
 
+- **End iPhone sessions.** In Settings → Phone on Mac, you can end a session even while the app is in the background
+  or the phone is disconnected.
+- **Confirm iPhone changes.** Protected workflow steps and task revisions require a live passkey. Lead replies
+  need an unlock, and an expired session prompts you again without losing your answer.
+
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.

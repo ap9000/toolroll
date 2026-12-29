@@ -3461,9 +3461,10 @@ final class CompanionAppState {
             let request = try await session.source.taskChallenge(response)
             guard isCurrent(ticket, session) else { return false }
             guard response.matches(request) else { throw ApprovalLocalRefusal("The task changed. Review it again.") }
-            let assertion = try await changeProof(request, session: session, demo: false)
-            guard isCurrent(ticket, session) else { return false }
-            try await session.source.respond(response, challenge: request.challenge, assertion: assertion, key: UUID().uuidString.lowercased())
+            let key = UUID().uuidString.lowercased()
+            try await submitTaskProof(request, session: session, ticket: ticket) { assertion in
+                try await session.source.respond(response, challenge: request.challenge, assertion: assertion, key: key)
+            }
             guard isCurrent(ticket, session) else { return false }
             await refreshAfterAction(page)
             return isCurrent(ticket, session)
@@ -3741,12 +3742,23 @@ final class CompanionAppState {
         return res
     }
 
-    private func confirmedChange(_ edit: TaskChange, session: MacSession, ticket: MacSessions.Ticket?) async throws -> TaskChange {
+    private func submitTaskProof(_ request: ApprovalChallengeResponse, session: MacSession, ticket: MacSessions.Ticket?,
+                                 send: (WebAuthnAssertion) async throws -> Void) async throws {
+        try await PhoneWriteGate.submit(request, confirm: { challenge in
+            guard self.isCurrent(ticket, session), self.isActive, !Task.isCancelled else { throw CancellationError() }
+            return try await self.changeProof(challenge, session: session, demo: false)
+        }) { assertion in
+            guard self.isCurrent(ticket, session), self.isActive, !Task.isCancelled else { throw CancellationError() }
+            try await send(assertion)
+        }
+    }
+
+    private func submitChange(_ edit: TaskChange, session: MacSession, ticket: MacSessions.Ticket?,
+                              send: (TaskChange) async throws -> Void) async throws {
         let request = try await session.source.taskChangeChallenge(edit)
-        guard isCurrent(ticket, session), isActive else { throw CancellationError() }
-        let assertion = try await changeProof(request, session: session, demo: false)
-        guard isCurrent(ticket, session), isActive, !Task.isCancelled else { throw CancellationError() }
-        return edit.confirmed(request, assertion: assertion)
+        try await submitTaskProof(request, session: session, ticket: ticket) { assertion in
+            try await send(edit.confirmed(request, assertion: assertion))
+        }
     }
 
     /// One act from a task page, on the Mac on screen when it was tapped: that Mac's source and keys for every try (an
@@ -3783,10 +3795,12 @@ final class CompanionAppState {
             default: needsSession = action.ridesApprovalsWindow
             }
             if let session = owner.session, let change {
-                let signed = try await confirmedChange(change, session: session, ticket: owner.ticket)
-                try await ActionRetry.run(action, keys: keys) { key in
-                    guard self.owns(owner.ticket, session) else { throw CompanionMacRoutingError.notActive }
-                    try await session.source.submit(signed, key: key)
+                try await submitChange(change, session: session, ticket: owner.ticket) { signed in
+                    keys.restore(action, key: key)
+                    try await ActionRetry.run(action, keys: keys) { key in
+                        guard self.owns(owner.ticket, session), self.isActive, !Task.isCancelled else { throw CancellationError() }
+                        try await session.source.submit(signed, key: key)
+                    }
                 }
             } else {
                 if let session = owner.session, supportsPhoneActs {
@@ -5172,9 +5186,10 @@ extension CompanionAppState {
                     switch item {
                     case .task(let task, let stamp):
                         if bound, let session = owner.session {
-                            let signed = try await self.confirmedChange(TaskChange(archive: task, stamp: stamp), session: session, ticket: owner.ticket)
-                            guard current(), available(), self.row(task)?.familyStamp == stamp else { throw CancellationError() }
-                            try await session.source.submit(signed, key: key)
+                            try await self.submitChange(TaskChange(archive: task, stamp: stamp), session: session, ticket: owner.ticket) { signed in
+                                guard current(), available(), self.row(task)?.familyStamp == stamp else { throw CancellationError() }
+                                try await session.source.submit(signed, key: key)
+                            }
                         } else {
                             try await owner.source.fileTask(task, stamp: stamp, operation: .archive, key: key)
                         }

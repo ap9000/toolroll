@@ -1,4 +1,4 @@
-import { cardAct as cardPolicy, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
+import { authorizePhoneCard, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
 /**
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): read a thread, send a message, watch a reply being written.
  *
@@ -1225,12 +1225,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
     // only settles a card whose exact proof exists.
     const shared = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
-    const task = shared?.state.task ?? proposal?.payload.task;
-    const repo = shared?.repo ?? (typeof task === "string" ? store.lookupRef(task)?.repo ?? null : null);
     const ours = proposal && store.getLeadThread(proposal.thread)?.approver === who.name;
-    const phoneChange = ours && act?.kind === "tap" ? authorizePhoneChange(store, principal, "chat.card.confirm", params, repo, now,
-      typeof task === "string" ? taskNeedsLive(store, task, repo) : !!repo && protectedProject(store, repo),
-      cardPolicy(proposal.kind, shared?.operation ?? proposal.payload.operation ?? proposal.payload.mode)) : undefined;
+    const phoneChange = ours && act?.kind === "tap"
+      ? authorizePhoneCard(store, principal, params, now, proposal.kind, proposal.payload, shared) : undefined;
     if (phoneChange) defer(() => phoneChange.committed(runtime.clock()));
     const outcome = act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")
       ? settleProvedCard(store, who, cardId, now)

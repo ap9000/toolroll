@@ -544,7 +544,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
           if (!canSee(principal, repo) || approverStandsNow(store, who.name, repo)) refuse("not_found", NO_TASK);
         }
         const live = method === "task.archive" ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params)
-          : familyNeedsLive(store, task, linked);
+          : familyNeedsLive(store, task, who.name, linked);
         const use = authorizePhoneChange(store, principal, method, params, ref.repo, now, live);
         if (use) defer(() => use.committed(runtime.clock()));
         return null;

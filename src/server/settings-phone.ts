@@ -23,7 +23,7 @@ import { isLevel } from "../terminal-grants.js";
 import { requireTerminal, TerminalRefusal, type GrantChange, type TerminalAccess } from "../companion/terminal-access.js";
 
 import type { PhoneAccess } from "../companion/access.js";
-import { activePasskeyLease, clearPasskeyLeases, loosens, phoneApprovalPolicyOf, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
+import { standingPasskeyLease, clearPasskeyLeases, loosens, phoneApprovalPolicyOf, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
 import { getPairedDevice } from "../companion/store.js";
 import { CONSOLE_FORMS, checkResponse, readForm } from "../contracts/console-api.js";
 import { isPhoneApprovalWindow } from "../phone-approvals-schema.js";
@@ -169,10 +169,9 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   };
 
   function unlockedPhones(who: CookieWho, now: Date) {
-    const all = who.authority === "full" && store.isInstanceOperator(who.name);
-    return listPhones(store, all ? {} : { accountName: who.name }, now).flatMap(phone => {
+    return listPhones(store, { accountName: who.name }, now).flatMap(phone => {
       const { deviceId, accountName, name } = phone;
-      const open = activePasskeyLease(store, deviceId, accountName, now);
+      const open = standingPasskeyLease(store, deviceId, accountName, now);
       if (!open) return [];
       return [{ name, device: deviceId, account: accountName, session: open.id, unlocked: open.provedAtMs, end: open.expiresAtMs,
         minutes: Math.ceil((open.expiresAtMs - now.getTime()) / 60_000) }];
@@ -188,8 +187,8 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
       if (!account || account.revokedAt !== null || account.generation !== who.session.generation || account.role !== "approver" ||
           !device || !session || form.getAll("device").length !== 1 || form.getAll("session").length !== 1) return false;
       const phone = getPairedDevice(store.handle, device);
-      if (!phone || (phone.accountName !== who.name && !(who.authority === "full" && store.isInstanceOperator(who.name)))) return false;
-      if (activePasskeyLease(store, device, phone.accountName, runtime.clock())?.id !== session) return false;
+      if (!phone || phone.accountName !== who.name) return false;
+      if (standingPasskeyLease(store, device, phone.accountName, runtime.clock())?.id !== session) return false;
       clearPasskeyLeases(store, phone.accountName, device);
       return true;
     });

@@ -282,7 +282,7 @@ export function previewWorkflow(store: Store, who: VerifiedApprover, target: unk
 }
 
 const liveReview = (store: Store, draft: Draft) =>
-  ["merge", "schedule", "wait-to-merge"].includes(draft.operation) || workflowNeedsLive(store, draft.repo, draft.exact);
+  workflowNeedsLive(store, draft.repo, draft.exact, draft.operation);
 
 export function workflowChallenge(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, eligible?: (allowed: boolean) => void) {
   const { binding, draft } = review(store, who, params["workflow"], now, true);

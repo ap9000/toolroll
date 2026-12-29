@@ -444,11 +444,12 @@ export function startPasskeyLease(store: Store, input: { deviceId: string; accou
 /** The device's approvals window, if it still stands now: window setting above zero (and never longer than it now
  * allows), same recovery and account generations, and the account, device and credential all still standing. */
 export function activePasskeyLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
-  const lease = standingLease(store, deviceId, accountName, now);
+  const lease = standingPasskeyLease(store, deviceId, accountName, now);
   return lease && lease.background === undefined && lease.disconnected === undefined ? lease : null;
 }
 
-function standingLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
+// A paused session can still be ended from Settings, but must never authorize a change.
+export function standingPasskeyLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
   const leases = registry(LEASES, store);
   const key = leaseKey(deviceId, accountName);
   const lease = leases.get(key);
@@ -561,15 +562,14 @@ export function verifyBoundPhoneAction(store: Store, input: Omit<Parameters<type
   if (!usesPasskeyLease(input.proof)) return input.preview ? checkPasskeyAction(store, { ...input, proof: input.proof })
     : verifyPasskeyAction(store, { ...input, proof: input.proof });
   const { proof, expectedBinding: binding, now } = input;
-  const verified = verifyPasskeyLease(store, { ...input, proof, binding });
-  if (!verified.ok) return verified;
   const row = proof.challenge && getPasskeyChallenge(store.handle, proof.challenge);
+  const mismatch = { ok: false, code: "binding_mismatch", message: "This request changed or expired. Review it again." } as const;
   if (!row || row.kind !== binding.verb || row.deviceId !== proof.deviceId || row.accountName !== input.accountName ||
       row.workspaceId !== store.workspaceIdentity().id || row.recoveryGeneration !== store.workspaceIdentity().recoveryGeneration ||
-      row.bindingJson !== canonicalJson(binding) || row.consumedAt !== null || Date.parse(row.expiresAt) <= now.getTime() ||
-      (!input.preview && !consumePasskeyChallenge(store.handle, row.challenge, now))) {
-    return { ok: false, code: "binding_mismatch", message: "This request changed or expired. Review it again." };
-  }
+      row.bindingJson !== canonicalJson(binding) || row.consumedAt !== null || !(Date.parse(row.expiresAt) > now.getTime())) return mismatch;
+  const verified = verifyPasskeyLease(store, { ...input, proof, binding });
+  if (!verified.ok) return verified;
+  if (!input.preview && !consumePasskeyChallenge(store.handle, row.challenge, now)) return mismatch;
   if (!input.preview && binding.verb === "terminal") {
     store.recordAction({ at: now.toISOString(), actor: input.accountName, repo: input.repo, taskId: null, runId: null,
       source: "request", action: "terminal " + binding.action, outcome: "passkey-fresh",
@@ -742,7 +742,7 @@ function leaseEnd(lease: PasskeyLease, minutes: number): number {
 
 export function phoneActivity(store: Store, p: { deviceId: string; accountName: string }, now: Date,
   event: "background" | "foreground" | "touch" | "connected" | "disconnected", grace = 120_000) {
-  const lease = standingLease(store, p.deviceId, p.accountName, now);
+  const lease = standingPasskeyLease(store, p.deviceId, p.accountName, now);
   if (event === "background" || event === "disconnected") {
     registry(SECRET_READS, store).delete(leaseKey(p.deviceId, p.accountName));
     hosts.get(store)?.locked(p.accountName, p.deviceId);

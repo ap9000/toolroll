@@ -30,6 +30,7 @@ import { TerminalConnection } from "./terminals.js";
 import { FrameType, TerminalTag, type CompanionFrame } from "./framing.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { ownerModeSetting, setOwnerMode } from "../owner-mode.js";
+import { phoneHold } from "./task-question.js";
 import { familyStamp } from "./list-actions.js";
 import { CompanionWorkError, createCompanionWork } from "./work.js";
 
@@ -351,6 +352,29 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     expect(await send(body)).toMatchObject({ choice: "a" });
     expect(await send(body)).toMatchObject({ choice: "a" });
     expect(activePasskeyLease(store, phone.deviceId, phone.accountName, clock())).toBeNull();
+  });
+
+  test("a session expiring after review leaves the exact task confirmation and retry key usable once", async () => {
+    const phone = pairPhone("dev-expiry"), a = actions(), key = simulatedPasskey(), task = "waiting";
+    store.createTask({ id: task, title: "Review totals" }, clock());
+    const ref = store.lookupRef(task)!.id;
+    store.placeTask(ref, repo, {}, clock());
+    store.hold(ref, "Waiting", null, clock());
+    await enrollAndUnlock(a, phone, key, handle(), { coverage: 1 });
+    clockAt += 899_999;
+    const { id: target, digest } = phoneHold(store, ref, repo, clock())!;
+    const fields = { action: "release-hold", task, target, digest };
+    const request = await a.approvalChallenge(phone, { ...fields, verb: "flow" }) as { challenge: string };
+    expect(request).toMatchObject({ sessionEligible: true });
+    const submit = (assertion: unknown) => a.taskRespond(phone, { ...fields, challenge: request.challenge, idempotencyKey: KEY(22), assertion });
+    clockAt++;
+    await expect(submit({ useFreshSession: true })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+    expect(store.activeHolds(ref, clock())).toHaveLength(1);
+    expect(getPasskeyChallenge(store.handle, request.challenge)?.consumedAt).toBeNull();
+    const proof = assertionPayload(key, request.challenge, handle());
+    expect(await submit(proof)).toEqual({ ok: true });
+    expect(store.activeHolds(ref, clock())).toHaveLength(0);
+    expect(await submit(proof)).toEqual({ ok: true });
   });
 
   test("the window lapses server-side: an act after it is refused even though the phone unlocked earlier", async () => {

@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import { openStore } from "../../src/store.js";
 import { addApprover } from "../../src/scope.js";
 import { createCompanionActions } from "../../src/companion/actions.js";
@@ -65,4 +65,70 @@ test("a session cannot be moved, replayed after revocation or spent on a release
     expect(revokeAccountPasskey(store.handle, key.credentialId, accountName, now)).toBe(true);
     expect(lease()).toBeNull();
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test.each(["background", "disconnected"] as const)("ending a %s phone session on the Mac prevents it from resuming", async event => {
+  const { createDecisionServer, phoneActionsOf } = await import("../../src/serve.js");
+  const { PersistentSessions, SESSION_COOKIE } = await import("../../src/server/session.js");
+  const { serverRequest } = await import("../server-request.js");
+  const { phoneActivity } = await import("../../src/companion/passkey-gate.js");
+  const store = openStore(":memory:"), dir = mkdtempSync(join(tmpdir(), "phone-lock-"));
+  const now = new Date("2026-12-28T12:00:00Z"), host = "127.0.0.1:49321";
+  const operator = addApprover(store, "operator", now);
+  if (!operator.ok || !addApprover(store, "alex", now, { name: "operator", token: operator.token }).ok) throw Error("approvers");
+  vi.useFakeTimers({ toFake: ["Date"], now });
+  const server = createDecisionServer({ store, clock: () => now, allowedHosts: [host], repos: [dir], evidenceRoot: dir, configDir: dir });
+  try {
+    const { id: workspaceId, recoveryGeneration } = store.workspaceIdentity();
+    const phone = { kind: "paired-device" as const, deviceId: "phone", accountName: "alex", workspaceId,
+      recoveryGeneration, requestFromThisComputer: false as const };
+    savePendingDevice(store.handle, { ...phone, deviceName: "My phone", phoneStaticPub: Buffer.alloc(32, 1),
+      deviceRelayPub: Buffer.alloc(32, 2), devicePsk: Buffer.alloc(32, 3), createdAt: now.toISOString(),
+      accountGeneration: store.approverGeneration("alex")! });
+    expect(activatePendingDevice(store, phone.deviceId, now)).toBe("activated");
+    const actions = phoneActionsOf(server)!, key = simulatedPasskey(), handle = derivePasskeyUserHandle(workspaceId, "alex");
+    await enrollAndUnlock(actions, phone, key, handle, { coverage: 1 });
+    const mac = (account: string) => {
+      const id = (account === "alex" ? "a" : "b").repeat(64), csrf = "c".repeat(64);
+      store.saveWebSession({ idHash: PersistentSessions.hash(id), account, csrf, role: "approver",
+        generation: store.approverGeneration(account)!, createdAt: now.getTime(), lastSeen: now.getTime(), project: null, projectRevision: 0,
+        ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+      const headers = { host, origin: "http://" + host, cookie: SESSION_COOKIE + "=" + id, accept: "application/json" };
+      return {
+        list: async () => {
+          const reply = await serverRequest(server, "/settings/phone?terminals=1", headers);
+          expect(reply.status).toBe(200);
+          return (JSON.parse(reply.body) as { unlocked: { device: string; session: string }[] }).unlocked;
+        },
+        end: async (session: string) => (await serverRequest(server, "/settings/phone/lock",
+          { ...headers, "content-type": "application/x-www-form-urlencoded" },
+          { method: "POST", body: new URLSearchParams({ csrf, device: phone.deviceId, session }).toString() })).status,
+      };
+    };
+    const mine = mac("alex"), other = mac("operator");
+    const [open] = await mine.list();
+    expect(open?.device).toBe(phone.deviceId);
+    phoneActivity(store, phone, now, event);
+    const active = () => activePasskeyLease(store, phone.deviceId, phone.accountName, now);
+    expect(active()).toBeNull();
+    expect.soft(await mine.list()).toMatchObject([{ session: open!.session }]);
+    expect.soft(await other.list()).toEqual([]);
+    expect.soft(await other.end(open!.session)).toBe(409);
+    expect.soft(await mine.end(open!.session)).toBe(200);
+    phoneActivity(store, phone, now, event === "background" ? "foreground" : "connected");
+    expect(active()).toBeNull();
+    expect(await mine.list()).toEqual([]);
+    const { challenge } = await actions.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await actions.passkeyUnlock(phone, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle) });
+    expect(await mine.end(open!.session)).toBe(409);
+    expect(active()?.id).toBe(challenge);
+    phoneActivity(store, phone, now, event);
+    now.setTime(now.getTime() + 120_000);
+    expect(await mine.list()).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

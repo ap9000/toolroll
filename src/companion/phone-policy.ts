@@ -1,4 +1,6 @@
 import { EngineError } from "../engine-error.js";
+import type { SharedAction } from "../contracts/chat-actions.js";
+import { getFinding } from "../findings.js";
 import { releaseCheckScope } from "../scope.js";
 import { belongsToRelease } from "../release-authority.js";
 import { createHash } from "node:crypto";
@@ -63,7 +65,8 @@ export const cardActs = {
   subagent_note: "none", subagent_ask: "none", subagent_answer: "answer",
 } as const satisfies Record<string, Act>;
 
-export function cardAct(kind: string, operation: unknown): Act {
+export function cardAct(kind: string, operation: unknown, question?: unknown): Act {
+  if (kind === "steer" && question != null) return "flow.task-reply";
   if (kind === "steer" && operation === "resume") return "lead";
   if (kind === "hold") return "control";
   if (kind === "answer") return "answer";
@@ -113,6 +116,11 @@ export class PhoneProofRequired extends EngineError {
   constructor(readonly live: boolean, readonly legacy = false) { super("passkey_step_up_required", live ? "Confirm this change with your passkey." : "Unlock changes with your passkey."); }
 }
 
+// Exact challenges need the original assertion, not a new whole-request signature.
+export class BoundProofRequired extends EngineError {
+  constructor() { super("passkey_step_up_required", "Confirm this change with your passkey."); }
+}
+
 export function protectedProject(store: Store, repo: string) {
   const rules = store.approvalRules(repo);
   return rules.protectProject || rules.protectedPaths.length > 0;
@@ -126,15 +134,50 @@ export function taskNeedsLive(store: Store, task: string, repo = store.lookupRef
 
 type TaskBinding = Extract<VerbChallengeBinding, { verb: "flow"; taskId: string }>;
 
-export function taskChangeNeedsLive(store: Store, binding: TaskBinding) {
-  if ("exception" in binding && binding.exception) return true;
-  return binding.action === "task.archive" ? familyNeedsLive(store, binding.taskId) : taskNeedsLive(store, binding.taskId);
+export function taskChangeNeedsLive(store: Store, binding: TaskBinding, account: string) {
+  const live = binding.action === "task.archive" || binding.action === "finding.close"
+    ? familyNeedsLive(store, binding.taskId, account) : taskNeedsLive(store, binding.taskId);
+  return live || ("exception" in binding && binding.exception);
 }
 
-export function familyNeedsLive(store: Store, task: string, linked: readonly (string | null)[] = []) {
+export function familyNeedsLive(store: Store, task: string, account: string, linked?: readonly (string | null)[]) {
   const family = store.taskFamilyOf(task, null, true);
-  return !family || family.versions.some(v => taskNeedsLive(store, v.id, v.repo)) ||
-    linked.some(repo => repo !== null && protectedProject(store, repo));
+  if (!family || family.problem) return true;
+  // A Lead card or finding can name any version. Include the same item and board as restoreTaskFamily,
+  // even before the restore guard runs, so a refusal leaves the card pending.
+  const projects = new Set(family.versions.map(v => v.repo));
+  if (linked) {
+    for (const repo of linked) projects.add(repo);
+  } else {
+    const links = store.handle.prepare(`SELECT i.repo AS item, b.repo AS board FROM task_archive a
+      LEFT JOIN roadmap_item i ON i.id = a.roadmap_item_id LEFT JOIN roadmap_board b ON b.id = i.board_id
+      WHERE a.task_ref = ? AND a.roadmap_item_id IS NOT NULL`);
+    for (const version of family.versions) {
+      const row = links.get(version.refId);
+      if (row) {
+        projects.add(typeof row.item === "string" ? row.item : null);
+        if (typeof row.board === "string") projects.add(row.board);
+      }
+    }
+  }
+  for (const repo of projects) {
+    if (!store.accountCanAccess(account, repo)) throw new EngineError("not_found", "No such task.");
+  }
+  return [...projects].some(repo => repo === null || protectedProject(store, repo)) ||
+    family.versions.some(v => taskNeedsLive(store, v.id, v.repo));
+}
+
+export function authorizePhoneCard(store: Store, p: PairedDevicePrincipal, params: Params, now: Date,
+  kind: string, payload: Params, shared: SharedAction | null) {
+  const operation = shared?.operation ?? payload.operation ?? payload.mode;
+  const verb = cardAct(kind, operation, payload.question);
+  const task = shared?.operation === "finding_resend" ? getFinding(store, Number(shared.request.finding))?.taskId
+    : shared?.state.task ?? payload.task;
+  const repo = shared?.repo ?? (typeof task === "string" ? store.lookupRef(task)?.repo ?? null : null);
+  const family = shared && ["task_archive", "task_restore", "finding_send", "finding_resend"].includes(shared.operation);
+  const live = family ? typeof task !== "string" || familyNeedsLive(store, task, p.accountName)
+    : typeof task === "string" ? taskNeedsLive(store, task, repo) : !!repo && protectedProject(store, repo);
+  return authorizePhoneChange(store, p, "chat.card.confirm", params, repo, now, live, verb);
 }
 
 export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, method: string, params: Params, repo: string | null, now: Date, sensitive: boolean | TaskBinding = false, card?: Act, preview = false) {
@@ -145,7 +188,7 @@ export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, met
   const scope = { accountName, repo, ...(repo === null && { anyProject: true as const }), now };
   const once = (params as { [signed]?: Signed })[signed];
   const binding = typeof sensitive === "boolean" ? undefined : sensitive;
-  const live = (typeof sensitive === "boolean" ? sensitive : taskChangeNeedsLive(store, sensitive)) ||
+  const live = (typeof sensitive === "boolean" ? sensitive : taskChangeNeedsLive(store, sensitive, accountName)) ||
     verb === "none" || PHONE_COVERAGE[verb] === "live" || !deviceApprovalWindowMinutes(store, deviceId);
   // Existing task prompts bind the displayed task, target and edits. A signed RPC instead binds the entire request.
   // Never fall back to the window when an assertion or an exact challenge fails.
@@ -161,11 +204,13 @@ export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, met
   const verify = () => {
     if (bound) {
       const challenge = params.challenge;
-      if (once || typeof challenge !== "string" || verb !== `flow.${binding.action}` || (useWindow && !sessionId))
+      if (once || typeof challenge !== "string" || verb !== `flow.${binding.action}` || (useWindow && live))
         throw new EngineError("passkey_failed", "Confirm this change with your passkey.");
-      return verifyBoundPhoneAction(store, { ...scope, verb: "flow", expectedBinding: binding, ...(preview && { preview: true }),
-        proof: sessionId ? { kind: "lease", deviceId, sessionId, challenge }
+      const result = verifyBoundPhoneAction(store, { ...scope, verb: "flow", expectedBinding: binding, ...(preview && { preview: true }),
+        proof: useWindow ? { kind: "lease", deviceId, sessionId: sessionId ?? "", challenge }
           : { deviceId, challenge, assertion: params.assertion as WebAuthnAssertionPayload } });
+      if (useWindow && !sessionId && !result.ok && result.code === "step_up_required") throw new BoundProofRequired();
+      return result;
     }
     if (once) return (preview ? checkPasskeyAction : verifyPasskeyAction)(store, { ...scope, verb: "policy",
       expectedBinding: { verb: "policy", action: "phone", digest: once.digest }, proof: { deviceId, challenge: once.challenge, assertion: once.assertion } });
@@ -190,11 +235,13 @@ export function authorizePhoneChange(store: Store, p: PairedDevicePrincipal, met
   };
 }
 
-export function workflowNeedsLive(store: Store, repo: string, terms: unknown): boolean {
+export function workflowNeedsLive(store: Store, repo: string, terms: unknown, operation?: string): boolean {
+  if (operation === "merge" || operation === "schedule" || operation === "wait-to-merge") return true;
   function sensitive(value: unknown): boolean {
     if (!value || typeof value !== "object") return false;
     const row = value as Params;
-    if (row.kind === "schedule" || row.kind === "release") return true;
+    if (row.kind === "schedule" || row.kind === "plane-review" || row.kind === "release") return true;
+    if (typeof row.repo === "string" && protectedProject(store, row.repo)) return true;
     return Object.entries(row).some(([key, item]) =>
       (["merge", "schedule", "release", "anyway", "secret", "secrets"].includes(key) &&
         !!item && (!Array.isArray(item) || item.length > 0)) || sensitive(item));
