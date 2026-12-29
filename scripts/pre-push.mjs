@@ -116,7 +116,6 @@ async function main() {
 export async function runChecks(from, changed, gates, policy) {
   const start = performance.now(), selected = plan(changed);
   console.log(`Pre-push against ${from.slice(0, 8)} (${changed.length} changed)`);
-  if (!changed.length) return;
   delete process.env.WIRE_WRITE_CEILINGS;
   delete process.env.WIRE_TASKS;
   delete process.env.WIRE_OUT;

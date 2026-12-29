@@ -1,4 +1,4 @@
-import { constants, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, cpSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { extractTree, objectsOf, readGit, treeOf, writtenPathsProblem } from "./deploy-git.mjs";
@@ -17,7 +17,9 @@ function install(common) {
   try {
     // A checkout can change its scripts and dependencies after installation.
     for (const file of ["install-pre-push.mjs", "deploy-git.mjs"]) cpSync(join(here, file), join(local, file));
-    cpSync(join(here, "../node_modules"), join(local, "node_modules"), {
+    const modules = realpathSync(join(here, "../node_modules"));
+    if (!lstatSync(modules).isDirectory()) throw Error();
+    cpSync(modules, join(local, "node_modules"), {
       recursive: true, verbatimSymlinks: true, mode: constants.COPYFILE_FICLONE,
     });
     writeFileSync(hook, read(join(here, "../.githooks/pre-push")), { flag: "wx", mode: 0o755 });
@@ -67,9 +69,10 @@ async function check({ head, old }, main) {
     const { production, reviewInput } = await load("review-lint");
     const { gatesText, changes, messages } = readPullRequest(repo[1], main, head);
     const gatePaths = changes.map(change => change.path);
+    const branchPaths = new Set(gatePaths);
     const fresh = /^0+$/.test(old);
     const changed = fresh ? gatePaths : git("diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all",
-      "--no-renames", "--name-only", "-z", old, head, "--").split("\0").filter(Boolean);
+      "--no-renames", "--name-only", "-z", old, head, "--").split("\0").filter(path => branchPaths.has(path));
     const selected = plan(changed);
     const before = read(join(judges, reviewBaselinePath));
     const all = changed.some(reviewInput), scope = new Set(changed);
@@ -83,7 +86,8 @@ async function check({ head, old }, main) {
       symlinkSync(join(here, "node_modules"), join(work, "node_modules"), "dir");
     }
     if (all) mkdirSync(join(work, "src"), { recursive: true });
-    if (changed.length) materialize(work, head, path => path === reviewBaselinePath
+    // A reword can drop a disclosure, and main can lower a count without changing the pushed tree.
+    materialize(work, head, path => path === reviewBaselinePath
       || (selected.review && production(path) && (all || scope.has(path)))
       || (selected.changelog && path === "CHANGELOG.md") || (selected.rust && path.startsWith("tui/"))
       || (selected.wire && path.startsWith("src/")));
