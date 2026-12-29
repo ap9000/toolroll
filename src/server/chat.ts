@@ -1,4 +1,4 @@
-import { leadEfforts, effortProblem } from "../lead-effort.js";
+import { leadCatalog, effortProblem } from "../lead-effort.js";
 import { dispatchDirectCard } from "../direct-chat-card.js";
 import { chatMicrousd } from "../reported-usage.js";
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
@@ -702,7 +702,7 @@ export function createChatHandlers(
       return redirect(response, chatRefusal(back, "the model id must be 1–128 letters, digits, dots, slashes, colons, underscores, or dashes"));
     }
     const level = body.get("effort");
-    const effort = level === "auto" ? null : leadEfforts(provider, model).find(one => one === level);
+    const effort = level === "auto" ? null : leadCatalog(runtime.providerHome).effortsFor(provider, model).find(one => one === level);
     if (body.getAll("effort").length > 1 || (level !== null && effort === undefined)) return redirect(response, chatRefusal(back, effortProblem));
     // The key, when pasted, is stored FIRST (0600 file, Telegram-token
     // precedent) so the catalog fetch below can already use it. It never
@@ -1277,7 +1277,7 @@ export function createChatHandlers(
       const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
       const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage, queueContext,
+      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, codexHome: join(runtime.providerHome, ".codex"), message: effectiveMessage, queueContext,
         revalidate: async () => leadPrincipal(who)?.ceilingDigest === principal.ceilingDigest
           ? { ok: true } : { ok: false, reason: "projects-changed" },
         ...(rawMessage === "" ? { queuedText: rawMessage } : {}),

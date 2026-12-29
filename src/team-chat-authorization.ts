@@ -6,7 +6,7 @@ import { ceilingDigestOf } from './principal.js';
 import { credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey } from './converse.js';
 import { livePin } from './model-catalog.js';
 
-export type TeamChatProvider = { config: ChatConfig; key: string | null };
+export type TeamChatProvider = { codexHome?: string; config: ChatConfig; key: string | null };
 export type TeamChatProviderResolver = () => TeamChatProvider | null;
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 

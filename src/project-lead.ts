@@ -1,5 +1,5 @@
 import { isSubscriptionChatProvider } from "./converse.js";
-import { effortProblem, resolveLeadEffort, type LeadEffort } from "./lead-effort.js";
+import type { LeadEffort } from "./lead-effort.js";
 import { validModelId } from "./provider.js";
 import { carriedChatDailyTurns, type SubscriptionChatProviderId, type ChatConfig, type Store } from "./store.js";
 
@@ -27,7 +27,7 @@ export function leadConfigFor(store: Store, repo: string | null): ChatConfig | n
   const current = store.getChatConfig();
   if (current === null) return null;
   const choice = projectLead(store, repo);
-  return choice === null ? current : { ...current, ...subscriptionConfig(current, choice), effortUnavailable: false, ...resolveLeadEffort(choice.provider, choice.model, choice.effort) };
+  return choice === null ? current : { ...current, ...subscriptionConfig(current, choice) };
 }
 
 /** Called by the console and companion inside their write transaction. */
@@ -39,7 +39,6 @@ export function saveSubscriptionLead(store: Store, repo: string | null, choice: 
   } else if (choice === null) {
     store.handle.prepare("DELETE FROM installation_fact WHERE key = ?").run(projectLeadKey(repo));
   } else {
-    if (choice.effort != null && !resolveLeadEffort(choice.provider, choice.model, choice.effort).effort) throw new Error(effortProblem);
     if (choice.effort === undefined) {
       const previous = projectLead(store, repo) ?? store.getChatConfig();
       if (previous?.provider === choice.provider && previous.model === choice.model) choice = { ...choice, effort: previous.effort ?? null };

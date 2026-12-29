@@ -178,7 +178,7 @@ export function modelWords(store: Store, provider: string, model: string | null)
 
 export type ModelOption = { value: string; label: string; isNew: boolean };
 /** Every model a provider can run, newest first, with prices. */
-export function modelOptions(store: Store, provider: ProviderId, now: Date, home = homedir()): ModelOption[] {
+export function modelOptions(store: Store, provider: ProviderId, now: Date, home = homedir(), codex?: ReturnType<typeof codexCatalog>): ModelOption[] {
   const option = (model: SeenModel): ModelOption => ({ value: model.id, label: `${model.name} · ${priceWords(model)}${isNewModel(model, now) ? " · New" : ""}`, isNew: isNewModel(model, now) });
   if (provider === "claude") {
     // Exact ids first (Settings → Models presets write only these); the installed CLI resolves short names.
@@ -190,7 +190,7 @@ export function modelOptions(store: Store, provider: ProviderId, now: Date, home
     return [...seen.map(option), ...builtIn, ...aliases];
   }
   if (provider === "codex") {
-    const live = codexCatalog(home);
+    const live = codex ?? codexCatalog(home);
     return live.map(one => {
       const seen = seenModel(store, "codex", one.id);
       return seen === null ? { value: one.id, label: one.name, isNew: false } : option({ ...seen, name: one.name });

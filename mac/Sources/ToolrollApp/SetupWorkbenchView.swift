@@ -175,7 +175,8 @@ extension AgentRow {
 
 struct LeadSettingsSection: View {
     @Bindable var store: WorkbenchStore
-    @State private var scope = "installation"
+    @State var scope = "installation"
+    @State private var projects: [LeadSettings.Project] = []
     @State private var read: LeadSettings?
     @State private var selection = LeadSelection(provider: nil, model: nil, effort: nil)
     @State private var problem: String?
@@ -183,15 +184,22 @@ struct LeadSettingsSection: View {
 
     var body: some View {
         Section("Lead") {
-            if let read, !read.projects.isEmpty {
-                Picker("Project", selection: $scope) {
+            if !projects.isEmpty {
+                Picker("Project", selection: Binding(get: { scope }, set: { next in
+                    guard next != scope else { return }
+                    read = nil
+                    scope = next
+                })) {
                     Text("All projects").tag("installation")
-                    ForEach(read.projects) { project in Text(project.name).tag(project.id) }
+                    ForEach(projects) { project in Text(project.name).tag(project.id) }
                 }
             }
             if let problem {
                 Text(problem).foregroundStyle(.secondary)
                 Button("Reload") { reload += 1 }
+                if !store.activeProfile.isDemo {
+                    Button("Open in browser") { store.openInBrowser(path: "/settings/lead") }
+                }
             } else if let read, read.scope == scope {
                 LeadSettingsEditor(store: store, read: read, selection: $selection)
             } else {
@@ -200,17 +208,21 @@ struct LeadSettingsSection: View {
         }
         .disabled(store.modelPasswordPrompt != nil || store.busyLabel != nil)
         .task(id: [scope, String(store.leadSettingsRevision), String(reload)]) {
+            let client = store.client
+            let requested = scope
+            read = nil
             problem = nil
             do {
                 let result: LeadSettings
                 if store.activeProfile.isDemo { result = .sample(store.sampleLeadEffort) }
-                else if let client = store.client { result = try await client.fetchLead(scope: scope) }
+                else if let client { result = try await client.fetchLead(scope: requested) }
                 else { throw ToolrollClientError.refused("Connect to a workspace.") }
-                guard !Task.isCancelled, result.scope == scope else { return }
+                guard !Task.isCancelled, store.client === client, result.scope == scope else { return }
+                projects = result.projects
                 read = result
                 selection = result.selection
             } catch {
-                if !Task.isCancelled { problem = error.localizedDescription }
+                if !Task.isCancelled, store.client === client, requested == scope { problem = error.localizedDescription }
             }
         }
         if store.changingLead && (store.modelPasswordPrompt != nil || store.modelChangeError != nil) {
@@ -280,7 +292,7 @@ struct AgentsSection: View {
         let agents = store.agentsRead.agents
         let available = agents.filter { $0.state == "not-installed" && !$0.ready }
         if store.modelsRead.canChange {
-            LeadSettingsSection(store: store).id(store.client.map(ObjectIdentifier.init))
+            LeadSettingsSection(store: store).id(store.client.map(ObjectIdentifier.init)).id(store.activeProfile.isDemo)
         }
         Section("Agents") {
             if agents.isEmpty {

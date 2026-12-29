@@ -1,4 +1,4 @@
-import { effortProblem, resolveLeadEffort, savedLeadEffort, type LeadEffort } from "./lead-effort.js";
+import { savedLeadEffort, type LeadEffort } from "./lead-effort.js";
 import { APPROVE_AGAIN, promisedLimit, USE_TOOLROLL_GUARD } from "./launch-access.js";
 import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
@@ -546,7 +546,6 @@ export type ChatSnapshot = {
 
 export type ChatConfig = {
   effort?: LeadEffort | null;
-  effortUnavailable?: boolean;
   provider: ChatProviderId;
   model: string;
   dailyTurns: number;
@@ -8841,12 +8840,10 @@ export class Store {
     }
     this.transact(() => {
       const { provider, model, effort } = config;
-      if (effort != null && !resolveLeadEffort(provider, model, effort).effort) throw new Error(effortProblem);
       const previous = effort === undefined ? this.getChatConfig() : null;
       const same = previous?.provider === provider && previous.model === model;
-      const retained = same && previous.effortUnavailable ? this.installationFact("lead-effort.v1") : null;
       this.runSql("INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES ('lead-effort.v1', ?, ?)",
-        retained ?? JSON.stringify({ provider, model, effort: same ? previous.effort ?? null : effort ?? null }), now.toISOString());
+        JSON.stringify({ provider, model, effort: same ? previous.effort ?? null : effort ?? null }), now.toISOString());
       this.runSql(`INSERT INTO chat_config (id, provider, model, daily_turns, weekly_ceiling_microusd, price_in_microusd, price_out_microusd, updated_at, updated_by) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT
                   (id) DO UPDATE SET provider = excluded.provider, model = excluded.model, daily_turns = excluded.daily_turns, weekly_ceiling_microusd = excluded.weekly_ceiling_microusd, price_in_microusd =
                   excluded.price_in_microusd, price_out_microusd = excluded.price_out_microusd, updated_at = excluded.updated_at, updated_by = excluded.updated_by`, config.provider, config.model, config.dailyTurns, config.weeklyCeilingMicrousd, config.priceInMicrousd, config.priceOutMicrousd, now.toISOString(), by);

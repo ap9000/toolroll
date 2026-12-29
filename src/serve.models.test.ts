@@ -71,7 +71,6 @@ const rows = () => store.listPhaseConfig(INSTALLATION_SCOPE).map(one => `${one.p
 
 test("Lead effort belongs to one model and scope, with a fresh operator proof and a safe fallback", async () => {
   leadModels(dir);
-  leadModels();
   const cookie = await login("alex", password);
   const { csrf } = await page(cookie);
   const read = async (scope: string) => JSON.parse((await serverRequest(server, "/engine/models?lead=1&scope=" + encodeURIComponent(scope), { host, cookie })).body).lead;
@@ -93,9 +92,23 @@ test("Lead effort belongs to one model and scope, with a fresh operator proof an
       "gemini-subscription|neon", "grok-subscription|grok", "openrouter-api|model"]) {
       expect((await save(saved.digest, "persistent", password, pair)).location).toContain("problem=");
     }
-    leadModels(undefined, false);
-    expect(await read(scope)).toMatchObject({ effort: null, effortUnavailable: true });
-    leadModels();
+    for (const model of ["haiku", HAIKU]) {
+      expect((await save(saved.digest, "max", password, "claude-subscription|" + model)).location).toContain("problem=");
+    }
+    leadModels(dir, false);
+    const missing = await read(scope);
+    expect(missing).toMatchObject({ effort: null, effortUnavailable: true });
+    expect(missing.catalog.find((one: { provider: string }) => one.provider === provider).options).toContainEqual(
+      expect.objectContaining({ value: astra, efforts: ["low", "high"] }));
+    if (project === null) {
+      await post({ cookie }, "/chat/config", new URLSearchParams({ csrf, token: password, provider, model: astra, "daily-turns": "23" }));
+      expect(store.getChatConfig()).toMatchObject({ dailyTurns: 23, effort: "persistent" });
+      saveSubscriptionLead(store, repo, { provider, model: astra }, "alex", now);
+      expect(leadConfigFor(store, repo)?.effort).toBe("persistent");
+      saveSubscriptionLead(store, repo, null, "alex", now);
+    }
+    leadModels(dir);
+    expect(await read(scope)).toMatchObject({ effort: "persistent" });
     for (const effort of ["high", null, "persistent"] as const) {
       saveSubscriptionLead(store, project, { provider, model: astra, effort }, "alex", now);
       expect(leadConfigFor(store, project)?.effort).toBe(effort);

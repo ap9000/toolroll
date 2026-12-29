@@ -126,6 +126,7 @@ export function leadReplyPlan(
   input: QuickRouteInput & {
     direct: boolean;
     explicitEffort?: DirectLeadEffort;
+    codexHome?: string | undefined;
     savedEffort?: SubscriptionLeadEffort | null;
     handoffToMain?: boolean;
   },
@@ -133,7 +134,7 @@ export function leadReplyPlan(
   const directEffort = input.provider === "anthropic-api" && supportsAnthropicEffort("anthropic-api", input.mainModel)
     ? input.explicitEffort ?? "medium"
     : null;
-  const selected = resolveLeadEffort(input.provider, input.mainModel, input.explicitEffort ?? input.savedEffort).effort;
+  const selected = input.explicitEffort === undefined ? resolveLeadEffort(input.provider, input.mainModel, input.savedEffort, input.codexHome).effort : null;
   const effort = input.direct ? directEffort : input.provider === "codex-subscription" ? selected
     : input.explicitEffort ?? selected ?? "medium";
   if (input.handoffToMain === true) {

@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
+import { claudeEfforts } from "../../claude-efforts.js";
 import { effortWords } from "../direct-chat/helpers.js";
 import { WindowsProjectAccess } from "./windows-project-access.js";
 import { TurboSettings } from "./turbo-settings.js";
@@ -2727,9 +2728,11 @@ function LeadModelField({ current, facts }: Pick<LeadViewData, "current" | "fact
   const [provider, setProvider] = useState(current?.provider ?? "claude-subscription");
   const [model, setModel] = useState(current?.model ?? "default");
   const [effort, setEffort] = useState(current?.effort ?? "auto");
+  const [touched, setTouched] = useState(false);
+  const preserve = !touched && current?.effortUnavailable && current.model === model && current.provider === provider;
   const levelsFor = (agent: string, id: string) => {
     if (!id || id === "default") return [];
-    if (agent === "claude-subscription") return facts.claudeEfforts ?? [];
+    if (agent === "claude-subscription") return claudeEfforts(id, facts.claudeEfforts ?? []);
     return agent === "codex-subscription" && Object.hasOwn(facts.codexEfforts ?? {}, id) ? facts.codexEfforts![id]! : [];
   };
   const levels = levelsFor(provider, model);
@@ -2750,10 +2753,10 @@ function LeadModelField({ current, facts }: Pick<LeadViewData, "current" | "fact
       <datalist id="lead-model-options">{facts.liveModels?.map(one => <option key={one.value} value={one.value}>{one.label}</option>)}</datalist>
     </KFormRow>
     {levels.length ? <KFormRow label="Effort" hint={selected === "persistent" ? "Works longer and looks for follow-ups. Uses more of your plan." : undefined}>
-      <KSelect name="effort" aria-label="Effort" value={selected} onChange={event => setEffort(event.target.value)}
+      <KSelect name={preserve ? undefined : "effort"} aria-label="Effort" value={selected} onChange={event => { setTouched(true); setEffort(event.target.value); }}
         items={["auto", ...levels].map(level => [level, effortWords(level)] as const)} />
-    </KFormRow> : <input type="hidden" name="effort" value="auto" />}
-    {current?.effortUnavailable && current.model === model && current.provider === provider && selected === "auto"
+    </KFormRow> : null}
+    {preserve
       ? <KNote>The saved effort is unavailable. Using Auto.</KNote> : null}
   </>;
 }
@@ -2912,7 +2915,7 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
         }
       >
         <SettingsSectionForm
-          leadingFields={<LeadModelField current={cur} facts={data.facts} />}
+          leadingFields={<LeadModelField key={JSON.stringify([cur?.provider, cur?.model, cur?.effort, cur?.effortUnavailable])} current={cur} facts={data.facts} />}
           form={{
             id: "lead-config-form",
             proof: "lead-config",

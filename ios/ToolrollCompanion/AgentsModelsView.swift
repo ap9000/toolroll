@@ -12,6 +12,7 @@ struct AgentsModelsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var project: String
     @State private var settings: AgentSettings?
+    @State private var loadedPairing: String?
     @State private var editing: AgentSettings.Choice?
     @State private var problem: String?
     @State private var checking = false
@@ -49,14 +50,23 @@ struct AgentsModelsView: View {
         }
         .navigationTitle(leadOnly ? "Lead" : "Agents & Models")
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: project) { await load() }
+        .task(id: [appState.chatScope, project]) {
+            if loadedPairing != appState.chatScope, settings != nil {
+                editing = nil
+                settings = nil
+                showSetup = false
+                if project != "all" { project = "all"; return }
+            }
+            await load()
+        }
         .navigationDestination(isPresented: $showSetup) {
             if let settings { setup(settings) }
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
         .sheet(item: $editing) { choice in
-            if let settings {
-                ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
+            if let settings, loadedPairing == appState.chatScope {
+                ModelList(appState: appState, settings: settings, choice: choice, pairing: loadedPairing, saved: { [loadedPairing] updated in
+                    guard loadedPairing == appState.chatScope, updated.project == project else { return }
                     self.settings = updated
                 }, addProvider: { editing = nil; showSetup = true }, search: modelQuery, selection: choice.selection)
             }
@@ -84,13 +94,13 @@ struct AgentsModelsView: View {
                             Button("All projects") { project = "all" }
                         }
                     }
-                } else if let settings, settings.project == project {
+                } else if let settings, loadedPairing == appState.chatScope, settings.project == project {
                     scopePicker(settings).id("scope")
                     if chat?.thread.taskId == nil { roleRows(settings) }
                     if leadOnly {
                         Section {
                             NavigationLink("Agents & Models…") {
-                                AgentsModelsView(appState: appState, project: project)
+                                AgentsModelsView(appState: appState, project: project).id(appState.chatScope)
                             }
                         }
                     } else if settings.canChange {
@@ -253,6 +263,7 @@ struct AgentsModelsView: View {
         do {
             let read = try await appState.agentSettings(project: requested, check: check)
             guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
+            loadedPairing = pairing
             settings = read
         } catch {
             guard pairing == appState.chatScope, project == requested, !Task.isCancelled else { return }
@@ -324,6 +335,7 @@ private struct ModelList: View {
     let appState: CompanionAppState
     let settings: AgentSettings
     let choice: AgentSettings.Choice
+    let pairing: String?
     let saved: (AgentSettings) -> Void
     let addProvider: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -442,7 +454,7 @@ private struct ModelList: View {
                             let clear = choice.effort != nil || choice.effortUnavailable == true
                             let effort = selection.effort == "auto" && !clear ? nil : selection.effort
                             submit(ModelChange(settings: settings, role: "lead", provider: selection.provider,
-                                               model: selection.model, effort: effort), pairing: appState.chatScope)
+                                               model: selection.model, effort: effort), pairing: pairing)
                         }
                         .disabled(settings.leadModel(selection) == nil)
                     }
@@ -467,11 +479,11 @@ private struct ModelList: View {
     }
 
     private func save(provider: String?, model: String?) {
-        submit(ModelChange(settings: settings, role: choice.role, provider: provider, model: model), pairing: appState.chatScope)
+        submit(ModelChange(settings: settings, role: choice.role, provider: provider, model: model), pairing: pairing)
     }
 
     private func submit(_ change: ModelChange, pairing: String?, confirmed: ApprovalChallengeResponse? = nil) {
-        guard !saving else { return }
+        guard !saving, pairing == appState.chatScope else { return }
         saving = true
         Task {
             defer { saving = false }

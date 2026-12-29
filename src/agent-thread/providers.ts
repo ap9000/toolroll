@@ -1,4 +1,4 @@
-import { CLAUDE_EFFORTS } from "../lead-effort.js";
+import { CLAUDE_EFFORTS } from "../claude-efforts.js";
 import { COMPUTER_ACCESS } from "../launch-access.js";
 import { personEnv } from "../program-folders.js";
 /**

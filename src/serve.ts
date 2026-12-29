@@ -794,7 +794,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       },
     },
   );
-  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
+  const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
     provider: teamChatProvider,
@@ -2754,7 +2754,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
         live: { begin: (thread, turn) => chatHandlers.beginLiveTurn(thread, {}, true, turn),
           end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
-        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
+        provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key, codexHome: join(providerHome, ".codex") } : null; },
         fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
         // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).
         ...(reads === null ? {} : { observe: job => reads.leadObservations(job) }) });

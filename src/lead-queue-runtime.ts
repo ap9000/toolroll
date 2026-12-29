@@ -47,7 +47,7 @@ export type PersonalQueueRuntimeOptions = {
   store: Store;
   evidenceRoot: string;
   /** The chat provider now (null when chat is off: messages wait). */
-  provider: (project: string | null) => { config: ChatConfig; key: string | null } | null;
+  provider: (project: string | null) => { codexHome?: string; config: ChatConfig; key: string | null } | null;
   /** The projects the console admits for this person, computed as that person (never from a live request). */
   admittedReposFor: (account: string) => string[];
   /** Whether the task (or result run) a message was sent about is still there for this person. */
@@ -179,7 +179,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // A queued turn is the lead's own work, never a person's act (ADR 0006, F2): every model step and tool runs with
       // the machine actor, so the approval doors refuse it (scope.ts machineActing). No workbench look, no instant actions.
       outcome = await withActor({ account: claim.approver, lead: true }, () => (options.runTurn ?? runLeadTurn)({
-        store, who: proof.who, session, thread, config: provider.config, key: provider.key, message, requestId: claim.requestId,
+        store, who: proof.who, session, thread, config: provider.config, key: provider.key, codexHome: provider.codexHome, message, requestId: claim.requestId,
         ...(attached.images.length === 0 ? {} : { images: attached.images }), ...(attached.entries.length === 0 ? {} : { attachmentFiles: attached.entries }),
         ...(attachmentFiles() === null ? {} : { attachments: attachmentFiles()! }),
         ...(message === claim.text ? {} : { queuedText: claim.text }),

@@ -233,6 +233,7 @@ function runningTurnMetaOf(store: Store, turn: LeadTurn): RunningTurnJoinMeta {
     ceilingDigest: session?.ceilingDigest ?? "",
     provider,
     model,
+    effort: provider === cfg?.provider && model === cfg.model ? cfg.effort ?? null : null,
     stepModel: model,
     isQuick: turn.route === "fast",
     channel: "console",

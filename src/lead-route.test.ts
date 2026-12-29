@@ -9,8 +9,8 @@ import { LEAD_FAILURE_COPY, leadFailureText, runLeadTurn } from "./lead.js";
 import { PersonalQueue } from "./lead-queue.js";
 import { astra, leadModels } from "../test/lead-effort.js";
 import { LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
-import { leadReplyPlan, QUICK_READ_TOOLS, modelName, quickLeadModel, quickQuestion, quickRoute, quickStepEscalates } from "./lead-route.js";
-import type { SubscriptionLeadRequest, SubscriptionLeadRunner } from "./subscription-chat.js";
+import { QUICK_READ_TOOLS, modelName, quickLeadModel, quickQuestion, quickRoute, quickStepEscalates } from "./lead-route.js";
+import { performSubscriptionLeadRequest, type SubscriptionLeadRequest, type SubscriptionLeadRunner } from "./subscription-chat.js";
 import type { LeadProgress } from "./lead-progress.js";
 
 const T0 = new Date("2026-11-08T12:00:00.000Z");
@@ -131,13 +131,19 @@ describe("a routed reply", () => {
   test("a persistent Lead cannot gain tools or draft a sixth proposal", async () => {
     leadModels();
     const provider = "codex-subscription";
-    const automatic = leadReplyPlan({ enabled: false, provider, mainModel: astra, message: "status", hasContext: true,
-      hasReplyImage: false, askOpen: false, quickModel: "", quickAllowed: false, direct: false, explicitEffort: "low", savedEffort: "persistent" });
-    expect(automatic.effort).toBe("low");
     const tools: string[][] = [];
     for (const effort of [null, "persistent"] as const) {
       const live = store.getLeadSession(store.mintLeadSession({ approver: "alex", approverGeneration: who.generation,
         credentialKey: subscriptionCredentialKey(provider), ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) }, T0))!;
+      let automatic: readonly string[] = [];
+      await runLeadTurn({ store, who, session: live, thread: thread(), config: { ...CONFIG, provider, model: astra, effort },
+        key: null, message: "Status", automatic: true, effort: "low", clock, subscriptionRunner: request =>
+          performSubscriptionLeadRequest(request, async (_, args) => {
+            automatic = args;
+            return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false };
+          }) });
+      expect(automatic).toContain(astra);
+      expect(automatic.some(arg => arg.startsWith("model_reasoning_effort="))).toBe(false);
       const calls = Array.from({ length: 6 }, (_, i) => ({ id: "h" + i, name: "propose_hold", args: { task: "q-1", reason: "reason " + i } }));
       const seen: SubscriptionLeadRequest[] = [];
       const out = await runLeadTurn({ store, who, session: live, thread: thread(), config: { ...CONFIG, provider, model: astra, effort },

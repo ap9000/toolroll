@@ -1,5 +1,5 @@
 import { INSTALLATION_SCOPE, resolvePhaseAgent } from "../agentconfig.js";
-import { effortProblem, leadEfforts, type LeadEffort } from "../lead-effort.js";
+import { effortProblem, leadCatalog, type LeadEffort } from "../lead-effort.js";
 import { isSubscriptionChatProvider } from "../converse.js";
 import { agentsReadOf } from "../engine-reads.js";
 import { deviceActors, onlyKeys, refuse, sha256, stringOf } from "../engine-service.js";
@@ -42,9 +42,9 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
   }
 
   // The console owns role eligibility, model options, configured providers and the check's rate limit.
-  function catalogOf(p: Phone, scope: string): Catalog[] {
+  function catalogOf(p: Phone, scope: string, snapshot: ReturnType<typeof leadCatalog>): Catalog[] {
     return gate.as(p, () => {
-      const view = settings.roleMenus(runtime.clock(), new URLSearchParams({ scope, agents: "all" }));
+      const view = settings.roleMenus(runtime.clock(), new URLSearchParams({ scope, agents: "all" }), snapshot);
       if (view.scope !== scope) refuse("not_found", "Project unavailable.");
       const catalog = new Map<string, Catalog>();
       for (const role of view.roles) {
@@ -67,23 +67,33 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const { project, projects, repo, scope, digest } = scopeOf(p, params);
     const inventory = agentsReadOf(runtime.localAgents, canChange ? "full" : "summary");
     const lead = leadConfigFor(store, repo);
+    const snapshot = leadCatalog(runtime.providerHome);
+    const shown = snapshot.display(lead);
     const roles = slots.map(slot => {
       const resolved = resolvePhaseAgent(store, slot.phase, repo, {});
       const pair = resolved.ok && resolved.source !== "default" ? resolved.spec : rowAt(store, scope, slot);
       return { role: slot.phase, provider: pair?.provider ?? null, model: pair?.model ?? null, overridden: repo !== null && rowAt(store, scope, slot) !== null };
     });
-    const catalog = canChange ? catalogOf(p, scope) : [];
+    const catalog = canChange ? catalogOf(p, scope, snapshot) : [];
     const offer = canChange ? reviewSuggestion(runtime, p.accountName, repo, runtime.clock()) : undefined;
     return { version: 1, project, projects, canChange, digest,
       agents: inventory.agents.map(({ id, name, state }) => ({ id, name, logo: id, state })), checkedAt: inventory.checkedAt,
       roles: [...roles, { role: "lead", provider: lead?.provider ?? null, model: lead?.model ?? null,
-        ...(lead?.effort ? { effort: lead.effort } : {}), ...(lead?.effortUnavailable ? { effortUnavailable: true } : {}),
+        ...(shown?.effort ? { effort: shown.effort } : {}), ...(shown?.effortUnavailable ? { effortUnavailable: true } : {}),
         overridden: projectLead(store, repo) !== null }],
       catalog, ...(offer && catalog.some(group => group.provider === offer.provider && group.roles.includes("review") &&
         group.options.some(option => option.value === offer.model)) ? { reviewSuggestion: offer } : {}) };
   }
 
-  function derive(p: Phone, params: Params) {
+  function prepare(params: Params) {
+    const snapshot = leadCatalog(runtime.providerHome);
+    const requested = params["effort"];
+    const levels = snapshot.effortsFor(stringOf(params, "provider", false) ?? "", stringOf(params, "model", false) ?? "");
+    const effort: "auto" | LeadEffort | undefined = requested === "auto" ? "auto" : levels.find(one => one === requested);
+    return { snapshot, effort };
+  }
+
+  function derive(p: Phone, params: Params, { snapshot, effort }: ReturnType<typeof prepare>) {
     access(p, true);
     const { project, repo, scope, state, digest, projects } = scopeOf(p, params);
     if (digest !== params["digest"]) refuse("stale", "Models changed on the Mac. Reload and choose again.");
@@ -96,7 +106,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     if (clear) {
       if (repo === null || provider !== null || model !== null) refuse("invalid_params", "Only project overrides can be reset.");
     } else {
-      if (params["clear"] !== undefined || !catalogOf(p, scope).some(group => group.provider === provider &&
+      if (params["clear"] !== undefined || !catalogOf(p, scope, snapshot).some(group => group.provider === provider &&
         group.roles.includes(role) && group.options.some(option => option.value === model))) refuse("invalid_params", "Choose an available model.");
       if (!slot && repo !== null && !store.getChatConfig()) refuse("unconfigured", "Choose a Lead for All projects first.");
     }
@@ -107,9 +117,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     const repairFollowed: RepairPreview[] = slot ? withRepairFollowing(store, scope, [{ slot, to }]).followed
       .map(row => ({ tier: row.slot.tier, clear: row.to === null, provider: row.effective.provider,
         ...(row.effective.model === null ? {} : { model: row.effective.model }) })) : [];
-    const requested = params["effort"];
-    const effort: "auto" | LeadEffort | undefined = requested === "auto" ? "auto" : leadEfforts(provider ?? "", model ?? "").find(one => one === requested);
-    if (requested !== undefined && (slot || clear || !effort)) refuse("invalid_params", effortProblem);
+    if (params["effort"] !== undefined && (slot || clear || !effort)) refuse("invalid_params", effortProblem);
     const binding = { verb: "policy", action: "models", project, title, digest, role, provider, model,
       ...(effort ? { effort } as const : {}), repairFollowed } as const;
     return { binding, repo, scope, state, slot };
@@ -127,11 +135,13 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
     },
     challenge: (p: Phone, params: Params) => {
       onlyKeys(params, [...fields, "verb", "action"]);
-      return store.transact(() => derive(p, params).binding);
+      const prepared = prepare(params);
+      return store.transact(() => derive(p, params, prepared).binding);
     },
     set: (p: Phone, params: Params) => {
+      const prepared = prepare(params);
       const result = store.transact(() => {
-        const { binding, repo, scope, state, slot } = derive(p, params);
+        const { binding, repo, scope, state, slot } = derive(p, params, prepared);
         if (!params["assertion"] || !params["challenge"]) refuse("passkey_required", "Confirm this change with your passkey.");
         onlyKeys(params, [...fields, "assertion", "challenge", "repairFollowed"]);
         // A phone that only understands a single role cannot consent to additional changes.
@@ -166,10 +176,10 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           action: `Set ${binding.role} model to ${provider === null ? "defaults" : provider + " " + model}`, outcome: "passkey",
           detail: passkeyProofDetail({ at: now, generation: verified.accountGeneration, digest: sha256(JSON.stringify(binding)), verb: "policy",
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
-        return { ...read(p, { project: binding.project }), repairFollowed: binding.repairFollowed, notice };
+        return { project: binding.project, repairFollowed: binding.repairFollowed, notice };
       });
       changed();
-      return result;
+      return { ...read(p, { project: result.project }), ...result };
     },
   });
 }

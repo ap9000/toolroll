@@ -191,6 +191,7 @@ export type LeadTurnInput = {
   /** Exact image from the transport record of the message being answered. */
   replyImage?: import("./result-review.js").FeedbackImage;
   fetcher?: typeof fetch;
+  codexHome?: string | undefined;
   /** Injected by tests; production invokes the isolated local harness. */
   subscriptionRunner?: SubscriptionLeadRunner;
   /** Optional per-reply live session factory (tests); production uses `createSubscriptionLeadSession` when `subscriptionRunner` is not overridden. */
@@ -730,6 +731,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     quickAllowed: quickOn && store.agentPolicyRefusal(config.provider, quickModel) === null,
     direct,
     ...(input.automatic ? { explicitEffort: "low" } : input.effort === undefined ? {} : { explicitEffort: input.effort }),
+    codexHome: input.codexHome,
     savedEffort: config.effort ?? null,
     handoffToMain: handoff !== undefined,
   });
@@ -1357,7 +1359,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (remainingMs <= 0) return timedOut(false);
     // Tools available to execute in this step: core tools plus any tools `find_tools` found in earlier steps.
     // A withdrawn level cannot resume a thread started with that level.
-    if (subscriptionProvider === "codex-subscription" && replyEffort && !resolveLeadEffort(subscriptionProvider, stepModel, replyEffort).effort) {
+    if (subscriptionProvider === "codex-subscription" && replyEffort && !resolveLeadEffort(subscriptionProvider, stepModel, replyEffort, input.codexHome).effort) {
       replyEffort = null;
       if (liveSubSession !== null) {
         subSessionFallenBack = true;
@@ -1403,7 +1405,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     const directFallbackBudget = directStamped ? undefined : stepBudget;
     const request = direct ? composeDirect(input.key as string, wireTools, true, directFallbackBudget) : composeSubscription(wireTools, coreToolsCount, stepBudget);
-    const stepEffort = direct ? (request as { effortSent: DirectLeadEffort | null }).effortSent : replyEffort;
+    let stepEffort = direct ? (request as { effortSent: DirectLeadEffort | null }).effortSent : replyEffort;
     // Tool results join the outbound body: scanned again before every dispatch (text-only so base64 image pixels never false-positive).
     const outboundForScan = direct ? composeDirect(input.key as string, wireTools, false, directFallbackBudget).body : (request as string);
     const outbound = typeof request === "string" ? request : request.body;
@@ -1570,6 +1572,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         tools: wireTools,
         coreToolsCount,
         ...(replyEffort === null ? {} : { effort: replyEffort }),
+        codexHome: input.codexHome,
         stepBudget,
         timeoutMs: remainingMs,
         signal: controller.signal,
@@ -1597,6 +1600,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           coreTools: wireTools.slice(0, coreToolsCount),
           ...(isQuick ? {} : { allSessionTools: LEAD_TOOL_SCHEMAS }),
           ...(replyEffort === null ? {} : { effort: replyEffort }),
+          codexHome: input.codexHome,
           streamingText: input.onProgress !== undefined,
         });
       }
@@ -1610,6 +1614,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
             // for this step and any remaining steps of this reply.
             subSessionFallenBack = true;
             await closeLiveSubSession();
+            if (liveResult.problem === "effort-unavailable") {
+              replyEffort = null;
+              stepEffort = null;
+              delete subRequest.effort;
+            }
             const fallbackRunner = input.subscriptionRunner ?? performSubscriptionLeadRequest;
             return await fallbackRunner(subRequest).catch(() => ({ ok: false as const, problem: "provider-error" }));
           }

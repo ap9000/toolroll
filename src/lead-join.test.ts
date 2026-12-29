@@ -16,7 +16,7 @@ import {
 } from "./lead.js";
 import {
   STOPPED_HISTORY_CAP_BYTES,
-  WILL_BE_READ_NEXT,
+  WILL_BE_READ_NEXT, waitingDetailForRow,
   cancelFallenJoinedPhoneWork,
   stoppedTurnHistoryText,
   takeJoinableMessages,
@@ -40,7 +40,8 @@ import {
   type LeadThread,
   type Store,
 } from "./store.js";
-import { createSubscriptionLeadSession, type SubscriptionLeadRunner } from "./subscription-chat.js";
+import { astra, leadModels } from "../test/lead-effort.js";
+import { createSubscriptionLeadSession, performSubscriptionLeadRequest, type SubscriptionLeadRunner } from "./subscription-chat.js";
 
 const T0 = new Date("2026-12-20T10:00:00.000Z");
 const REPO = "/repo/alpha";
@@ -357,55 +358,68 @@ for await (const line of createInterface({ input: process.stdin })) {
     }
   });
 
-  test("joins on warm Codex resume-thread session and delivers joined text in resumed stdin", async () => {
-    const cfg = SUB_CONFIG("codex-subscription");
+  test.each([false, true])("delivers joined text on warm Codex, with effort withdrawn before resume: %s", async withdrawn => {
+    const cfg = { ...SUB_CONFIG("codex-subscription"), model: astra, effort: "persistent" as const };
     store.setChatConfig(cfg, "alex", T0);
     const queue = new PersonalQueue(store);
     const session = openSession(alex, cfg, null);
     const thread = openThread(alex);
 
-    const sourceHome = mkdtempSync(join(tmpdir(), "so-join-codex-"));
+    const root = mkdtempSync(join(tmpdir(), "so-join-codex-"));
+    const sourceHome = join(root, ".codex");
     try {
+      leadModels(root);
       writeFileSync(join(sourceHome, "auth.json"), JSON.stringify({ token: "test" }));
       mkdirSync(join(sourceHome, "sessions"), { recursive: true });
       const stdins: string[] = [];
       const argsSeen: (readonly string[])[] = [];
 
+      const runner: NonNullable<Parameters<typeof performSubscriptionLeadRequest>[1]> = async (_file, args, options) => {
+        argsSeen.push(args);
+        stdins.push(options?.stdin ?? "");
+        if (stdins.length === 1) {
+          enqueue(queue, alex, session, thread, "Warm Codex steer text", 5);
+          return {
+            code: 0, stderr: "", timedOut: false, notFound: false,
+            stdout: [
+              JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
+              JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Checking.", calls: [{ id: "cx1", name: "list_repos", argumentsJson: "{}" }] }) } }),
+              JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 10 } }),
+            ].join("\n"),
+          };
+        }
+        return {
+          code: 0, stderr: "", timedOut: false, notFound: false,
+          stdout: [
+            JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
+            JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Warm Codex read your joined note.", calls: [] }) } }),
+            JSON.stringify({ type: "turn.completed", usage: { input_tokens: 120, output_tokens: 10 } }),
+          ].join("\n"),
+        };
+      };
+
       const outcome = await runLeadTurn({
         store, who: alex, session, thread, config: cfg, key: null,
-        message: "Start codex check", clock,
-        subscriptionSessionFactory: init => createSubscriptionLeadSession(init, {
-          codexHomeSource: () => sourceHome,
-          runner: async (_file, args, options) => {
-            argsSeen.push(args);
-            stdins.push(options?.stdin ?? "");
-            if (stdins.length === 1) {
-              enqueue(queue, alex, session, thread, "Warm Codex steer text", 5);
-              return {
-                code: 0, stderr: "", timedOut: false, notFound: false,
-                stdout: [
-                  JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
-                  JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Checking.", calls: [{ id: "cx1", name: "list_repos", argumentsJson: "{}" }] }) } }),
-                  JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 10 } }),
-                ].join("\n"),
-              };
-            }
-            return {
-              code: 0, stderr: "", timedOut: false, notFound: false,
-              stdout: [
-                JSON.stringify({ type: "thread.started", thread_id: "thr_join_1" }),
-                JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ text: "Warm Codex read your joined note.", calls: [] }) } }),
-                JSON.stringify({ type: "turn.completed", usage: { input_tokens: 120, output_tokens: 10 } }),
-              ].join("\n"),
-            };
-          },
-        }),
+        message: "Start codex check", clock, codexHome: sourceHome,
+        onProgress: event => {
+          if (withdrawn && event.kind === "step" && event.step === 2) leadModels(root, false);
+        },
+        subscriptionRunner: request => performSubscriptionLeadRequest(request, runner),
+        subscriptionSessionFactory: init => createSubscriptionLeadSession(init, { codexHomeSource: () => sourceHome, runner }),
       });
       expect(outcome).toMatchObject({ ok: true, reply: "Warm Codex read your joined note.", steps: 2 });
-      expect(argsSeen[1]!.slice(0, 3)).toEqual(["exec", "resume", "thr_join_1"]);
-      expect(stdins[1]).toContain("OPERATOR MESSAGE (sent while you were working):\nWarm Codex steer text");
+      expect(argsSeen).toHaveLength(2);
+      expect(argsSeen[0]).toContain('model_reasoning_effort="persistent"');
+      if (withdrawn) {
+        expect(argsSeen[1]).toContain("--ephemeral");
+        expect(argsSeen[1]!.some(arg => arg.startsWith("model_reasoning_effort="))).toBe(false);
+        expect(stdins[1]).toContain("Warm Codex steer text");
+      } else {
+        expect(argsSeen[1]!.slice(0, 3)).toEqual(["exec", "resume", "thr_join_1"]);
+        expect(stdins[1]).toContain("OPERATOR MESSAGE (sent while you were working):\nWarm Codex steer text");
+      }
     } finally {
-      rmSync(sourceHome, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
@@ -984,15 +998,19 @@ for await (const line of createInterface({ input: process.stdin })) {
 
     // engine-chat defaults queued detail to "Will be read next" while a turn is pending.
     const queue = new PersonalQueue(store);
-    const session = openSession(alex, ANTHROPIC_CONFIG, API_KEY);
+    const cfg = { ...SUB_CONFIG("claude-subscription"), model: "opus", effort: "high" as const };
+    store.setChatConfig(cfg, "alex", T0);
+    const session = openSession(alex, cfg, null);
     const thread = openThread(alex);
     const opened = store.openLeadTurn({
       approver: "alex", principal: alex, session: session.id, thread: thread.id,
-      credentialKey: credentialKeyOf("anthropic-api", API_KEY), provider: "anthropic-api",
+      credentialKey: subscriptionCredentialKey("claude-subscription"), provider: cfg.provider,
       reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000,
     }, clock());
     if (!opened.ok) throw new Error("open failed");
     const row = enqueue(queue, alex, session, thread, "Queued while live", 90);
+    expect(row.error).toBe("Waiting: " + WILL_BE_READ_NEXT);
+    expect(waitingDetailForRow(store, row, store.getLeadTurn(opened.id), [], { ...cfg, effort: null })).toBe("Different model");
     const projected = leadChatOf({
       room: "chat", session: session.id, leadName: "Lead", canSend: true, problem: null, project: null,
       messages: store.listLeadMessages(thread.id, 10), proposals: [], decisions: new Map(),

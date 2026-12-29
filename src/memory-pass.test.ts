@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { astra, leadModels } from "../test/lead-effort.js";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 import { changeKnowledge, knowledgeView } from "./project-knowledge.js";
@@ -79,15 +80,25 @@ describe("the memory pass's verdict", () => {
   });
 
   test("Codex is given the verdict schema as its output schema", async () => {
-    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "sam", T0);
+    leadModels();
+    store.setChatConfig({ provider: "codex-subscription", model: astra, dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "sam", T0);
     let given: unknown = null;
-    const analyzer = defaultAnalyzer(store, { runner: async (_file, args) => {
+    const calls: (readonly string[])[] = [];
+    const runner = async (_file: string, args: readonly string[]) => {
+      calls.push(args);
       given = JSON.parse(readFileSync(args[args.indexOf("--output-schema") + 1]!, "utf8"));
       const events = [{ type: "item.completed", item: { type: "agent_message", text: JSON.stringify(ANSWER) } }, { type: "turn.completed", usage: { input_tokens: 10, output_tokens: 5 } }];
       return { code: 0, stdout: events.map(event => JSON.stringify(event)).join("\n"), stderr: "", timedOut: false, notFound: false };
-    } });
+    };
+    const analyzer = defaultAnalyzer(store, { runner });
     const answer = await analyzer({ trace: TRACE, surface: memorySurface(store, repo, "sam"), openGaps: [], kind: "codex" });
     expect(given).toEqual(MEMORY_VERDICT_MODEL_SCHEMA);
+    await defaultTidyAnalyzer(store, { runner })({ system: "Find contradictions.", data: "[]" });
+    expect(calls).toHaveLength(2);
+    for (const args of calls) {
+      expect(args).toContain("gpt-5.4-mini");
+      expect(args.some(arg => arg.startsWith("model_reasoning_effort="))).toBe(false);
+    }
     expect(answer).toEqual({ ok: true, text: JSON.stringify(ANSWER) });
   });
 

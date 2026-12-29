@@ -887,6 +887,7 @@ public final class WorkbenchStore {
     var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                if changingLead { cancelModelChange() }
                 shelfFeed.reset()
                 directReads.reset()
                 usageTiles = []
@@ -998,6 +999,7 @@ public final class WorkbenchStore {
     }
 
     private func useSampleWorkspace() {
+        sampleLeadEffort = nil
         preferredOrchestrationMode = "lead"
         cancelModelChange()
         localReconnectTask?.cancel()
@@ -4349,7 +4351,8 @@ public final class WorkbenchStore {
 
         if activeProfile.isDemo {
             if fields["lead"] != nil {
-                sampleLeadEffort = fields["lead-effort"]
+                sampleLeadEffort = fields["lead-effort"] == "auto" ? nil : fields["lead-effort"]
+                cancelModelChange()
                 leadSettingsRevision += 1
                 return
             }
@@ -4362,9 +4365,7 @@ public final class WorkbenchStore {
                 version: modelsRead.version, canChange: modelsRead.canChange, digest: modelsRead.digest,
                 problem: nil, defaultAgent: modelsRead.defaultAgent, roles: updatedRoles, presets: modelsRead.presets
             )
-            modelPasswordPrompt = nil
-            modelChangeError = nil
-            pendingModelFields = nil
+            cancelModelChange()
             notice = WorkbenchNotice(kind: .info, message: "Switched to \(friendlyLabel).")
             return
         }
@@ -4377,9 +4378,7 @@ public final class WorkbenchStore {
             }
             let reply = try await client.updateModels(digest: digest ?? modelsRead.digest, fields: fields, password: password)
             guard self.client === client else { return }
-            modelPasswordPrompt = nil
-            modelChangeError = nil
-            pendingModelFields = nil
+            cancelModelChange()
             notice = WorkbenchNotice(kind: .info, message: reply)
             if fields["lead"] != nil { leadSettingsRevision += 1 }
             if let refreshed = try? await client.fetchModels(), self.client === client {
@@ -5043,6 +5042,7 @@ public final class WorkbenchStore {
     }
 
     public func switchProfile(name: String) async {
+        cancelModelChange()
         savedLogin.clear()
         if name == "local" {
             _ = await connectToLocalConsoleIfAvailable(silent: false)
@@ -5087,6 +5087,7 @@ public final class WorkbenchStore {
     public func savePairedProfile(_ profile: ConnectionProfile) async {
         do {
             try profileStore.save(profile: profile, makeActive: true)
+            cancelModelChange()
             sseTask?.cancel()
             sseTask = nil
             sseConnected = false

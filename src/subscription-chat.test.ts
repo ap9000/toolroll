@@ -432,7 +432,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           system: "SYSTEM-CANARY",
           coreTools: TOOLS,
           allSessionTools: [...TOOLS, { name: "find_tools", description: "find", inputSchema: { type: "object", properties: {} } }],
-          effort: "medium",
+          effort: "high",
           streamingText: true,
         },
         {
@@ -489,6 +489,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       await exitedPromise;
       expect(spawns).toBe(1);
       expect(childExitCode).toBe(0);
+      expect(spawnedArgs[spawnedArgs.indexOf("--effort") + 1]).toBe("high");
       expect(spawnedArgs).toEqual(expect.arrayContaining(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--exclude-dynamic-system-prompt-sections"]));
       for (const secretKey of ALL_CREDENTIAL_ENV) expect(spawnedEnv?.[secretKey]).toBeUndefined();
 
@@ -565,9 +566,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   });
 
   test.each([null, "high", "persistent"] as const)("Codex effort %s: live session resumes thread in a reply-private CODEX_HOME (not --ephemeral), records cached_input_tokens, and deletes CODEX_HOME on close", async effort => {
-    leadModels();
+    const root = mkdtempSync(join(tmpdir(), "so-codex-src-"));
+    leadModels(root);
+    const sourceHome = join(root, ".codex");
     const chosen = { model: astra, ...(effort ? { effort } : {}) };
-    const sourceHome = mkdtempSync(join(tmpdir(), "so-codex-src-"));
     try {
       writeFileSync(join(sourceHome, "auth.json"), '{"access_token":"dummy-auth-copy"}', { mode: 0o600 });
       mkdirSync(join(sourceHome, "sessions"), { recursive: true });
@@ -632,7 +634,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(calls[0]!.args).toEqual(["exec", "--json", ...flags, ...first, ...tail]);
       expect(calls[1]!.args).toEqual(["exec", "resume", "thr_reply_1", "--json", ...flags, "-c", 'sandbox_mode="read-only"', ...schema, ...tail]);
       let oneShot: readonly string[] = [];
-      await performSubscriptionLeadRequest({ ...request("codex-subscription"), ...chosen }, async (_, args) => {
+      await performSubscriptionLeadRequest({ ...request("codex-subscription"), ...chosen, codexHome: sourceHome }, async (_, args) => {
         oneShot = args;
         return { code: 1, stdout: "", stderr: "", timedOut: false, notFound: false };
       });
@@ -649,7 +651,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       await session.close();
       expect(existsSync(privateHome)).toBe(false);
     } finally {
-      rmSync(sourceHome, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
