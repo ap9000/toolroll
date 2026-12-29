@@ -14,6 +14,11 @@ the older format.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
   see how long the current step has been running or open a thread that needs you.
 
+### Changed
+
+- **Simpler Mac settings.** Find Touch ID approvals and the background service in Settings → General.
+  Project settings now hide unsupported network controls and no longer change agent defaults for all projects.
+
 ### Fixed
 
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.

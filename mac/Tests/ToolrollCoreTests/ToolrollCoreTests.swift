@@ -552,6 +552,9 @@ struct ToolrollCoreTests {
         list_side = "right"
         show_costs = false
 
+        [mac]
+        sidebar_vibrancy = true
+
         [themes.neon-night]
         base = "dark"
         ground = "#090918"
@@ -566,8 +569,14 @@ struct ToolrollCoreTests {
         #expect(parsed.isCompact == true)
         #expect(parsed.isSidebarOnRight == true)
         #expect(parsed.showCosts == false)
+        #expect(parsed.sidebarVibrancy)
         #expect(parsed.effectiveCustomPalette?.paper == "#101027")
         #expect(parsed.effectiveCustomPalette?.selection == "#5fffe1")
+
+        WorkspaceThemeStore.savePreferences(listSide: "left", to: tmpFile)
+        let changed = WorkspaceThemeStore.load(from: tmpFile)
+        #expect(!changed.isSidebarOnRight)
+        #expect(changed.isCompact && !changed.showCosts && changed.sidebarVibrancy)
 
         WorkspaceThemeStore.savePreferences(theme: "signal", density: "comfortable", listSide: "left", glassChrome: false, to: tmpFile)
         let reloaded = WorkspaceThemeStore.load(from: tmpFile)
@@ -968,19 +977,28 @@ struct ToolrollCoreTests {
           <input type="hidden" name="act" value="on">
           <input type="hidden" name="nonce" value="nonce-abc-999">
         </form>
+        <form action="/settings/project/network" method="post">
         <input id="network-local" name="local" type="checkbox" value="any" checked>
         <input id="network-open" name="mode" type="checkbox" value="open">
         <textarea id="network-hosts" name="hosts">api.stripe.com\n*.github.com</textarea>
+        </form>
         <input id="builds-at-once-n" name="concurrency" type="number" value="3">
         """
         let snap = ToolrollClient.parseProjectSettingsHTML(html, repo: "/tmp/site")
         #expect(snap.projectName == "site")
         #expect(snap.liveCommandsShown == false)
         #expect(snap.liveViewNonce == "nonce-abc-999")
+        #expect(snap.canEditNetwork)
         #expect(snap.networkLocalAny == true)
         #expect(snap.networkOpen == false)
         #expect(snap.networkHosts == "api.stripe.com\n*.github.com")
         #expect(snap.concurrency == 3)
+
+        let unavailable = ToolrollClient.parseProjectSettingsHTML("<main></main>", repo: "/tmp/site")
+        #expect(!unavailable.canEditNetwork)
+        #expect(unavailable.concurrency == nil)
+        let readOnly = html.replacingOccurrences(of: "id=\"network-open\"", with: "id=\"network-open\" disabled")
+        #expect(!ToolrollClient.parseProjectSettingsHTML(readOnly, repo: "/tmp/site").canEditNetwork)
     }
 
     @Test("A shell start says whether it is a scratch shell and why; an older server's reply still decodes")

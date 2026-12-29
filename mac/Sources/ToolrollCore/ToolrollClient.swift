@@ -1400,7 +1400,8 @@ public actor ToolrollClient {
         public let networkOpen: Bool
         public let networkLocalAny: Bool
         public let networkHosts: String
-        public let concurrency: Int
+        public let canEditNetwork: Bool
+        public let concurrency: Int?
         public let suggestedSetupCommand: String
         /// Pending agent network requests with the server's own terms (never the request file's words).
         public let networkRequests: [AgentNetworkRequestTerms]
@@ -1413,7 +1414,8 @@ public actor ToolrollClient {
             networkOpen: Bool,
             networkLocalAny: Bool,
             networkHosts: String,
-            concurrency: Int,
+            canEditNetwork: Bool = false,
+            concurrency: Int?,
             suggestedSetupCommand: String,
             turbo: TurboSettings? = nil,
             networkRequests: [AgentNetworkRequestTerms] = []
@@ -1426,6 +1428,7 @@ public actor ToolrollClient {
             self.networkOpen = networkOpen
             self.networkLocalAny = networkLocalAny
             self.networkHosts = networkHosts
+            self.canEditNetwork = canEditNetwork
             self.concurrency = concurrency
             self.suggestedSetupCommand = suggestedSetupCommand
             self.networkRequests = networkRequests
@@ -1892,41 +1895,23 @@ public actor ToolrollClient {
             }
         }
 
-        func inputIsChecked(id: String) -> Bool {
-            let pat = #"<input[^>]*id=""# + id + #""[^>]*>"#
-            guard let re = try? NSRegularExpression(pattern: pat),
-                  let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-                  let r = Range(m.range(at: 0), in: html) else {
-                return false
-            }
-            let tag = String(html[r]).lowercased()
-            return tag.contains(" checked") || tag.contains("checked=")
+        let network = html.matches(of: #/<form\b[^>]*\saction="/settings/project/network"[^>]*>([\s\S]*?)</form>/#)
+            .first { $0.1.contains(#"id="network-local""#) }?.1
+        let local = network?.firstMatch(of: #/<input\b[^>]*\sid="network-local"[^>]*>/#)?.0
+        let open = network?.firstMatch(of: #/<input\b[^>]*\sid="network-open"[^>]*>/#)?.0
+        let hosts = network?.firstMatch(of: #/(<textarea\b[^>]*\sid="network-hosts"[^>]*>)([\s\S]*?)</textarea>/#)
+        let canEditNetwork = [local, open, hosts?.1].allSatisfy { tag in
+            guard let tag else { return false }
+            return !tag.contains(#/\s(?:disabled|readonly)\b/#)
         }
-
-        let networkLocalAny = inputIsChecked(id: "network-local")
-        let networkOpen = inputIsChecked(id: "network-open")
-
-        var networkHosts = ""
-        if let re = try? NSRegularExpression(pattern: #"<textarea[^>]*id="network-hosts"[^>]*>([\s\S]*?)</textarea>"#),
-           let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           m.numberOfRanges > 1,
-           let r = Range(m.range(at: 1), in: html) {
-            networkHosts = String(html[r])
-                .replacingOccurrences(of: "&amp;", with: "&")
-                .replacingOccurrences(of: "&lt;", with: "<")
-                .replacingOccurrences(of: "&gt;", with: ">")
-                .replacingOccurrences(of: "&quot;", with: "\"")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-
-        var concurrency = 1
-        if let re = try? NSRegularExpression(pattern: #"<input[^>]*id="builds-at-once-n"[^>]*value="(\d+)""#),
-           let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
-           m.numberOfRanges > 1,
-           let r = Range(m.range(at: 1), in: html),
-           let val = Int(html[r]) {
-            concurrency = val
-        }
+        let networkHosts = String(hosts?.2 ?? "")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let builds = html.firstMatch(of: #/<input\b[^>]*\sid="builds-at-once-n"[^>]*>/#)?.0
+        let concurrency = builds?.firstMatch(of: #/\svalue="(\d+)"/#).flatMap { Int($0.1) }
 
         let projName = (repo as NSString).lastPathComponent
         let suggested = LocalWorkspaceDiscovery.suggestSetupCommand(forRepoPath: repo) ?? "pnpm install --frozen-lockfile"
@@ -1935,9 +1920,10 @@ public actor ToolrollClient {
             projectName: projName,
             liveCommandsShown: liveCommandsShown,
             liveViewNonce: liveViewNonce,
-            networkOpen: networkOpen,
-            networkLocalAny: networkLocalAny,
+            networkOpen: open?.contains(#/\schecked\b/#) == true,
+            networkLocalAny: local?.contains(#/\schecked\b/#) == true,
             networkHosts: networkHosts,
+            canEditNetwork: canEditNetwork,
             concurrency: concurrency,
             suggestedSetupCommand: suggested,
             turbo: nativeTurbo ? TurboSettings.parse(html, repo: repo) : nil,

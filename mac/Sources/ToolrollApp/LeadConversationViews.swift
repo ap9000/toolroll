@@ -6,7 +6,7 @@ struct LeadConversationMenu: View {
 
     var body: some View {
         Menu {
-            Button("New Conversation", systemImage: "square.and.pencil") { Task { [sender = store.sender] in await store.newLeadConversation(from: sender) } }
+            Button("New Lead conversation", systemImage: "square.and.pencil") { Task { [sender = store.sender] in await store.newLeadConversation(from: sender) } }
             if !store.activeProfile.isDemo {
                 Button("Open phone settings", systemImage: "iphone") { store.showSettings(.phone) }
             }
@@ -27,12 +27,12 @@ struct LeadConversationMenu: View {
                 }
             }
         } label: {
-            Label("New Conversation", systemImage: "square.and.pencil")
+            Label("New Lead conversation", systemImage: "square.and.pencil")
         } primaryAction: {
             Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
         }
         .disabled(store.isStartingLeadConversation)
-        .help("New Conversation (⇧⌘N)")
+        .help("New Lead conversation (⇧⌘N)")
     }
 }
 

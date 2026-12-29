@@ -63,17 +63,11 @@ struct PhonePairSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .firstTextBaseline) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Control Toolroll from Your Phone")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Text("No separate phone app needed — approve plans, answer questions, and talk to Lead in 30 seconds.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.muted)
-                }
+                Text("Connect a chat app")
+                    .font(.headline)
                 Spacer()
                 if pairedChannelsCount > 0 {
-                    StatusChip(tone: .finished, label: "\(pairedChannelsCount) paired")
+                    StatusChip(tone: .finished, label: "\(pairedChannelsCount) connected")
                 }
                 Button("Done") {
                     pairPollTask?.cancel()
@@ -153,7 +147,7 @@ struct PhonePairSheet: View {
                 if paired {
                     StatusGlyph(tone: .finished)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Paired")
+                        .accessibilityLabel("Connected")
                 }
             }
             .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
@@ -194,14 +188,8 @@ struct PhonePairSheet: View {
                     Image(systemName: "lock.shield")
                         .font(.system(size: 13))
                         .foregroundStyle(ToolrollPalette.cautionText)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Set a Toolroll password first")
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.ink)
-                        Text("Phone pairing requires your Toolroll password so no one else can bind your account.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    }
+                    Text("Set a Toolroll password to connect this chat app.")
+                        .font(.callout)
                     Spacer()
                     Button("Set Password") {
                         ToolrollWindowCoordinator.shared.showMainWindow()
@@ -225,9 +213,9 @@ struct PhonePairSheet: View {
 
             stepCard(
                 number: "2",
-                title: "Pair your phone",
+                title: "Connect your account",
                 done: status.isPaired,
-                doneSummary: "Your phone is paired — taps approve as \(store.activeProfile.account)"
+                doneSummary: "Connected. Approvals use the account \(store.activeProfile.account)"
             ) {
                 if !status.botConnected {
                     Text("Connect your \(selectedChannel.title) bot in Step 1 first.")
@@ -251,7 +239,7 @@ struct PhonePairSheet: View {
                         Image(systemName: "checkmark.seal.fill")
                             .font(.system(size: 14))
                             .foregroundStyle(ToolrollPalette.success)
-                        Text("Ready to use on your phone")
+                        Text("Ready to use")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(ToolrollPalette.ink)
                         Spacer()
@@ -262,12 +250,12 @@ struct PhonePairSheet: View {
 
                     HairlineDivider()
 
-                    DisclosureGroup("Unpair this phone") {
+                    DisclosureGroup("Disconnect this account") {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Unpairing revokes existing approval buttons from this chat immediately.")
+                            Text("Disconnecting immediately disables existing approval buttons in this chat.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
-                            passwordEntryRow(buttonTitle: "Unpair \(selectedChannel.title)", action: unpairCurrentChannel)
+                            passwordEntryRow(buttonTitle: "Disconnect \(selectedChannel.title)", action: unpairCurrentChannel)
                         }
                         .padding(.top, 6)
                     }
@@ -489,13 +477,9 @@ struct PhonePairSheet: View {
 
     private var demoGuidanceCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Connect to your local Toolroll engine to pair \(selectedChannel.title).")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-            Text("Once connected, Toolroll connects outbound to \(selectedChannel.title) so approvals, questions, and Lead chat work on your phone with zero port forwarding.")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.muted)
-            Button("Start Local Engine") {
+            Text("Start Toolroll on this Mac to connect \(selectedChannel.title).")
+                .font(.callout)
+            Button("Start Toolroll") {
                 Task {
                     await store.startLocalEngine()
                     await refreshAllChannels()
@@ -529,7 +513,7 @@ struct PhonePairSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     stepItem(number: "1", title: "Reach your console over HTTPS or Tailscale", detail: "For local-only Macs without a tunnel, use Telegram, Slack, or Discord tabs — they work behind any firewall with zero network setup.")
                     stepItem(number: "2", title: "Add to Home Screen", detail: "Tap Share → Add to Home Screen in Safari to install Toolroll's Mobile PWA.")
-                    stepItem(number: "3", title: "Enable Push Alerts", detail: "In Settings → Notifications, tap \"Get alerts on this device\" for encrypted VAPID push pings.")
+                    stepItem(number: "3", title: "Enable Push Alerts", detail: "In web settings, open Chat apps and alerts and tap \"Get alerts on this device\".")
 
                     if isLoopbackOnly {
                         Text("Your local engine is bound to loopback (127.0.0.1). Use Telegram/Slack/Discord above, or expose it via Tailscale Serve / HTTPS team workspace.")
@@ -618,7 +602,7 @@ struct PhonePairSheet: View {
                 pairPollTask?.cancel()
                 pairPollTask = nil
                 feedbackIsError = false
-                feedbackMessage = "\(channel.title) paired! \(channel.testPromptHint)"
+                feedbackMessage = "\(channel.title) connected. \(channel.testPromptHint)"
             }
         }
     }
@@ -751,7 +735,7 @@ struct PhonePairSheet: View {
             channelStatuses[selectedChannel] = status
             pairPollTask?.cancel()
             feedbackIsError = false
-            feedbackMessage = "Unpaired \(selectedChannel.title)."
+            feedbackMessage = "Disconnected \(selectedChannel.title)."
         } catch {
             feedbackIsError = true
             feedbackMessage = error.localizedDescription
