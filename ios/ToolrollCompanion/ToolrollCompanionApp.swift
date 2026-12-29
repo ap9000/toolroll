@@ -22,7 +22,7 @@ struct ToolrollCompanionApp: App {
                             .compactMap({ ($0 as? UIWindowScene)?.keyWindow?.screen }).first else { return }
                     // The hardware shortcut strip leaves room for the drawer.
                     appState.shelfKeyboardUp = frame.intersection(screen.bounds).height > DesignTokens.targetTouch * 2
-                    if appState.shelfKeyboardUp { appState.shelfSelection = .init() }
+                    if appState.shelfKeyboardUp { appState.shelfSelection = .init(expanded: false) }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
                     appState.shelfKeyboardUp = false

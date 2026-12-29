@@ -7,6 +7,7 @@ import struct ToolrollShared.FastApprovals
 enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
     case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
+    case terminals = "Terminals"
     case whatsNew = "What's new"
     case appearance = "Appearance", demo = "Demo", security = "Security & Details", about = "About"
 
@@ -16,6 +17,7 @@ enum SettingsPage: String {
         case .agents: (Vocabulary.Symbols.agents, .purple)
         case .lead: (Vocabulary.Symbols.lead, .blue)
         case .projects: (Vocabulary.Symbols.projects, .indigo)
+        case .terminals: ("terminal", .gray)
         case .macs: (Vocabulary.Symbols.computers, .teal)
         case .approvals: (Vocabulary.Symbols.approvals, .green)
         case .notifications: (Vocabulary.Symbols.notifications, .red)
@@ -72,7 +74,9 @@ struct SettingsView: View {
     private var updates: Bool { paired && (appState.supportsUpdates || appState.lastUpdateStatus != nil) }
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—" }
     private var groups: [[SettingsPage]] {
-        [[.general, .agents, .lead, .projects], [.macs, .approvals, .notifications], [.appearance],
+        [[.general, .agents, .lead, .projects],
+         appState.phoneTerminals.offersSettings ? [.macs, .terminals, .approvals, .notifications] : [.macs, .approvals, .notifications],
+         [.appearance],
          appState.isDemoMode ? [.demo, .security] : [.security], appState.whatsNewAvailability != .unsupported ? [.whatsNew, .about] : [.about]]
     }
 
@@ -87,7 +91,7 @@ struct SettingsView: View {
         case .notifications: alerts
         case .appearance: appearance.model.value.palette.name
         case .about: version
-        case .demo, .security, .whatsNew: nil
+        case .demo, .security, .whatsNew, .terminals: nil
         }
     }
 
@@ -309,6 +313,9 @@ struct SettingsView: View {
 
     @ViewBuilder private func destination(_ link: SettingsLink) -> some View {
         switch link.page {
+        case .terminals:
+            TerminalAccessView(store: appState.phoneTerminals)
+                .id(appState.chatScope)
         case .whatsNew:
             PhoneWhatsNew(appState: appState)
         case .agents, .lead:
@@ -347,7 +354,7 @@ struct SettingsView: View {
                             if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
                                 LabeledContent("Build", value: build)
                             }
-                        case .lead, .agents, .whatsNew: EmptyView()
+                        case .lead, .agents, .whatsNew, .terminals: EmptyView()
                         }
                     }
                     .themedRowSurface()

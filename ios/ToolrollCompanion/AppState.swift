@@ -141,10 +141,14 @@ final class CompanionAppState {
     }
 
     func signTerminal(_ review: PhoneTerminalReview) async throws -> WebAuthnAssertion {
+        try await signTerminal(review.approval)
+    }
+
+    func signTerminal(_ approval: ApprovalChallengeResponse) async throws -> WebAuthnAssertion {
         guard !isDemoMode, isActive, !actionInFlight, !presentingSystemUI else { throw CancellationError() }
         actionInFlight = true
         defer { actionInFlight = false }
-        return try await confirmWithPasskey(review.approval, demo: false)
+        return try await confirmWithPasskey(approval, demo: false)
     }
 
     private(set) var macFeatures: [String]?

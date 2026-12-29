@@ -1806,6 +1806,40 @@ extension CompanionRelayClient {
         return result
     }
 
+    public func terminalSettings(_ gen: UInt64) async throws -> TerminalSettings {
+        try checkTerminal(gen)
+        guard liveSession?.hello.features?.contains(TerminalSettings.feature) == true else { throw TerminalFailure.unavailable }
+        let current = try await call(TerminalSettings.feature, params: EmptyParams(), as: TerminalSettings.self)
+        try checkTerminal(gen)
+        guard current.level != .inherit, current.revision >= 0, !current.principal.isEmpty,
+              Set(current.projects.map(\.id)).count == current.projects.count else { throw TerminalFailure.invalid }
+        return current
+    }
+
+    public func saveTerminalSettings(_ gen: UInt64, edit: TerminalSettings.Edit,
+                                     challenge: String? = nil, assertion: WebAuthnAssertion? = nil) async throws -> ApprovalChallengeResponse? {
+        struct Request: Encodable {
+            let edit: TerminalSettings.Edit
+            let challenge: String?
+            let assertion: WebAuthnAssertion?
+        }
+        struct Reply: Decodable, Sendable {
+            let saved: Bool
+            let approval: ApprovalChallengeResponse?
+            let edit: TerminalSettings.Edit?
+        }
+        try checkTerminal(gen)
+        guard liveSession?.hello.features?.contains(TerminalSettings.feature) == true else { throw TerminalFailure.unavailable }
+        let request = Request(edit: edit, challenge: challenge, assertion: assertion)
+        let reply = try await call("terminal.save.v1", params: request, as: Reply.self)
+        try checkTerminal(gen)
+        if reply.saved { return nil }
+        guard challenge == nil, assertion == nil, reply.edit == edit, let approval = reply.approval,
+              approval.verb == "terminal", approval.rpId == "toolroll.dev", approval.userVerification == "required",
+              !approval.allowCredentials.isEmpty, !approval.challenge.isEmpty else { throw TerminalFailure.invalid }
+        return approval
+    }
+
     public func terminalChallenge(_ gen: UInt64, project: String, task: String?, run: Int?,
                                   terminal: String? = nil, attachment: String? = nil, epoch: UInt64? = nil) async throws -> PhoneTerminalReview {
         struct Params: Encodable {

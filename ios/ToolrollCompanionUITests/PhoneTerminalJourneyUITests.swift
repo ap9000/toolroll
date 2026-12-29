@@ -110,7 +110,9 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
             let initial = try await console.terminalAccessRows()
             XCTAssertTrue(initial.enabled, "Settings -> Phone -> Terminals must be enabled locally")
             XCTAssertFalse(initial.rows.isEmpty, "Paired phone must appear in Terminal access")
-            XCTAssertEqual(initial.rows.first?.before, "off", "Default terminal access must be Off")
+            XCTAssertEqual(initial.rows.first?.before, "watch")
+            let lowered = try await console.setTerminalAccess(level: "off", includePassword: false)
+            XCTAssertEqual(lowered, 200)
             // Widening without password must be rejected (403).
             let deniedStatus = try await console.setTerminalAccess(level: "watch", includePassword: false)
             XCTAssertEqual(deniedStatus, 403, "Widening terminal access without password must fail closed")
@@ -133,7 +135,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         // First verify Off state on the phone.
         launchPaired()
         openForYouTerminals()
-        waitFor("Turn on Terminals in Settings → Phone on Studio A.", timeout: 20)
+        waitFor("Terminal access is off", timeout: 20)
         shot("live-00-access-off-light")
 
         // Grant Watch-only first -> phone can watch the live shell, shows Read-only, and offers NO Take control button.

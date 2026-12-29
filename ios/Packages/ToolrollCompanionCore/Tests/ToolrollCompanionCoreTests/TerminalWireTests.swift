@@ -409,3 +409,36 @@ private func records() throws -> [Data] {
     }
     #expect((420...480).contains(paid))
 }
+
+@Test func terminalAccessReviewPreservesScopeAndRoute() throws {
+    let json = """
+    {"device":"phone","principal":"scope","revision":0,"level":"watch","relay":"wss://relay.test",
+     "approvedRelay":"wss://relay.test","projects":[{"id":"a","name":"Atlas","choice":"off","away":false}]}
+    """
+    let settings = try JSONDecoder().decode(TerminalSettings.self, from: Data(json.utf8))
+    var edit = settings.draft
+    #expect(edit.level == .watch && edit.revision == 0)
+    #expect(settings.projects.first?.choice == .off)
+    edit.exceptions["a"] = .inherit
+    let encoded = try JSONEncoder().encode(edit)
+    #expect(try JSONDecoder().decode(TerminalSettings.Edit.self, from: encoded) == edit)
+    #expect(settings.accepts(edit))
+    edit.relay = "wss://other.test"
+    #expect(!settings.accepts(edit))
+    edit.relay = ""
+    edit.exceptions["unknown"] = .control
+    #expect(!settings.accepts(edit))
+}
+
+@Test func terminalListDistinguishesUnavailableOffAndNoSessions() throws {
+    func read(_ content: String) throws -> PhoneTerminalList {
+        try JSONDecoder().decode(PhoneTerminalList.self, from: Data(content.utf8))
+    }
+    let old = try read(#"{"terminals":[],"projects":[]}"#)
+    let off = try read(#"{"terminals":[],"projects":[],"accessOff":true}"#)
+    let empty = try read(#"{"terminals":[],"projects":[],"accessOff":false}"#)
+    #expect(TerminalListState(list: nil, supportsSettings: true) == .unreachable)
+    #expect(TerminalListState(list: old, supportsSettings: false) == .macSettings)
+    #expect(TerminalListState(list: off, supportsSettings: true) == .off)
+    #expect(TerminalListState(list: empty, supportsSettings: true) == .empty)
+}

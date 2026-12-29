@@ -19,6 +19,44 @@ final class SmokeUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneForYou(app) }
     }
 
+    func testPhoneTerminalAccessAndEmptyStates() {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let original = device.appearance
+        defer { device.appearance = original }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            let mode = appearance == .dark ? "dark" : "light"
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--screen", "terminal:off", "--scheme", mode]
+            app.launch()
+            let change = app.buttons["Change access"].firstMatch
+            XCTAssertTrue(change.waitForExistence(timeout: 20))
+            keep(app, "terminal-off-" + mode)
+            change.tap()
+            let save = app.buttons["terminals.access.save"].firstMatch
+            XCTAssertTrue(save.waitForExistence(timeout: 10))
+            XCTAssertFalse(save.isEnabled)
+            let watch = app.descendants(matching: .any).matching(NSPredicate(format: "label == 'Watch'")).firstMatch
+            XCTAssertTrue(watch.waitForExistence(timeout: 10))
+            watch.tap()
+            XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            keep(app, "terminal-settings-" + mode)
+            save.tap()
+            XCTAssertTrue(app.staticTexts["No open terminals"].waitForExistence(timeout: 10))
+            XCTAssertTrue(app.buttons["Refresh"].exists)
+            keep(app, "terminal-empty-" + mode)
+            app.terminate()
+
+            app.launchArguments = ["--demo", "--screen", "terminal:unreachable", "--scheme", mode]
+            app.launch()
+            XCTAssertTrue(app.buttons["Retry"].waitForExistence(timeout: 20))
+            keep(app, "terminal-unreachable-" + mode)
+            app.terminate()
+        }
+    }
+
     func testPhonePinArchiveRestoreAndCancelDelete() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone row gestures") }
         continueAfterFailure = false

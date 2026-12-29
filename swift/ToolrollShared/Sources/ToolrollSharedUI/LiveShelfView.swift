@@ -306,7 +306,7 @@ public struct LiveShelfView: View {
                     #if os(macOS)
                     .keyboardShortcut(handlesEscape ? .cancelAction : nil)
                     #endif
-                    Button { change { $0 = .init() } } label: {
+                    Button { change { $0 = .init(expanded: false) } } label: {
                         chevron.frame(width: target, height: target).contentShape(Rectangle())
                     }
                     .accessibilityLabel("Fold shelf")
@@ -321,7 +321,7 @@ public struct LiveShelfView: View {
         .simultaneousGesture(DragGesture(minimumDistance: 16).onEnded { drag in
             let dy = drag.translation.height
             guard !scrollingHeader, !compact, abs(dy) > abs(drag.translation.width) else { return }
-            change { if dy > 0 { $0 = .init() } else { $0.expanded = true } }
+            change { if dy > 0 { $0 = .init(expanded: false) } else { $0.expanded = true } }
         }, including: scrollingHeader ? .subviews : .all)
     }
 

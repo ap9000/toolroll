@@ -287,16 +287,14 @@ export function createCompanionDirectChat({ runtime, host, onMutated, sessionVie
         views: ["chat"],
         open: false,
         terminalId: null,
-        terminalUnavailableReason: terminalAccess ? "Turn on Terminals in Settings → Phone on your Mac." : base.terminalUnavailableReason ?? "Terminals aren't available on this Mac.",
+        terminalUnavailableReason: terminalAccess ? "Check terminal access in Settings." : base.terminalUnavailableReason ?? "Terminals aren't available on this Mac.",
       };
     }
     if (!raw.open && raw.views.includes("terminal") && (grant.level !== "control" || !grant.mayStart)) {
       return {
         ...base,
         views: ["chat"],
-        terminalUnavailableReason: grant.level !== "control"
-          ? "Allow control in Settings → Phone on your Mac to start a terminal."
-          : "Start this terminal on Mac",
+        terminalUnavailableReason: "Start this terminal on Mac",
       };
     }
     return base;

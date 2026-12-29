@@ -71,6 +71,10 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             XCTAssertTrue(last.waitForExistence(timeout: 20))
             XCTAssertTrue(bar.waitForExistence(timeout: 10))
             XCTAssertTrue(bar.label.contains("3 live · 2 projects") && bar.label.contains("needs you"))
+            XCTAssertTrue(project.waitForExistence(timeout: 10))
+            checkDock(bar)
+            bar.tap()
+            XCTAssertTrue(project.waitForNonExistence(timeout: 10))
             checkDock(bar)
             shot("shelf-\(mode)-collapsed")
             bar.tap()
@@ -138,7 +142,6 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             launch(["--demo", "--lead-tab", "--scheme", mode, "--shelf-seen"])
             XCTAssertTrue(bar.waitForExistence(timeout: 20))
             XCTAssertEqual(bar.label, "3 live · 2 projects")
-            bar.tap()
             let seen = app.buttons["shelf.project.agent-clubhouse"].firstMatch
             XCTAssertTrue(seen.waitForExistence(timeout: 10))
             XCTAssertEqual(seen.label, "agent-clubhouse, Review the plan, 1 waiting")
@@ -165,7 +168,6 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                 let page = app.buttons["Open in Canvas"].firstMatch
                 XCTAssertTrue(page.waitForExistence(timeout: 10))
                 let bar = app.buttons["shelf.summary"].firstMatch
-                bar.tap()
                 let project = app.buttons["shelf.project.toolroll"].firstMatch
                 XCTAssertTrue(project.waitForExistence(timeout: 10))
                 XCTAssertTrue(page.isHittable)

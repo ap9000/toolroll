@@ -14,6 +14,11 @@ the older format.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
   see how long the current step has been running or open a thread that needs you.
 
+### Changed
+
+- **Terminals on iPhone.** Paired operator phones can watch by default. Saved choices still apply.
+  In Settings → Terminals, turn access off or use a passkey to allow typing.
+
 ### Fixed
 
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.

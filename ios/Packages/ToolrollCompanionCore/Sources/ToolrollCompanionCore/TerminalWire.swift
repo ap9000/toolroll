@@ -13,6 +13,7 @@ public struct PhoneTerminalList: Decodable, Sendable {
         public let control: Bool
         public let occupied: Bool?
     }
+    public let accessOff: Bool?
     public let projects: [Project]
     public let terminals: [Item]
 }

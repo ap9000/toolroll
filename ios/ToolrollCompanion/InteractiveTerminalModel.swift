@@ -453,7 +453,12 @@ final class PhoneTerminalStore {
     var projects: [TerminalProjectOption]
     var sessions: [InteractiveTerminalSession]
     var selectedProjectID: String? = nil
-    var listUnreachable: Bool = false
+    var listState: TerminalListState = .sessions
+    var listUnreachable: Bool { listState == .unreachable }
+    var offersSettings: Bool {
+        guard let app else { return demoMode && listState == .off }
+        return !app.usesDemoData && app.macFeatures?.contains(TerminalSettings.feature) == true
+    }
     var fontOffset: Int {
         didSet {
             let clamped = min(Self.maxFontOffset, max(Self.minFontOffset, fontOffset))
@@ -495,7 +500,7 @@ final class PhoneTerminalStore {
 
     func resetToDefault() {
         guard demoMode else { return }
-        listUnreachable = false
+        listState = .sessions
         selectedProjectID = nil
         projects = Self.makeProjects()
         sessions = Self.makeDefaultSessions()
@@ -763,11 +768,16 @@ final class PhoneTerminalStore {
         guard demoMode else { return }
         resetToDefault()
         switch scenario {
+        case "off":
+            sessions = []
+            projects = []
+            listState = .off
         case "empty":
             sessions = []
+            listState = .empty
         case "unreachable":
             sessions = []
-            listUnreachable = true
+            listState = .unreachable
         case "reconnecting":
             if let idx = sessions.firstIndex(where: { $0.id == "7a31c4e8a201" }) {
                 sessions[idx].connectionState = .reconnecting
@@ -944,8 +954,8 @@ extension PhoneTerminalStore {
                projects.contains(where: { $0.id == previous.projectID }), session(id: previous.id) == nil {
                 sessions.append(previous)
             }
-            failure = projects.isEmpty ? "Turn on Terminals in Settings → Phone on \(macName)." : nil
-            listUnreachable = false
+            listState = TerminalListState(list: list, supportsSettings: offersSettings)
+            failure = listState == .macSettings ? "Turn on Terminals in Settings → Phone on \(macName)." : nil
         } catch {
             guard request == requestID, !Task.isCancelled else { return }
             sessions = []
@@ -954,16 +964,51 @@ extension PhoneTerminalStore {
             startOnMac = []
             grantVersions = [:]
             failure = nil
-            listUnreachable = true
+            listState = .unreachable
             if (error as? CompanionRPCError)?.code == "not_found" {
-                listUnreachable = false
+                listState = .macSettings
                 failure = "Turn on Terminals in Settings → Phone on \(macName)."
             } else if case TerminalFailure.unavailable = error {
-                listUnreachable = false
+                listState = .macSettings
                 failure = "Update Toolroll on \(macName) to use terminals."
             }
         }
         loaded = true
+    }
+
+    func readAccess() async throws -> TerminalSettings {
+        #if DEBUG
+        if demoMode { return .example }
+        #endif
+        let current = life
+        let (client, generation) = try await connection()
+        let settings = try await client.terminalSettings(generation)
+        guard current == life, app?.phoneTerminals === self, settings.device == app?.pairedRecord?.deviceId else {
+            throw CancellationError()
+        }
+        return settings
+    }
+
+    func saveAccess(_ edit: TerminalSettings.Edit) async throws {
+        #if DEBUG
+        if demoMode {
+            listState = edit.level == .off ? .off : .empty
+            return
+        }
+        #endif
+        let current = life
+        let (client, generation) = try await connection()
+        guard let app, current == life, app.pairedRecord?.deviceId == edit.device else { throw CancellationError() }
+        if let approval = try await client.saveTerminalSettings(generation, edit: edit) {
+            guard current == life, app.phoneTerminals === self else { throw CancellationError() }
+            let proof = try await app.signTerminal(approval)
+            try Task.checkCancellation()
+            guard current == life, app.appIsActive, app.phoneTerminals === self,
+                  app.currentSession(app.sessionTicket())?.client === client else { throw CancellationError() }
+            _ = try await client.saveTerminalSettings(generation, edit: edit, challenge: approval.challenge, assertion: proof)
+        }
+        guard current == life else { throw CancellationError() }
+        await refresh()
     }
 
     func change(_ id: String, _ update: (inout InteractiveTerminalSession) -> Void) {
