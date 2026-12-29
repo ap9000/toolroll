@@ -1047,7 +1047,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       if (turn === null || turn.approver !== who.name || !threadReadable(principal, who, turn.thread) || deps.evidenceRoot === undefined) throw unavailable();
       const row = store.listLeadTurnEvidence(turn.id).find(one => one.ordinal === Number(evidence[2]));
       if (row === undefined) throw unavailable();
-      const verified = verifyResultImage(store, deps.evidenceRoot, who.repos, { taskId: row.taskId, run: row.run, artifact: row.artifact, sha256: row.sha256 });
+      const verified = verifyResultImage(store, deps.evidenceRoot, who.repos, { taskId: row.taskId, run: row.run, artifact: row.artifact, sha256: row.sha256 }, true);
       if (!verified.ok) throw unavailable();
       return { bytes: verified.bytes, mime: verified.format === "png" ? "image/png" : "image/jpeg", sha256: row.sha256 };
     }

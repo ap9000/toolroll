@@ -1017,7 +1017,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           !requestContext.run({ csrf: "", returnTo: "/", actor: accountName }, () => runtime.visible(repo))) {
           throw new CompanionActionError("not_found", "No such task.");
         }
-        binding = taskChangeBinding(store, runtime.evidenceRoot, params.action, task, params);
+        binding = taskChangeBinding(store, runtime.evidenceRoot, params.action, task, params, accountName);
         eligible = !taskChangeNeedsLive(store, binding, accountName);
       } else if (verb === "flow" && (params["action"] === "task-reply" || params["action"] === "release-hold")) {
         const response = taskResponse(params);

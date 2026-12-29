@@ -6305,6 +6305,21 @@ export class Store {
            };
   }
 
+  finalReviewerProblem(runId: number, owner: TaskRef | null, sealed = owner && this.sealedRouteOf(owner.externalId)): string | null {
+    let fallbackSpec: { provider: string; model: string | null } | null = null;
+    if (sealed !== null && sealed.ok) {
+      const leg = legOf(sealed.route, "review");
+      fallbackSpec = { provider: leg.provider, model: leg.model };
+    } else {
+      const reviewRef = owner === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: owner.reviewerProvider ?? null, reviewerModel: owner.reviewerModel ?? null };
+      const resolved = resolvePhaseAgent(this, "review", owner?.repo ?? null, {}, reviewRef);
+      if (resolved.ok) fallbackSpec = resolved.spec;
+    }
+    const roundsSpec = this.primaryReviewerSpecOf(runId, fallbackSpec);
+    return roundsSpec === null || selectIndependentFinalReviewer(this, owner?.repo ?? null, roundsSpec) === null
+      ? missingIndependentReviewerReason(roundsSpec) : null;
+  }
+
   /**
    * Why a source run admits no further ROOT reviewer right now (v50), in
    * the words requestReview and admitReview both refuse with — or null
@@ -6481,19 +6496,8 @@ export class Store {
         return { ok: false as const, reason: "route-unapproved" as const, detail: `${sealed.detail} — the approval seals which reviewer runs` };
       }
       if (passKind === "final") {
-        let fallbackSpec: { provider: string; model: string | null } | null = null;
-        if (sealed !== null && sealed.ok) {
-          const leg = legOf(sealed.route, "review");
-          fallbackSpec = { provider: leg.provider, model: leg.model };
-        } else {
-          const reviewRef = owner === null ? undefined : { agentProvider: null, agentModel: null, reviewerProvider: owner.reviewerProvider ?? null, reviewerModel: owner.reviewerModel ?? null };
-          const resolved = resolvePhaseAgent(this, "review", owner?.repo ?? null, {}, reviewRef);
-          if (resolved.ok) fallbackSpec = resolved.spec;
-        }
-        const roundsSpec = this.primaryReviewerSpecOf(runId, fallbackSpec);
-        if (roundsSpec === null || selectIndependentFinalReviewer(this, owner?.repo ?? null, roundsSpec) === null) {
-          return { ok: false as const, reason: "review-leg-problem" as const, detail: missingIndependentReviewerReason(roundsSpec) };
-        }
+        const problem = this.finalReviewerProblem(runId, owner, sealed);
+        if (problem !== null) return { ok: false as const, reason: "review-leg-problem" as const, detail: problem };
       }
       const inserted = this.runSql(`INSERT INTO review_request (run, requested_by, basis, mode_digest, requested_at, route_digest, origin, pass_kind) SELECT ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM review_request WHERE run = ? AND pass_kind = ? AND consumed_at IS NULL)`, runId, by, basis === undefined ? "human" : "mode", basis === undefined ? null : basis.digest, now.toISOString(), routeDigest, automatic ? "automatic" : "operator", passKind, runId, passKind);
       if (Number(inserted.changes) === 0) return { ok: false as const, reason: "already-requested" as const };

@@ -27,6 +27,8 @@ func resultEvidenceFixtureDecodes() throws {
 @Test("The demo result has two screenshots whose bytes load, and a failed-check variant for journeys")
 func demoResultEvidence() async throws {
     let source: any CompanionDataSource = DemoCompanionSource(latency: .zero)
+    let old = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.reviewTask)
+    #expect(old.resultAsk == nil && old.review?.run == 38)
     let evidence = try await source.taskResult(task: CompanionDemoFixtures.reviewTask, run: nil)
     #expect(evidence.screenshots.count == 2)
     #expect(evidence.homeScreenshot(task: CompanionDemoFixtures.reviewTask, run: 38)?.artifact == CompanionDemoResult.afterArtifact)
@@ -52,15 +54,68 @@ func resultImageAssembly() async throws {
         let slice = bytes[offset..<min(bytes.count, offset + ResultImageAssembler.pieceBytes)]
         return ResultImagePiece(artifact: 1, mime: "image/png", digest: digest, offset: offset, length: slice.count, total: bytes.count, data: Data(slice).base64EncodedString())
     }
-    var reads = 0
-    let joined = try await ResultImageAssembler.assemble { offset in reads += 1; return piece(offset) }
+    var offsets: [Int] = []
+    let joined = try await ResultImageAssembler.assemble { offset in
+        offsets.append(offset)
+        if offsets.count == 2 { throw CompanionRPCError(code: CompanionRPCError.deadlineExceeded, message: "Late") }
+        if offsets.count == 3 { throw CompanionConnectionError.closed }
+        return piece(offset)
+    }
     #expect(joined == bytes)
-    #expect(reads == 3)
+    let chunk = ResultImageAssembler.pieceBytes
+    #expect(offsets == [0, chunk, chunk, chunk, 2 * chunk])
+    var variants: [Bool] = []
+    let full = try await ResultImageAssembler.load(thumbnail: true) { offset, small in
+        variants.append(small)
+        if small { throw CompanionRPCError(code: "not_found", message: "No preview") }
+        return piece(offset)
+    }
+    #expect(full == bytes && variants == [true, false, false, false])
+    let legacy = try await ResultImageAssembler.load(thumbnail: false) { offset, small in
+        #expect(!small)
+        return piece(offset)
+    }
+    #expect(legacy == bytes)
+    await #expect(throws: ResultImageError.self) {
+        try await ResultImageAssembler.load(thumbnail: true) { offset, small in
+            #expect(small)
+            return piece(offset, digest: String(repeating: "0", count: 64))
+        }
+    }
     await #expect(throws: ResultImageError.self) {
         try await ResultImageAssembler.assemble { offset in piece(offset, digest: String(repeating: "0", count: 64)) }
     }
     var assembler = ResultImageAssembler()
     #expect(throws: ResultImageError.self) { try assembler.add(piece(ResultImageAssembler.pieceBytes)) }
+}
+
+@Test("Pictures leave room for other reads and cancelled work never starts a transfer")
+func pictureSlots() async throws {
+    actor Transfers {
+        var active = 0
+        var peak = 0
+        func enter() { active += 1; peak = max(active, peak) }
+        func leave() { active -= 1 }
+    }
+    let reads = PictureReads(), count = Transfers()
+    try await withThrowingTaskGroup(of: Void.self) { group in
+        for index in 0..<20 {
+            group.addTask {
+                try await reads.load(opened: index == 6) {
+                    await count.enter()
+                    await Task.yield()
+                    await count.leave()
+                }
+            }
+        }
+        try await group.waitForAll()
+    }
+    #expect(await count.peak <= 2)
+    let stopped = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return try await reads.load { true }
+    }
+    await #expect(throws: CancellationError.self) { try await stopped.value }
 }
 
 @Test("The check's one line says its status once")
@@ -206,4 +261,40 @@ func diffDraftsAreCapped() {
     #expect(book.entries.count == CompanionDiffDraftBook.maxEntries)
     #expect(book.entry(task: "t-0", run: 1) == nil)
     #expect(book.entry(task: "t-\(CompanionDiffDraftBook.maxEntries + 2)", run: 1) != nil)
+}
+
+@Test("A sleeping Mac releases the picture slot and backgrounding stops the next attempt")
+func offlinePictures() async throws {
+    var calls = 0
+    do {
+        let _: Data = try await ResultImageAssembler.assemble { _ in
+            try PictureReads.checkForeground(true)
+            calls += 1
+            throw PictureReads.Offline()
+        }
+    } catch is PictureReads.Offline {}
+    #expect(calls == 4)
+    do {
+        let _: Data = try await ResultImageAssembler.assemble { _ in
+            try PictureReads.checkForeground(calls == 4)
+            calls += 1
+            throw PictureReads.Offline()
+        }
+    } catch is CancellationError {}
+    #expect(calls == 5)
+}
+
+@Test("An older Mac's newest duplicate cannot hide a decision or the highest severity")
+func resultDecisions() {
+    func row(_ id: Int, _ state: String, _ severity: String, _ summary: String = "Check totals") -> StepFinding {
+        StepFinding(id: id, source: "person", from: "Review", severity: severity, summary: summary, state: state)
+    }
+    let groups = FindingGroup.groups([row(4, "open", "LOW", "Check dates"), row(3, "open", "low"),
+                                      row(2, "with-person", "MEDIUM"), row(1, "open", "HIGH")])
+    #expect(groups.count == 2)
+    #expect(groups.first?.representative.id == 2)
+    #expect(groups.first?.count == 3 && groups.first?.severity == "HIGH")
+    #expect(FindingGroup.groups([row(3, "open", "LOW"), row(1, "open", "HIGH")]).first?.id == 1)
+    #expect(ResultAsk.requiresPasskeySetup("fix"))
+    #expect(!ResultAsk.requiresPasskeySetup("wait"))
 }

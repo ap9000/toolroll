@@ -7,6 +7,7 @@ import ToolrollShared
 /// list the feature, and the phone then shows nothing new.
 public enum ResultEvidenceFeature {
     public static let flag = "work.result.v1"
+    public static let thumbnail = "work.result.thumbnail.v1"
 }
 
 // Refreshes must not tear down an open task and its draft when the latest build changes.
@@ -222,15 +223,80 @@ public struct ResultImageAssembler: Sendable {
         return data
     }
 
+    public static func load(thumbnail: Bool, read: (Int, Bool) async throws -> ResultImagePiece) async throws -> Data {
+        if thumbnail {
+            do { return try await assemble { try await read($0, true) } }
+            catch let error as CompanionRPCError where [CompanionRPCError.notFound, "busy"].contains(error.code) {
+                // Long captures can exceed the Mac's preview bounds. Start the original with its own digest.
+            }
+        }
+        return try await assemble { try await read($0, false) }
+    }
+
     /// Reads pieces one after another until the screenshot is whole.
     public static func assemble(read: (Int) async throws -> ResultImagePiece) async throws -> Data {
         var assembler = ResultImageAssembler()
         repeat {
             try Task.checkCancellation()
-            let piece = try await read(assembler.nextOffset)
+            let piece = try await PictureReads.retry { try await read(assembler.nextOffset) }
             try assembler.add(piece)
             if piece.length == 0 { break }
         } while !assembler.isComplete
         return try assembler.finish()
+    }
+}
+
+public actor PictureReads {
+    public static let shared = PictureReads()
+    private var active = 0
+    private var queue: [(UUID, CheckedContinuation<Void, Error>)] = []
+
+    public func load<T: Sendable>(opened: Bool = false, _ read: @Sendable () async throws -> T) async throws -> T {
+        if active < 2 {
+            active += 1
+        } else {
+            let id = UUID()
+            try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (wait: CheckedContinuation<Void, Error>) in
+                    queue.insert((id, wait), at: opened ? 0 : queue.count)
+                }
+            } onCancel: { Task { await self.cancel(id) } }
+        }
+        defer {
+            if queue.isEmpty { active -= 1 } else { queue.removeFirst().1.resume() }
+        }
+        try Task.checkCancellation()
+        return try await read()
+    }
+
+    private func cancel(_ id: UUID) {
+        if let index = queue.firstIndex(where: { $0.0 == id }) {
+            queue.remove(at: index).1.resume(throwing: CancellationError())
+        }
+    }
+
+    public struct Offline: Error { public init() {} }
+
+    public static func checkForeground(_ active: Bool) throws {
+        try Task.checkCancellation()
+        if !active { throw CancellationError() }
+    }
+
+    static func retry<T>(_ read: () async throws -> T) async throws -> T {
+        var delay = 250
+        while true {
+            try Task.checkCancellation()
+            do { return try await read() }
+            catch {
+                switch error {
+                case is Offline, CompanionConnectionError.closed, CompanionConnectionError.unreachable: break
+                case let rpc as CompanionRPCError where [CompanionRPCError.deadlineExceeded, CompanionRPCError.idleTimeout, CompanionRPCError.tooManyStreams, "busy"].contains(rpc.code): break
+                default: throw error
+                }
+                guard delay <= 1000 else { throw error }
+                try await Task.sleep(for: .milliseconds(delay))
+                delay *= 2
+            }
+        }
     }
 }

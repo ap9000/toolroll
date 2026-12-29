@@ -1939,6 +1939,12 @@ final class CompanionJourneyUITests: JourneyCase {
         waitValue(app.descendants(matching: .any)["proof.picture"], "After, build #")
         waitGone("Couldn't load the")
         waitFor("% changed")
+
+        launch(["--demo", "--demo-preview-refused"])
+        openTask("Cap message size and pace large replies")
+        waitFor("Couldn't load the after screenshot")
+        tap("Inspect")
+        waitValue(canvas, "Wipe, 50% before")
     }
 
     /// How many points of a sample screen are as dark as its total's words, the darkest thing under its title.

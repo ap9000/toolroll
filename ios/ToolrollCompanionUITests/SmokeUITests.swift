@@ -3,6 +3,58 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testResultDecisionsAndPictures() {
+        continueAfterFailure = false
+        for scheme in ["light", "dark"] {
+            for state in ["decide-finding", "two-findings", "gone-finding", "review-running", "slow-pictures"] {
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--debug-state", state, "--screen", "task:t-frame-limits", "--scheme", scheme]
+                let refused = state == "slow-pictures" && scheme == "dark"
+                if refused { app.launchArguments.append("--demo-preview-refused") }
+                app.launch()
+                if state == "slow-pictures" {
+                    let shot = app.buttons["Screenshot: Sample screen 1"].firstMatch
+                    XCTAssertTrue(shot.waitForExistence(timeout: 15))
+                    if !shot.isHittable { app.swipeUp() }
+                    XCTAssertTrue(shot.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                    let loaded = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Loaded"), object: shot)
+                    XCTAssertEqual(XCTWaiter.wait(for: [loaded], timeout: 5), .completed)
+                    keep(app, "fixture-previews-" + scheme)
+                    if refused {
+                        let failed = app.buttons["Screenshot: Sample screen 2"].firstMatch
+                        let unavailable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "Unavailable"), object: failed)
+                        XCTAssertEqual(XCTWaiter.wait(for: [unavailable], timeout: 5), .completed)
+                        failed.tap()
+                    } else { shot.tap() }
+                    XCTAssertTrue(app.descendants(matching: .any)["picture.full"].firstMatch.waitForExistence(timeout: 5))
+                } else {
+                    XCTAssertTrue(app.staticTexts["result.ask"].firstMatch.waitForExistence(timeout: 15))
+                    XCTAssertFalse(app.buttons["task.complete"].exists)
+                    if state != "review-running" {
+                        app.buttons["Decide"].firstMatch.tap()
+                        XCTAssertTrue(app.buttons["Send back to fix"].firstMatch.waitForExistence(timeout: 5))
+                        if state == "two-findings" {
+                            XCTAssertTrue(app.navigationBars["Decision 1 of 2"].exists)
+                            let reason = app.descendants(matching: .any)["finding.reason"].firstMatch
+                            reason.tap()
+                            reason.typeText("Messages still arrive during a long reply.")
+                            app.buttons["Close as is"].tap()
+                            XCTAssertTrue(app.navigationBars["Decision 2 of 2"].waitForExistence(timeout: 5))
+                        } else if state == "gone-finding" {
+                            XCTAssertTrue(app.buttons["Close as outdated"].isEnabled)
+                        }
+                    } else { XCTAssertFalse(app.buttons["Decide"].exists) }
+                }
+                keep(app, "fixture-" + state + "-" + scheme)
+                if state == "decide-finding" {
+                    app.buttons["Send back to fix"].tap()
+                    XCTAssertTrue(app.buttons["Send back"].firstMatch.waitForExistence(timeout: 5))
+                }
+                app.terminate()
+            }
+        }
+    }
+
     func testTaskQuestionsAndHold() {
         continueAfterFailure = false
         for scheme in ["light", "dark"] {

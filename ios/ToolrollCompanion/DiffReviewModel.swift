@@ -231,13 +231,13 @@ final class DiffReview {
 
     /// Sends the comments back as one revision; the revision's task on success. A send that may have reached the Mac
     /// keeps its key, so tapping again with the same words can't file a second revision.
-    func sendBack(source: String, app: CompanionAppState) async -> TaskReviseResult? {
+    func sendBack(source: String, app: CompanionAppState, decision: FindingPin? = nil) async -> TaskReviseResult? {
         guard !sending, hasSomethingToSend else { return nil }
         let note = overallNote.trimmingCharacters(in: .whitespacesAndNewlines)
         let ordered = drafts.sorted { ($0.key.path, $0.key.line, $0.key.side) < ($1.key.path, $1.key.line, $1.key.side) }
         var request = TaskReviseRequest(task: task, run: run, source: source,
                                         comments: ordered.map { ReviseComment(path: $0.key.path, line: $0.key.line, side: $0.key.side, note: $0.note) },
-                                        note: note.isEmpty ? nil : note, idempotencyKey: UUID().uuidString.lowercased())
+                                        note: note.isEmpty ? nil : note, idempotencyKey: UUID().uuidString.lowercased(), decision: decision)
         if let pending, pending.sameAsk(request) { request = pending }
         sending = true
         sendProblem = nil

@@ -307,6 +307,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "list.preferences", "list.set", "task.archive", "task.delete", "task.restore",
   "task.unhold",
   "task.requeue", "task.recover",
+  "task.result.retry",
   "task.scope",
   "finding.close",
   "task.plan",
@@ -1863,6 +1864,7 @@ export class CompanionDaemonEngine {
     if (this.update !== null && this.store.isInstanceOperator(principal.accountName) && !features.includes(UPDATE_FEATURE)) features.push(UPDATE_FEATURE);
     if (this.handlers.releaseCard !== undefined && this.actions !== null && !features.includes(RELEASE_FEATURE)) features.push(RELEASE_FEATURE);
     if (this.handlers.taskResult !== undefined && this.handlers.taskResultImage !== undefined && !features.includes(RESULT_FEATURE)) features.push(RESULT_FEATURE);
+    if (features.includes(RESULT_FEATURE) && process.platform === "darwin") features.push("work.result.thumbnail.v1");
     if (this.handlers.workspaceEvents !== undefined && !features.includes(WORKSPACE_EVENTS_FEATURE)) features.push(WORKSPACE_EVENTS_FEATURE);
     if (this.handlers.runWatchSubscribe !== undefined && !features.includes(WATCHES_FEATURE)) features.push(WATCHES_FEATURE);
     if (this.handlers.whatsNew && !features.includes("whats-new.v1")) features.push("whats-new.v1");

@@ -51,6 +51,9 @@ the older format.
 - **Sign-in alerts.** When an agent signs back in, the alert clears for everyone who received it.
 - **Unblock a task.** On iPhone and Mac, choose a project or builder, remove a failed dependency, check that a build stopped or resume tasks after signing in.
   On Mac, reply to a running agent and retry after a launch or storage issue.
+- **Clearer results on iPhone.** Compare both sides of a finding and retry a blocked review after choosing a second model.
+- **Faster screenshot previews.** Results load two pictures at a time and resume interrupted transfers.
+  Open the full screenshot even when the preview fails.
 
 ## 0.9.263 — 2026-12-28
 

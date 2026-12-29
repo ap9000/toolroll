@@ -139,6 +139,7 @@ public protocol CompanionDataSource: Sendable {
     /// `task.result`: the result run's proof screenshots and check output (`run` nil: the task's current result).
     func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence
     /// `task.result.image`: one screenshot of that run, read in pieces and checked against its digest.
+    func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece
     func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data
 
     // MARK: Wave 2 controls and lead cards (work.v2 / chat.cards.v1, CompanionWorkSource.swift)
@@ -148,6 +149,7 @@ public protocol CompanionDataSource: Sendable {
     func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult
     /// `task.unhold`: lifts the exact hold the person saw.
     func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult
+    func retryResult(task: String, run: Int, kind: String, ask: ResultAsk, key: String) async throws
     func recoverTask(_ request: TaskRecovery, key: String) async throws
     /// `task.requeue`: retries the exact build and plan the person saw.
     func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult
@@ -383,6 +385,8 @@ public extension CompanionDataSource {
     func taskResult(task: String, run: Int?) async throws -> TaskResultEvidence {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
     }
+
+    func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece { throw ResultImageError.malformed }
 
     func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to see screenshots and check output.")
@@ -676,6 +680,7 @@ public struct LiveCompanionSource: CompanionDataSource {
     }
 
     private struct ResultImageParams: Encodable, Sendable {
+        let thumbnail: Bool?
         let task: String
         let run: String
         let artifact: Int
@@ -687,9 +692,17 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("task.result", params: ResultParams(task: task, run: run.map(String.init)))
     }
 
+    public func imagePiece(task: String, run: Int, artifact: Int, offset: Int, thumbnail: Bool) async throws -> ResultImagePiece {
+        let params = ResultImageParams(thumbnail: thumbnail ? true : nil, task: task, run: String(run), artifact: artifact,
+                                       offset: offset, length: ResultImageAssembler.pieceBytes)
+        let piece = try await client.call("task.result.image", params: params, as: ResultImagePiece.self)
+        guard piece.artifact == artifact, !thumbnail || piece.total <= ResultImageAssembler.pieceBytes else { throw ResultImageError.malformed }
+        return piece
+    }
+
     public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         try await ResultImageAssembler.assemble { offset in
-            try await client.call("task.result.image", params: ResultImageParams(task: task, run: String(run), artifact: artifact, offset: offset, length: ResultImageAssembler.pieceBytes), as: ResultImagePiece.self)
+            try await imagePiece(task: task, run: run, artifact: artifact, offset: offset, thumbnail: false)
         }
     }
 

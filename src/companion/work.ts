@@ -48,7 +48,7 @@ import { plannerSourceProblemOf } from "../planner-source.js";
 import { familyInWebReach, familyRootOf, getFinding } from "../findings.js";
 import { applyRecovery, changedRequest, placeUnassigned, recoveryOffer } from "../native-recovery.js";
 import { proveRunStopped } from "../stop-proof.js";
-import { closeFinding } from "../task-recovery.js";
+import { closeFinding, resultPins } from "../task-recovery.js";
 import { levelOfProfile } from "../policy.js";
 import { approvalOf, proposeGuarded } from "../scope.js";
 import { commentSourceKey } from "../result-review.js";
@@ -64,7 +64,9 @@ import { requestTaskStop } from "../task-control.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { isTaskChange, taskChangeBinding } from "./task-change.js";
+import { canRetryBuildReview, retryBuildReview } from "../build-review.js";
+import { requestFollowUpChecks } from "../result-follow-ups.js";
+import { currentFinding, isTaskChange, taskChangeBinding } from "./task-change.js";
 import { authorizePhoneChange, familyNeedsLive, phoneAct, taskNeedsLive } from "./phone-policy.js";
 import { parseRoadmapPromoteFields } from "./roadmap-promote-input.js";
 import { DURABLE_RECEIPTS_PER_DEVICE } from "./store.js";
@@ -147,7 +149,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   function authorize(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>, repo: string | null,
     task: string, defer: (signal: () => void) => void, run?: number) {
-    const live = isTaskChange(method) ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params)
+    const live = isTaskChange(method) ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params, principal.accountName)
       : taskNeedsLive(store, task, repo) || (run !== undefined && store.proofAcceptance(run)?.note != null);
     const use = authorizePhoneChange(store, principal, method, params, repo, runtime.clock(), live);
     if (use) defer(() => use.committed(runtime.clock()));
@@ -348,7 +350,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
 
   function revise(principal: PairedDevicePrincipal, params: Record<string, unknown>): Record<string, unknown> {
     // 1. Parameters and words.
-    onlyKeys(params, ["task", "run", "source", "comments", "note", "idempotencyKey"]);
+    onlyKeys(params, ["task", "run", "source", "comments", "note", "idempotencyKey", "decision"]);
     const key = keyOf(params);
     const task = stringOf(params, "task", true)!;
     if (!TASK_ID.test(task)) refuse("invalid_params", "task is required");
@@ -369,7 +371,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const results = resultRunsOf(store, family!).filter(one => runtime.runVisible(one));
     const result = results.find(one => one.id === run);
     if (result === undefined) return refuse("not_found", "No such result.");
-    const hash = sha256(JSON.stringify({ v: 1, method: "task.revise", root: family!.root.id, run, source, comments, note: overall !== null && overall.ok ? overall.note : null }));
+    const decision = params.decision;
+    const hash = sha256(JSON.stringify({ v: 1, method: "task.revise", decision, root: family!.root.id, run, source, comments, note: overall !== null && overall.ok ? overall.note : null }));
     // 3. The receipt.
     const replay = receiptOf(principal, key, "task.revise", hash);
     if (replay !== null) return replay;
@@ -378,6 +381,13 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const currentProblem = (): void => {
       const now = asAccount(principal, () => runtime.familyOf(task));
       if (now === null || now.problem !== null || !canSee(principal, now.current.repo) || !canSee(principal, now.root.repo)) refuse("not_found", NO_TASK);
+      if (decision !== undefined) {
+        if (!decision || typeof decision !== "object" || Array.isArray(decision)) return refuse("invalid_params", "Name the finding.");
+        const pins = decision as Record<string, unknown>;
+        onlyKeys(pins, ["finding", "round", "head", "digest"]);
+        currentFinding(store, now!.current.id, { ...pins, run }, who.name);
+        if (!familyInWebReach(store, who, task, repo => canSee(principal, repo))) refuse("not_found", NO_TASK);
+      }
       const latest = resultRunsOf(store, now!).filter(one => runtime.runVisible(one))[0];
       const runTask = store.externalIdFor(result.taskRef);
       if (runTask === null || now!.current.id !== runTask || latest?.id !== run) {
@@ -552,7 +562,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         for (const repo of repos) {
           if (!canSee(principal, repo) || approverStandsNow(store, who.name, repo)) refuse("not_found", NO_TASK);
         }
-        const live = method === "task.archive" ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params)
+        const live = method === "task.archive" ? taskChangeBinding(store, runtime.evidenceRoot, method, task, params, principal.accountName)
           : familyNeedsLive(store, task, who.name, linked);
         const use = authorizePhoneChange(store, principal, method, params, ref.repo, now, live);
         if (use) defer(() => use.committed(runtime.clock()));
@@ -603,6 +613,29 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
         store.recordAction({ at: now.toISOString(), actor: who.name, repo: ref.repo, taskId: task, runId: pins.run, action: "retried from iPhone", outcome: "requeued", source: "work", detail: `device ${principal.deviceId}` });
         return { task, requeued: true, noteFiled };
       });
+    },
+    "task.result.retry": (principal, params) => {
+      const run = idOf(params, "run", "Name the build."), kind = stringOf(params, "kind", true);
+      const { head, digest, attempt, pass } = params;
+      if (!["review", "quick", "full"].includes(kind!) || typeof head !== "string" || typeof digest !== "string")
+        return refuse("invalid_params", "Name the review or check on this result.");
+      return taskControl(principal, params, "task.result.retry", ["run", "kind", "head", "digest", "attempt", "pass"],
+        () => ({ run, kind, head, digest, attempt, pass }), ({ who, task, ref, now }) => {
+          const family = asAccount(principal, () => runtime.familyOf(task));
+          const pins = resultPins(store, task, ref.id);
+          const current = store.getRun(run);
+          if (!family || family.problem || family.current.id !== task || family.current.state !== "done" ||
+              !pins || pins.run !== run || pins.head !== head || pins.digest !== digest ||
+              !current || !asAccount(principal, () => runtime.runVisible(current)) ||
+              !familyInWebReach(store, who, task, repo => canSee(principal, repo))) return refuse("stale_task", "Refresh the result.");
+          const retry = kind === "review" ? canRetryBuildReview(store, run) : null;
+          if (kind === "review" && (!retry || retry.attempts !== attempt || retry.passKind !== pass))
+            return refuse("stale_task", "This review changed. Refresh the result.");
+          const result = kind === "review" ? retryBuildReview(store, { runId: run, taskId: task, by: verifiedAuthor(who.name), now })
+            : requestFollowUpChecks(store, { runId: run, level: kind === "quick" ? "quick" : "full", actor: who.name }, now);
+          if (!result.ok) return refuse("refused", result.message);
+          return { ok: true };
+        });
     },
     "finding.close": (principal, params) => {
       const finding = idOf(params, "finding", "Name the finding.");

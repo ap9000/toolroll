@@ -32,7 +32,7 @@ import { approvalDecisionFor } from "./approval-decision.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 import { familyStamp } from "./companion/list-actions.js";
 import { recoveryOffer } from "./native-recovery.js";
-import { findingCandidate } from "./task-recovery.js";
+import { findingCandidate, resultPins } from "./task-recovery.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
 import { archiveVersionOf, prefetchResultRuns } from "./work-index.js";
 import { workReadsOf } from "./work-reads.js";
@@ -53,7 +53,7 @@ import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
 import { shownRunCostUsd } from "./reported-usage.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
-import { cleanFindingText, getFinding, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
+import { cleanFindingText, findingAppliesToCandidate, getFinding, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
 import { FINDINGS_MAX } from "./contracts/review-findings.js";
 import { taskControlOf } from "./task-control.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -78,7 +78,9 @@ export const takeOverRevisionOf = (run: Pick<Run, "headRevision" | "baseRevision
 /** Approvals no person gave at the moment of approval (a check rule's own yes). */
 const AUTOMATIC = new Set(["auto-check", "auto-green"]);
 
-type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
+type StepRead = {
+  phone?: { findings: NonNullable<StepCards["findings"]>; status: (value: ReturnType<typeof assignmentCardOf>["status"], assignment: AssignmentSnapshot) => void };
+  store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
   /** Who is reading (their completion is what `review.accept.needs` speaks of); null: nobody in particular. */
   viewer?: string | null;
   taskRecovery?: boolean;
@@ -90,7 +92,7 @@ type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSumma
 
 /** One task's step cards: the task page's road and rows (taskRoad, stepRowsOf) over the facts they read, each with
  * the agent, time and cost of the runs behind it. */
-export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, canRecover = false, taskRecovery = false, withChoices = false,
+export function stepCardsOf({ store, family, phone, now, access, evidenceRoot, viewer = null, canRecover = false, taskRecovery = false, withChoices = false,
   canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
   const recoveryAvailable = () => canRecover && current.state !== "running" && current.state !== "cancelled"
@@ -188,7 +190,8 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     const itemTitle = row?.title != null && canSee(itemRepo) ? String(row.title) : null;
     return { itemId: moved.roadmapItemId, itemTitle, by: moved.by, reason: moved.reason, at: moved.at };
   })();
-  const findings = findingsOf(store, root.id, canSee);
+  if (card && assignment) phone?.status(card.status, assignment);
+  const findings = phone?.findings ?? findingsOf(store, root.id, canSee);
   function recoveryOf(): StepCards["recovery"] {
     const task = current.id;
     if (!movedMeta && canRecover && viewer && current.state === "running" && !store.currentLiveLease(current.refId, now))
@@ -198,8 +201,16 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     if (held) {
       const one = getFinding(store, held.id);
       if (one && one.repo === current.repo) {
-        const builder = store.lastBuilderRun(current.refId);
-        const bound = findingCandidate(store, one, task, builder, builder?.scopeDigest ?? scope?.digest ?? null);
+        const bound = (() => {
+          if (phone && current.state === "done") {
+            const pins = resultPins(store, task, current.refId);
+            if (!pins || !findingAppliesToCandidate(store, one, pins.run, task)) return null;
+            return { runId: pins.run, head: pins.head, scopeDigest: pins.digest, requiresCandidate: true };
+          }
+          const builder = store.lastBuilderRun(current.refId);
+          return findingCandidate(store, one, task, builder, builder?.scopeDigest ?? scope?.digest ?? null);
+        })();
+        if (!bound) return;
         if (!bound.requiresCandidate || (bound.head && bound.runId && bound.scopeDigest)) {
           const reply = one.answer?.round === one.rounds ? cleanFindingText(one.answer.detail, FINDING_TEXT_LIMIT) : "";
           const summary = [held.summary, reply].filter(Boolean).join("\n\n");
