@@ -34,6 +34,7 @@ the older format.
 
 ### Fixed
 
+- **Slow agent starts.** An agent that takes a while to start on a busy computer is no longer stopped as silent.
 - **Sign-in checks on a busy computer.** Checking Claude or Codex starts about six times faster, so a slow moment no
   longer leaves your first task without a model.
 - **Live work on task pages.** On iPhone, the panel starts closed when a task needs you, so it no longer covers the page.
