@@ -1114,11 +1114,9 @@ public enum CompanionUrgentChange {
         guard let current else { return true }
         return current.task.state != next.task.state
             || current.question != next.question
-            || current.agentQuestion != next.agentQuestion
             || current.waitingTerms != next.waitingTerms
             || current.review != next.review
             || current.planStopped != next.planStopped
-            || current.releasable != next.releasable
             || current.movedToRoadmap != next.movedToRoadmap
             || current.approvesRelease != next.approvesRelease
             || current.finish != next.finish

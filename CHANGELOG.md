@@ -7,10 +7,6 @@ the older format.
 
 ## Unreleased
 
-### Fixed
-
-- **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
-
 ### New
 
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
@@ -21,6 +17,7 @@ the older format.
 
 - **Smoother iPhone scrolling.** Live updates wait until you stop scrolling and redraw only the rows that changed.
   Task results open at the top, and reopened tasks show saved content right away.
+- **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
 - **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
 - **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
 - **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
