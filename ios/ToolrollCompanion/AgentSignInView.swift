@@ -131,6 +131,10 @@ struct AgentSignInView: View {
             }
             .frame(minHeight: 44)
             .disabled(sending)
+            if let codeProblem {
+                Text(codeProblem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                    .accessibilityIdentifier("signin.problem")
+            }
             if sending {
                 working("Sending…")
             } else {
@@ -142,8 +146,7 @@ struct AgentSignInView: View {
         } header: {
             Text("Claude’s code").textCase(nil)
         } footer: {
-            if let codeProblem { Text(codeProblem).foregroundStyle(ToolrollTheme.danger) }
-            else { Text("It works once, only for this sign-in, and goes only to your Mac.") }
+            Text("It works once, only for this sign-in, and goes only to your Mac.")
         }
     }
 

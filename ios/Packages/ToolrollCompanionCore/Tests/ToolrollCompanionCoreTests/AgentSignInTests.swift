@@ -34,6 +34,14 @@ func claudeSignInLinkAndCode() throws {
     for bad in ["", "short", "two words", "made-up\nrm -rf", "made-up#one#two", String(repeating: "x", count: 1025)] { #expect(AgentSignIn.claudeCode(bad) == nil) }
 }
 
+@Test("The code reaches the Mac on screen through the same door as every other call")
+func claudeSignInCodeIsSent() async throws {
+    let demo = DemoCompanionSource()
+    _ = await demo.startSampleSignIn("claude")
+    let source: any CompanionDataSource = demo
+    #expect(try await source.sendAgentSignInCode("claude", id: "demo", code: "made-up_code#its-state").state == .checking)
+}
+
 @Test("Starting a sign-in signs exactly that act, and never uses the unlocked session")
 func signInChallengeContract() throws {
     func challenge(_ binding: String, eligible: Bool = false) throws -> ApprovalChallengeResponse {

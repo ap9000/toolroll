@@ -289,6 +289,7 @@ public protocol CompanionDataSource: Sendable {
     func agentSignInChallenge(_ provider: String) async throws -> ApprovalChallengeResponse
     func startAgentSignIn(_ provider: String, challenge: String, assertion: WebAuthnAssertion) async throws -> AgentSignIn
     func cancelAgentSignIn(_ provider: String, id: String) async throws -> AgentSignIn
+    func sendAgentSignInCode(_ provider: String, id: String, code: String) async throws -> AgentSignIn
 
     func updateStatus() async throws -> UpdateStatus
     func updateChallenge(action: UpdateActionKind, attemptId: String?, from: String?, to: String?, when: UpdateWhen?, at: String?, escalate: Bool?) async throws -> ApprovalChallengeResponse
