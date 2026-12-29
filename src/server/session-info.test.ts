@@ -169,6 +169,10 @@ test("direct session reads only the owner's admitted chat and excludes idle time
     providerSessionId: "chat-42", project: "thing", folder: "/work/copy", branch: "chat", tokensIn: 12,
     costUsd: 0.002, elapsedMs: 40000, processes: [{ pid: fakePid(2) }] });
   expect(chat.tokensOut ?? chat.coveredByPlan).toBeUndefined();
+  // After a restart its number can belong to any other program.
+  db.prepare("UPDATE direct_chat_turn SET boot_id=? WHERE seq=2").run(boot.slice(0, -1) + "2");
+  expect((await info(path)).processes).toBeUndefined();
+  db.prepare("UPDATE direct_chat_turn SET boot_id=? WHERE seq=2").run(boot);
   expect((await get(path + "&session=1")).status).toBe(400);
   expect((await get(path, { "x-forwarded-for": "100.64.0.1" })).status).toBe(403);
   setOwnerMode(store, "fast", "alex", now);

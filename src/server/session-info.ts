@@ -129,14 +129,14 @@ export function directSessionInfo(store: Store, threadId: string, owner: string,
     FROM direct_chat_thread WHERE id=? AND owner=? AND repo=? AND archived_at IS NULL`).get(threadId, owner, repo);
   if (!thread || !isDirectChatProvider(thread["provider"])) return null;
   const provider = thread["provider"];
-  const turns = store.handle.prepare(`SELECT t.created_at, t.finished_at, t.status, t.pid, t.pgid, c.agent_pid, c.settled_at,
+  const turns = store.handle.prepare(`SELECT t.created_at, t.finished_at, t.status, t.pid, t.pgid, t.boot_id, c.agent_pid, c.settled_at,
     c.turn_id IS NOT NULL AND c.settled_at IS NULL AS open_custody
     FROM direct_chat_turn t LEFT JOIN direct_chat_custody c ON c.turn_id=t.id
     WHERE t.thread_id=? ORDER BY t.seq DESC LIMIT ?`).all(threadId, TURN_LIMIT + 1);
   const last = turns[0];
   const live = last?.["status"] === "running" || last?.["open_custody"] === 1;
   const processes: Processes = [];
-  if (showHost && live && last["settled_at"] === null) {
+  if (showHost && live && last["settled_at"] === null && (last["boot_id"] === null || last["boot_id"] === currentBootId())) {
     addProcess(processes, last["agent_pid"], true);
     addProcess(processes, last["pid"], last["pgid"] === last["pid"]);
   }
