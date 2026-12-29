@@ -1,0 +1,33 @@
+name: Flake proof
+on:
+  push:
+    branches: ["flake-proof/**"]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.system }} · part ${{ matrix.part }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        system: ["ubuntu-latest","macos-latest"]
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: "24", check-latest: true, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - name: Five runs in a row, none retried
+        shell: bash
+        run: |
+          bad=0
+          for i in 1 2 3 4 5; do
+            if npx vitest run src/acp-gateway.slow.test.ts src/agent-thread/acp-turn.slow.test.ts src/ci-workflow.test.ts src/containment-windows.test.ts src/containment.test.ts src/exec.test.ts src/lead-code.test.ts src/restart-certification.test.ts src/acp-check.slow.test.ts src/acp-repair-resume.slow.test.ts src/agent-thread/chat-turn.slow.test.ts src/agent-thread/coding-compat.slow.test.ts src/agent-thread/git-workspace.slow.test.ts src/agent-thread/relay-client.slow.test.ts src/agent-thread/session.slow.test.ts src/agent-thread/ship.slow.test.ts src/status-worker.slow.test.ts src/cli-fast.test.ts test/attacks/phone-agent-sign-in.test.ts src/stop-proof.test.ts --maxWorkers=3; then echo "PROOF run $i passed"; else echo "PROOF run $i FAILED"; bad=$((bad+1)); fi
+          done
+          echo "PROOF $((5-bad)) of 5 passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$bad" = 0
