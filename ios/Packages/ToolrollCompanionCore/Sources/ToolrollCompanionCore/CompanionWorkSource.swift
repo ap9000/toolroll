@@ -1,4 +1,58 @@
 import Foundation
+import CryptoKit
+
+public struct TaskResponse: Encodable, Sendable {
+    public let task: String
+    public let action: String
+    let verb = "flow"
+    let run: Int?
+    let target: Int
+    let digest: String
+    let note: String?
+    var challenge: String?
+    var assertion: WebAuthnAssertion?
+    var idempotencyKey: String?
+
+    public init(task: String, question: AgentQuestion, answer: String) {
+        self.task = task
+        action = "task-reply"
+        target = question.id
+        run = question.run
+        digest = question.digest
+        note = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(task: String, hold: Int, digest: String) {
+        self.task = task
+        action = "release-hold"
+        target = hold
+        run = nil
+        self.digest = digest
+        note = nil
+    }
+
+    public func matches(_ request: ApprovalChallengeResponse) -> Bool {
+        let hash = SHA256.hash(data: Data((note ?? "").utf8)).map { String(format: "%02x", $0) }.joined()
+        guard let binding = request.binding, request.freshApproved == false, request.verb == verb else { return false }
+        return binding.verb == verb && binding.action == action && binding.taskId == task && binding.runId == run
+            && binding.target == target && binding.sawDigest == digest && binding.noteHash == hash
+    }
+}
+
+extension LiveCompanionSource {
+    public func taskChallenge(_ response: TaskResponse) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: response)
+    }
+
+    public func respond(_ response: TaskResponse, challenge: String, assertion: WebAuthnAssertion, key: String) async throws {
+        var signed = response
+        signed.challenge = challenge
+        signed.assertion = assertion
+        signed.idempotencyKey = key
+        let result: FlowActResponse = try await client.call("task.respond", params: signed)
+        guard result.ok else { throw ApprovalLocalRefusal("Nothing changed. Try again.") }
+    }
+}
 
 /// A source that predates work.v1 (a test double, an older build) says so instead of failing to build.
 public extension CompanionDataSource {

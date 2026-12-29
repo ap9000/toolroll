@@ -20,7 +20,10 @@ import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
 import { addApprover, propose } from "../scope.js";
 import { flowFromSteps } from "../flows.js";
 import type { StepCards, WorkRows } from "../contracts/engine-api.js";
-import { createDecisionServer, phoneReadsOf } from "../serve.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
+import { agentQuestion, attemptKeyOf, closeRunQuestions, ingestStatus, recordAgentTurn } from "../agent-board.js";
+import { derivePasskeyUserHandle } from "./webauthn.js";
+import { createDecisionServer, phoneActionsOf, phoneReadsOf } from "../serve.js";
 import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { checkpointStates } from "./reads.js";
@@ -129,6 +132,57 @@ describe("the phone's reads, as its account", () => {
       expect(await load()).toBe(next);
       shown = next;
     }
+  });
+
+  test("live questions and holds take one signature for the exact task, words and attempt shown", async () => {
+    const actions = phoneActionsOf(server)!;
+    const key = simulatedPasskey(), handle = derivePasskeyUserHandle(principal.workspaceId, "bea");
+    await enrollAndUnlock(actions, principal, key, handle);
+    const sign = async (params: Record<string, unknown>) => {
+      const asked = await actions.approvalChallenge(principal, { verb: "flow", ...params }) as { challenge: string; freshApproved: boolean };
+      expect(asked.freshApproved).toBe(false);
+      return { ...params, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle), idempotencyKey: crypto.randomUUID() };
+    };
+    const task = "t-mine", run = visibleRun, attemptKey = attemptKeyOf(store, run)!;
+    recordAgentTurn(store, { run, attemptKey, state: "busy", at: T0 });
+    const question = "Keep the lock or re-enable recall?";
+    ingestStatus(store, run, attemptKey, { nextOffset: 20, lines: [
+      { status: "needs-decision", key: "lock", question },
+      { status: "needs-decision", key: "scope", question: "Include archives?" },
+    ] }, T0);
+    const read = async () => await reads.taskSteps(principal, { task }) as { agentQuestion: { id: number; digest: string } };
+    const ask = (await read()).agentQuestion;
+    expect(ask).toMatchObject({ text: question, run, closed: null });
+    const params = { action: "task-reply", task, run, target: ask.id, digest: ask.digest, note: "Keep the lock." };
+    expect(await refusal(() => sign({ ...params, task: "t-hidden" }))).toMatchObject({ code: "not_found" });
+    expect(await refusal(() => sign({ ...params, run: hiddenRun }))).toMatchObject({ code: "changed" });
+    expect(await refusal(() => sign({ ...params, note: "-----BEGIN PRIVATE KEY-----" }))).toMatchObject({ code: "secret_in_message" });
+    const signed = await sign(params);
+    const act = (args: Record<string, unknown>) => actions.taskRespond(principal, args);
+    expect(await refusal(() => act({ ...signed, note: "Remove it.", idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "passkey_failed" });
+    expect(agentQuestion(store, ask.id)?.closedAt).toBeNull();
+    expect(await act(signed)).toEqual({ ok: true });
+    expect(await act(signed)).toEqual({ ok: true });
+    expect(agentQuestion(store, ask.id)?.closedHow).toBe("answered");
+    expect(store.handle.prepare("SELECT note, author FROM task_steer").all()).toEqual([{ note: 'Reply to your question "lock": Keep the lock.', author: "bea" }]);
+    const next = (await read()).agentQuestion;
+    const late = await sign({ ...params, target: next.id, digest: next.digest });
+    closeRunQuestions(store, run, T0);
+    expect(await refusal(() => act(late))).toMatchObject({ code: "changed" });
+    expect((await read()).agentQuestion).toMatchObject({ id: next.id, closed: expect.any(String) });
+    const ref = place("t-held", repo);
+    store.hold(ref, "Waiting for confirmation", null, T0);
+    const held = await reads.taskSteps(principal, { task: "t-held" }) as { releasable: { id: number; digest: string } };
+    const release = await sign({ action: "release-hold", task: "t-held", target: held.releasable.id, digest: held.releasable.digest });
+    store.holdOwned({ taskRef: ref, ownerKind: "backoff", ownerId: `launch:${ref}`, reason: "Launch stopped.", until: null }, T0);
+    expect(await refusal(() => act(release))).toMatchObject({ code: "changed" });
+    const both = await reads.taskSteps(principal, { task: "t-held" }) as typeof held;
+    expect(both.releasable).toMatchObject({ reason: "Waiting for confirmation\nLaunch stopped." });
+    const fresh = await sign({ action: "release-hold", task: "t-held", target: both.releasable.id, digest: both.releasable.digest });
+    expect(await act(fresh)).toEqual({ ok: true });
+    store.hold(ref, "Wait again", null, T0);
+    expect(await refusal(() => act({ ...release, idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "changed" });
+    expect(store.activeHolds(ref, T0)).toHaveLength(1);
   });
 
   test("task receipts require this person's exact answer or verified note on the carrying run", async () => {

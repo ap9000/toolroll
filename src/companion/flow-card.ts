@@ -5,11 +5,12 @@
  * card's own wait for that person (flowCardWaitsOn). The digest covers the card as shown, its visit included, so a
  * passkey proof binds the exact card a person read: a card that moved, changed or was redrafted since refuses.
  *
- * Subagent questions (which may approve a tool call or loosen a rule) and allowing browser use are not decided from the
+ * Tool calls, rule changes and browser permission cannot use the ordinary reply path from the
  * phone: they read as "elsewhere" and every act refuses them.
  */
 import { createHash } from "node:crypto";
 import type { BrowserFlowCard } from "../browser-workspace.js";
+import { scanForSecrets } from "../evidence.js";
 import { flowCardWaitsOn, flowView } from "../flow-view-data.js";
 import type { FlowCardRow, FlowRow, Store } from "../store.js";
 
@@ -22,6 +23,7 @@ export type PhoneFlowCard = {
   /** The flow page's own project words and link. */
   project: string;
   href: string;
+  helper?: { id: number; options: string[] };
   ask: PhoneFlowAsk;
   /** Why the card's ask isn't decided here, when `ask` is "elsewhere". */
   said: string | null;
@@ -66,7 +68,7 @@ export function flowCardDigest(flow: FlowRow, row: FlowCardRow, card: BrowserFlo
  */
 export function phoneFlowCard(store: Store, flowId: number, cardId: number, viewer: { name: string }, repos: readonly string[],
   /** The console's config folder, so the card's task words redact saved flow secrets as the flow page does. */
-  configDir: string | null): PhoneFlowCard | null {
+  configDir: string | null, questions = false): PhoneFlowCard | null {
   const flow = store.getFlow(flowId);
   if (flow === null || flow.state !== "active" || !repos.includes(flow.repo) || !store.accountCanAccess(viewer.name, flow.repo)) return null;
   const row = store.getFlowCard(cardId);
@@ -81,6 +83,17 @@ export function phoneFlowCard(store: Store, flowId: number, cardId: number, view
     ask = "elsewhere";
     said = "This step needs browser use allowed for the workflow. Allow it on your Mac.";
   } else if (waits.answer) {
+    const q = card.question;
+    const saved = store.openSubagentQuestionOn(row.id, row.entry);
+    if (questions && q?.mine && saved?.id === q.id && saved.toolCall === null && saved.suggestion === null
+        && !scanForSecrets([q.question, ...q.options.map(o => o.label)].join("\n")).length) {
+      const helper = { id: q.id, options: q.options.map(o => o.id) };
+      const shown = { ...card, waiting: null, choose: { entry: row.entry, title: card.title, summary: q.question, links: [],
+        person: viewer.name, mine: true, options: q.options.map(({ label }, choice) => ({ choice, label })), reply: true } };
+      const digest = sha256(JSON.stringify(["helper-answer", flowCardDigest(flow, row, shown), helper]));
+      return { flow, row, card: shown, project: view.flow.project, href: view.flow.href,
+        helper, ask: q.options.length ? "choose" : "reply", said: null, digest };
+    }
     ask = "elsewhere";
     said = "A subagent asked you a question that may approve a tool call. Answer it on your Mac.";
   } else if (waits.decide) {

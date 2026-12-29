@@ -3310,6 +3310,33 @@ final class CompanionAppState {
     /// Whether `ticket` still names the Mac on screen, in the same generation.
     func isCurrent(_ ticket: MacSessions.Ticket?) -> Bool { sessions.current(ticket) != nil }
 
+    func respond(_ response: TaskResponse, on page: String) async -> Bool {
+        guard !actionInFlight, canRunActions, let ticket = sessions.ticket(), let session = sessions.current(ticket),
+              steps(page).value?.task.id == response.task, !usesDemoData else { return false }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        clearNotice(for: page)
+        do {
+            let request = try await session.source.taskChallenge(response)
+            guard isCurrent(ticket, session) else { return false }
+            guard response.matches(request) else { throw ApprovalLocalRefusal("The task changed. Review it again.") }
+            let assertion = try await confirmWithPasskey(request, demo: false)
+            guard isCurrent(ticket, session) else { return false }
+            try await session.source.respond(response, challenge: request.challenge, assertion: assertion, key: UUID().uuidString.lowercased())
+            guard isCurrent(ticket, session) else { return false }
+            await refreshAfterAction(page)
+            return isCurrent(ticket, session)
+        } catch {
+            guard isCurrent(ticket, session) else { return false }
+            await refreshAfterAction(page)
+            guard isCurrent(ticket, session) else { return false }
+            if let failure = ApprovalCopy.failure(error, verb: .approve) {
+                setNotice(.init(kind: .failed, text: failure.message), for: page)
+            }
+            return false
+        }
+    }
+
     @discardableResult
     func answerDecision(taskId: String, decisionId: Int, choice: String, label: String?, note: String?, confirm: Bool) async -> Bool {
         let clean = note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? note?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
@@ -4407,6 +4434,15 @@ final class CompanionAppState {
                 for index in cards.indices where cards[index]["key"] as? String == "checks" { cards[index]["sentence"] = "1 of 42 checks failed" }
                 debugPatches[parts[1], default: [:]]["cards"] = cards
             }
+        case "live-question", "closed-question":
+            let closed = state == "closed-question"
+            let task = closed ? "t-frame-limits" : "t-live-watch"
+            var ask: [String: Any] = ["id": 7, "run": closed ? 38 : 41, "agent": "Codex", "digest": "fixture",
+                "text": closed ? "Should large replies use the same limit for each account?" : "Keep the lock or re-enable recall?"]
+            if closed { ask["closed"] = "The build ended without an answer." }
+            debugPatches[task, default: [:]]["agentQuestion"] = ask
+        case "held-task":
+            debugPatches["t-auth-refresh"] = ["cards": [], "releasable": ["id": 4, "reason": "Paused until the cookie settings are confirmed.", "digest": "fixture"] as [String: Any]]
         case "protected" where parts.count >= 2:
             debugPatches[parts[1], default: [:]]["passkey"] = [
                 "protectedWork": true, "release": false, "protectedPaths": ["src/companion/framing.ts"],

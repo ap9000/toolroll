@@ -117,6 +117,7 @@ public func flowCardRef(_ href: String?) -> (flow: Int, card: Int)? {
 
 /// The params each call sends, exactly (nil fields are omitted).
 struct FlowCardParams: Encodable, Sendable {
+    var questions: Bool? = nil
     let flow: Int
     let card: Int
 }
@@ -227,7 +228,7 @@ public extension CompanionDataSource {
 
 extension LiveCompanionSource {
     public func flowCard(flow: Int, card: Int) async throws -> FlowCardRead {
-        try await client.call("flow.card.read", params: FlowCardParams(flow: flow, card: card))
+        try await client.call("flow.card.read", params: FlowCardParams(questions: true, flow: flow, card: card))
     }
 
     public func flowChallenge(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async throws -> ApprovalChallengeResponse {

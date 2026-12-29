@@ -114,6 +114,8 @@ export type VerbChallengeBinding =
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
   | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; repairFollowed: RepairPreview[] }
+  // Use the existing single-use flow ceremony with distinct actions, never an approvals window.
+  | { verb: "flow"; action: "task-reply" | "release-hold"; taskId: string; runId: number | null; target: number; sawDigest: string; noteHash: string }
   /** A workflow card decided from a paired iPhone (companion/flow-card.ts): the card exactly as shown (`sawDigest`, which
    * covers its visit), the decision, and the note and any edited draft by hash. Always a live tap, never the window.
    * `title` and `flowName` are shown in the confirmation only. */
@@ -231,10 +233,13 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
     case "terminal": return (binding.action === "control" ? "Take control of " : "Start shell ") + binding.terminal;
     case "flow":
+      if (binding.action === "task-reply") return `Answer question #${binding.target} on ${binding.taskId}, build #${binding.runId}`;
+      if (binding.action === "release-hold") return `Release hold #${binding.target} on ${binding.taskId}`;
       if (binding.action === "workflow") return binding.title;
       if (binding.action === "decide") {
         return binding.decision === "approve" ? `Approve “${binding.title}” in ${binding.flowName}` : `Send back “${binding.title}” in ${binding.flowName}`;
       }
+      if (binding.action !== "choose") throw new Error("Unknown action");
       return binding.label === null ? `Reply to “${binding.title}” in ${binding.flowName}` : `Choose “${binding.label}” for “${binding.title}” in ${binding.flowName}`;
     case "update":
       if (binding.action === "cancel") return `Cancel Toolroll update to ${binding.to}`;

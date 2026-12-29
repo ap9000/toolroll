@@ -1,4 +1,5 @@
 import SwiftUI
+import enum ToolrollShared.EngineLink
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
@@ -23,6 +24,9 @@ struct TaskDetailView: View {
     @State private var exceptionTarget: ExceptionTarget?
     @State private var finishItem: FinishSheetItem?
     @State private var answerNote = ""
+    @State private var liveDraft = ""
+    @State private var draftQuestion: Int?
+    @State private var recoverySettings: SettingsPage?
     @State private var acceptedAnswer: AcceptedAnswer?
     @State private var sendingQuestion: Int?
     @State private var showSteps = false
@@ -95,7 +99,7 @@ struct TaskDetailView: View {
     }
 
     private var sendingAnswer: Bool { sendingQuestion != nil }
-    private var waitingForAnswer: Bool { next == .answerQuestion && activeQuestion != nil }
+    private var waitingForAnswer: Bool { next == .answerQuestion && (activeQuestion != nil || liveAsk != nil) }
     /// The answer is saved but the agent hasn't started again. The stages and steps stay on screen.
     private var waitingToContinue: Bool { acceptedAnswer != nil && next == .none && checkIssue == nil && row?.kind != .done }
     private var checkIssue: WorkCheck? { row?.checkIssue(steps.value) ?? steps.value?.check }
@@ -114,26 +118,22 @@ struct TaskDetailView: View {
     private var notice: TaskNotice? { appState.notice(for: taskId) }
     @State private var updateProblem: String?
     private var isDemoDone: Bool { appState.demoDoneTasks.contains(taskId) }
-    /// The open question from `task.steps` (preferred, carries `reversible`), or fallback from Work row.
-    private var activeQuestion: StepQuestion? {
-        if let q = steps.value?.question { return q }
-        if let q = row?.need?.question {
-            return StepQuestion(
-                id: q.id,
-                text: q.text,
-                recap: q.recap,
-                agent: q.agent,
-                options: q.options.map { StepQuestion.Option(id: $0.id, label: $0.label, consequence: $0.consequence, recommended: $0.recommended, reversible: true) }
-            )
-        }
-        return nil
+    private var activeQuestion: StepQuestion? { steps.value?.question }
+    private var liveAsk: AgentQuestion? {
+        guard activeQuestion == nil, let ask = steps.value?.agentQuestion, ask.closed == nil else { return nil }
+        return ask
+    }
+    private var closedAsk: AgentQuestion? {
+        guard activeQuestion == nil, let ask = steps.value?.agentQuestion, ask.closed != nil,
+              steps.value?.review.map({ $0.run == ask.run }) ?? true else { return nil }
+        return ask
     }
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? {
         guard steps.value?.movedToRoadmap == nil && row?.movedToRoadmap == nil else { return nil }
         return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain)
     }
-    private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
+    private var hasDecisionCard: Bool { next == .approvePlan && !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
     private var isRelease: Bool { steps.value?.approvesRelease == true }
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
@@ -170,7 +170,7 @@ struct TaskDetailView: View {
                     if !hasDecisionCard { pageCards }
                     if showsProgress, let cards = steps.value { stages(cards) }
                     if let acceptedAnswer, !waitingForAnswer { answerReceipt(acceptedAnswer) }
-                    if !waitingForAnswer, let messages = steps.value?.messages {
+                    if !waitingForAnswer, closedAsk == nil, let messages = steps.value?.messages {
                         TaskMessages(messages: messages.filter { !$0.answer || acceptedAnswer == nil })
                     }
                     bodyContent
@@ -229,7 +229,7 @@ struct TaskDetailView: View {
                     compact: true
                 )
             }
-            if handoffURL != nil {
+            if handoffURL != nil, !waitingForAnswer, next != .unblockTask, closedAsk == nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
                         .accessibilityLabel("Open on Mac")
@@ -275,6 +275,15 @@ struct TaskDetailView: View {
             Task { await appState.loadTask(taskId, quiet: true) }
         }
         .onDisappear { appState.unfocusLiveTask(taskId) }
+        .sheet(isPresented: Binding(get: { recoverySettings != nil }, set: { if !$0 { recoverySettings = nil } })) {
+            SettingsView(appState: appState, initialPage: recoverySettings)
+        }
+        .onChange(of: liveAsk?.id, initial: true) { _, id in
+            if let id, id != draftQuestion {
+                liveDraft = ""
+                draftQuestion = id
+            }
+        }
         .onChange(of: activeQuestion?.id) { _, id in
             if let id, id != acceptedAnswer?.id {
                 answerNote = ""
@@ -286,12 +295,16 @@ struct TaskDetailView: View {
         .onChange(of: appState.chatScope) { _, _ in
             acceptedAnswer = nil
             sendingQuestion = nil
+            liveDraft = ""
+            draftQuestion = nil
             answerNote = ""
             confirmIrreversibleOption = nil
         }
         .onChange(of: taskId) { _, _ in
             acceptedAnswer = nil
             sendingQuestion = nil
+            liveDraft = ""
+            draftQuestion = nil
             confirmIrreversibleOption = nil
             showSteps = false
             writingRetry = false
@@ -400,14 +413,18 @@ struct TaskDetailView: View {
         if let moved = steps.value?.movedToRoadmap {
             movedToRoadmapCard(moved)
             if let cards = steps.value { historySection(cards) }
-        } else if isRelease {
+        } else if let ask = liveAsk, let cards = steps.value {
+            liveQuestion(ask, cards)
+            historySection(cards)
+        } else if next == .approvePlan, isRelease {
             releaseContent
-        } else if let cards = steps.value, let terms = cards.waitingTerms {
+        } else if next == .approvePlan, let cards = steps.value, let terms = cards.waitingTerms {
             decideContent(terms: terms, cards: cards)
         } else if let question = activeQuestion, next == .answerQuestion {
             questionContent(question)
             if let cards = steps.value { historySection(cards) }
         } else if let cards = steps.value, next == .reviewChanges {
+            closedQuestion(cards)
             reviewContent(cards)
             reviewHandoff(cards)
             findingsSection(cards)
@@ -421,16 +438,19 @@ struct TaskDetailView: View {
                                  paused: waitingToContinue || appState.isOffline || tile.isQuietOrOffline || tile.state != "working")
                         .padding(.horizontal, 16).padding(.vertical, 8).card(radius: 16)
                 }
-            } else if acceptedAnswer == nil {
+            } else if acceptedAnswer == nil && closedAsk == nil && problemNotes(cards).isEmpty {
                 subtitleLine
             }
-            nowSection(cards)
+            closedQuestion(cards)
+            if !showsProgress { nowSection(cards) }
             // A finished result that isn't ready (its check failed) still shows what it saved.
             if cards.liveRun == nil, cards.latestRun != nil {
                 ResultEvidenceSection(appState: appState, task: taskId, run: nil, latestRun: cards.latestRun)
             }
-            resultSection
-            findingsSection(cards)
+            if cards.liveRun == nil, cards.waiting == nil {
+                resultSection
+                findingsSection(cards)
+            }
             if showsProgress {
                 historySection(cards)
                 changesSection.id("changes")
@@ -503,8 +523,10 @@ struct TaskDetailView: View {
                 let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
                 StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
                 ageText(prefix: "Finished")
-            } else if next != .approvePlan, row?.kind == .decide, steps.value?.planApproved == true {
-                StatusLabel(word: "Plan approved", tone: .neutral, size: .subheadline)
+            } else if next == .unblockTask {
+                StatusLabel(word: steps.value?.phoneHold != nil ? "On hold" : "Blocked", tone: .needs, size: .subheadline)
+            } else if next != .approvePlan, row?.kind == .decide {
+                StatusLabel(word: steps.value?.headline ?? "Waiting", tone: .neutral, size: .subheadline)
             } else if waitsFor != nil {
                 StatusLabel(word: row?.status.label ?? "Waiting", tone: .neutral, size: .subheadline)
                 ageText(prefix: nil)
@@ -1213,7 +1235,7 @@ struct TaskDetailView: View {
 
     /// The result's own summary, said first in a review; nil for a scout's report, which has its own section.
     private var writtenConclusion: String? {
-        guard let result = appState.result(taskId).value, result.run != nil, result.report == nil else { return nil }
+        guard let result = appState.result(taskId).value, result.run != nil, result.run == steps.value?.review?.run, result.report == nil else { return nil }
         return result.writtenSummary ?? result.handoffConclusionShown
     }
 
@@ -1221,7 +1243,7 @@ struct TaskDetailView: View {
     @ViewBuilder
     private func reviewHandoff(_ cards: StepCards) -> some View {
         let result = appState.result(taskId).value
-        if let result, result.run != nil, result.report == nil, result.handoff != nil || writtenConclusion != nil || whatChanged(cards) != nil {
+        if let result, result.run != nil, result.run == cards.review?.run, result.report == nil, result.handoff != nil || writtenConclusion != nil || whatChanged(cards) != nil {
             let lists = result.handoffLists
             if !lists.isEmpty {
                 DisclosureGroup(isExpanded: $showHandoff) {
@@ -1490,8 +1512,8 @@ struct TaskDetailView: View {
             notes.append(stopped.line)
             notes.append(contentsOf: stopped.problems ?? [])
         }
-        if let held = cards.held { notes.append("On hold: \(held.reason)") }
-        if let waiting = cards.waiting, let last = waiting.lastFailure { notes.append("Trying again. Last try: \(last)") }
+        if let held = cards.phoneHold { notes.append(held.reason) }
+        if notes.isEmpty, let waiting = cards.waiting, let last = waiting.lastFailure { notes.append("Trying again. Last try: \(last)") }
         return notes
     }
 
@@ -1589,7 +1611,7 @@ struct TaskDetailView: View {
                     Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
                 }
                 if let messages = cards.messages {
-                    TaskMessages(messages: messages.filter { waitingForAnswer || ($0.answer && acceptedAnswer != nil) })
+                    TaskMessages(messages: messages.filter { waitingForAnswer || closedAsk != nil || ($0.answer && acceptedAnswer != nil) })
                 }
                 detailsBlock(cards)
             }
@@ -1774,16 +1796,10 @@ struct TaskDetailView: View {
                 case .approvePlan:
                     if isRelease { releaseDock } else { approveDock }
                 case .answerQuestion:
-                    if activeQuestion == nil { handoffOnceLoaded("Answer on your Mac") }
-                    else if appState.isOffline { pausedBar }
-                case .answerOnMac:
-                    handoffOnceLoaded("Answer on your Mac")
+                    if appState.isOffline { pausedBar }
+                    else if !waitingForAnswer { recoveryAction }
                 case .unblockTask:
-                    if let cards = steps.value {
-                        unblockDock(cards)
-                    }
-                case .unblockOnMac:
-                    handoffOnceLoaded("Unblock on your Mac")
+                    if let cards = steps.value { unblockDock(cards) }
                 case .reviewChanges:
                     reviewDock(proxy: proxy)
                 case .viewChanges:
@@ -1819,18 +1835,12 @@ struct TaskDetailView: View {
         switch next {
         case .approvePlan where isRelease: return releaseOffer == .loading || releaseOffer == .settled
         case .approvePlan: return isDemoDone || (steps.value?.waitingTerms == nil && !appState.isOffline && stepsOnTheWay)
-        case .answerQuestion: return activeQuestion == nil && handoffWaits
-        case .answerOnMac, .unblockOnMac: return handoffWaits
+        case .answerQuestion, .unblockTask: return steps.value == nil
         default: return false
         }
     }
 
     private var stepsOnTheWay: Bool { steps.value == nil || steps.isLoading }
-    /// Nothing says yet that this phone can't do it: the task, or what the Mac serves, is still on its way.
-    private var handoffWaits: Bool {
-        stepsOnTheWay || (!appState.isOffline && steps.failure == nil && appState.macFeatures == nil && !appState.isDemoMode)
-    }
-
     /// Unlocked, eligible, and not overridden by "Always ask": the tap won't prompt.
     private func unlockedUntil(alwaysAsks: AlwaysAsksReason?) -> Date? {
         guard alwaysAsks == nil, !appState.isOffline else { return nil }
@@ -1842,6 +1852,73 @@ struct TaskDetailView: View {
     /// The agent that asked this question: the console's own word on the row, else the agent on the task now.
     private func asker(_ question: StepQuestion) -> String? {
         question.agent ?? (row?.need?.question?.id == question.id ? row?.need?.question?.agent : nil) ?? agent
+    }
+
+    private func liveQuestion(_ ask: AgentQuestion, _ cards: StepCards) -> some View {
+        let answer = liveDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+            HStack {
+                AgentFace(agent: ask.agent ?? "Agent", status: .asking, size: 44)
+                Text("\(ask.agent ?? "The agent") needs your answer").font(DesignTokens.typeHeadline)
+            }
+            Text(verbatim: ask.text).font(DesignTokens.typeTitle2).accessibilityAddTraits(.isHeader)
+            TextField("Your answer", text: $liveDraft, axis: .vertical)
+                .lineLimit(2...6).textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("question.answer")
+                .disabled(sendingAnswer)
+            if answer.utf16.count > 1500 {
+                Text("Shorten your answer to 1,500 characters.").foregroundStyle(ToolrollTheme.dangerInk)
+            }
+            if needsPasskeySetup {
+                ApprovalsNeedPasskeyCard(appState: appState)
+            } else {
+                Button {
+                    guard liveAsk == ask, !sendingAnswer else { return }
+                    let scope = appState.chatScope
+                    sendingQuestion = ask.id
+                    dismissKeyboard()
+                    Task {
+                        defer { if sendingQuestion == ask.id { sendingQuestion = nil } }
+                        if await appState.respond(TaskResponse(task: cards.task.id, question: ask, answer: answer), on: taskId),
+                           scope == appState.chatScope, draftQuestion == ask.id {
+                            liveDraft = ""
+                            actionSuccessCount += 1
+                        }
+                    }
+                } label: { Label("Send answer", systemImage: "person.badge.key") }
+                .keyboardShortcut(.return, modifiers: .command)
+                .buttonStyle(ThemeButtonStyle(busy: sendingAnswer))
+                .disabled(answer.isEmpty || answer.utf16.count > 1500 || sendingAnswer || appState.actionInFlight || !appState.canRunActions)
+                .accessibilityIdentifier("question.submit")
+            }
+        }
+        .padding(DesignTokens.spaceLg)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusComposerPhone))
+    }
+
+    @ViewBuilder
+    private func closedQuestion(_ cards: StepCards) -> some View {
+        if let ask = closedAsk, let outcome = ask.closed {
+            VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+                Text("Question closed").font(DesignTokens.typeHeadline)
+                Text(verbatim: ask.text)
+                Text(verbatim: outcome).font(DesignTokens.typeCallout)
+                if let review = cards.review, review.run == ask.run, canSendBack {
+                    Button("Send back with an answer") {
+                        let draft = DiffReviews.shared.review(task: taskId, run: review.run, app: appState)
+                        if draft.overallNote.isEmpty, draftQuestion == ask.id {
+                            draft.overallNote = liveDraft
+                        }
+                        sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+                    }
+                    .buttonStyle(ThemeButtonStyle(.secondary))
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                }
+            }
+            .padding(DesignTokens.spaceLg)
+            .frame(maxWidth: .infinity, alignment: .leading).card()
+        }
     }
 
     private func questionContent(_ question: StepQuestion) -> some View {
@@ -1870,8 +1947,8 @@ struct TaskDetailView: View {
                     markdownText(question.recap).font(.callout).foregroundStyle(muted)
                 }
             }
-            if question.options.isEmpty {
-                Text("No choices available. Refresh or open this task on your Mac.").font(.callout)
+            if !appState.supportsWorkV2 || question.options.isEmpty {
+                recoveryAction
             } else {
                 QuestionAnswers(question.options.map {
                     .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
@@ -1993,7 +2070,7 @@ struct TaskDetailView: View {
                 if let until { UnlockedLine(until: until, appState: appState) }
                 Button {
                     Task {
-                        if await appState.perform(.resume(task: taskId, runId: stopped.run)) { actionSuccessCount += 1 }
+                        if await appState.perform(.resume(task: cards.task.id, runId: stopped.run)) { actionSuccessCount += 1 }
                     }
                 } label: {
                     actionLabel(until == nil ? "Resume with passkey" : "Resume", glyph: until == nil)
@@ -2002,29 +2079,37 @@ struct TaskDetailView: View {
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 caption("Picks up where the stopped attempt left off.")
             }
-        } else if let held = cards.held {
+        } else if !appState.supportsWorkV2 || steps.failure != nil {
+            recoveryAction
+        } else if cards.releasable?.digest != nil && needsPasskeySetup {
+            ApprovalsNeedPasskeyCard(appState: appState)
+        } else if let held = cards.phoneHold {
             Button {
                 Task {
-                    if await appState.unholdTask(taskId: taskId, holdId: held.id) { actionSuccessCount += 1 }
+                    if let digest = cards.releasable?.digest {
+                        if await appState.respond(TaskResponse(task: cards.task.id, hold: held.id, digest: digest), on: taskId) {
+                            actionSuccessCount += 1
+                        }
+                    } else if await appState.unholdTask(taskId: cards.task.id, holdId: held.id) { actionSuccessCount += 1 }
                 }
             } label: {
                 Text("Release hold")
             }
             .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
             .disabled(appState.actionInFlight || !appState.canRunActions)
-            caption("Lifts the hold so this task can return to the queue.")
+
         } else if let stopped = cards.planStopped {
             Button {
                 Task {
-                    if await appState.planTaskAgain(taskId: taskId, incident: stopped.incident) { actionSuccessCount += 1 }
+                    if await appState.planTaskAgain(taskId: cards.task.id, incident: stopped.incident) { actionSuccessCount += 1 }
                 }
             } label: {
                 Text("Plan again")
             }
             .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
             .disabled(appState.actionInFlight || !appState.canRunActions)
-            caption("Clears the planner stop and tries planning again.")
-        } else if cards.retry != nil || cards.failure != nil {
+
+        } else if let retry = cards.retry {
             CardActionRow {
                 Button("With note") {
                     retryTarget = cards.retry
@@ -2034,7 +2119,7 @@ struct TaskDetailView: View {
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 Button {
                     Task {
-                        if await appState.requeueTask(taskId: taskId, run: cards.retry?.run, digest: cards.retry?.digest, note: nil) {
+                        if await appState.requeueTask(taskId: cards.task.id, run: retry.run, digest: retry.digest, note: nil) {
                             actionSuccessCount += 1
                         }
                     }
@@ -2047,7 +2132,7 @@ struct TaskDetailView: View {
             .fixedSize(horizontal: false, vertical: true)
             caption("Queues another attempt under the same approved plan.")
         } else {
-            handoffBar("Unblock on your Mac")
+            recoveryAction
         }
     }
 
@@ -2245,7 +2330,7 @@ struct TaskDetailView: View {
                 if appState.isOffline {
                     pausedBar
                 } else if review.cannotAccept {
-                    if canSendBack { sendBackButton(review) }
+                    if canSendBack && closedAsk == nil { sendBackButton(review) }
                 } else {
                     Button {
                         if alwaysAsks == .exception {
@@ -2280,14 +2365,14 @@ struct TaskDetailView: View {
         if showCaption || canSendBack || prOffer != nil {
             HStack(alignment: .center, spacing: 8) {
                 if showCaption {
-                    caption(cannotAccept ? (canSendBack ? "Goes back to the agent with your note." : "Send it back from your Mac.")
+                    caption(cannotAccept ? (canSendBack ? "Goes back to the agent with your note." : "Send back needs a newer version of Toolroll.")
                         : alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
                         .accessibilityIdentifier("review.effect")
                 }
                 Spacer(minLength: 0)
-                if (canSendBack && steps.value?.review != nil && !cannotAccept) || prOffer != nil {
+                if (canSendBack && closedAsk == nil && steps.value?.review != nil && !cannotAccept) || prOffer != nil {
                     CardMenu(label: "More choices") {
-                        if canSendBack, !cannotAccept, let review = steps.value?.review {
+                        if canSendBack, closedAsk == nil, !cannotAccept, let review = steps.value?.review {
                             Button("Send back", systemImage: "arrow.uturn.backward") {
                                 sendBackTarget = SendBackTarget(run: review.run, source: review.source)
                             }
@@ -2322,12 +2407,12 @@ struct TaskDetailView: View {
 
     /// Send back goes to a Mac that takes it (work.v1), never offline; the demo refuses it in plain words when sent.
     private var canSendBack: Bool {
-        !isDemoDone && !appState.isOffline && (appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true)
+        !isDemoDone && !appState.isOffline && (appState.usesDemoData || appState.macFeatures?.contains(WorkFeature.flag) == true)
     }
 
     private var retryComposer: some View {
         let note = retryNote.trimmingCharacters(in: .whitespacesAndNewlines)
-        let current = steps.value?.retry == retryTarget && (retryTarget != nil || steps.value?.failure != nil)
+        let current = steps.value?.retry == retryTarget && retryTarget != nil
         return VStack(alignment: .leading, spacing: 6) {
             if !current {
                 Text("This attempt changed. Close the note and review the task.")
@@ -2342,9 +2427,9 @@ struct TaskDetailView: View {
             InlineComposer(text: $retryNote, prompt: "Note for the next attempt", action: "Retry",
                            busy: appState.actionInFlight, enabled: current && !note.isEmpty && appState.canRunActions,
                            cancel: { writingRetry = false }) {
-                let target = retryTarget
+                guard let cards = steps.value, let target = retryTarget, cards.retry == target else { return }
                 Task {
-                    if await appState.requeueTask(taskId: taskId, run: target?.run, digest: target?.digest, note: note) {
+                    if await appState.requeueTask(taskId: cards.task.id, run: target.run, digest: target.digest, note: note) {
                         writingRetry = false
                         retryNote = ""
                         actionSuccessCount += 1
@@ -2436,18 +2521,27 @@ struct TaskDetailView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Sends the person to the Mac only once the task and what the Mac serves are both known: while either is on its way,
-    /// or failed to load (the page offers Try again), nothing here says this phone can't do it.
     @ViewBuilder
-    private func handoffOnceLoaded(_ label: String) -> some View {
-        if handoffWaits {
-            EmptyView()
-        } else if appState.isOffline {
-            pausedBar
-        } else if let failure = steps.failure {
+    private var recoveryAction: some View {
+        let href = row?.need?.action?.href ?? ""
+        if let failure = steps.failure {
             tryAgain(failure)
+        } else if !appState.supportsWorkV2 || next == .answerQuestion && steps.value?.taskReplies != true {
+            Button("Check for updates") { appState.openUpdateRoute(.updates) }
+                .buttonStyle(ThemeButtonStyle())
+        } else if href.hasPrefix("/settings/agents") || href.hasPrefix("/settings/computers") {
+            Button("Check agents") { recoverySettings = .agents }.buttonStyle(ThemeButtonStyle())
+        } else if href.hasPrefix("/settings/projects") || href.hasPrefix("/projects") {
+            Button("Review projects") { recoverySettings = .projects }.buttonStyle(ThemeButtonStyle())
+        } else if case .task(let earlier) = EngineLink(href), earlier != taskId {
+            Button("Open required task") { SystemRouter.shared.route(.task(earlier)) }.buttonStyle(ThemeButtonStyle())
         } else {
-            handoffBar(label)
+            Button("Refresh task") {
+                Task {
+                    await appState.loadInbox(.needsYou, quiet: true)
+                    await appState.loadTask(taskId)
+                }
+            }.buttonStyle(ThemeButtonStyle(busy: steps.isLoading))
         }
     }
 
@@ -2457,24 +2551,6 @@ struct TaskDetailView: View {
         Button("Try again") { Task { await appState.loadTask(taskId) } }
             .buttonStyle(ThemeButtonStyle(busy: false))
             .accessibilityIdentifier("task.tryAgain")
-    }
-
-    private func handoffBar(_ label: String) -> some View {
-        Group {
-            if handoffURL != nil {
-                Button { showOpenOnMac = true } label: { Label(label, systemImage: "arrow.up.right") }
-                    .buttonStyle(SignalButtonStyle())
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: "laptopcomputer").font(.footnote).accessibilityHidden(true)
-                    Text(label).font(.subheadline.weight(.semibold))
-                }
-                .foregroundStyle(ToolrollTheme.ink)
-                .frame(maxWidth: .infinity, minHeight: 52)
-                .card(radius: 12)
-                .accessibilityElement(children: .combine)
-            }
-        }
     }
 
     private var firstFileRoute: DiffRoute? {

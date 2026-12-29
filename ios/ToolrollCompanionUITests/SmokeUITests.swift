@@ -3,6 +3,37 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testTaskQuestionsAndHold() {
+        continueAfterFailure = false
+        for scheme in ["light", "dark"] {
+            for (state, task, button) in [
+                ("live-question", "t-live-watch", "question.submit"),
+                ("closed-question", "t-frame-limits", "Send back with an answer"),
+                ("held-task", "t-auth-refresh", "Release hold")
+            ] {
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--debug-state", state, "--screen", "task:" + task, "--scheme", scheme]
+                app.launch()
+                let action = app.buttons[button].firstMatch
+                XCTAssertTrue(action.waitForExistence(timeout: 15))
+                if !action.isHittable { app.swipeUp() }
+                XCTAssertTrue(action.isHittable)
+                keep(app, "fixture-" + state + "-" + scheme)
+                if state == "live-question" {
+                    XCTAssertFalse(action.isEnabled)
+                    let field = app.descendants(matching: .any)["question.answer"].firstMatch
+                    field.tap()
+                    field.typeText("Keep the lock until we verify the new permissions.")
+                    XCTAssertTrue(action.isEnabled)
+                } else if state == "closed-question" {
+                    action.tap()
+                    XCTAssertTrue(app.buttons["Send back"].firstMatch.waitForExistence(timeout: 5))
+                }
+                app.terminate()
+            }
+        }
+    }
+
     func testDemoOpensOnForYou() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]

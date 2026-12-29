@@ -21,6 +21,9 @@ import { readRuntimeUpdate } from "../toolroll-update.js";
 import { updateStatus } from "../update-status.js";
 import { PACKAGE_VERSION } from "../version.js";
 import { acceptAndCompleteAsOperator, acceptWindowCovers, assignmentOf } from "../assignment.js";
+import { answerSubagentQuestion } from "../subagent-work.js";
+import { answerAgentQuestion } from "../agent-board.js";
+import { phoneHold, taskQuestion } from "./task-question.js";
 import { validateNote } from "../decision.js";
 import { scanForSecrets } from "../evidence.js";
 import { land, landingWords, readLanding, type LandingPlan } from "../local-landing.js";
@@ -176,6 +179,7 @@ export interface CompanionActionHandlers {
   workflowSkillRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowSkillAct: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   workflowConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  taskRespond: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown>;
   flowCardRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardDecide: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   flowCardChoose: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
@@ -452,8 +456,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     return raw;
   };
   /** The card this approver may read, or not_found (missing and out of view answer alike). */
-  function flowCardIn(accountName: string, params: Record<string, unknown>): PhoneFlowCard {
-    const read = phoneFlowCard(store, positiveId(params, "flow"), positiveId(params, "card"), { name: accountName }, flowReposOf(accountName), runtime.options?.configDir ?? null);
+  function flowCardIn(accountName: string, params: Record<string, unknown>, questions = false): PhoneFlowCard {
+    const read = phoneFlowCard(store, positiveId(params, "flow"), positiveId(params, "card"), { name: accountName }, flowReposOf(accountName), runtime.options?.configDir ?? null, questions);
     if (read === null) throw new CompanionActionError("not_found", "No such workflow card.");
     return read;
   }
@@ -488,6 +492,34 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     if (!checked.ok) throw new CompanionActionError("invalid_params", `Your note couldn't be saved (${checked.problem}).`);
     return checked.note;
   }
+  function taskResponse(params: Record<string, unknown>) {
+    const action = params["action"], taskId = requireString(params, "task");
+    if (store.isDemo() || !TASK_ID.test(taskId) || (action !== "task-reply" && action !== "release-hold"))
+      throw new CompanionActionError("refused", "This task action isn’t available.");
+    const note = flowNoteOf(params);
+    if (action === "task-reply" ? !note || note.length > 1500 : note !== null)
+      throw new CompanionActionError("invalid_params", "Write an answer of up to 1,500 characters.");
+    const binding = { verb: "flow", action, taskId, target: positiveId(params, "target"),
+      runId: action === "task-reply" ? positiveId(params, "run") : null,
+      sawDigest: requireString(params, "digest"), noteHash: flowTextHash(note) } as const;
+    return { binding, note };
+  }
+
+  function checkTaskResponse(account: string, { binding }: ReturnType<typeof taskResponse>, at: Date) {
+    const { taskId, action, runId, target, sawDigest } = binding;
+    const task = familyInView(runtime, account, taskId, true).current;
+    if (task.repo !== null && task.state !== "done" && task.state !== "cancelled") {
+      if (action === "task-reply") {
+        const ask = taskQuestion(store, task.refId, task.repo, runId);
+        if (ask && !ask.closed && ask.id === target && ask.digest === sawDigest) return task;
+      } else {
+        const held = phoneHold(store, task.refId, task.repo, at);
+        if (held?.id === target && held.digest === sawDigest) return task;
+      }
+    }
+    throw new CompanionActionError("changed", "This task changed. Review it again.");
+  }
+
   type FlowFields =
     | { action: "decide"; decision: "approve" | "send-back"; note: string | null }
     | { action: "choose"; entry: number; choice: number | null; label: string | null; note: string | null };
@@ -524,6 +556,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return { ...common, action: "decide", decision: fields.decision, noteHash: flowTextHash(fields.note), draftHash: flowTextHash(null) };
     }
     if (action !== "choose" || (read.ask !== "choose" && read.ask !== "reply")) throw new CompanionActionError("refused", FLOW_NOT_YOURS);
+    if (read.helper && (fields.note?.length ?? 0) > 2000)
+      throw new CompanionActionError("invalid_params", "Shorten your answer to 2,000 characters.");
     const choose = read.card.choose;
     if (choose === null || choose === undefined || choose.entry !== fields.entry) throw new CompanionActionError("changed", FLOW_CHANGED);
     if (fields.choice !== null) {
@@ -549,7 +583,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const at = now();
       try {
         return store.transact(() => {
-          const read = flowCardIn(accountName, { flow: flowId, card: cardId });
+          const read = flowCardIn(accountName, { flow: flowId, card: cardId }, action === "choose");
           if (read.digest !== saw) throw new CompanionActionError("changed", FLOW_CHANGED);
           const binding = flowBindingOf(read, action, fields);
           const verified = verifyPasskeyAction(store, { accountName, repo: read.flow.repo, verb: "flow", expectedBinding: binding, proof, now: at });
@@ -557,6 +591,12 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           store.recordAction({ at: at.toISOString(), actor: accountName, repo: read.flow.repo, taskId: read.row.primaryTask, runId: null, action: FLOW_PROVED_ACTION, outcome: "passkey", source: "request",
             detail: passkeyProofDetail({ at, generation: verified.accountGeneration, digest: read.digest, verb: "flow", credentialId: verified.credentialId,
               pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
+          if (read.helper && fields.action === "choose") {
+            const result = answerSubagentQuestion(store, read.helper.id, { by: accountName, via: "phone",
+              choice: fields.choice === null ? null : read.helper.options[fields.choice]!, text: fields.note }, at);
+            if (!result.ok) throw new FlowRefusal(result.said);
+            return result;
+          }
           const repos = flowReposOf(accountName);
           const done = fields.action === "decide"
             ? decideFlowCard(store, { card: cardId, decision: fields.decision, note: fields.note, actor: accountName, repos, evidenceRoot: runtime.evidenceRoot, entry: read.row.entry, where: "the iPhone" }, at)
@@ -923,6 +963,10 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         if (!derived.ok) throw new CompanionActionError(derived.code, derived.message);
         windowCovers = false;
         binding = derived.binding;
+      } else if (verb === "flow" && (params["action"] === "task-reply" || params["action"] === "release-hold")) {
+        const response = taskResponse(params);
+        checkTaskResponse(accountName, response, t);
+        binding = response.binding;
       } else if (verb === "flow" && params["action"] === "workflow") {
         binding = workflowCall(() => workflowChallenge(store, workflowActor(principal), params, t));
         windowCovers = false;
@@ -931,7 +975,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         // Always a live tap: no approvals window carries a workflow decision (Codex review: no flow Fast windows yet).
         const action = params["action"];
         if (action !== "decide" && action !== "choose") throw new CompanionActionError("invalid_params", "action must be decide or choose");
-        const read = flowCardIn(accountName, params);
+        const read = flowCardIn(accountName, params, action === "choose");
         if (requireString(params, "digest") !== read.digest) throw new CompanionActionError("changed", FLOW_CHANGED);
         windowCovers = false;
         binding = flowBindingOf(read, action, flowFieldsOf(action, params));
@@ -1167,9 +1211,31 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return perform(principal, params, "workflow.confirm", { workflow: params["workflow"], digest: params["digest"], nonce: params["nonce"] },
         () => workflowCall(() => store.transact(() => confirmWorkflow(store, workflowActor(principal), params, now(), runtime.evidenceRoot, proof))));
     },
+    taskRespond: (principal, params) => {
+      const response = taskResponse(params), { binding, note } = response;
+      const proof = liveProofOf(principal, params);
+      return perform(principal, params, "task.respond", binding, () => store.transact(() => {
+        const { accountName } = standsApprover(principal);
+        const at = now(), task = checkTaskResponse(accountName, response, at);
+        const checked = verifyPasskeyAction(store, { accountName, repo: task.repo, verb: "flow", expectedBinding: binding, proof, now: at });
+        if (!checked.ok) throw new CompanionActionError("passkey_failed", checked.message);
+        if (binding.action === "task-reply") {
+          const sent = answerAgentQuestion(store, { question: binding.target, answer: note!, author: accountName, at,
+            file: (id, text) => store.fileSteerNote(id, verifiedAuthor(accountName), text, at) });
+          if (!sent.ok) throw new CompanionActionError("changed", "The question changed. Your answer wasn’t sent.");
+        } else if (!store.unhold(task.refId, {}, at)) {
+          throw new CompanionActionError("changed", "This hold changed. Nothing was released.");
+        }
+        store.recordAction({ at: at.toISOString(), actor: accountName, repo: task.repo, taskId: task.id, runId: binding.runId,
+          action: binding.action, outcome: "passkey", source: "request",
+          detail: passkeyProofDetail({ at, generation: checked.accountGeneration, digest: binding.sawDigest, verb: "flow",
+            credentialId: checked.credentialId, pairedDeviceId: checked.deviceId, be: checked.be, bs: checked.bs }) });
+        return { ok: true };
+      }));
+    },
     flowCardRead: (principal, params) => {
       const { accountName } = standsApprover(principal);
-      return phoneFlowCardWire(flowCardIn(accountName, params));
+      return phoneFlowCardWire(flowCardIn(accountName, params, params["questions"] === true));
     },
     flowCardDecide: (principal, params) => flowAct(principal, params, "decide"),
     flowCardChoose: (principal, params) => flowAct(principal, params, "choose"),

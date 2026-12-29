@@ -234,6 +234,8 @@ public struct ApprovalChallengeResponse: Codable, Equatable, Sendable {
 
 /// `approval.challenge`'s `binding` (webauthn.ts VerbChallengeBinding): every field optional, by verb.
 public struct ChallengeBinding: Codable, Equatable, Sendable {
+    public private(set) var target: Int?
+    public private(set) var noteHash: String?
     public let verb: String
     public let taskId: String?
     public let runId: Int?
