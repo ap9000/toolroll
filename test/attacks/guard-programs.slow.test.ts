@@ -220,8 +220,8 @@ test("a signing-in agent saves its own account however it was installed, and nev
     writeFileSync(account, "{}\n");
     symlinkSync(real, join(bins, name));
     const launch = prepareCommand(name, { PATH: bins, HOME: home }, [], Date.now() + 20_000), found = launch.ok ? launch.confirm() : null;
-    expect(found, JSON.stringify(launch)).not.toBeNull();
-    const start = ownStart(name, found!, ["auth", "login"], { cwd: home });
+    if (!found?.ok) throw new Error(`${name} was refused: ${JSON.stringify([launch, found])}`);
+    const start = ownStart(name, found, ["auth", "login"], { cwd: home });
     const ran = spawnSync(start.file, start.args, { cwd: home, env: start.env, encoding: "utf8" });
     expect(readFileSync(account, "utf8"), name + ran.stderr).toBe(saved);
   }

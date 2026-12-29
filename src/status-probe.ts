@@ -132,7 +132,8 @@ export type StatusTrust = {
   acl: AclReader | null;
 };
 
-export type Resolved = { ok: true; real: string } | { ok: false; missing: true } | { ok: false; missing: false; why: string };
+/** `late`: the time to check ran out, and nothing else was found wrong. */
+export type Resolved = { ok: true; real: string } | { ok: false; missing: true } | { ok: false; missing: false; why: string; late?: true };
 
 /** Whether a file starts with `#!` (a launcher script), by a two-byte read that never follows a final symlink. */
 function isScript(file: string): boolean {
@@ -156,7 +157,7 @@ function packageFolderOf(script: string): string {
 
 /** The status command's binary: the first match on PATH, and whether it is a trusted install (see the header). */
 function resolveStatusBinary(binary: string, trust: StatusTrust): Resolved {
-  const refused = (why: string): Resolved => ({ ok: false, missing: false, why });
+  const refused = (why: string, late?: true): Resolved => ({ ok: false, missing: false, why, ...(late ? { late } : {}) });
   const excluded = (path: string): boolean => trust.untrusted.some(root => inside(path, root));
   for (const entry of trust.path.split(delimiter)) {
     if (entry === "") continue;
@@ -169,16 +170,16 @@ function resolveStatusBinary(binary: string, trust: StatusTrust): Resolved {
     if (folder === null) return refused("its PATH folder can't be read");
     if (excluded(folder)) return refused("its PATH folder is inside a project, worktree or Toolroll's own folder");
     const folders = trustedFolders(folder, trust.uid, trust.acl);
-    if (!folders.ok) return refused(folders.why);
+    if (!folders.ok) return refused(folders.why, folders.late);
     const file = trustedBinary(candidate, trust.uid, trust.acl);
-    if (!file.ok) return refused(file.why);
+    if (!file.ok) return refused(file.why, file.late);
     if (excluded(file.real)) return refused("it is inside a project, worktree or Toolroll's own folder");
     if (isScript(file.real)) {
       // A launcher loads its package: that folder must be trusted the same way (the folder itself, no sticky pass).
       const pack = packageFolderOf(file.real);
       if (excluded(pack)) return refused("its package folder is inside a project, worktree or Toolroll's own folder");
       const packed = trustedFolders(pack, trust.uid, trust.acl);
-      if (!packed.ok) return refused(`its package folder: ${packed.why}`);
+      if (!packed.ok) return refused(`its package folder: ${packed.why}`, packed.late);
     }
     return { ok: true, real: file.real };
   }
@@ -214,7 +215,7 @@ function shebangOf(script: string): { kind: "absolute"; path: string; args: stri
 
 /** How to start a binary with nothing left to the environment: the program to run (its real path), the words before the
  * caller's own, and the folders its PATH may hold besides the trusted ones. */
-export type Launch = { ok: true; file: string; args: string[]; folders: string[]; real: string } | { ok: false; missing: true } | { ok: false; missing: false; why: string };
+export type Launch = { ok: true; file: string; args: string[]; folders: string[]; real: string } | { ok: false; missing: true } | { ok: false; missing: false; why: string; late?: true };
 
 /**
  * resolveStatusBinary, and then, for a launcher script, its interpreter resolved by the same rules: `env NAME` is
@@ -227,7 +228,7 @@ export function resolveLaunch(binary: string, trust: StatusTrust): Launch {
   const found = resolveStatusBinary(binary, trust);
   if (!found.ok) return found;
   if (!isScript(found.real)) return { ok: true, file: found.real, args: [], folders: [dirname(found.real)], real: found.real };
-  const refused = (why: string): Launch => ({ ok: false, missing: false, why });
+  const refused = (why: string, late?: true): Launch => ({ ok: false, missing: false, why, ...(late ? { late } : {}) });
   const bang = shebangOf(found.real);
   if (bang === null) return refused("its first line doesn't name an interpreter Toolroll can check");
   // Only a bare interpreter: words after it (`env -S …`, `--require=…`) would change what that interpreter loads first.
@@ -235,12 +236,12 @@ export function resolveLaunch(binary: string, trust: StatusTrust): Launch {
   let interpreter: string;
   if (bang.kind === "env") {
     const named = resolveStatusBinary(bang.name, trust);
-    if (!named.ok) return refused(named.missing ? `its interpreter \`${bang.name}\` isn't on PATH` : `its interpreter \`${bang.name}\`: ${named.why}`);
+    if (!named.ok) return refused(named.missing ? `its interpreter \`${bang.name}\` isn't on PATH` : `its interpreter \`${bang.name}\`: ${named.why}`, named.missing ? undefined : named.late);
     interpreter = named.real;
   } else {
     if (trust.uid === undefined) return refused("who owns it can't be checked on this system");
     const file = trustedBinary(bang.path, trust.uid, trust.acl);
-    if (!file.ok) return refused(`its interpreter ${bang.path}: ${file.why}`);
+    if (!file.ok) return refused(`its interpreter ${bang.path}: ${file.why}`, file.late);
     if (trust.untrusted.some(root => inside(file.real, root) || inside(resolve(bang.path), root))) return refused("its interpreter is inside a project, worktree or Toolroll's own folder");
     interpreter = file.real;
   }
@@ -381,8 +382,10 @@ export function prepareCommand(file: string, env: Env, untrusted: readonly strin
   const childEnv = { ...statusEnvironment(env, trust), PATH: launchPath(found, trust) };
   return { ok: true, confirm() {
     const again = resolveLaunch(file, trustWith(aclFor(deadline)));
-    if (!again.ok || again.real !== found.real || again.file !== found.file) return null;
-    return { file: found.file, args: found.args, env: childEnv };
+    // A folder left off the environment for want of time never makes this refusal late: only this check itself does.
+    if (!again.ok) return { ok: false, late: !again.missing && again.late === true } as const;
+    if (again.real !== found.real || again.file !== found.file) return { ok: false, late: false } as const;
+    return { ok: true, file: found.file, args: found.args, env: childEnv } as const;
   } } as const;
 }
 
@@ -434,7 +437,7 @@ export function statusProbe(options: ProbeOptions = {}): (file: string, args: re
     if (!launch.ok) return launch.missing ? NOT_FOUND : REFUSED;
     if (options.admit && !await options.admit()) return REFUSED;
     const found = launch.confirm();
-    if (!found || (options.unchanged && !await options.unchanged(untrusted))) return REFUSED;
+    if (!found.ok || (options.unchanged && !await options.unchanged(untrusted))) return REFUSED;
     // A fresh, empty working folder of this check's own, gone after it.
     let cwd: string;
     try { cwd = mkdtempSync(join(tmpdir(), "toolroll-status-")); } catch { return REFUSED; }

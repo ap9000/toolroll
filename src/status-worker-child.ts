@@ -47,16 +47,13 @@ async function run(job: StatusJob | SetupJob): Promise<StatusAnswer | null | voi
     if ("pane" in job) {
       const untrusted = await excludedFolders(source, job.extra);
       if (!untrusted) return refused(unreadable);
-      // Only a check that ran out of time makes a refusal late. Anything found wrong keeps its own words, however slow.
-      let late = false;
-      const launch = prepareCommand(binary, env, untrusted, deadline, process.getuid?.(), at => {
-        const read = boundedAcl(at);
-        return read && (path => { const verdict = read(path); if (!verdict.ok && verdict.late) late = true; return verdict; });
-      });
+      // Only the check that ran out of time makes its refusal late. Anything found wrong keeps its own words, however slow.
+      const launch = prepareCommand(binary, env, untrusted, deadline);
       const changed = `\`${binary}\` changed while it was being checked. Try again.`;
-      if (!launch.ok) return refused(launch.missing ? `\`${binary}\` isn't installed on this computer.` : `Toolroll won't run \`${binary}\`: ${launch.why}.`, late);
+      if (!launch.ok) return launch.missing ? refused(`\`${binary}\` isn't installed on this computer.`)
+        : refused(`Toolroll won't run \`${binary}\`: ${launch.why}.`, launch.late);
       const found = launch.confirm();
-      if (!found) return refused(changed, late);
+      if (!found.ok) return refused(changed, found.late);
       if (!await unchanged(untrusted)) return refused(changed);
       if (Date.now() >= deadline) return refused(changed, true); // wall-clock: the console's deadline, read in another process
       const at = { cwd: job.pane.cwd, terminal: true };
