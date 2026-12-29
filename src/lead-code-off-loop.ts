@@ -222,8 +222,10 @@ async function executeQueuedJob(queued: QueuedJob): Promise<void> {
       ackCancel?.();
       return;
     }
-    if (msg.type === "result" && !cancelling) {
-      finish(msg.result, true);
+    if (msg.type === "result") {
+      // Finished just as it was stopped: its git is collected, so this answers the cancel too.
+      if (cancelling) ackCancel?.();
+      else finish(msg.result, true);
     }
   };
 

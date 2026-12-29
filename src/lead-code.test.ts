@@ -6,7 +6,7 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { MessageChannel } from "node:worker_threads";
+import { MessageChannel, Worker } from "node:worker_threads";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { until } from "../test/flexible-thread-world.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, subscriptionCredentialKey } from "./converse.js";
@@ -808,6 +808,39 @@ describe("off-loop worker thread, concurrency cap, and turn stop", () => {
     expect(order).toHaveLength(4);
     expect(order.indexOf("SLOW_THREE")).toBeLessThan(order.indexOf("FAST_FOUR"));
   }, 20_000);
+
+  test.each([
+    ["finishes", undefined],
+    ["fails", "exit 128"],
+  ])("a read that %s just as Stop arrives ends at once and frees its slot", async (_how, instead) => {
+    await closeIdleLeadCodeWorkersForTest();
+    if (instead !== undefined) {
+      const fakeBin = join(root, "failing-bin");
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, "git"), `#!/bin/sh\n${instead}\n`);
+      chmodSync(join(fakeBin, "git"), 0o755);
+      vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
+    }
+    const stop = new AbortController();
+    // Stop lands when the worker's answer has arrived and the console hasn't read it yet.
+    const emit = Reflect.get(Worker.prototype, "emit") as (event: string | symbol, ...args: unknown[]) => boolean;
+    const arriving = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (this: Worker, event: string | symbol, ...args: unknown[]) {
+      if (event === "message" && (args[0] as { type?: unknown }).type === "result") stop.abort();
+      return Reflect.apply(emit, this, [event, ...args]);
+    });
+    try {
+      let ended: LeadToolResult | null = null;
+      // The grace outlasts this test, so only the worker's answer can end the read.
+      void runLeadCodeOffLoop(
+        { store, who, repo, call: { tool: "search_code", args: { repo: "r1", text: "VERSION" } } },
+        { signal: stop.signal, cancelGraceMs: 600_000 },
+      ).then(result => { ended = result; });
+      await until(() => ended !== null, "the stopped read to end", 10_000);
+      expect(stop.signal.aborted).toBe(true);
+      expect(ended).toEqual({ ok: false, message: "That read was cancelled." });
+      expect(leadCodePoolStatsForTest()).toEqual({ active: 0, queued: 0, workers: 0 });
+    } finally { arriving.mockRestore(); }
+  }, 15_000);
 
   test.each([
     ["in time", {}],
