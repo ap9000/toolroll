@@ -1,0 +1,33 @@
+name: Flake proof
+on:
+  push:
+    branches: ["flake-proof/**"]
+permissions:
+  contents: read
+jobs:
+  repeat:
+    name: ${{ matrix.system }} · part ${{ matrix.part }}
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        system: ["ubuntu-latest"]
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@v5
+        with: { node-version: "24", check-latest: true, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - name: Five runs in a row, none retried
+        shell: bash
+        run: |
+          bad=0
+          for i in 1 2 3 4 5; do
+            if npx vitest run src/status-worker.slow.test.ts; then echo "PROOF run $i passed"; else echo "PROOF run $i FAILED"; bad=$((bad+1)); fi
+          done
+          echo "PROOF $((5-bad)) of 5 passed" | tee -a "$GITHUB_STEP_SUMMARY"
+          test "$bad" = 0
