@@ -54,6 +54,11 @@ struct ChatMessageRow: View {
     @State private var seenHere = false
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("ChatMessageRow")
+            #endif
+        }()
         if case .message(let message) = item, let fold = message.work?.fold,
            message.cards.isEmpty, message.attachments.isEmpty, message.ask == nil {
             WorkFold(id: "\(cacheScope):\(item.id)", label: fold, time: RelativeTime.date(message.createdAt)) {

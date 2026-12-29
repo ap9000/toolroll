@@ -88,6 +88,11 @@ struct LiveWatchView: View {
     }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("LiveWatchView")
+            #endif
+        }()
         NavigationStack {
             VStack(spacing: 0) {
                 streamSubheader
@@ -1029,6 +1034,11 @@ private struct TerminalCommandCard: View {
     private static let previewLimit = 4
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("TerminalCommandCard")
+            #endif
+        }()
         let truncated = !expanded && block.lines.count > Self.previewLimit
         let visibleLines = truncated ? Array(block.lines.prefix(3)) : block.lines
         let hiddenCount = block.lines.count - visibleLines.count

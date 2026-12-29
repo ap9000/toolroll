@@ -139,6 +139,11 @@ struct TaskDetailView: View {
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("TaskDetailView")
+            #endif
+        }()
         ScrollViewReader { proxy in
             ShelfThreadScroll(proxy) {
                 VStack(alignment: .leading, spacing: 14) {

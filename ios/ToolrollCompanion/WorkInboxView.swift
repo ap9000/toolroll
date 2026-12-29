@@ -52,7 +52,11 @@ enum WorkFilter: String, CaseIterable, Identifiable {
 struct WorkInboxView: View {
     @Bindable var appState: CompanionAppState
     @State private var selection = ThreadPicker()
+    #if DEBUG
+    @State private var filter: WorkFilter = DebugScrollBench.isEnabled ? .all : .needsYou
+    #else
     @State private var filter: WorkFilter = .needsYou
+    #endif
     @State private var showSettings = false
     @State private var showDeck = false
     @State private var showCanvas = false
@@ -164,6 +168,11 @@ struct WorkInboxView: View {
     }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("WorkInboxView")
+            #endif
+        }()
         let shown = display
         let chats = activeChats
         return NavigationStack(path: $path) {
@@ -1723,6 +1732,11 @@ struct WorkRowCard: View {
     }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("WorkRowCard")
+            #endif
+        }()
         let tone = paused || ((offline || liveTile?.isQuietOrOffline == true) && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
         let badgeTone = (tone == .done && row.kind.isNeedsYou) ? WorkTone.needs : tone
         let showsGlyph = !isArchived && badgeTone != .neutral && notificationPreferences.showsListBadge(for: badgeTone)

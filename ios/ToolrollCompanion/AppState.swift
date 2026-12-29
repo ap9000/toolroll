@@ -416,6 +416,8 @@ final class CompanionAppState {
     #if DEBUG
     /// DEBUG-only launch route for screenshots: `--screen task:<id>|diff:<task>:<file>|live:<task>|settings|scan|paste`.
     @ObservationIgnored var debugScreen: String?
+    /// DEBUG-only: `--scroll-bench` data source emitting 10 live events/s without touching Keychain or network.
+    @ObservationIgnored var debugBenchSource: DebugScrollBenchSource?
     /// DEBUG-only: a `--debug-state` is on screen; nothing dials, reads come from the demo fixtures, nothing is saved.
     @ObservationIgnored private var debugFrozen = false
     /// DEBUG-only: JSON fields laid over a task's step cards (protected work, an exception), keyed by task.
@@ -463,11 +465,21 @@ final class CompanionAppState {
             debugScreen = args[i + 1]
         }
         #endif
+        #if DEBUG
+        if DebugScrollBench.isEnabled {
+            startScrollBench()
+        } else if args.contains("--demo") {
+            enterDemoMode()
+        } else {
+            restoreSavedWorkspace()
+        }
+        #else
         if args.contains("--demo") {
             enterDemoMode()
         } else {
             restoreSavedWorkspace()
         }
+        #endif
         #if DEBUG
         // DEBUG only (the Simulator has no camera): `--pair-payload <base64url of the pairing code>` pairs on launch,
         // exactly as pasting the code into "Can't scan?" does.
@@ -670,6 +682,30 @@ final class CompanionAppState {
     }
 
     private static func fileKey(_ route: DiffRoute) -> String { "\(route.task):\(route.run):\(route.file)" }
+
+    #if DEBUG
+    private func startScrollBench() {
+        let source = DebugScrollBenchSource()
+        debugBenchSource = source
+        workspaceLabel = "Bench Mac"
+        macFeatures = [
+            LiveEventsFeature.flag,
+            LiveEventsFeature.watchesFlag,
+            DirectChat.feature,
+            DirectChat.liveFeature,
+            "lists.v1",
+            WorkFeature.flag,
+            WorkFeature.v2Flag,
+            ResultEvidenceFeature.flag,
+            ChatLimits.cardsFeature,
+        ]
+        passkeyStatus = DemoCompanionSource.demoPasskeyStatus
+        lockState = .open
+        connection = .connected
+        liveRuns = [DebugScrollBenchFixtures.runningRunId]
+        restartLiveEvents()
+    }
+    #endif
 
     // MARK: Modes
 
@@ -1483,6 +1519,9 @@ final class CompanionAppState {
     /// Every read and send goes out on the session of the Mac on screen when it began, and only while that Mac is still
     /// the one on screen in the same generation: a switch meanwhile fails it (nothing is re-sent to the new Mac).
     private func fetch<T: Sendable>(_ read: @escaping @Sendable (any CompanionDataSource) async throws -> T) async throws -> T {
+        #if DEBUG
+        if let benchSource = debugBenchSource { return try await read(benchSource) }
+        #endif
         if isDemoMode || isDebugFrozen { return try await read(demoSource) }
         guard let ticket = sessions.ticket() else { throw OfflineError() }
         return try await fetch(ticket, read)
@@ -1535,6 +1574,9 @@ final class CompanionAppState {
     /// What the Lead tab's drafts, sends and uploads belong to: the Mac on screen's pairing (as LeadChatModel keys its
     /// book), "demo" in the demo, or nil.
     var chatScope: String? {
+        #if DEBUG
+        if debugBenchSource != nil { return "bench" }
+        #endif
         if isDemoMode { return "demo" }
         return pairedRecord.map { "\($0.machineId)\u{0}\($0.deviceId)" }
     }
@@ -2065,6 +2107,13 @@ final class CompanionAppState {
     /// The run's recent records and a live stream after them. Ending the stream stops watching only. Opening it again
     /// (after the app comes back) starts from the run's latest window, so nothing is shown twice.
     func openWatch(run: Int, file: LiveStreamFile? = nil) async throws -> (records: [LiveRecord], stream: AsyncThrowingStream<LiveRecord, Error>) {
+        #if DEBUG
+        if let benchSource = debugBenchSource {
+            let window = try await benchSource.runWindow(run: run, cursor: nil, file: file)
+            let stream = try await benchSource.watchRun(run: run, cursor: window.window.cursor, file: file)
+            return ((window.window.records ?? []).filter { $0.kind != .other }, stream)
+        }
+        #endif
         if isDemoMode || isDebugFrozen {
             let window = try await demoSource.runWindow(run: run, cursor: nil, file: file)
             let stream = try await demoSource.watchRun(run: run, cursor: window.window.cursor, file: file)
@@ -2080,12 +2129,23 @@ final class CompanionAppState {
 
     /// Whether this Mac carries a run's main log and its helpers' on one watch (`watches.v2`).
     var supportsCombinedWatch: Bool {
-        !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.watchesFlag) == true
+        #if DEBUG
+        if debugBenchSource != nil { return true }
+        #endif
+        return !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.watchesFlag) == true
     }
 
     /// The run's recent records from both logs and one live stream after them (`file: "all"`): watching a build takes
     /// one of the Mac's watches, so the Lead tab's chat watch fits beside it.
     func openWatchAll(run: Int) async throws -> (main: [LiveRecord], sub: [LiveRecord], stream: AsyncThrowingStream<TaggedLiveRecord, Error>) {
+        #if DEBUG
+        if let benchSource = debugBenchSource {
+            let main = try await benchSource.runWindow(run: run, cursor: nil, file: .main)
+            let sub = try? await benchSource.runWindow(run: run, cursor: nil, file: .sub)
+            let stream = try await benchSource.watchRunAll(run: run, cursor: main.window.cursor, subCursor: sub?.window.cursor)
+            return ((main.window.records ?? []).filter { $0.kind != .other }, (sub?.window.records ?? []).filter { $0.kind != .other }, stream)
+        }
+        #endif
         guard let ticket = sessions.ticket() else { throw OfflineError() }
         let main = try await fetch(ticket) { try await $0.runWindow(run: run, cursor: nil, file: .main) }
         // A run without helpers (or one on another computer) has no helpers' window: the watch still opens.
@@ -2099,7 +2159,10 @@ final class CompanionAppState {
 
     /// Whether this Mac pushes room events (`workspace.events.v1`). Without them, screens keep their own timers.
     var supportsLiveEvents: Bool {
-        !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.flag) == true
+        #if DEBUG
+        if debugBenchSource != nil { return true }
+        #endif
+        return !isDemoMode && !isDebugFrozen && macFeatures?.contains(LiveEventsFeature.flag) == true
     }
 
     /// Whether this Mac serves Roadmap Slice 3 (`roadmap.v1`).
@@ -2132,6 +2195,19 @@ final class CompanionAppState {
     /// demo, or on a Mac that doesn't push.
     private func restartLiveEvents() {
         stopLiveEvents()
+        #if DEBUG
+        if let benchSource = debugBenchSource {
+            guard isActive, isConnectedState else { return }
+            let gen = epoch
+            let loop = LiveEventsLoop(
+                rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, threads: true, roadmap: false, updates: false),
+                open: { rooms in try await benchSource.workspaceEvents(rooms: rooms) },
+                onState: { [weak self] up in await self?.liveStateChanged(up, gen: gen) },
+                onRefresh: { [weak self] target in await self?.liveRefresh(target, gen: gen) })
+            liveEventsTask = Task { await loop.run() }
+            return
+        }
+        #endif
         guard supportsLiveEvents, isActive, isConnectedState, let ticket = sessions.ticket() else { return }
         let gen = epoch
         // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.

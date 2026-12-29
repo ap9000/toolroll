@@ -672,6 +672,11 @@ struct LeadChatView: View {
     }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("LeadChatView")
+            #endif
+        }()
         conversationSheets
         .sheet(item: $workflow, onDismiss: {
             if workflowOnMac { workflowOnMac = false; handoffTask = nil; showOpenOnMac = true }

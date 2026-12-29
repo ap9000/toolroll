@@ -30,6 +30,11 @@ struct LiveThreadCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("LiveThreadCard")
+            #endif
+        }()
         let label = ThreadCardLabel(card: card, defaultHost: defaultHost, offline: offline, stale: stale,
                                     dynamicTypeSize: dynamicTypeSize, selecting: selecting).equatable()
         if selecting {
@@ -263,6 +268,11 @@ struct ThreadsView: View {
     }
 
     var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("ThreadsView")
+            #endif
+        }()
         NavigationStack(path: Binding(get: { chat.threadPath }, set: { chat.setThreadPath($0) })) {
             let items = groupedCards
             let tasks = Dictionary((page.value?.rows ?? []).map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
