@@ -96,6 +96,7 @@ export function derivePasskeyUserHandle(workspaceId: string, accountName: string
 export type RepairPreview = { tier: string; clear: boolean; provider: string; model?: string };
 
 export type VerbChallengeBinding =
+  | { verb: "terminal"; action: "access"; scopeDigest: string }
   | { verb: "terminal"; action: "control" | "start-and-control"; operation: string; terminal: string; scopeDigest: string }
   | { verb: "approve"; taskId: string; sawDigest: string }
   /** `destination`: only when publishing, the exact place the pull request opens (null: publishing isn't set up). */
@@ -229,7 +230,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return "ownerMode" in binding
         ? "Switch Toolroll to Fast mode"
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
-    case "terminal": return (binding.action === "control" ? "Take control of " : "Start shell ") + binding.terminal;
+    case "terminal": return binding.action === "access" ? "Change terminal access for this phone" : (binding.action === "control" ? "Take control of " : "Start shell ") + binding.terminal;
     case "flow":
       if (binding.action === "workflow") return binding.title;
       if (binding.action === "decide") {

@@ -1621,8 +1621,17 @@ final class CompanionJourneyUITests: JourneyCase {
         finishPairing()
         waitForMac("Studio B")
         shot("33-second-mac-paired")
+        func checkTerminalMac(_ name: String) {
+            openSettings()
+            tap("Terminals")
+            waitFor("All projects on \(name)")
+            tap("settings.close")
+            waitGone("All projects on \(name)")
+        }
+        checkTerminalMac("Studio B")
         // The first Mac is still paired, one tap away, and so is the way back.
         switchToMac("Studio A")
+        checkTerminalMac("Studio A")
         switchToMac("Studio B")
         shot("33b-both-macs")
     }

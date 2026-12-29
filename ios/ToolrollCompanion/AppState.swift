@@ -141,10 +141,14 @@ final class CompanionAppState {
     }
 
     func signTerminal(_ review: PhoneTerminalReview) async throws -> WebAuthnAssertion {
+        try await signTerminal(review.approval)
+    }
+
+    func signTerminal(_ approval: ApprovalChallengeResponse) async throws -> WebAuthnAssertion {
         guard !isDemoMode, isActive, !actionInFlight, !presentingSystemUI else { throw CancellationError() }
         actionInFlight = true
         defer { actionInFlight = false }
-        return try await confirmWithPasskey(review.approval, demo: false)
+        return try await confirmWithPasskey(approval, demo: false)
     }
 
     private(set) var macFeatures: [String]?
@@ -4001,6 +4005,7 @@ final class CompanionAppState {
             activate(next)
             Task { if await reconnect(quiet: false) { refreshTick += 1 } }
         } else {
+            liveTerminals.clear()
             sessions.deactivate()
             pairedRecord = nil
             workspaceLabel = "Your Mac"
@@ -4067,6 +4072,7 @@ final class CompanionAppState {
     /// snapshot, and a fresh state for everything else. Nothing of the previous Mac stays (caches, notices, prepared
     /// acts, comments, the Lead tab's book), and work started under it never publishes.
     private func activate(_ mac: PairedMac) {
+        liveTerminals.clear()
         epoch += 1
         connectionGeneration &+= 1
         roadmapGuard.resetSession()
@@ -4079,6 +4085,7 @@ final class CompanionAppState {
         syncMacs()
         pairedRecord = mac.record
         workspaceLabel = mac.displayLabel
+        liveTerminals = PhoneTerminalStore(app: self)
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
@@ -4106,8 +4113,6 @@ final class CompanionAppState {
     /// The Mac on screen is being left for another: its approvals window is locked over its own session (owed until it
     /// answers), and then its connection closes unless it came back on screen meanwhile.
     private func leaveActiveMac() {
-        liveTerminals.clear()
-        liveTerminals = PhoneTerminalStore(app: self)
         guard let session = sessions.active, !isDemoMode, !isDebugFrozen else { return }
         oweLock()
         Task { [weak self] in

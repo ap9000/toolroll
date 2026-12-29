@@ -3312,8 +3312,8 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
         public var label: String {
             switch self {
             case .off: "Off"
-            case .watch: "Watch only"
-            case .control: "Watch and control"
+            case .watch: "Watch"
+            case .control: "Watch and type"
             }
         }
     }

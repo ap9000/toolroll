@@ -1,4 +1,5 @@
 import SwiftUI
+import ToolrollCompanionCore
 import ToolrollSharedUI
 
 /// Work → More → Terminals inset grouped list (design.md §3A).
@@ -10,6 +11,7 @@ struct TerminalsListView: View {
     @Environment(\.toolrollAppearance) private var appearance
     @State private var filterProjectID: String?
     @State private var didApplyInitialFilter = false
+    @State private var editingAccess = false
     @State private var showNewShell = false
     @State private var unresolved: String?
     @State private var startMessage: String?
@@ -51,20 +53,23 @@ struct TerminalsListView: View {
                 }
                 .disabled(store.starting)
             } else if let failure = store.failure {
-                terminalEmptyState(title: failure, actionTitle: nil) {}
+                terminalEmptyState(title: failure, actionTitle: "Retry") { Task { await store.refresh() } }
             } else if store.listUnreachable {
                 terminalEmptyState(
                     title: "Can’t reach \(store.macName)",
                     actionTitle: "Retry"
                 ) {
-                    if store.demoMode { store.listUnreachable = false } else { Task { await store.refresh() } }
+                    if store.demoMode { store.listState = .empty } else { Task { await store.refresh() } }
                 }
+            } else if store.listState == .off {
+                TerminalAccessOff(editing: $editingAccess)
             } else if !hasSessions {
                 terminalEmptyState(
                     title: needsLocalStart ? "Start this shell on Mac" : "No open terminals",
-                    actionTitle: eligible.isEmpty ? nil : "New shell"
+                    actionTitle: eligible.isEmpty ? "Refresh" : "New shell"
                 ) {
-                    showNewShell = true
+                    if eligible.isEmpty { Task { await store.refresh() } }
+                    else { showNewShell = true }
                 }
             } else {
                 List {
@@ -103,6 +108,7 @@ struct TerminalsListView: View {
         .navigationTitle("Terminals")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: store.showsMacSubtitle ? store.macName : nil))
+        .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
         .toolbar(.hidden, for: .tabBar)
         .modifier(TerminalsProjectTitleMenu(projects: store.projects, selection: $filterProjectID))
         .toolbar {
@@ -211,6 +217,7 @@ struct TaskTerminalsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openRoute) private var openRoute
     @Environment(\.toolrollAppearance) private var appearance
+    @State private var editingAccess = false
     @State private var showNewShell = false
 
     private var matchingSessions: [InteractiveTerminalSession] {
@@ -286,6 +293,8 @@ struct TaskTerminalsView: View {
                 }
                 .padding(.horizontal, 32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.listState == .off {
+                TerminalAccessOff(editing: $editingAccess)
             } else if matchingSessions.isEmpty {
                 VStack(spacing: 12) {
                     Text(emptyMessage)
@@ -347,6 +356,7 @@ struct TaskTerminalsView: View {
         .navigationTitle("Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: "Run \(runNumber)"))
+        .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if !matchingSessions.isEmpty, taskTarget != nil {
@@ -427,6 +437,217 @@ struct TerminalNavSubtitle: ViewModifier {
             content.navigationSubtitle(Text(verbatim: text ?? ""))
         } else {
             content
+        }
+    }
+}
+
+private struct TerminalAccessOff: View {
+    @Binding var editing: Bool
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Terminal access is off", systemImage: "terminal")
+        } actions: {
+            Button("Change access") { editing = true }
+                .frame(minHeight: DesignTokens.targetTouch)
+                .buttonStyle(.borderedProminent)
+        }
+    }
+}
+
+private struct TerminalAccessSheet: ViewModifier {
+    let store: PhoneTerminalStore
+    @Binding var editing: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: store.app?.chatScope) { _, _ in editing = false }
+            .sheet(isPresented: $editing) {
+                NavigationStack {
+                    TerminalAccessView(store: store)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { editing = false }
+                            }
+                        }
+                }
+                .themedSheetBackground()
+            }
+    }
+}
+
+struct TerminalAccessView: View {
+    let store: PhoneTerminalStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var current: TerminalSettings?
+    @State private var draft: TerminalSettings.Edit?
+    @State private var saveTask: Task<Void, Never>?
+    @State private var issue: String?
+    @State private var needsSetup = false
+    @State private var showSetup = false
+    @State private var reload = UUID()
+    @State private var loadFailed = false
+
+    var body: some View {
+        Group {
+            if let current, let edit = Binding($draft) {
+                Form {
+                    if let issue {
+                        Section {
+                            Text(issue)
+                            if needsSetup {
+                                Button("Set up passkey") { showSetup = true }
+                            }
+                        }
+                        .themedRowSurface()
+                    }
+                    permissions(current, edit)
+                }
+                .themedGroupedSurface()
+                .onChange(of: edit.wrappedValue) { _, _ in clearIssue() }
+                .disabled(saveTask != nil)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Save") { save(edit.wrappedValue) }
+                            .disabled(saveTask != nil || edit.wrappedValue == current.draft || !current.accepts(edit.wrappedValue))
+                            .accessibilityIdentifier("terminals.access.save")
+                    }
+                }
+            } else if loadFailed {
+                ContentUnavailableView {
+                    Label("Couldn’t load terminal access", systemImage: "terminal")
+                } description: {
+                    if let issue { Text(issue) }
+                } actions: {
+                    Button("Retry") { reload = UUID() }
+                }
+            } else {
+                ProgressView("Loading access…")
+            }
+        }
+        .navigationTitle("Terminals")
+        .task(id: reload) {
+            loadFailed = false
+            do {
+                let settings = try await store.readAccess()
+                try Task.checkCancellation()
+                draft = settings.draft
+                current = settings
+            } catch {
+                if !Task.isCancelled { loadFailed = true }
+            }
+            if issue != nil, !Task.isCancelled { await store.refresh() }
+        }
+        .onDisappear { saveTask?.cancel() }
+        .sheet(isPresented: $showSetup, onDismiss: clearIssue) {
+            if let app = store.app { SettingsView(appState: app, terminalSetup: true) }
+        }
+    }
+
+    @ViewBuilder
+    private func permissions(_ settings: TerminalSettings, _ edit: Binding<TerminalSettings.Edit>) -> some View {
+        let value = edit.wrappedValue
+        let exceptions = settings.projects.filter { (value.exceptions[$0.id] ?? $0.choice) != .inherit }
+        Section {
+            Picker("Access", selection: Binding(get: { value.level }, set: { choice in
+                edit.wrappedValue.level = choice
+                if choice == .off { edit.wrappedValue.relay = "" }
+            })) {
+                ForEach(TerminalSettings.Choice.allCases.filter { $0 != .inherit }, id: \.self) { choice in
+                    Text(choice.label).tag(choice)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } header: {
+            Text("All projects on \(store.macName), including new ones").textCase(nil)
+        } footer: {
+            if value.level == .control || exceptions.contains(where: { (value.exceptions[$0.id] ?? $0.choice) == .control }) {
+                Text("This phone can run commands on \(store.macName) as you, including outside project folders. Taking control requires a passkey each time.")
+            } else if value.level == .watch || exceptions.contains(where: { (value.exceptions[$0.id] ?? $0.choice) == .watch }) {
+                Text("Terminal output can include secrets.")
+            }
+        }
+        .themedRowSurface()
+
+        if let relay = settings.approvedRelay, value.level != .off {
+            Section {
+                Toggle("Use away from home", isOn: Binding(
+                    get: { value.relay == relay }, set: { edit.wrappedValue.relay = $0 ? relay : "" }
+                ))
+            } footer: {
+                Text("Applies to all allowed projects via \(relay).")
+            }
+            .themedRowSurface()
+        }
+
+        if !settings.projects.isEmpty {
+            Section {
+                ForEach(exceptions) { project in
+                    projectPicker(project, edit)
+                }
+                if exceptions.count < settings.projects.count {
+                    DisclosureGroup("Add exception") {
+                        ForEach(settings.projects.filter { !exceptions.contains($0) }) { project in
+                            projectPicker(project, edit)
+                        }
+                    }
+                }
+            } header: {
+                Text("Project exceptions")
+            }
+            .themedRowSurface()
+        }
+    }
+
+    private func projectPicker(_ project: TerminalSettings.Project, _ edit: Binding<TerminalSettings.Edit>) -> some View {
+        let value = edit.wrappedValue
+        let choice = value.exceptions[project.id] ?? project.choice
+        return Picker(selection: Binding(get: { choice }, set: { next in
+            edit.wrappedValue.exceptions[project.id] = next == project.choice ? nil : next
+        })) {
+            ForEach(TerminalSettings.Choice.allCases, id: \.self) { item in Text(item.label).tag(item) }
+        } label: {
+            VStack(alignment: .leading) {
+                Text(project.name).fixedSize(horizontal: false, vertical: true)
+                if value.level == .off, choice != .off, choice != .inherit {
+                    Text(project.choice != .inherit && project.away ? "Also away from home" : "Same network only")
+                        .font(DesignTokens.typeFootnote)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func clearIssue() {
+        issue = nil
+        needsSetup = false
+    }
+
+    private func save(_ edit: TerminalSettings.Edit) {
+        guard saveTask == nil else { return }
+        clearIssue()
+        saveTask = Task {
+            defer { saveTask = nil }
+            do {
+                try await store.saveAccess(edit)
+                try Task.checkCancellation()
+                dismiss()
+            } catch {
+                guard !Task.isCancelled else { return }
+                let code = (error as? CompanionRPCError)?.code
+                needsSetup = code == "passkey_required"
+                switch code {
+                case "passkey_required": issue = "Set up a passkey to allow more access."
+                case "passkey_failed": issue = "Couldn’t verify your passkey."
+                case "not_found": issue = "Access changed on your Mac."
+                case _ where error is CancellationError: issue = "Change cancelled."
+                default: issue = (error as? ApprovalLocalRefusal)?.message ?? "Couldn’t confirm the change."
+                }
+                current = nil
+                reload = UUID()
+            }
         }
     }
 }

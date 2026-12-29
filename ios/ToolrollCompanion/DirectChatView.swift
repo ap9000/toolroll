@@ -74,6 +74,7 @@ struct DirectChatView: View {
     @State private var mountedTerminalID: String? = nil
     @State private var waitingToOpenTerminal = false
     @State private var showStartTerminalSheet = false
+    @State private var showTerminalAccess = false
     @State private var terminalError: String? = nil
     @State private var demoLineBuffer = DemoDirectTerminalLineBuffer()
 
@@ -156,6 +157,9 @@ struct DirectChatView: View {
             if absent { showingTurbo = false }
         }
         .sheet(isPresented: $showStartTerminalSheet) { startTerminalSheet }
+        .sheet(isPresented: $showTerminalAccess, onDismiss: { readLifecycle.requestRefresh() }) {
+            SettingsView(appState: app, initialPage: .terminals)
+        }
         .onChange(of: snapshot?.sessionView) { _, nextView in
             syncMountedTerminal(nextView)
         }
@@ -339,6 +343,9 @@ struct DirectChatView: View {
                     if let rails, rails.governed, rails.canPause, let snapshot {
                         Button("Pause Turbo mode", systemImage: "pause") { performTurbo(.pause) }
                             .disabled(!canAct(on: snapshot) || turboAction != nil)
+                    }
+                    if app.phoneTerminals.offersSettings {
+                        Button("Terminal access", systemImage: "terminal") { showTerminalAccess = true }
                     }
                     if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
                         Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }

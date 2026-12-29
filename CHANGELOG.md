@@ -16,6 +16,8 @@ the older format.
 
 ### Changed
 
+- **Terminals on iPhone.** Watch is on by default for paired operator phones with no saved terminal choices.
+  In Settings → Terminals, turn access off or use a passkey to allow typing.
 - **Simpler Mac settings.** Find Touch ID approvals and the background service in Settings → General.
   Project settings now hide unsupported network controls and no longer change agent defaults for all projects.
 

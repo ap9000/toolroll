@@ -44,8 +44,8 @@ export function phoneTerminal(store: Store, clock = () => new Date()) {
     codingActorAllowed: () => true, codingProjectAllowed: () => true, visible: () => true } as unknown as ServerRuntime;
   const access = terminalAccess(runtime, host);
   const handlers = { host, access, store, label: () => "Test" };
-  function enable(relay: string | null = null) {
-    store.handle.prepare("INSERT OR REPLACE INTO companion_access VALUES (1,1,'fixture',?,?,NULL)").run(clock().toISOString(), relay);
+  function enable(relay: string | null = null, by = "alex") {
+    store.handle.prepare("INSERT OR REPLACE INTO companion_access VALUES (1,1,?,?,?,NULL)").run(by, clock().toISOString(), relay);
   }
   const project = () => canvasProjectId(repo, canvasIdKey(store));
   function change(p: PairedDevicePrincipal, level: "off" | "watch" | "control", relay: string | null = null, confirm = true) {

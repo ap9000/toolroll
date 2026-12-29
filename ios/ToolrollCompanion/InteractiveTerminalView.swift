@@ -496,7 +496,7 @@ struct InteractiveTerminalScreen: View {
                         if store.demoMode { store.releaseControl(sessionID: session.id) } else { surfaceController.release() }
                     }
                 }
-                if onEndDirectTerminal != nil {
+                if session.canControl, onEndDirectTerminal != nil {
                     Divider()
                     Button("End terminal", systemImage: "xmark.circle", role: .destructive) {
                         surfaceController.hideKeyboard()
