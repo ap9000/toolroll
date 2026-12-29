@@ -148,11 +148,11 @@ describe("toolroll chat in a terminal (responsive chat slice 4)", () => {
     expect({ plain, json, failedPlain, failedJson, markdown }).toMatchInlineSnapshot(`
       {
         "failedJson": [
-          "{"command":"chat","ok":false,"turn":4,"reason":"provider-error","unknownSpend":false,"message":"The chat provider couldn't answer; its sign-in may have expired. Nothing was kept. Sign in to it again on this computer, then send your message again."}",
+          "{"command":"chat","ok":false,"turn":4,"reason":"provider-error","unknownSpend":false,"message":"The chat provider failed. Try again."}",
         ],
         "failedPlain": [
           "lead conversation live: subscription usage (no dollar limit) — live until you end it",
-          "The chat provider couldn't answer; its sign-in may have expired. Nothing was kept. Sign in to it again on this computer, then send your message again.",
+          "The chat provider failed. Try again.",
         ],
         "json": [
           "{"command":"chat","ok":true,"turn":2,"reply":"Still building: the limit check is next.","activity":"read 0 · proposed 0 · 1 step","steps":1,"settledMicrousd":0,"proposals":[]}",
@@ -311,7 +311,7 @@ describe("toolroll chat in a terminal (responsive chat slice 4)", () => {
       return { ok: false, problem: "the harness stopped" };
     };
     await runLeadCli({ store, databaseFile: file, write: line => log.push(`LINE:${line}`), json: false, credentials: { name: "alex", token }, repos: [repo], say: "How is the payout guard going?", end: false, ceilingUsd: undefined, liveTerminal: term.out, seams: { subscriptionRunner: failing, clock: () => T0 } });
-    const failure = log.findIndex(entry => entry.startsWith("LINE:The chat provider couldn't answer"));
+    const failure = log.findIndex(entry => entry.startsWith("LINE:The chat provider failed"));
     expect(failure).toBeGreaterThan(0);
     expect(log.slice(0, failure).some(entry => !entry.startsWith("LINE:") && entry.includes("The payout guard is"))).toBe(true);
     expect(log[failure - 1]).toMatch(/^\r(?:\x1b\[\d+A)?\x1b\[J$/);

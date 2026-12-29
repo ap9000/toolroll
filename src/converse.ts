@@ -545,6 +545,8 @@ export const LEAD_MAX_CALLS_PER_STEP = 4;
 export const LEAD_TOOL_RESULT_CAP_BYTES = 16_384;
 /** A tool call, measured as the serialized `{id, name, args}` — the id counts. */
 export const LEAD_TOOL_CALL_CAP_BYTES = 8_192;
+export const LEAD_PAGE_CALL_BYTES = 32_768;
+export const LEAD_CALLS_BYTES = 65_536;
 export const LEAD_TOOL_CALL_ID_CAP_BYTES = 64;
 /** One step's assistant text; over it the reply is malformed (review finding 7). */
 export const LEAD_STEP_TEXT_CAP_BYTES = 8_192;
@@ -580,14 +582,14 @@ export function leadWorstCaseForPrice(
   const S = caps.steps ?? LEAD_MAX_STEPS;
   const M = caps.callsPerStep ?? LEAD_MAX_CALLS_PER_STEP;
   const R = caps.resultCap ?? LEAD_TOOL_RESULT_CAP_BYTES;
-  const C = caps.callCap ?? LEAD_TOOL_CALL_CAP_BYTES;
+  const calls = caps.callCap === undefined ? Math.min(M * LEAD_PAGE_CALL_BYTES, LEAD_CALLS_BYTES) : M * caps.callCap;
   const T = caps.textCap ?? LEAD_STEP_TEXT_CAP_BYTES;
   const K = caps.thinkingCap ?? LEAD_THINKING_CAP_BYTES;
   const O = caps.maxOutputTokens ?? MAX_OUTPUT_TOKENS;
   const tokens = (bytes: number): number => Math.ceil(bytes / 3);
   let input = 0;
   for (let s = 1; s <= S; s++) {
-    input += tokens(baseBytes + (s - 1) * (M * 2 * (R + C) + 2 * T + K));
+    input += tokens(baseBytes + (s - 1) * (2 * (M * R + calls) + 2 * T + K));
   }
   const totalPico =
     toTokenBigInt(input) * priceToPicousd(price.inMicrousd)
@@ -597,7 +599,7 @@ export function leadWorstCaseForPrice(
 
 export type LeadToolSchema = { name: string; description: string; inputSchema: Record<string, unknown> };
 /** `wire`: the call exactly as the model made it, when it came through `use_tool`; later requests replay that. */
-export type LeadToolCall = { id: string; name: string; args: Record<string, unknown>; wire?: { name: string; args: Record<string, unknown> } };
+export type LeadToolCall = { refusal?: string; id: string; name: string; args: Record<string, unknown>; wire?: { name: string; args: Record<string, unknown> } };
 
 /**
  * How a direct model without `tool_addition` calls a tool loaded mid-reply. Adding one to `tools[]` would change the
@@ -613,7 +615,44 @@ export const LEAD_USE_TOOL: LeadToolSchema = {
 /** How deep a call's own input may nest. `use_tool` holds that input one level down, so it is read one level deeper. */
 export const LEAD_TOOL_CALL_DEPTH = 6;
 
-/** A `use_tool` call as the call it stands for; any other call unchanged. A missing input is checked as an empty one. */
+// Every Lead route declares this zero-input read. A refusal gets a result without invoking it.
+export const REFUSED_LEAD_TOOL = "list_repos";
+
+// Never echo invalid input in the assistant history. A refusal still occupies a call slot and
+// gets its own tool result, so later calls and already completed steps keep their identities.
+export function readLeadCall(previous: readonly LeadToolCall[], id: unknown, name: unknown, raw: unknown): LeadToolCall {
+  const validId = typeof id === "string" && id !== "" && Buffer.byteLength(id) <= LEAD_TOOL_CALL_ID_CAP_BYTES
+    && !previous.some(one => one.id === id);
+  const validName = typeof name === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(name);
+  const refused = (refusal = "That tool call was malformed. Check its inputs and try again.") => {
+    let key = validId ? id : "invalid-" + previous.length;
+    while (previous.some(one => one.id === key)) key += "-";
+    return { id: key, name: REFUSED_LEAD_TOOL, args: {}, refusal };
+  };
+  if (!validId || !validName) return refused();
+  const bytes = Buffer.from(typeof raw === "string" ? raw : JSON.stringify(raw ?? null));
+  const wrapped = name === LEAD_USE_TOOL.name;
+  const parsed = strictJsonParse(bytes, LEAD_WRAPPER_CAP_BYTES, LEAD_TOOL_CALL_DEPTH + (wrapped ? 1 : 0));
+  const object = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+  const args = parsed.ok && object(parsed.value) ? parsed.value : null;
+  const target = wrapped ? args?.["name"] : name;
+  const page = target === "page_create" || target === "page_write";
+  const limit = page ? LEAD_PAGE_CALL_BYTES : LEAD_TOOL_CALL_CAP_BYTES;
+  const size = Math.max(bytes.length, Buffer.byteLength(JSON.stringify({ id, name, args })));
+  if (!args && size <= (wrapped ? LEAD_PAGE_CALL_BYTES : limit)) return refused();
+  if (size > limit) {
+    const guidance = page ? "Create it with the first sections, then add the rest with page_edit." : "Send less in this call.";
+    return refused((page ? target : "That call") + " was " + Math.ceil(size / 1024) + " KB. The limit is " + limit / 1024 + " KB. " + guidance);
+  }
+  if (!args || (wrapped && (("input" in args && !object(args["input"]))
+    || Object.keys(args).some(key => key !== "name" && key !== "input")))) return refused();
+  if (wrapped && typeof target === "string" && !("input" in args)) return refused("Nothing ran. The tool input is required.");
+  const used = previous.reduce((sum, one) => sum + Buffer.byteLength(JSON.stringify(one)), 0);
+  if (used + size > LEAD_CALLS_BYTES) return refused("These calls together were too large. Send this call in the next step.");
+  return { id, name, args };
+}
+
+/** A `use_tool` call as the call it stands for; any other call unchanged. Bad inputs have already been refused. */
 export function unwrapLeadCall(call: LeadToolCall): LeadToolCall {
   const name = call.args["name"], input = call.args["input"];
   if (call.name !== LEAD_USE_TOOL.name || typeof name !== "string") return call;
@@ -778,6 +817,21 @@ export type LeadHistoryMessage =
   | { role: "data_delta"; document: string; stepBudget?: string }
   | { role: "tool_addition"; tools: readonly string[] };
 
+export function leadAssistantEntry(answer: LeadProviderAnswer, calls: LeadToolCall[], textOverride?: string): LeadHistoryMessage {
+  // Preserve signed thinking in place, but replay only the calls paired with the actual results.
+  let index = 0;
+  const blocks = answer.assistantBlocks?.map(block => {
+    if (block.type !== "tool_use") return block;
+    const call = calls[index++]!, wire = call.wire ?? call;
+    return { type: block.type, id: call.id, name: wire.name, input: wire.args };
+  });
+  return {
+    role: "assistant", text: textOverride ?? answer.text, calls,
+    ...(answer.thinking === undefined ? {} : { thinking: answer.thinking }),
+    ...(blocks === undefined ? {} : { blocks }),
+  };
+}
+
 /** Pin a step's resource stamp onto the trailing cacheable history entry (`operator`, `tool`, or `data_delta`, skipping
  * any trailing `tool_addition`) so later steps replay every earlier message byte-identically before replayed thinking
  * blocks. Never overwrites a stamp that was already sent on an entry. Returns true when the trailing entry carries a
@@ -824,24 +878,6 @@ export function parseLeadProviderWrapper(
   if (!parsed.ok) return { ok: false, problem: parsed.problem };
   const body = parsed.value as Record<string, unknown>;
   if (typeof body !== "object" || body === null) return { ok: false, problem: "not-an-object" };
-  const readArgs = (name: string, raw: unknown): Record<string, unknown> | null => {
-    const text = typeof raw === "string" ? raw : JSON.stringify(raw ?? null);
-    if (Buffer.byteLength(text, "utf8") > LEAD_TOOL_CALL_CAP_BYTES) return null;
-    const inner = strictJsonParse(Buffer.from(text, "utf8"), LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_CALL_DEPTH + (name === LEAD_USE_TOOL.name ? 1 : 0));
-    if (!inner.ok || typeof inner.value !== "object" || inner.value === null || Array.isArray(inner.value)) return null;
-    return inner.value as Record<string, unknown>;
-  };
-  // A call is bounded WHOLE (finding 7): the id is repeated in the assistant
-  // block and the result, so it is capped and counted inside the call cap.
-  const readCall = (id: unknown, name: unknown, rawArgs: unknown): LeadToolCall | null => {
-    if (typeof id !== "string" || id === "" || Buffer.byteLength(id, "utf8") > LEAD_TOOL_CALL_ID_CAP_BYTES) return null;
-    if (typeof name !== "string" || name === "" || name.length > 64) return null;
-    const args = readArgs(name, rawArgs);
-    if (args === null) return null;
-    const call = { id, name, args };
-    if (Buffer.byteLength(JSON.stringify(call), "utf8") > LEAD_TOOL_CALL_CAP_BYTES) return null;
-    return call;
-  };
   // Usage is integers or nothing (ruling 14; finding 8): no coercion from
   // null, booleans, or strings, and output never exceeds what was asked.
   const usageOf = (usage: unknown, inKey: string, outKey: string): { tokensIn: number; tokensOut: number } | null => {
@@ -873,8 +909,7 @@ export function parseLeadProviderWrapper(
         if (block["text"] !== "") orderedBlocks.push({ type: "text", text: block["text"] });
       } else if (block["type"] === "tool_use") {
         if (halted) continue;
-        const call = readCall(block["id"], block["name"], block["input"]);
-        if (call === null) return { ok: false, problem: "bad-tool-call" };
+        const call = readLeadCall(calls, block["id"], block["name"], typeof block["input"] === "object" ? block["input"] : null);
         calls.push(call);
         orderedBlocks.push({ type: "tool_use", id: call.id, name: call.name, input: call.args });
       } else if (block["type"] === "thinking" || block["type"] === "redacted_thinking") {
@@ -962,10 +997,10 @@ export function parseLeadProviderWrapper(
     for (const raw of rawCalls) {
       const one = raw as Record<string, unknown>;
       const fn = one?.["function"] as Record<string, unknown> | undefined;
-      if (typeof one !== "object" || one === null || fn === undefined || typeof fn !== "object" || fn === null) return { ok: false, problem: "bad-tool-call" };
-      const call = readCall(one["id"], fn["name"], fn["arguments"] ?? "{}");
-      if (call === null) return { ok: false, problem: "bad-tool-call" };
-      calls.push(call);
+      const input = fn && typeof fn === "object" && (one?.["type"] === undefined || one["type"] === "function")
+        ? fn["arguments"] === undefined ? "{}" : typeof fn["arguments"] === "string" ? fn["arguments"] : null
+        : null;
+      calls.push(readLeadCall(calls, one?.["id"], fn?.["name"], input));
     }
   }
   if (!halted && Buffer.byteLength(text, "utf8") > LEAD_STEP_TEXT_CAP_BYTES) return { ok: false, problem: "text-over-cap" };

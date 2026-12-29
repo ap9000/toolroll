@@ -15,7 +15,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { folderAnswers, FolderUnavailable, inFolderScope, insideFolder } from "./folder-gate.js";
 import { canonicalProject } from "./project.js";
 import { projectAccessAllows } from "./project-access.js";
-import { checkoutGit, checkoutIncludes } from "./teardown-git.js";
+import { checkoutGit, checkoutGitSync, checkoutIncludes, viewedGitSync } from "./teardown-git.js";
 import { channelRepos } from "./chat-channel.js";
 import { fileTaskProposal } from "./proposal.js";
 import { RecipeError, savedRecipes } from "./recipes.js";
@@ -91,6 +91,10 @@ test("a checkout's commondir naming a folder that doesn't answer is never opened
 });
 
 test("a held-back git read keeps its refusal shape: checkoutGit answers a refusal, it doesn't throw", async () => {
+  const repo = join(base, "repo");
+  for (const read of [checkoutGitSync, viewedGitSync]) {
+    expect(() => inFolderScope(() => false, () => read(repo, ["status"], {}))).toThrow(FolderUnavailable);
+  }
   const ran = await inFolderScope(() => false, () => checkoutGit(async () => { throw new Error("git must not run"); })("git", ["status"], { cwd: join(base, "repo") }));
   expect(ran.code).not.toBe(0);
   expect(ran.stderr).toContain("didn't answer");

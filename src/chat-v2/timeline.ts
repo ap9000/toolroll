@@ -175,7 +175,7 @@ type Direction = "older" | "newer";
 function bound(column: string, seqColumn: string, R: number, cursor: TimelinePosition | null, direction: Direction): { sql: string; params: (string | number)[] } {
   if (cursor === null) return { sql: "1", params: [] };
   const [strict, loose] = direction === "older" ? ["<", "<="] : [">", ">="];
-  if (R === cursor.rank) return { sql: `(${column} ${strict} ? OR (${column} = ? AND ${seqColumn} ${strict} ?))`, params: [cursor.ts, cursor.ts, cursor.seq] };
+  if (R === cursor.rank) return { sql: `(${column}, ${seqColumn}) ${strict} (?, ?)`, params: [cursor.ts, cursor.seq] };
   // At the cursor's very time, a lower rank is older and a higher rank newer.
   const atTie = direction === "older" ? R < cursor.rank : R > cursor.rank;
   return { sql: `${column} ${atTie ? loose : strict} ?`, params: [cursor.ts] };
@@ -252,13 +252,22 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
   const keys = admission.threads.map(one => one.key);
   const leadThreads = admission.threads.map(one => one.leadThread).filter((one): one is number => one !== null);
   if (leadThreads.length > 0) {
+    // A project alias can span several threads. Seek each thread's own time index before merging.
     const where = bound("m.created_at", "m.id", RANK.message, cursor, direction);
-    const rows = db.prepare(`SELECT m.id, m.thread, m.role, m.text, m.activity, m.created_at, m.pending, tm.author
+    const query = db.prepare(`SELECT m.id, m.role, m.text, m.activity, m.created_at, m.pending, tm.author
         FROM lead_message m LEFT JOIN team_message tm ON tm.message = m.id
-        WHERE m.thread IN (${leadThreads.map(() => "?").join(",")}) AND ${where.sql}
+        WHERE m.thread=? AND ${where.sql}
           AND NOT (m.role = 'operator' AND (coalesce(m.activity, '') = 'Automatic update'
             OR (m.turn IS NOT NULL AND m.pending = 0 AND m.activity IS NULL AND m.text = ?)))
-        ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`).all(...leadThreads, ...where.params, LEAD_FOLLOW_MESSAGE, take) as Row[];
+        ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`);
+    const rows: Row[] = [];
+    for (const thread of leadThreads) {
+      rows.push(...query.all(thread, ...where.params, LEAD_FOLLOW_MESSAGE, take));
+      if (rows.length <= take) continue;
+      const sign = direction === "older" ? -1 : 1;
+      rows.sort((a, b) => sign * (text(a["created_at"]).localeCompare(text(b["created_at"])) || num(a["id"]) - num(b["id"])));
+      rows.length = take;
+    }
     const origins = new Map<string, string>();
     if (rows.length > 0) {
       for (const ref of db.prepare(`SELECT message_key, provider FROM chat_external_ref WHERE direction = 'in' AND message_key IN (${rows.map(() => "?").join(",")})`).all(...rows.map(one => `lm:${num(one["id"])}`)) as Row[]) origins.set(text(ref["message_key"]), text(ref["provider"]));

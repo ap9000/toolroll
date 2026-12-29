@@ -26,7 +26,8 @@ export const LEAD_FAILURE_COPY = {
   notStarted: "The reply couldn't be started. Nothing was kept or charged. Send your message again.",
   notInstalled: "The chat app the lead uses isn't installed on this computer, so it couldn't answer. Nothing was kept. Install it, or choose another provider in Settings → Lead.",
   invalidFormat: "The chat provider couldn't produce the required format. Toolroll discarded the reply. Try again.",
-  unreadable: "The chat provider sent an unreadable reply. Send your message again.",
+  unreadable: "Toolroll couldn't read the answer. Try again.",
+  providerFailed: "The chat provider failed. Try again.",
   signIn: "The chat provider couldn't answer; its sign-in may have expired. Nothing was kept. Sign in to it again on this computer, then send your message again.",
   refused: "The chat provider turned the request down. Try again in a minute.",
   lost: "The chat provider stopped responding. Send your message again.",
@@ -55,7 +56,7 @@ export function leadFailureText(reason: string | null, detail: LeadFailureDetail
     case "taken-back": return LEAD_FAILURE_COPY.takenBack;
     case "stopped": return LEAD_FAILURE_COPY.stopped;
     case "superseded": return LEAD_FAILURE_COPY.superseded;
-    case "provider-error": return LEAD_FAILURE_COPY.refused;
+    case "provider-error": return detail === "refused" ? LEAD_FAILURE_COPY.refused : LEAD_FAILURE_COPY.providerFailed;
     case "max-tokens": case "over-cap": return LEAD_FAILURE_COPY.cutOff;
     case "refusal": return LEAD_FAILURE_COPY.declined;
     case null: default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";

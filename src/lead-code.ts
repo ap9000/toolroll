@@ -22,6 +22,7 @@ import type { Capability } from "./lead-capabilities.js";
 import type { LeadToolResult } from "./lead-tools.js";
 import { landableBranch, landingBranchOf } from "./local-landing.js";
 import { isSecretPath } from "./panels.js";
+import { folderAnswers } from "./folder-gate.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { ENV } from "./remote-main.js";
 import { TRUSTED_MAIN_ACTION, trustedRemoteIdentity, type Store } from "./store.js";
@@ -1302,7 +1303,7 @@ export function codeCapabilityOf(store: Store, repo: string): Capability {
   const lets = "list files, search code, and read files from this project's saved main version";
   let commonDir: string;
   try {
-    if (!existsSync(repo) || lstatSync(repo).isSymbolicLink()) {
+    if (!folderAnswers(repo) || !existsSync(repo) || lstatSync(repo).isSymbolicLink()) {
       return { name: "Code reading", state: "Unavailable", ok: false, lets, next: "Check that the project folder is a local Git repository.", link: "projects" };
     }
     commonDir = recordedCommonDir(realpathSync(repo));

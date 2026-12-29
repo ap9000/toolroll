@@ -131,7 +131,7 @@ function followRange(store: Store, reader: Reader, after: number, through: numbe
   const prior = store.handle.prepare(`SELECT outcome FROM action_ledger WHERE actor=? AND task_id=? AND source='work'
     AND action IN (?,?) AND id<? ORDER BY id DESC LIMIT 1`);
   const latest = new Map<string, SavedDeliveryEvent>();
-  const before = new Map<string, string | undefined>();
+  const before = new Map<string, { digest: string | undefined; firstState: string; changed: boolean }>();
   const digest = createHash("sha256");
   let first = Infinity, last = -Infinity, nextCursor = after, read = 0, hasMore = false;
   const urgent = new Map<string, number>();
@@ -150,17 +150,22 @@ function followRange(store: Store, reader: Reader, after: number, through: numbe
     const root = event.rootId;
     if (read === FOLLOW_ROWS || (!before.has(root) && before.size === FOLLOW_TASKS)) { hasMore = true; break; }
     read++;
-    if (!before.has(root)) {
+    let start = before.get(root);
+    if (!start) {
       const previous = prior.get(reader.actor, root, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, event.id);
-      before.set(root, previous && parseAssignmentStatusEvent(String(previous["outcome"]))?.stateDigest);
-    }
+      start = { digest: previous && parseAssignmentStatusEvent(String(previous["outcome"]))?.stateDigest,
+        firstState: event.assignment.state, changed: false };
+      before.set(root, start);
+    } else if (start.firstState !== event.assignment.state) start.changed = true;
     nextCursor = event.id;
     digest.update(JSON.stringify(event));
     first = Math.min(first, at);
     last = Math.max(last, at);
     const state = event.assignment.state;
-    const reverted = before.get(root) === createHash("sha256").update(JSON.stringify(event.assignment)).digest("hex");
-    if (reverted || !LEAD_WAKE_STATES.includes(state)) latest.delete(root);
+    const reverted = start.digest === createHash("sha256").update(JSON.stringify(event.assignment)).digest("hex");
+    // A fresh stop after progress still needs attention even when the final snapshot is identical.
+    const returned = start.changed && (state === "needs-decision" || state === "ready-to-check" || state === "stalled" || state === "skipped");
+    if ((reverted && !returned) || !LEAD_WAKE_STATES.includes(state)) latest.delete(root);
     else latest.set(root, event);
     if (latest.has(root) && (state === "needs-decision" || state === "stalled" || state === "skipped")) {
       if (!urgent.has(root)) urgent.set(root, at);

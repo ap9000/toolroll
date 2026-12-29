@@ -26,7 +26,7 @@ export function displayLeadMessages(rows: readonly LeadMessage[]): DisplayMessag
       continue;
     }
     const position = row.turn === null ? undefined : updates.get(row.turn);
-    // The answer may be the first item on a page, with its request off-page.
+    // Only legacy replies without their own label need the hidden request for placement.
     const [title, ...lines] = row.activity?.split("\n") ?? [];
     const marked = title && /^Automatic update(?: · \d+ tasks?)?$/.test(title);
     if (row.role === "assistant" && (position !== undefined || marked)) {
@@ -37,7 +37,7 @@ export function displayLeadMessages(rows: readonly LeadMessage[]): DisplayMessag
         carried = turns;
       }
       const activity = marked ? lines.join("\n") || null : row.activity;
-      result.splice(position ?? result.length, 0, { ...row, activity, automatic: true, ...(carried.length ? { carried } : {}), ...(marked ? { updateTitle: title } : {}) });
+      result.splice(marked ? result.length : position ?? result.length, 0, { ...row, activity, automatic: true, ...(carried.length ? { carried } : {}), ...(marked ? { updateTitle: title } : {}) });
     } else result.push(row);
   }
   const byId = new Map(result.map(row => [row.id, row]));

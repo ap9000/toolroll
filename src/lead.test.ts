@@ -1,4 +1,13 @@
+import { phoneNeedsCount } from "./companion/counts.js";
+import { storeEvidence } from "./evidence.js";
+import { LEAD_FOLLOW_MESSAGE } from "./store.js";
 import { pluginGithub, pluginSkill } from "../test/plugin-fixtures.js";
+import { mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fixtureRepository } from "../test/bound-checkout.js";
+import { inFolderScope } from "./folder-gate.js";
+import { consoleFolderGate, projectIdentities } from "./project-identity.js";
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { chatTurnAccounting, leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
 import { scanForSecrets } from "./evidence.js";
@@ -10,6 +19,10 @@ import { leadToolLabel } from "./lead-progress.js";
 import { cacheWorstPrice, settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
 import { searchMemory } from "./project-memory.js";
+import { assignmentOf } from "./assignment.js";
+import { followActor, noteFollowStatus } from "./assignment-status.js";
+import { taskComposerContext } from "./lead-context.js";
+import { displayLeadMessages } from "./lead-display.js";
 import { LEAD_QUEUE_EXPIRY_MS, LEAD_QUEUE_MAX_MESSAGES, PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
 import { leadFailureText } from "./lead.js";
 import { readLeadWork } from "./lead-work.js";
@@ -352,15 +365,46 @@ describe("the lead's turn", () => {
     expect(await turn("cancel in-1", script.fetcher)).toMatchObject({ ok: true, proposals: 1 });
     // Asked for by name, it loads for the next step; that call itself ran nothing.
     expect(script.bodies[1]).toContain("propose_cancel isn't available in this step, so nothing ran. It is loaded now");
-    expect(script.bodies[2]).toContain("reason: required");
+    expect(script.bodies[2]).toContain("Nothing ran. The tool input is required.");
     expect(store.listLeadProposals(thread().id, ["pending"]).map(one => one.kind)).toEqual(["cancel"]);
-    // A misspelled or missing name runs nothing, loads nothing and can be corrected; called directly, it ends the reply.
+    // A misspelled or missing name runs nothing, loads nothing and can be corrected; called directly, it also gets its own refusal.
     const corrected = scripted([answer([via("propose_cancle", { task: "in-1", reason: "x" }), call("use_tool", { input: {} }, "toolu_nameless")]), text("Which task?")]);
     expect(await turn("cancel it", corrected.fetcher)).toMatchObject({ ok: true, steps: 2, proposals: 0, reply: "Which task?" });
     expect(corrected.bodies[1]!.split("Nothing ran: `name` must be a tool's exact name.")).toHaveLength(3);
     expect(corrected.bodies[1]).not.toContain("TOOLS LOADED");
-    expect(corrected.bodies[1]).toContain('"input":{"input":{"reason":"x","task":"in-1"},"name":"propose_cancle"}');
-    expect(await turn("x", scripted([answer([call("no_such_tool", {})])]).fetcher)).toMatchObject({ ok: false, failed: "malformed-reply" });
+    expect(corrected.bodies[1]).not.toContain("propose_cancle");
+    const unknown = scripted([answer([call("no_such_tool", {})]), text("Done.")]);
+    expect(await turn("x", unknown.fetcher)).toMatchObject({ ok: true, steps: 2 });
+    expect(unknown.bodies[1]).toContain("That tool isn't available");
+  });
+
+  test("refusals replay as declared empty calls with distinct matching results beside signed thinking", async () => {
+    const thought = { type: "thinking" as const, thinking: "Checking.", signature: "sig-refused" };
+    const privateInput = { reason: "rejected-canary" };
+    const script = scripted([
+      answer([thought, call("not_declared", privateInput, "a"), call("!", privateInput, ""), call("list_repos", {}, "ok")]),
+      answer([thought, call("use_tool", { name: "bad_name", input: privateInput }, "b"), call("get_task", privateInput, ""),
+        call("get_task", { task: "nowhere" }, "invalid-1-1")]),
+      text("Finished."),
+    ]);
+    expect(await turn("check", script.fetcher, {
+      config: { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000 }, session: session(200_000_000),
+    })).toMatchObject({ ok: true, steps: 3 });
+    const sent = script.bodies[2]!;
+    expect(sent).not.toMatch(/rejected-canary|not_declared|bad_name/);
+    const body = JSON.parse(sent) as { tools: { name: string }[]; messages: { content: string | { type: string; id: string; name: string; input: unknown; tool_use_id: string }[] }[] };
+    const blocks = body.messages.flatMap(m => typeof m.content === "string" ? [] : m.content);
+    const uses = blocks.filter(b => b.type === "tool_use");
+    expect(blocks.filter(b => b.type === "thinking")).toEqual([thought, thought]);
+    expect(uses).toHaveLength(6);
+    for (const use of uses) {
+      expect(body.tools.some(t => t.name === use.name)).toBe(true);
+      // A real call that failed stays as it was sent, so the model can correct it.
+      expect(use.input).toEqual(use.name === "get_task" ? { task: "nowhere" } : {});
+    }
+    expect(uses.filter(u => u.name === "get_task")).toHaveLength(1);
+    expect(new Set(uses.map(u => u.id)).size).toBe(6);
+    expect(blocks.filter(b => b.type === "tool_result").map(b => b.tool_use_id)).toEqual(uses.map(u => u.id));
   });
 
   test("fixed tools array on supported direct Anthropic models: declares all tools with defer_loading, offers found tools via tool_addition, keeps signed thinking", async () => {
@@ -981,6 +1025,51 @@ describe("the lead's turn", () => {
     expect(events.every(event => event.turn === outcome.turn)).toBe(true);
   });
 
+  test("one fresh look recovers both Lead reads of r3 in the same step", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "lead-project-")));
+    try {
+      const repo = fixtureRepository(join(base, "ledger"));
+      store.upsertProject(repo, "Ledger", clock());
+      who = principal("alex", [INSIDE, OTHER, repo]);
+      const looks: string[][] = [];
+      const identities = projectIdentities({ runner: request => {
+        if (request.op !== "identities") throw Error("unexpected look");
+        looks.push([...request.paths]);
+        if (looks.length === 2) return { answer: new Promise(() => {}), ended: Promise.resolve() };
+        const paths = request.paths.map(path => ({ path, real: path }));
+        return { answer: Promise.resolve({ ok: true, value: { paths } }), ended: Promise.resolve() };
+      } }, () => clockAt);
+      await identities.refresh(who.repos);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const missed = identities.resolveNow(repo);
+        vi.advanceTimersByTime(4_000);
+        expect(await missed).toBe("no-answer");
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(identities.answering(repo)).toBe(false);
+      const events: leadProgress.LeadProgress[] = [];
+      const script = scripted([
+        load("get_project_knowledge", "get_skills"),
+        answer([call("get_project_knowledge", { repo: "r3" }), call("get_skills", { repo: "r3" })]),
+        text("There are no saved instructions or skills."),
+      ]);
+      const result = await inFolderScope(consoleFolderGate(identities, []), () =>
+        turn("Check Ledger instructions and skills", script.fetcher, { onProgress: event => events.push(event) }));
+      expect(result).toMatchObject({ ok: true, proposals: 0, activity: expect.stringContaining("read 2") });
+      expect(events.flatMap(event => event.kind === "tool-result" && event.step === 2 ? event.outcome.state : []))
+        .toEqual(["succeeded", "succeeded"]);
+      expect(looks.slice(2)).toEqual([[repo]]);
+      const blocks = JSON.parse(script.bodies[2]!).messages.slice(-2).flatMap((row: { content: unknown }) => row.content);
+      const results = blocks.filter((block: { type: string }) => block.type === "tool_result");
+      expect(results.map((block: { content: string }) => JSON.parse(block.content)))
+        .toMatchObject([{ instructions: "", references: [] }, { skills: [] }]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   test('project knowledge reads are counted without granting a write tool',async()=>{
     // Found first (tools on demand), then read in the next step: exactly one read, and no write tool is ever advertised.
     const script=scripted([answer([call('find_tools',{query:'project knowledge'})]),answer([call('get_project_knowledge',{repo:'r1'})]),text('Project knowledge is unavailable; no changes made.')]);
@@ -1112,6 +1201,177 @@ describe("the lead's turn", () => {
     const capped = await turn("Keep checking", eightStep.fetcher);
     expect(capped).toMatchObject({ ok: true, steps: 8 });
     expect(eightStep.bodies[7]).toMatch(/\[Step 8\/8 · 0s elapsed · 240s left · \$\d+\.\d{2} budget left · \d{2}:\d{2} [^\]]+ · final step: reply now without calling tools\]/);
+  });
+
+  test("a task conversation can pass its exact project-named execution from DATA through the list, task, brief and finished result", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "lead-handles-")));
+    try {
+      const task = "build-inside-PATH-CANARY-milestone-a";
+      const title = "Check inside-PATH-CANARY for alex";
+      expect(fileTaskProposal(store, { id: task, title, repo: INSIDE, filedVia: "cli" }, T0).ok).toBe(true);
+      const run = store.startRun({ taskRef: store.lookupRef(task)!.id, leaseId: "test", runner: "builder", branch: "branch",
+        worktree: join(base, "checkout"), ...bareLegacy("build", "claude", null), now: T0 });
+      storeEvidence(store, base, run, "terminal-diff", "diff.patch", Buffer.from("--- a/app.ts\n+++ b/app.ts\n"), "git diff (exit 0)", T0, { captureStatus: "ok" });
+      store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+      const where = store.openLeadThread(who.name, who.ceilingDigest, T0, { kind: "task", key: task }).thread;
+      const focus = taskComposerContext(task, "", { run, execution: task });
+      const results = (index: number) => JSON.parse(script.bodies[index]!).messages.flatMap((m: { content: unknown }) => m.content)
+        .filter((b: { type: string }) => b.type === "tool_result").map((b: { content: string }) => JSON.parse(b.content));
+      const script = scripted([answer([call("list_tasks"), call("find_tools", { query: "get_task_conversation, get_brief" })]),
+        () => {
+          const id = results(1)[0].tasks.find((row: { task: string }) => row.task === task)?.execution;
+          return answer([call("get_brief"), call("get_task", { task: id }), call("get_task_conversation", { task: id })]);
+        },
+        () => answer([call("get_result", { task: results(2)[3].currentExecution, run })]), text("Checked the saved result.")]);
+      expect(await turn("Inspect the result", script.fetcher, { thread: where, ...focus, evidenceRoot: base })).toMatchObject({ ok: true });
+      expect(script.bodies[0]).toContain(focus.context);
+      expect(JSON.parse(script.bodies[0]!).messages[0].content.find((block: { text: string }) => block.text.startsWith("DATA:")).text)
+        .toContain('"currentExecution":"' + task + '"');
+      expect(script.bodies.join(" ")).not.toContain(title);
+      const [, , brief, detail, conversation, result] = results(3);
+      expect(brief.assignments).toContainEqual(expect.objectContaining({ rootId: task, taskId: task }));
+      expect(detail).toMatchObject({ task, root: task, currentExecution: task, versions: [{ task }],
+        assignment: { activeTaskId: task, rootId: task }, title: "Check [path] for [approver]" });
+      expect(conversation.task).toBe(task);
+      expect(result).toMatchObject({ task, currentExecution: task, run });
+      const ctx = { store, who, step: 1, now: T0, readDecisions: new Map(), draft: () => null };
+      for (const name of ["get_task", "get_result", "get_task_conversation", "propose_cancel"]) {
+        expect(executeLeadTool(ctx, name, { task: "build-[path]-a" })).toEqual({ ok: false, message: "That task ID was cut short. Use the ID from list_tasks." });
+      }
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("a Page slug stays usable through a large write and read, while invalid calls never create pages", async () => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "lead-pages-")));
+    try {
+      const repo = fixtureRepository(join(base, "mayhem-spire"));
+      store.upsertProject(repo, "Example", T0);
+      who = principal("alex", [repo]);
+      const slug = "mayhem-spire-plan", body = "Milestone notes. ".repeat(550) + "[[" + slug + "]]";
+      const page = { slug, body, title: "mayhem-spire plan", rationale: "Save the requested plan." };
+      const script = scripted([load("page_create", "page_list", "page_read"),
+        answer([call("use_tool", { name: "page_create", input: page }),
+          call("page_create", { ...page, slug: "bad", body: "b".repeat(34000) })]),
+        answer([call("page_list"), call("page_read", { slug })]), text("Saved the plan.")]);
+      expect(await turn("Create the page", script.fetcher)).toMatchObject({ ok: true });
+      const blocks = JSON.parse(script.bodies[3]!).messages.flatMap((m: { content: unknown }) => m.content);
+      const [, made, refused, list, read] = blocks.filter((b: { type: string }) => b.type === "tool_result").map((b: { content: string }) => JSON.parse(b.content));
+      expect(made.page.slug).toBe(slug);
+      expect(refused.message).toContain("page_edit");
+      expect(list.pages).toMatchObject([{ slug, title: "[path] plan" }]);
+      expect(read.page).toMatchObject({ slug, body: body.replace("mayhem-spire", "[path]") });
+      expect(read.links).toContainEqual(expect.objectContaining({ kind: "page", exists: true, target: slug }));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("only new crew facts post, even after two quiet checks and regardless of the answer's words", async () => {
+    const where = thread(), events: leadProgress.LeadProgress[] = [];
+    const config: ChatConfig = { ...CONFIG, provider: "claude-subscription", model: "default", weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
+    const live = session(0, "alex", subscriptionCredentialKey("claude-subscription"));
+    const fact = { task: "in-1", active: "in-1", state: "needs-decision", decision: 1, result: null, checks: null, run: 1, action: "answer-decision" };
+    let previews = 0;
+    const check = (state: "needs-decision" | "stalled" | "complete", task = "in-1") => {
+      const snapshot = assignmentOf(store, task, clock(), { principal: "operator", repos: who.repos })!;
+      const id = noteFollowStatus(store, 7, { ...snapshot, state, title: "New title " + previews }, clock())!;
+      expect(id).toBeGreaterThan(0);
+      let steps = 0;
+      return runLeadTurn({ store, who, session: live, thread: where, config, key: null, clock, message: LEAD_FOLLOW_MESSAGE,
+        automatic: true, updateTasks: [task], onProgress: e => events.push(e),
+        crewFacts: [{ ...fact, id, stream: followActor(7), task, active: task, state, decision: snapshot.primaryAction?.target.decisionId ?? null }],
+        subscriptionRunner: async request => {
+          const read = steps++ === 0;
+          if (request.onText) { previews++; request.onText("Checking for changes."); }
+          return { ok: true, answer: { text: read ? "" : "Nothing needs you right now.", tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null,
+            calls: read ? [{ id: "list", name: "list_tasks", args: {} }] : [] } };
+        },
+      });
+    };
+    const rows = () => store.listLeadMessages(where.id, 20);
+    expect(await check("needs-decision")).toMatchObject({ ok: true, steps: 2 });
+    expect(rows().map(row => row.role)).toEqual(["operator", "assistant"]);
+    const before = rows(), badge = phoneNeedsCount(store, who.name, clock());
+    const mark = "lm:" + before.at(-1)!.id;
+    store.handle.prepare("INSERT INTO thread_read (thread_key,account,last_read_key,last_read_at,updated_at) VALUES (?,?,?,?,?)")
+      .run("lead:" + where.id, who.name, mark, T0.toISOString(), T0.toISOString());
+    events.length = 0;
+    for (let i = 0; i < 2; i++) {
+      clockAt += 1000;
+      const quiet = await check("needs-decision");
+      if (!quiet.ok || quiet.replayed) throw Error("turn failed");
+      expect(store.getLeadTurn(quiet.turn)).toMatchObject({ state: "answered", steps: 2 });
+      const saved = readLeadWork(store.handle.prepare("SELECT work FROM mate_turn WHERE id=?").get(quiet.turn)!["work"]);
+      expect(rows()).toEqual(before);
+      expect(saved?.parts).toContainEqual(expect.objectContaining({ kind: "work" }));
+      expect(saved?.parts).toContainEqual(expect.objectContaining({ kind: "say", answer: true, text: "Nothing needs you right now." }));
+      expect(store.liveLeadTurnFor(who.name)).toBeNull();
+      expect(phoneNeedsCount(store, who.name, clock())).toBe(badge);
+    }
+    expect(previews).toBe(6);
+    expect(events.some(e => e.kind === "tool-result")).toBe(true);
+    expect(events.some(e => e.kind === "text")).toBe(false);
+    expect(store.handle.prepare("SELECT last_read_key FROM thread_read WHERE thread_key=? AND account=?").get("lead:" + where.id, who.name)?.["last_read_key"]).toBe(mark);
+    await check("stalled", "in-2");
+    expect(rows()).toHaveLength(4);
+    store.setTaskState("in-2", "failed", clock());
+    await check("stalled", "in-2");
+    store.setTaskState("in-2", "done", clock());
+    await check("complete", "in-2");
+    expect(rows()).toHaveLength(8);
+    const acted = scripted([() => {
+      store.noteTaskAct(store.lookupRef("in-2")!.id, "approved", clock(), undefined, { account: who.name, lead: true });
+      return text("Nothing new.");
+    }]);
+    await turn(LEAD_FOLLOW_MESSAGE, acted.fetcher, { automatic: true, thread: where,
+      crewFacts: [{ ...fact, task: "in-2", active: "in-2", state: "working", decision: null }] });
+    expect(rows()).toHaveLength(10);
+    await turn(LEAD_FOLLOW_MESSAGE, scripted([text("No changes.")]).fetcher, { thread: where });
+    expect(rows().at(-1)).toMatchObject({ role: "assistant", text: "No changes." });
+    expect(rows()).toHaveLength(12);
+  });
+
+  test.each(["needs-decision", "ready-to-check"] as const)("work returning to %s during a crew turn is new, even across quiet events", async state => {
+    const where = thread(), task = "in-1";
+    const snapshot = { ...assignmentOf(store, task, clock(), { principal: "operator", repos: who.repos })!, state };
+    const note = (next: typeof state | "working", title: string) =>
+      noteFollowStatus(store, 7, { ...snapshot, state: next, title }, clock())!;
+    const post = (id: number, during?: () => void) => turn(LEAD_FOLLOW_MESSAGE,
+      scripted([() => { during?.(); return text("No changes."); }]).fetcher, {
+        automatic: true, thread: where, crewFacts: [{ task, active: task, state, id, stream: followActor(7),
+          decision: snapshot.primaryAction?.target.decisionId ?? null, result: null, checks: null, run: null, action: null }],
+      });
+    const first = note(state, "First");
+    expect(await post(first, () => {
+      note("working", "Resumed");
+      note(state, "Stopped again");
+    })).toMatchObject({ ok: true });
+    expect(await post(note(state, "Renamed"))).toMatchObject({ ok: true });
+    expect(store.listLeadMessages(where.id, 10)).toHaveLength(4);
+    expect(await post(note(state, "Same status"))).toMatchObject({ ok: true });
+    expect(store.listLeadMessages(where.id, 10)).toHaveLength(4);
+    // A missing endpoint cannot establish that only the title changed.
+    expect(await post(999999)).toMatchObject({ ok: true });
+    expect(store.listLeadMessages(where.id, 10)).toHaveLength(6);
+  });
+
+  test("a crew proposal, question or card always reaches its person", async () => {
+    const where = thread();
+    for (const block of [call("propose_hold", { task: "in-1", reason: "Waiting for the migration." }),
+      call("show_control", { control: "projects" }), call("ask_owner", { question: "Which format?", options: ["CSV", "JSON"] })]) {
+      const script = scripted([answer([block]), text("No changes.")]);
+      const result = await turn(LEAD_FOLLOW_MESSAGE, script.fetcher, { thread: where, automatic: true, updateTasks: [] });
+      if (!result.ok || result.replayed) throw Error("no reply");
+      expect(store.listLeadMessages(where.id, 1)[0]).toMatchObject({ role: "assistant", turn: result.turn });
+      expect(store.leadAsk(result.turn) ?? store.listLeadProposals(where.id).find(row => row.turn === result.turn)).toBeTruthy();
+    }
+    const asking = store.listLeadMessages(where.id, 1)[0]!.turn!;
+    const script = scripted([answer([call("show_control", { control: "projects" })]), text("Here it is.")]);
+    await turn(LEAD_FOLLOW_MESSAGE, script.fetcher, { thread: where, automatic: true, updateTasks: ["in-1"] });
+    expect(store.leadAskOpen(asking, clock())).toBeTruthy();
+    expect(displayLeadMessages(store.listLeadMessages(where.id, 20)).find(row => row.turn === asking)?.earlierUpdate).toBeUndefined();
   });
 
   test("canary: only admitted project display metadata names basenames; paths, accounts and free text stay scrubbed", async () => {
@@ -1276,6 +1536,20 @@ describe("the lead's turn", () => {
   test("lead list limits keep the 0.9.36 clamp, floor and fallback behavior", () => {
     const ctx = { store, who, now: clock(), draft: () => null, step: 1, readDecisions: new Map() };
     for (let i = 0; i < 55; i++) expect(fileTaskProposal(store, { id: `page-${i}`, title: `Page ${i}`, repo: INSIDE, filedVia: "cli" }, T0).ok).toBe(true);
+    const seen: string[] = [];
+    for (;;) {
+      const result = executeLeadTool(ctx, "list_tasks", { limit: 50, search: "page", offset: seen.length });
+      if (!result.ok) throw Error(result.message);
+      const page = result.body as { tasks: { task: string }[]; nextOffset?: number; truncated: boolean };
+      expect(Buffer.byteLength(JSON.stringify(JSON.stringify(page)))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+      expect(page.tasks.length).toBeGreaterThan(0);
+      expect(page.tasks.length).toBeLessThan(50);
+      seen.push(...page.tasks.map(row => row.task));
+      expect(seen.length).toBeLessThanOrEqual(55);
+      if (!page.truncated) break;
+      expect(page.nextOffset).toBe(seen.length);
+    }
+    expect(new Set(seen).size).toBe(55);
     const taskThread = store.openLeadThread(who.name, who.ceilingDigest, T0, { kind: "task", key: "in-1" }).thread;
     for (let i = 0; i < 35; i++) store.appendLeadMessage({ thread: taskThread.id, turn: null, role: "operator", text: `Message ${i}` }, new Date(T0.getTime() + i));
     for (const [limit, tasks, messages] of [
@@ -1287,7 +1561,17 @@ describe("the lead's turn", () => {
       expect(listed.ok, `list_tasks limit ${JSON.stringify(limit)}`).toBe(true);
       expect(conversation.ok, `get_task_conversation limit ${JSON.stringify(limit)}`).toBe(true);
       if (!listed.ok || !conversation.ok) throw Error("call refused");
-      expect((listed.body as { tasks: unknown[] }).tasks).toHaveLength(tasks);
+      const page = listed.body as { tasks: { task: string }[]; nextOffset?: number; truncated: boolean };
+      const ids = page.tasks.map(row => row.task);
+      expect(ids.length).toBeGreaterThan(0);
+      expect(Buffer.byteLength(JSON.stringify(JSON.stringify(page)))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+      if (ids.length < tasks) {
+        expect(page).toMatchObject({ truncated: true, nextOffset: ids.length });
+        const next = executeLeadTool(ctx, "list_tasks", { offset: page.nextOffset, limit: tasks - ids.length });
+        if (!next.ok) throw Error(next.message);
+        ids.push(...(next.body as typeof page).tasks.map(row => row.task));
+      }
+      expect(new Set(ids).size).toBe(tasks);
       expect((conversation.body as { messages: unknown[] }).messages).toHaveLength(messages);
     }
   });
@@ -1718,7 +2002,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/7 \(budget-reduced\) · 0s elapsed · 240s left · \$10\.00 budget left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/6 \(budget-reduced\) · 0s elapsed · 240s left · \$10\.00 budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {
@@ -1893,12 +2177,13 @@ describe("the lead's turn", () => {
     expect(await turn("hello", scripted([text("hi")]).fetcher)).toMatchObject({ ok: true });
   });
 
-  test("a call to a tool that does not exist ends the turn as malformed with its cost known — and its drafts deleted", async () => {
-    const script = scripted([answer([call("propose_hold", { task: "in-1", reason: "x" }), call("delete_everything", {})])]);
-    const outcome = await turn("hello", script.fetcher);
-    expect(outcome).toMatchObject({ ok: false, failed: "malformed-reply", unknownSpend: false });
-    expect(store.listLeadProposals(thread().id)).toEqual([]);
-    expect(await turn("hello", scripted([text("hi")]).fetcher)).toMatchObject({ ok: true });
+  test("a malformed call cannot run or discard a valid draft from the same step", async () => {
+    const script = scripted([answer([call("propose_hold", { task: "in-1", reason: "x" }), call("delete_everything"),
+      call("show_control", { control: "projects", pad: "z".repeat(9000) })]), text("Review the hold.")]);
+    expect(await turn("hello", script.fetcher)).toMatchObject({ ok: true, proposals: 1, steps: 2 });
+    expect(script.bodies[1]).toContain("limit is 8 KB");
+    expect(script.bodies[1]).not.toContain("z".repeat(100));
+    expect(store.listLeadProposals(thread().id)).toMatchObject([{ kind: "hold", state: "pending" }]);
   });
 
   test("usage that cannot be true is malformed, never a discount: coerced counts, output over the allowance, input over the bytes sent", async () => {
@@ -1917,10 +2202,10 @@ describe("the lead's turn", () => {
 
   test("a tool call is bounded whole — a long id or oversized text is malformed", () => {
     const big = (id: string) => parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({ type: "message", content: [{ type: "tool_use", id, name: "recap", input: {} }], usage: { input_tokens: 1, output_tokens: 1 } })));
-    expect(big("x".repeat(65))).toMatchObject({ ok: false, problem: "bad-tool-call" });
+    expect(big("x".repeat(65))).toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.any(String), args: {} }] } });
     expect(big("x".repeat(64))).toMatchObject({ ok: true });
     const wide = parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({ type: "message", content: [{ type: "tool_use", id: "a", name: "recap", input: { pad: "p".repeat(LEAD_TOOL_CALL_CAP_BYTES) } }], usage: { input_tokens: 1, output_tokens: 1 } })));
-    expect(wide).toMatchObject({ ok: false, problem: "bad-tool-call" });
+    expect(wide).toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.any(String), args: {} }] } });
     const chatty = parseLeadProviderWrapper("anthropic-api", Buffer.from(JSON.stringify({ type: "message", content: [{ type: "text", text: "t".repeat(LEAD_STEP_TEXT_CAP_BYTES + 1) }], usage: { input_tokens: 1, output_tokens: 1 } })));
     expect(chatty).toMatchObject({ ok: false, problem: "text-over-cap" });
   });
@@ -1929,14 +2214,14 @@ describe("the lead's turn", () => {
     const worst = leadWorstCaseForPrice(PRICE, 1_000);
     let expected = 0;
     for (let s = 1; s <= LEAD_MAX_STEPS; s++) {
-      expected += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES + LEAD_THINKING_CAP_BYTES)) / 3) * PRICE.inMicrousd;
+      expected += Math.ceil((1_000 + (s - 1) * (2 * (4 * LEAD_TOOL_RESULT_CAP_BYTES + 65_536) + 2 * LEAD_STEP_TEXT_CAP_BYTES + LEAD_THINKING_CAP_BYTES)) / 3) * PRICE.inMicrousd;
     }
     expected += LEAD_MAX_STEPS * MAX_OUTPUT_TOKENS * PRICE.outMicrousd;
     expect(worst).toBe(expected);
     const opusWorst = leadWorstCaseForPrice(PRICE, 1_000, { maxOutputTokens: maxOutputTokensForModel("claude-opus-5-5"), thinkingCap: 0 });
     let expectedNoThinking = 0;
     for (let s = 1; s <= LEAD_MAX_STEPS; s++) {
-      expectedNoThinking += Math.ceil((1_000 + (s - 1) * (4 * 2 * (LEAD_TOOL_RESULT_CAP_BYTES + LEAD_TOOL_CALL_CAP_BYTES) + 2 * LEAD_STEP_TEXT_CAP_BYTES)) / 3) * PRICE.inMicrousd;
+      expectedNoThinking += Math.ceil((1_000 + (s - 1) * (2 * (4 * LEAD_TOOL_RESULT_CAP_BYTES + 65_536) + 2 * LEAD_STEP_TEXT_CAP_BYTES)) / 3) * PRICE.inMicrousd;
     }
     expectedNoThinking += LEAD_MAX_STEPS * 32_000 * PRICE.outMicrousd;
     expect(opusWorst).toBe(expectedNoThinking);
@@ -2666,7 +2951,8 @@ describe("the lead's turn", () => {
                 ok: true,
                 answer: {
                   text: "",
-                  calls: [{ id: "c2", name: "list_repos", args: {} }],
+                  calls: [{ id: "c2", name: "list_repos", args: {} },
+                    { id: "c3", name: "unknown_name", args: { value: "rejected-canary" } }],
                   tokensIn: 12220,
                   tokensOut: 25,
                   cacheReadTokens: 12050,
@@ -2716,7 +3002,10 @@ describe("the lead's turn", () => {
       expect(recordedSteps[1]!.followUp?.newTools?.map(t => t.name)).toContain("propose_flow");
       expect(recordedSteps[1]!.followUp?.dataDelta).toBeUndefined();
       // Step 3 receives list_repos result + DATA DELTA for in-sub-delta (and does not re-send already-sent newTools).
-      expect(recordedSteps[2]!.followUp?.toolResults).toHaveLength(1);
+      expect(recordedSteps[2]!.followUp?.toolResults).toMatchObject([
+        { callId: "c2", name: "list_repos" }, { callId: "c3", result: expect.stringContaining("isn't available") },
+      ]);
+      expect(JSON.stringify(recordedSteps[2])).not.toMatch(/unknown_name|rejected-canary/);
       expect(recordedSteps[2]!.followUp?.dataDelta).toContain("Subscription mid-reply task");
       expect(recordedSteps[2]!.followUp?.newTools).toBeUndefined();
 

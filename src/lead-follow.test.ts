@@ -1,4 +1,6 @@
 import { raceWrite } from "../test/writer-race.js";
+import { assignmentOf } from "./assignment.js";
+import { subscriptionCredentialKey } from "./converse.js";
 import { historyFor } from "./lead.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -21,7 +23,7 @@ import { disposeBuildOutcome } from "./dispose.js";
 import { storeEvidence } from "./evidence.js";
 import { latestWorkerDoneReceiptForRun, parseWorkerDoneReceipt, recordWorkerDoneReceipt, WORKER_DONE_ACTION } from "./worker-receipt.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
-import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
+import { ASSIGNMENT_STATUS_ACTION, LEAD_STALL_STATES, noteFollowStatus, parseAssignmentStatusEvent, syncAssignmentStatuses } from "./assignment-status.js";
 import { assignmentInbox } from "./assignment-delivery.js";
 import { recordCommitment } from "./lead-commitments.js";
 import type { LeadTurnInput, LeadTurnOutcome } from "./lead.js";
@@ -222,6 +224,79 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(sizes.map(one => one.length)).toEqual([40, 5]);
     expect(new Set(sizes.flat().map(one => one.task)).size).toBe(45);
   });
+
+  const crewSession = (onFirst?: (now: Date) => void) => {
+    session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, t0);
+    follow(t0);
+    const prompts: string[] = [];
+    const check = (now: Date) => {
+      store.touchRunner("builder-1", now);
+      return runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+        provider: () => ({ config: { provider: "claude-subscription", model: "opus", dailyTurns: 50, weeklyCeilingMicrousd: 0,
+          priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: t0.toISOString(), updatedBy: "operator" }, key: null }),
+        subscriptionRunner: async request => {
+          prompts.push(request.history.filter(m => m.role === "operator").at(-1)?.text ?? "");
+          if (prompts.length === 1) onFirst?.(now);
+          return { ok: true, answer: { calls: [], text: "Nothing needs you right now.", tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+        },
+      });
+    };
+    return { prompts, check };
+  };
+
+  test("the actual crew turn keeps its task handle, and a title-only change makes no second post or alert", async () => {
+    const id = "build-repo-guard", { prompts, check } = crewSession();
+    file(id, at(1));
+    store.setTaskState(id, "failed", at(1));
+    await check(at(1));
+    await check(at(2));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain('"task":"build-repo-guard","active":"build-repo-guard"');
+    expect(prompts[0]).toContain('"title":"Fix build-[path]-guard"');
+    const posted = store.listLeadMessages(thread, 10);
+    expect(posted).toHaveLength(2);
+    expect(notifications()).toHaveLength(1);
+    store.handle.prepare("UPDATE task SET title=?, updated_at=? WHERE id=?").run("A new title", at(3).toISOString(), id);
+    await check(at(3));
+    await check(at(4));
+    expect(prompts).toHaveLength(2);
+    expect(store.listLeadMessages(thread, 10)).toEqual(posted);
+    expect(notifications()).toHaveLength(1);
+  });
+
+  test.each(["before posting", "after posting", "twice in a batch"] as const)(
+    "a second stop %s survives inbox coalescing and posts even when the prior reply was still running", async timing => {
+      const task = "repeated-stop";
+      const { check, prompts } = crewSession(now => {
+        if (timing === "twice in a batch") return;
+        const first = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id=? AND action=? ORDER BY id DESC LIMIT 1")
+          .get(task, ASSIGNMENT_STATUS_ACTION)!;
+        const prior = parseAssignmentStatusEvent(String(first["outcome"]))!.assignment;
+        const stopped = { ...assignmentOf(store, task, now, { principal: "operator", repos: [repo] })!,
+          state: "stalled" as const, detail: prior.detail };
+        noteFollowStatus(store, grantId(), { ...stopped, state: "working" }, now);
+        if (timing === "before posting") noteFollowStatus(store, grantId(), stopped, now);
+      });
+      file(task, at(1));
+      store.setTaskState(task, "failed", at(1));
+      await check(at(1));
+      await check(at(2));
+      expect(prompts).toHaveLength(1);
+      if (timing === "twice in a batch") {
+        const stopped = assignmentOf(store, task, at(3), { principal: "operator", repos: [repo] })!;
+        noteFollowStatus(store, grantId(), { ...stopped, state: "working" }, at(3));
+        noteFollowStatus(store, grantId(), { ...stopped, state: "stalled", title: "Other title" }, at(3));
+      }
+      await check(at(3));
+      await check(at(4));
+      expect(followEvents().map(row => row[1])).toEqual(timing === "twice in a batch"
+        ? ["stalled", "working", "stalled", "stalled"] : ["stalled", "working", "stalled"]);
+      expect(prompts).toHaveLength(2);
+      expect(store.listLeadMessages(thread, 10).filter(row => row.role === "assistant")).toHaveLength(2);
+      expect(notifications()).toHaveLength(2);
+    },
+  );
 
   test("a stall takes the backlog at twenty seconds, urgent first, with one alert", async () => {
     follow(t0);
