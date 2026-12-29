@@ -181,7 +181,7 @@ test.each(["complete", "other commit", "stopped", "skipped", "short log", "parti
       storeEvidence(store, dir, run, "screenshot", name + ".png", Buffer.from("89504e470d0a1a0a", "hex"),
         checkScreenshotCapture("evidence/checks/" + name + ".png", revision, "png"), AT, { captureStatus: "ok" });
     }
-    const result = taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run));
+    const result = taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run), AT);
     expect(result.screenshots.map(one => one.path)).toEqual(["evidence/checks/phone.png"]);
     const state = { complete: /passed/i, "other commit": /another version/i, stopped: /cut short/i, skipped: /skipped/i,
       "short log": /shortened/i, partial: /incomplete/i, "with skips": /incomplete/i, failed: /failed/i }[scenario];
@@ -198,7 +198,7 @@ test.each(["complete", "other commit", "stopped", "skipped", "short log", "parti
       storeEvidence(store, dir, run, "structured-output", "again.json", Buffer.from(JSON.stringify(receipt)), FOLLOW_UP_RECEIPT, AT);
       store.recordAction({ at: AT.toISOString(), actor: "system", repo, taskId: `t-${serial}`, runId: run,
         action: CHECKS_FINISHED, outcome: `${request}:passed`, source: "work", detail: "exit 0" });
-      expect(taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run)).proof)
+      expect(taskResultOf(store, dir, store.taskFamilyOf(`t-${serial}`, [repo], false)!, store.getRun(run), AT).proof)
         .toMatchObject([{ artifact: log, result: expect.stringMatching(/passed/i) }, { artifact: id, result: expect.stringMatching(/another version/i) }]);
     }
   },

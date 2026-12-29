@@ -181,6 +181,39 @@ func homePreviewIdentity() throws {
     #expect(matched.summary == "Version 1.2 works.")
 }
 
+@Test("A decision keeps its displayed run, commit and receipt together")
+func resultEvidenceIdentity() throws {
+    let commit = String(repeating: "a", count: 40), receipt = String(repeating: "b", count: 64)
+    let payload = """
+    {"version":1,"task":"cart","deliverable":"code","run":17,"screenshots":[],
+     "evidence":{"task":"cart","run":17,"commit":"\(commit)","receipt":"\(receipt)",
+      "screenshots":[{"artifact":42,"caption":"Cart","side":"main"}],"omittedScreenshots":1,"unavailableScreens":0,
+      "files":[{"file":2,"path":"cart.swift","additions":1,"deletions":1,"binary":false,"hunks":1}],
+      "hunks":[{"file":2,"header":"@@ -1 +1 @@","lines":["-old","+new…"]}],
+      "omittedFiles":1,"omittedHunks":2,"omittedLines":5,"shortenedLines":1,"patchTruncated":true}}
+    """
+    let result = try JSONDecoder().decode(TaskResultResponse.self, from: Data(payload.utf8))
+    let evidence = try #require(result.evidence)
+    #expect(evidence.screenshots.first?.artifact == 42)
+    #expect(evidence.hunks.first?.lines == ["-old", "+new…"])
+    #expect(evidence.files.first?.file == evidence.hunks.first?.file)
+    #expect(evidence.matches(task: "cart", run: 17, commit: commit, receipt: receipt))
+    #expect(!evidence.matches(task: "cart", run: 18, commit: commit, receipt: receipt))
+    #expect(!evidence.matches(task: "cart", run: 17, commit: "changed", receipt: receipt))
+    #expect(!evidence.matches(task: "cart", run: 17, commit: commit, receipt: "changed"))
+    func card(_ digest: String) -> DecideCard {
+        let accept = DecideChoice(id: "accept", label: "Accept", tone: "primary", destructive: false,
+                                  swipeAllowed: false, requiresAuth: "passkey", opensPrompt: "card",
+                                  actKind: "accept-result", taskId: "cart", runId: 17, digest: digest, withAcceptance: false)
+        return DecideCard(evidence: evidence, id: "cart", kind: "result", source: "needs-you", title: "Cart", age: "2m",
+                          href: "/t/cart", chip: "Ready", chipTone: "done", swipeAllowed: false, requiresAuth: "passkey",
+                          mainChoice: accept, taskId: "cart", isPaid: false, hasSecurityFinding: false,
+                          alreadyAnswered: false, hasUnansweredRequiredQuestion: false)
+    }
+    #expect(card(receipt).reviewEvidence == evidence)
+    #expect(card("changed").reviewEvidence == nil)
+}
+
 @Test("Home preserves every distinct fact in urgency order and separates pull requests from build numbers")
 func homeFacts() {
     let card = HomeDecision(summary: "Check the release. See the log.", facts: ["Build #72", "PR #14", "2 files", "2 files"],

@@ -15,7 +15,20 @@ public extension NeedAction {
     }
 }
 
+public extension ResultEvidenceSummary {
+    func matches(task: String, run: Int, commit: String, receipt: String) -> Bool {
+        self.task == task && self.run == run && self.commit == commit && self.receipt == receipt
+    }
+}
+
 public extension DecideCard {
+    var reviewEvidence: ResultEvidenceSummary? {
+        guard kind == "result", !alreadyAnswered, let evidence, let choice = mainChoice,
+              choice.actKind == "accept-result", taskId == evidence.task, choice.taskId == evidence.task,
+              choice.runId == evidence.run, choice.digest == evidence.receipt else { return nil }
+        return evidence
+    }
+
     func homePreview(task: String, title: String, at waitingSince: String?, result: Bool, run: Int? = nil) -> HomePreview? {
         guard taskId == task, self.title == title, !alreadyAnswered,
               roadmapItemId == nil, waitingSince == nil || waitingSince == at,

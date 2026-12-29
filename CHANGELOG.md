@@ -9,6 +9,7 @@ the older format.
 
 ### New
 
+- **Result evidence.** The result, diff and decision deck reads now include screenshot references and a short diff for builds awaiting acceptance.
 - **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
 - **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
   GPT-6.3 Astra offers Persistent when Codex lists it.

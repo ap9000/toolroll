@@ -538,6 +538,32 @@ export const approvalCardSchema = z.object({
 // ---- Result diff --------------------------------------------------------------------------------------------------
 
 const diffProblemSchema = z.string().nullable();
+const diffEntrySchema = z.object({ file: z.number().int(), path: z.string(), oldPath: z.string().nullable(), additions: z.number().int(), deletions: z.number().int(), binary: z.boolean(),
+  hunks: z.number().int() });
+const count = z.int().nonnegative();
+const resultEvidenceSchema = z.strictObject({
+  task: z.string(),
+  run: z.int().positive(),
+  commit: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/),
+  receipt: z.string().regex(/^[a-f0-9]{64}$/),
+  screenshots: z.array(z.strictObject({
+    artifact: z.int().positive(), caption: z.string().max(160), side: z.enum(["before", "after", "main"]),
+  })).max(2),
+  omittedScreenshots: count,
+  unavailableScreens: count,
+  files: z.array(diffEntrySchema).max(10),
+  hunks: z.array(z.strictObject({
+    file: count, header: z.string().max(160), lines: z.array(z.string().max(160)).max(40),
+  })).max(3),
+  omittedFiles: count,
+  omittedHunks: count,
+  omittedLines: count,
+  shortenedLines: count,
+  patchTruncated: z.boolean(),
+  problem: diffProblemSchema,
+}).refine(summary => summary.hunks.reduce((total, hunk) => total + hunk.lines.length, 0) <= 40);
+export type ResultEvidenceSummary = z.infer<typeof resultEvidenceSchema>;
+
 /** `GET /t/<task>/diff[?run=]`: the result's changed files with their counts, from its sealed patch (never the result
  * document). `file` is each file's index for the hunks read. */
 export const resultDiffSchema = z.object({
@@ -545,8 +571,8 @@ export const resultDiffSchema = z.object({
   task: z.string(),
   run: z.number().int().nullable(),
   totals: z.object({ files: z.number().int(), additions: z.number().int(), deletions: z.number().int(), binary: z.number().int(), filesTruncated: z.boolean() }).nullable(),
-  files: z.array(z.object({ file: z.number().int(), path: z.string(), oldPath: z.string().nullable(), additions: z.number().int(), deletions: z.number().int(), binary: z.boolean(),
-    hunks: z.number().int() })),
+  files: z.array(diffEntrySchema),
+  evidence: resultEvidenceSchema.optional(),
   patchTruncated: z.boolean(),
   /** Why there is no file list (no result yet, a capture that failed, bytes that didn't verify); null when there is one. */
   problem: diffProblemSchema,
@@ -1203,6 +1229,7 @@ export const taskResultScreenshotSchema = z.object({
 
 /** `GET /t/<task>/result[?run=<id>]`: the task's human-readable verified deliverable (scout report, builder handoff, and verified screenshots). */
 export const taskResultSchema = z.object({
+  evidence: resultEvidenceSchema.optional(),
   version,
   task: z.string(),
   deliverable: z.enum(["code", "report"]),
@@ -1711,6 +1738,7 @@ const decideChoiceSchema = z.strictObject({
 });
 
 const decideCardSchema = z.strictObject({
+  evidence: resultEvidenceSchema.optional(),
   id: z.string(),
   kind: z.enum(DECIDE_CARD_KINDS),
   source: z.enum(DECIDE_CARD_SOURCES),

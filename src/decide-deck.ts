@@ -20,6 +20,7 @@
 import { isProtectedWork } from "./approval-policy.js";
 import { approvalPasswordField } from "./approval-password.js";
 import { acceptWindowCovers, assignmentOf, owedAcceptance } from "./assignment.js";
+import { resultEvidenceOf } from "./engine-reads.js";
 import { ENGINE_API_VERSION } from "./contracts/engine-api.js";
 import { ROADMAP_BUILTIN_SCHEMAS } from "./contracts/roadmap.js";
 import {
@@ -86,6 +87,7 @@ export type BuildDecideDeckInput = {
   viewer: DecideDeckViewer;
   surface: DecideDeckSurface;
   asks?: HomeAsks;
+  withEvidence?: boolean;
   /** Optional consent-door check for plans (when available from console runtime). */
   closedDoor?: (taskId: string) => { title: string; why: string; road: "scope" | "agents" } | null;
   /** Optional plan auth preview from the console's own `taskViewData(..., { mintNonce: false })` (avoids duplicating freshness logic). */
@@ -1019,6 +1021,7 @@ function buildPlanCard(input: {
 }
 
 function buildResultCard(input: {
+  withEvidence: boolean;
   store: Store;
   item: WorkIndexItem;
   now: Date;
@@ -1189,6 +1192,7 @@ function buildResultCard(input: {
   return {
     id: `task:${item.rootId}`,
     kind: "result",
+    ...(input.withEvidence && lastBuilder && lastBuilder.taskRef === ref?.id ? resultEvidenceOf(store, evidenceRoot, lastBuilder, assignment) : {}),
     source: "needs-you",
     title: item.title,
     summary: oneLineOf(lastBuilder?.handoff ?? item.status.detail ?? "Check the result, then accept it or send it back.", 220),
@@ -1836,6 +1840,7 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     // 4. Finished results waiting for review
     if (action?.code === "open-result" || item.askGroup === "review") {
       needsCards.push(buildResultCard({
+        withEvidence: input.withEvidence ?? true,
         store,
         item,
         now,

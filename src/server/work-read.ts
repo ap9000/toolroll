@@ -42,7 +42,7 @@ export type ListRead = Common & {
   crew: string[] | null; rows: boolean; account?: string; operator: boolean; localOwner: boolean; showLimits: boolean;
 };
 type Preview = ReturnType<NonNullable<BuildDecideDeckInput["planAuthPreview"]>>;
-type DeckRead = Common & Pick<BuildDecideDeckInput, "viewer" | "surface" | "projects" | "cursor"> & {
+type DeckRead = Common & Pick<BuildDecideDeckInput, "viewer" | "surface" | "projects" | "cursor" | "withEvidence"> & {
   kind: "deck"; previews?: Map<string, Preview>;
 };
 type OrderRead = Common & Pick<ListRead, "projects" | "crew"> & { kind: "order"; revision: number; fragment: boolean };
@@ -220,7 +220,8 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
       if (plans.some(id => !previews?.has(id))) return { kind: "previews" as const, plans };
       providePages(store, new Map([[pageKey(page.access, page.options), page.needsPage]]));
     }
-    const deck = buildDecideDeck({ ...input, asks: otherAsks(store, now, job),
+    // The chat tray also rebuilds this deck inside its draft write. Keep evidence reads on the standalone deck only.
+    const deck = buildDecideDeck({ ...input, withEvidence: job.withEvidence === true, asks: otherAsks(store, now, job),
       ...(surface === "companion" ? {} : { closedDoor }),
       ...(previews === undefined ? {} : { planAuthPreview: (id: string) => previews.get(id) ?? null }) });
     return { kind: "deck" as const, deck };

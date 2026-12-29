@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3";
+    "3dc9e3dbbb8564af88afa2be21fd4ab82dec06d3d40d213b676c1335120d084d";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1036,6 +1036,42 @@ pub struct DiffFile {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceScreenshot {
+    pub artifact: i64,
+    pub caption: String,
+    pub side: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EvidenceHunk {
+    pub file: i64,
+    pub header: String,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ResultEvidenceSummary {
+    pub task: String,
+    pub run: i64,
+    pub commit: String,
+    pub receipt: String,
+    pub screenshots: Vec<EvidenceScreenshot>,
+    pub omitted_screenshots: i64,
+    pub unavailable_screens: i64,
+    pub files: Vec<DiffFile>,
+    pub hunks: Vec<EvidenceHunk>,
+    pub omitted_files: i64,
+    pub omitted_hunks: i64,
+    pub omitted_lines: i64,
+    pub shortened_lines: i64,
+    pub patch_truncated: bool,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ResultDiff {
     pub version: u32,
@@ -1043,6 +1079,8 @@ pub struct ResultDiff {
     pub run: Option<i64>,
     pub totals: Option<DiffTotals>,
     pub files: Vec<DiffFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<ResultEvidenceSummary>,
     pub patch_truncated: bool,
     pub problem: Option<String>,
 }
@@ -1183,6 +1221,8 @@ pub struct ResultCheckRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TaskResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<ResultEvidenceSummary>,
     pub version: u32,
     pub task: String,
     pub deliverable: String,
@@ -2626,6 +2666,8 @@ pub struct DecideAgentQuote {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DecideCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<ResultEvidenceSummary>,
     pub id: String,
     pub kind: String,
     pub source: String,

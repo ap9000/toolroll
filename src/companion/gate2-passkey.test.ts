@@ -29,7 +29,7 @@ import { MERGE_PROVED_ACTION, MERGED_ACTION, MERGED_ELSEWHERE_ACTION, pullReques
 import { APPROVAL_PROOF, addApprover, approvalOf, approve, personApprovalOf, proofDetailOf, propose } from "../scope.js";
 import { createCompanionActions, CompanionActionError, PASSKEY_ENROLLMENT_WINDOW_MS, PHONE_MERGE_OFF, type CompanionActionHandlers } from "./actions.js";
 import { closePasskeySetup, openPasskeySetupForPairedPhone, type PhoneService } from "../server/phone-engine-api.js";
-import type { CompanionReadRuntime } from "./reads.js";
+import { createCompanionReads, type CompanionReadRuntime } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { setPasskeyApprovalWindowMinutes, setPasskeyRequiredForApprovals } from "./passkey-gate.js";
 import {
@@ -736,6 +736,28 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         .get("t-accept-1", ACCEPT_PROVED_ACTION) as { outcome: string; detail: string } | undefined;
       expect(proof?.outcome).toBe("passkey");
       expect(JSON.parse(proof!.detail)).toMatchObject({ verb: "accept", dev: principal.deviceId });
+    });
+
+    test("Accept refuses the displayed evidence after another artifact changes the same run's receipt", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const task = "t-accept-changed";
+      const { runId, receiptDigest, headSha } = seedReviewableResult(task);
+      const reads = createCompanionReads({
+        runtime: { ...runtime, workAccess: () => ({ principal: "operator", repos: [REPO], viewer: "alex", includeUnplaced: false }) },
+        readWorkRows: async () => null, workspaceLabel: () => "Fixture", toolrollVersion: "test",
+      });
+      const { evidence } = await reads.taskResult!(principal, { task }) as { evidence: { run: number; receipt: string } };
+      expect(evidence).toMatchObject({ run: runId, receipt: receiptDigest, commit: headSha });
+      const target = { task, runId: evidence.run, receiptDigest: evidence.receipt };
+      const ch = await actions.approvalChallenge(principal, { verb: "accept", ...target }) as { challenge: string };
+      storeEvidence(store, evidenceRoot, runId, "status", "updated.txt", Buffer.from("Updated"), "status", now);
+      await expect(actions.taskAccept(principal, { ...target, challenge: ch.challenge, idempotencyKey: randomUUID(),
+        assertion: buildAssertionPayload(key, ch.challenge, derivePasskeyUserHandle(store.workspaceIdentity().id, "alex")),
+      })).rejects.toMatchObject({ code: "refused", message: expect.stringMatching(/result changed/i) });
+      const current = assignmentOf(store, task, now, { principal: "operator", repos: [REPO] }, evidenceRoot);
+      expect(current?.receipt?.digest).not.toBe(evidence.receipt);
+      expect(current?.completion).toBeNull();
     });
 
     test("task.land writes land proved inside landing transaction and refuses stale plan key", async () => {

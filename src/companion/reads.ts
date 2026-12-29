@@ -470,7 +470,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const passkeyUnlocked = approver && activePasskeyLease(store, principal.deviceId, principal.accountName, runtime.clock()) !== null;
         const managed = runtime.managedRepos().filter(repo => runtime.visible(repo));
         return {
-          kind: "deck", access, evidenceRoot: runtime.evidenceRoot, project, cursor,
+          kind: "deck", withEvidence: true, access, evidenceRoot: runtime.evidenceRoot, project, cursor,
           projects: managed.map(path => ({ path, name: projectName(path) })),
           viewer: {
             name: principal.accountName,
@@ -583,7 +583,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const family = familyInView(params);
       const { results, run } = resultRunOf(store, family, one => runtime.runVisible(one), runParam === null ? null : Number(runParam)) ?? refuse("not_found", "No such run.");
       if (fileRaw === undefined) {
-        const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run);
+        const list = resultDiffOf(store, runtime.evidenceRoot, family.root.id, run, { family, access: runtime.workAccess(), now: runtime.clock() });
         // The phone's own addition (not the Engine API's): the terms this list was read against, which a send-back
         // (companion/work.ts task.revise) names so a change of terms since is refused, as the result page's form does.
         const runTask = run === null ? null : store.externalIdFor(run.taskRef);
@@ -613,7 +613,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     taskResult: (principal, params) => asDevice(principal, () => {
       onlyKeys(params, ["task", "run"]);
       const { family, run } = resultRunInView(params);
-      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock()));
+      const readable = run === null ? null : checkEngineResponse("taskResult", taskResultOf(store, runtime.evidenceRoot, family, run, runtime.clock(), runtime.workAccess()));
       const selected = run === null ? null : resultChecksOf(run, readable?.proof);
       const report = readable === null || readable.report === null || !readable.report.ok
         ? (readable?.report ?? null)
@@ -641,6 +641,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           report,
           handoff: readable?.handoff ?? null,
           screenshots: shots.map(shotWire),
+          ...(readable?.evidence ? { evidence: readable.evidence } : {}),
           ...(beforeAfter.length > 0 ? { beforeAfter } : {}),
           checks: selected?.checks ?? null,
           unavailableScreens: readable?.unavailableScreens,

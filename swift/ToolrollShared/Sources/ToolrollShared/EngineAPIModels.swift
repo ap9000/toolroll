@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "370001cfd25f46e5e0278a33aedb6dbda6629146a7a7b45bf7fa86565dba2af3"
+    public static let engineContractDigest = "3dc9e3dbbb8564af88afa2be21fd4ab82dec06d3d40d213b676c1335120d084d"
     public static let engineAPIVersion = 1
 }
 
@@ -1801,23 +1801,85 @@ public struct ResultDiffEntry: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct EvidenceScreenshot: Codable, Equatable, Sendable {
+    public let artifact: Int
+    public let caption: String
+    public let side: String
+
+    public init(artifact: Int, caption: String, side: String) {
+        self.artifact = artifact
+        self.caption = caption
+        self.side = side
+    }
+}
+
+public struct EvidenceHunk: Codable, Equatable, Sendable {
+    public let file: Int
+    public let header: String
+    public let lines: [String]
+
+    public init(file: Int, header: String, lines: [String] = []) {
+        self.file = file
+        self.header = header
+        self.lines = lines
+    }
+}
+
+public struct ResultEvidenceSummary: Codable, Equatable, Sendable {
+    public let task: String
+    public let run: Int
+    public let commit: String
+    public let receipt: String
+    public let screenshots: [EvidenceScreenshot]
+    public let omittedScreenshots: Int
+    public let unavailableScreens: Int
+    public let files: [ResultDiffEntry]
+    public let hunks: [EvidenceHunk]
+    public let omittedFiles: Int
+    public let omittedHunks: Int
+    public let omittedLines: Int
+    public let shortenedLines: Int
+    public let patchTruncated: Bool
+    public let problem: String?
+
+    public init(task: String, run: Int, commit: String, receipt: String, screenshots: [EvidenceScreenshot] = [], omittedScreenshots: Int, unavailableScreens: Int, files: [ResultDiffEntry] = [], hunks: [EvidenceHunk] = [], omittedFiles: Int, omittedHunks: Int, omittedLines: Int, shortenedLines: Int, patchTruncated: Bool, problem: String? = nil) {
+        self.task = task
+        self.run = run
+        self.commit = commit
+        self.receipt = receipt
+        self.screenshots = screenshots
+        self.omittedScreenshots = omittedScreenshots
+        self.unavailableScreens = unavailableScreens
+        self.files = files
+        self.hunks = hunks
+        self.omittedFiles = omittedFiles
+        self.omittedHunks = omittedHunks
+        self.omittedLines = omittedLines
+        self.shortenedLines = shortenedLines
+        self.patchTruncated = patchTruncated
+        self.problem = problem
+    }
+}
+
 public struct ResultDiff: Codable, Equatable, Sendable {
     public let version: Int
     public let task: String
     public let run: Int?
     public let totals: ResultDiffTotals?
     public let files: [ResultDiffEntry]
+    public let evidence: ResultEvidenceSummary?
     public let patchTruncated: Bool
     public let problem: String?
     public let source: String?
     public let current: Bool?
 
-    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
+    public init(version: Int = 1, task: String, run: Int? = nil, totals: ResultDiffTotals? = nil, files: [ResultDiffEntry] = [], evidence: ResultEvidenceSummary? = nil, patchTruncated: Bool, problem: String? = nil, source: String? = nil, current: Bool? = nil) {
         self.version = version
         self.task = task
         self.run = run
         self.totals = totals
         self.files = files
+        self.evidence = evidence
         self.patchTruncated = patchTruncated
         self.problem = problem
         self.source = source
@@ -2081,6 +2143,7 @@ public struct ResultCheckRow: Codable, Equatable, Sendable {
 }
 
 public struct TaskResultResponse: Codable, Equatable, Sendable {
+    public let evidence: ResultEvidenceSummary?
     public let version: Int
     public let task: String
     public let deliverable: String
@@ -2096,7 +2159,8 @@ public struct TaskResultResponse: Codable, Equatable, Sendable {
     public let proof: [ResultCheckRow]?
     public let unavailableScreens: Int?
 
-    public init(version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = [], revision: String? = nil, proof: [ResultCheckRow]? = nil, unavailableScreens: Int? = nil) {
+    public init(evidence: ResultEvidenceSummary? = nil, version: Int = 1, task: String, deliverable: String, run: Int? = nil, role: String? = nil, outcome: String? = nil, verdict: String? = nil, summary: String? = nil, report: TaskResultReport? = nil, handoff: TaskResultHandoff? = nil, screenshots: [TaskResultScreenshot] = [], revision: String? = nil, proof: [ResultCheckRow]? = nil, unavailableScreens: Int? = nil) {
+        self.evidence = evidence
         self.version = version
         self.task = task
         self.deliverable = deliverable
@@ -4353,6 +4417,7 @@ public struct DecideAgentQuote: Codable, Equatable, Sendable {
 }
 
 public struct DecideCard: Codable, Equatable, Sendable {
+    public let evidence: ResultEvidenceSummary?
     public let id: String
     public let kind: String
     public let source: String
@@ -4384,7 +4449,8 @@ public struct DecideCard: Codable, Equatable, Sendable {
     public let hasUnansweredRequiredQuestion: Bool
     public let agentQuote: DecideAgentQuote?
 
-    public init(id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: DecideAgentQuote? = nil) {
+    public init(evidence: ResultEvidenceSummary? = nil, id: String, kind: String, source: String, title: String, summary: String? = nil, project: String? = nil, repo: String? = nil, age: String, at: String? = nil, href: String, chip: String, chipTone: String, facts: [String] = [], caveats: [String] = [], swipeAllowed: Bool, blockCode: String? = nil, reason: String? = nil, requiresAuth: String, mainChoice: DecideChoice? = nil, otherChoices: [DecideChoice] = [], upChoice: DecideChoice? = nil, taskId: String? = nil, roadmapItemId: String? = nil, roadmapBoardId: String? = nil, roadmapVersion: Int? = nil, isPaid: Bool, hasSecurityFinding: Bool, alreadyAnswered: Bool, hasUnansweredRequiredQuestion: Bool, agentQuote: DecideAgentQuote? = nil) {
+        self.evidence = evidence
         self.id = id
         self.kind = kind
         self.source = source
