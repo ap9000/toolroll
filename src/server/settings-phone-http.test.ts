@@ -152,9 +152,9 @@ test("only a current local operator review can widen terminal access, while redu
     return rows.find(row => row.device === device && row.project === terminals.project());
   };
   const row = await read();
-  expect(row).toMatchObject({ before: "off", revision: 0 });
+  expect(row).toMatchObject({ before: "watch", revision: 0 });
   const form = { csrf, device, account, deviceName: "Test phone", project: terminals.project(), principal: row!.principal,
-    before: "off", revision: "0", level: "control", previousRelay: "", relay: "" };
+    before: "watch", revision: "0", level: "control", previousRelay: "", relay: "" };
   const save = (values: Record<string, string>) => post(url, { cookie, accept: "application/json" }, { ...form, ...values });
   expect((await save({})).status).toBe(403);
   expect((await save({ password, revision: "" })).status).toBe(409);
@@ -163,10 +163,10 @@ test("only a current local operator review can widen terminal access, while redu
   expect((await save({ password, csrf: "other" })).status).toBe(403);
   expect((await post(url, { authorization: "Bearer " + token }, form)).status).toBe(403);
   expect((await save({ password })).status).toBe(200);
-  expect(await read()).toMatchObject({ before: "control", revision: 1 });
+  expect(await read()).toMatchObject({ before: "control", revision: 2 });
   expect((await save({ password })).status).toBe(409);
-  expect((await save({ before: "control", level: "off", revision: "1" })).status).toBe(200);
-  expect(await read()).toMatchObject({ before: "off", revision: 2 });
+  expect((await save({ before: "control", level: "off", revision: "2" })).status).toBe(200);
+  expect(await read()).toMatchObject({ before: "off", revision: 3 });
 });
 
 test("one local Save binds the default and exceptions, including password-protected removal", async () => {
@@ -195,7 +195,7 @@ test("one local Save binds the default and exceptions, including password-protec
   const remote = { ...headers, "x-forwarded-for": "192.0.2.1" };
   expect(await (await get("/settings/phone?terminals=1", remote)).json()).toMatchObject({ enabled: false, rows: [] });
   expect((await post("/settings/phone/terminals", remote, { csrf, device, account, deviceName, password,
-    project: "all projects", revision: "0", principal: initial[0]!.principal, before: "off", previousRelay: "", level: "control", relay: "" })).status).toBe(403);
+    project: "all projects", revision: "0", principal: initial[0]!.principal, before: "watch", previousRelay: "", level: "control", relay: "" })).status).toBe(403);
   const failures = passwordGuardOf(store).size;
   expect((await save(initial, "control", { [project]: "off" }, "wrong")).status).toBe(403);
   expect(passwordGuardOf(store).size).toBe(failures + 1);

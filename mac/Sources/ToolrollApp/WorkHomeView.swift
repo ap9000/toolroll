@@ -981,7 +981,7 @@ struct WorkHomeView: View {
                 }
                 .buttonStyle(.plain)
                 .background(ToolrollPalette.paper, in: Circle())
-                .accessibilityLabel("Live fleet").help("Live fleet")
+                .accessibilityLabel("Agents").help(store.agentsHelp)
             }
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(active) { row in

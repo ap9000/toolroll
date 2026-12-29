@@ -33,7 +33,7 @@ import { type ProjectIdentities } from "../project-identity.js";
 import { type LearningRunner } from "../learning-look.js";
 
 export type ServeOptions = {
-  /** Disable phone terminal negotiation explicitly. Device and project grants default to off. */
+  /** Disable phone terminal negotiation explicitly. */
   internalPhoneTerminals?: boolean;
   /** Tests: runs a person's command for the HTTP MCP gateway instead of operate.ts's. */
   runOperateAs?: import("../mcp-person.js").RunOperateAs;

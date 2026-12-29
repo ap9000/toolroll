@@ -418,7 +418,7 @@ test("hosted terminal saturation and late input leave workspace, Lead and run wa
     const s = await PhoneSession.connect(phone, wire);
     const p = { kind: "paired-device", accountName: "owner", deviceId: phone.deviceId, workspaceId: phone.qr.workspaceId,
       recoveryGeneration: phone.recoveryGeneration, requestFromThisComputer: false } as const;
-    f.enable(relay);
+    f.enable(relay, "owner");
     f.change(p, "control", relay);
     const handle = derivePasskeyUserHandle(p.workspaceId, p.accountName), key = simulatedPasskey();
     await enrollAndUnlock(createCompanionActions({ runtime: { store, clock } as CompanionReadRuntime,
@@ -509,5 +509,46 @@ test("hosted terminal saturation and late input leave workspace, Lead and run wa
     expect(f.input).toEqual(["once"]);
     expect(wire.closed).toBe(false);
     expect(await s.call("terminal.list.v1")).toMatchObject({ ok: true });
+  } finally { await f.stop(); }
+});
+
+test("an operator phone watches over its relay and confirms only increases in Settings", async () => {
+  const now = Date.parse("2026-12-15T00:00:00Z");
+  const clock = () => new Date(now);
+  const { store, engine, pair, terminal } = engineOf({}, { nowMs: () => now }, store => phoneTerminal(store, clock));
+  const f = terminal!;
+  try {
+    const phone = await pair(), relay = "wss://relay.example.test";
+    const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId, { relay }));
+    f.enable(relay, "owner");
+    const p = { kind: "paired-device", accountName: "owner", deviceId: phone.deviceId, workspaceId: phone.qr.workspaceId,
+      recoveryGeneration: phone.recoveryGeneration, requestFromThisComputer: false } as const;
+    const key = simulatedPasskey(), handle = derivePasskeyUserHandle(p.workspaceId, p.accountName);
+    await enrollAndUnlock(createCompanionActions({ runtime: { store, clock } as CompanionReadRuntime,
+      workspaceLabel: () => "Studio" }), p, key, handle);
+    const { id } = await f.host.start({ name: p.accountName, generation: store.accountOf(p.accountName)!.generation }, f.repo, "shell");
+    expect(await s.call("device.hello", { features: ["terminals.v1"] })).toMatchObject({
+      result: { features: expect.arrayContaining(["terminal.settings.v1"]) },
+    });
+    const settings = async () => {
+      const read = await s.call("terminal.settings.v1");
+      if (!read.ok) throw Error(read.code);
+      return read.result as { device: string; principal: string; revision: number; level: string; relay: string };
+    };
+    const initial = await settings();
+    expect(initial).toMatchObject({ device: phone.deviceId, revision: 0, level: "watch", relay });
+    expect(await s.call("terminal.list.v1")).toMatchObject({ result: { terminals: [{ terminal: id, control: false }] } });
+    const edit = (row: typeof initial, level: string) => ({ device: row.device, principal: row.principal, revision: row.revision,
+      before: row.level, previousRelay: row.relay, level, relay: level === "off" ? "" : relay, exceptions: {} });
+    expect(await s.call("terminal.save.v1", { edit: edit(initial, "off") })).toMatchObject({ result: { saved: true } });
+    expect(await s.call("terminal.list.v1")).toMatchObject({ result: { accessOff: true, terminals: [] } });
+    const watch = edit(await settings(), "watch");
+    const request = await s.call("terminal.save.v1", { edit: watch });
+    if (!request.ok) throw Error(request.code);
+    const { approval } = request.result as { approval: { challenge: string } };
+    expect((await settings()).level).toBe("off");
+    expect(await s.call("terminal.save.v1", { edit: watch, challenge: approval.challenge,
+      assertion: assertionPayload(key, approval.challenge, handle) })).toMatchObject({ result: { saved: true } });
+    expect(f.handlers.access.read(p, relay, f.project()).level).toBe("watch");
   } finally { await f.stop(); }
 });

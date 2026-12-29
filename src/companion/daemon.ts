@@ -21,7 +21,7 @@
 import { TerminalRelayBudget } from "./terminal-stream.js";
 import { strictJsonParse } from "../converse.js";
 import { PHONE_QUEUE_BYTES } from "../live-terminal.js";
-import { TerminalConnection, TERMINAL_FEATURE, TERMINAL_METHODS, type TerminalHandlers } from "./terminals.js";
+import { TerminalConnection, TERMINAL_FEATURE, TERMINAL_SETTINGS, TERMINAL_METHODS, type TerminalHandlers } from "./terminals.js";
 import { TerminalRefusal } from "./terminal-access.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { recordPhoneConnection } from "../mac-permission-status.js";
@@ -1692,7 +1692,7 @@ export class CompanionDaemonEngine {
           // console's address for Handoff.
           const paths = this.pathsOf();
           result = hello !== null && typeof hello === "object"
-            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal, peer.secretCards) }
+            ? { ...hello, consoleUrl: this.consoleUrl(), ...(pathsAllowed(paths) ? { paths } : {}), ...this.helloFeatures(hello, principal, peer.secretCards, peer.terminals) }
             : hello;
           break;
         }
@@ -1773,10 +1773,11 @@ export class CompanionDaemonEngine {
   }
 
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
-  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false): { features: string[] } {
+  private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
-    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
     if (this.terminals) features.push(TERMINAL_FEATURE);
+    if (terminals?.offersSettings()) features.push(TERMINAL_SETTINGS);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
     if (this.actions?.workflowOpen && !features.includes("workflows.v2")) features.push("workflows.v2");
     if (this.actions?.workflowChange && !features.includes("workflows.intent.v1")) features.push("workflows.intent.v1");

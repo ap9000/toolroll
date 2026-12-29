@@ -5,7 +5,10 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
-## Unreleased
+## 0.9.262 — 2026-12-28
+
+Watch terminals from your iPhone without setting anything up, follow live work above the message box, and archive
+several threads at once.
 
 ### New
 
@@ -16,6 +19,13 @@ the older format.
   The old hold menu moved to More when one row is selected. Find archived chats in Threads → More → Show archived.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
   see how long the current step has been running or open a thread that needs you.
+
+### Changed
+
+- **Terminals on iPhone.** Watch is on by default for paired operator phones with no saved terminal choices.
+  In Settings → Terminals, turn access off or use a passkey to allow typing.
+- **Simpler Mac settings.** Find Touch ID approvals and the background service in Settings → General.
+  Project settings now hide unsupported network controls and no longer change agent defaults for all projects.
 
 ### Fixed
 

@@ -297,7 +297,8 @@ async function journeyHost() {
     databaseFile: store.databaseFile()!, worktreeRoot: join(dir, "live-worktrees"), ledger, buildWritable: () => [dir, repo],
     programs: { shell: { file: shell, args: [] } }, env: () => checkedEnv(),
     spawn(file, args, options) {
-      if (file !== "/usr/bin/sandbox-exec" || args.length !== 3 || args[0] !== "-p" || args[2] !== shell) throw new Error("The journey only runs the fixture shell.");
+      const [guard, flag, rules, program] = args.slice(-4);
+      if (file !== "/usr/bin/perl" || guard !== "/usr/bin/sandbox-exec" || flag !== "-p" || !rules?.startsWith("(version 1)") || program !== shell) throw new Error("The journey only runs the fixture shell.");
       return spawn(file, args, { ...options, env: checkedEnv(options.env) });
     },
   });

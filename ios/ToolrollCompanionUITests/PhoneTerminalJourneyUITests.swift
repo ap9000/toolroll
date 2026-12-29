@@ -110,10 +110,8 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
             let initial = try await console.terminalAccessRows()
             XCTAssertTrue(initial.enabled, "Settings -> Phone -> Terminals must be enabled locally")
             XCTAssertFalse(initial.rows.isEmpty, "Paired phone must appear in Terminal access")
-            XCTAssertEqual(initial.rows.first?.before, "off", "Default terminal access must be Off")
-            // Widening without password must be rejected (403).
-            let deniedStatus = try await console.setTerminalAccess(level: "watch", includePassword: false)
-            XCTAssertEqual(deniedStatus, 403, "Widening terminal access without password must fail closed")
+            XCTAssertEqual(initial.rows.first?.before, "watch")
+            XCTAssertEqual(initial.rows.first?.revision, 0)
             return try await console.startShell()
         }
         let macSocket = console.attachTerminalSocket(terminalID)
@@ -130,17 +128,6 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
             try await macSocket.waitForTranscript(containing: "TRSEED_READY_101")
         }
 
-        // First verify Off state on the phone.
-        launchPaired()
-        openForYouTerminals()
-        waitFor("Turn on Terminals in Settings → Phone on Studio A.", timeout: 20)
-        shot("live-00-access-off-light")
-
-        // Grant Watch-only first -> phone can watch the live shell, shows Read-only, and offers NO Take control button.
-        try onMac {
-            let status = try await console.setTerminalAccess(level: "watch", includePassword: true)
-            XCTAssertEqual(status, 200, "Granting Watch with password should succeed")
-        }
         launchPaired()
         openForYouTerminals()
         let shortID = String(terminalID.prefix(4)).uppercased()
@@ -151,6 +138,59 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         waitFor("Read-only", timeout: 15)
         XCTAssertFalse(app.buttons["terminal.takeControl"].exists, "Watch-only must not offer Take control")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Watch-only must keep keyboard closed")
+
+        launchPaired(["--soft-passkey-decline-first"])
+        tap("More")
+        tap("Settings")
+        waitFor("Approvals and safety")
+        tap("Terminals")
+        waitFor("All projects on Studio A")
+        let save = app.buttons["terminals.access.save"].firstMatch
+        func select(_ level: String) {
+            let choice = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", level)).firstMatch
+            XCTAssertTrue(choice.waitForExistence(timeout: 10))
+            choice.tap()
+            XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+            save.tap()
+        }
+        select("Off")
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        try onMac {
+            let lowered = try await console.terminalAccessRows()
+            XCTAssertEqual(lowered.rows.first?.before, "off")
+            XCTAssertEqual(lowered.rows.first?.revision, 1)
+            let deniedStatus = try await console.setTerminalAccess(level: "watch", includePassword: false)
+            XCTAssertEqual(deniedStatus, 403, "Widening terminal access without password must fail closed")
+        }
+        tap("settings.close")
+        openForYouTerminals()
+        waitFor("Terminal access is off", timeout: 20)
+        shot("live-00-access-off-light")
+        tap("Change access")
+        select("Watch")
+        waitFor("Change cancelled.")
+        XCTAssertFalse(save.isEnabled)
+        try onMac {
+            let cancelled = try await console.terminalAccessRows()
+            XCTAssertEqual(cancelled.rows.first?.before, "off")
+            XCTAssertEqual(cancelled.rows.first?.revision, 1)
+            let changed = try await console.setTerminalAccess(level: "watch", includePassword: true)
+            XCTAssertEqual(changed, 200)
+        }
+        select("Watch")
+        waitFor("Access changed on your Mac.")
+        XCTAssertFalse(save.isEnabled)
+        select("Off")
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        tap("Change access")
+        select("Watch")
+        XCTAssertTrue(save.waitForNonExistence(timeout: 10))
+        waitFor(rowTitle)
+        try onMac {
+            let raised = try await console.terminalAccessRows()
+            XCTAssertEqual(raised.rows.first?.before, "watch")
+            XCTAssertEqual(raised.rows.first?.revision, 4)
+        }
 
         // Upgrade to Watch and control via Settings -> Phone -> Terminals (with password).
         try onMac {
