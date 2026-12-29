@@ -1202,7 +1202,7 @@ struct WorkInboxView: View {
         let diff = appState.diff(row.id).value
         let tile = appState.liveTile(for: row.id)
         let action = row.kind == .review ? "Open result" : row.kind == .decide
-            ? (row.need?.ask == .answer ? "Answer" : "Review plan") : "Open task"
+            ? ([.approve, nil].contains(row.need?.ask) ? "Review plan" : row.kind.word(for: row)) : "Open task"
         let terms = steps?.waitingTerms
         let card = deckScope == appState.chatScope ? deck.first { $0.taskId == row.id } : nil
         let preview = card?.homePreview(task: row.id, title: row.title, at: row.need?.at,
