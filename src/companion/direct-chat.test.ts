@@ -1,3 +1,4 @@
+import { getPasskeyChallenge } from "./store.js";
 import { phoneNeedsCount } from "./counts.js";
 import { recordThreadOpening } from "../thread-opening.js";
 import { randomBytes } from "node:crypto";
@@ -165,9 +166,36 @@ test("a secret card is read and answered against its own turn, and its follow-up
   await expect(direct.call(phone, "chat.direct.secret", answer, null, () => true)).rejects.toMatchObject({ code: "passkey_step_up_required" });
   const salt = "s".repeat(32), digest = phoneSecretDigest(salt, "chat.direct.secret", answer);
   const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "secret", digest }) as { challenge: string };
+  const wrong = { ...answer, secretCard: "closed" };
+  const stale = await actions.approvalChallenge(phone, { verb: "policy", action: "secret", digest: phoneSecretDigest(salt, "chat.direct.secret", wrong) }) as { challenge: string };
+  await direct.call(phone, "chat.direct.secret", { ...wrong, secretProof: JSON.stringify({ challenge: stale.challenge, salt, assertion: assertionPayload(passkey, stale.challenge, handle) }) }, null, () => true);
+  expect(getPasskeyChallenge(store.handle, stale.challenge)?.consumedAt).toBeNull();
   const signed = { ...answer, secretProof: JSON.stringify({ challenge, salt, assertion: assertionPayload(passkey, challenge, handle) }) };
   expect(await direct.call(phone, "chat.direct.secret", signed, null, () => true)).toMatchObject({ ok: true });
   await expect(direct.call(phone, "chat.direct.secret", signed, null, () => true)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+  expect(store.handle.prepare("SELECT count(*) AS n FROM action_ledger WHERE action='chat.direct.secret proved' AND outcome='passkey'").get()?.n).toBe(1);
+});
+
+test("a pasted key spends one live proof with dispatch and a lost reply replays its receipt", async () => {
+  const actions = createCompanionActions({ runtime: runtime() as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+  const passkey = simulatedPasskey(), handle = derivePasskeyUserHandle(phone.workspaceId, "alex");
+  await enrollAndUnlock(actions, phone, passkey, handle, { coverage: 1 });
+  const { threadId } = await call("start", draft());
+  const method = "chat.direct.send", salt = randomBytes(24).toString("hex");
+  const message = "Use " + ["sk", "live", randomBytes(14).toString("hex")].join("_");
+  const params = { message, threadId, askSecrets: true, idempotencyKey: key(42) };
+  const send = (fields: Record<string, unknown>) => direct.call(phone, method, fields, null, () => true);
+  const warned = await send(params) as { pastedSecret: { sendAnyway: string } };
+  const confirmed = { ...params, sendAnyway: warned.pastedSecret.sendAnyway };
+  await expect(send(confirmed)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+  const digest = phoneSecretDigest(salt, method, confirmed);
+  const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "secret", digest }) as { challenge: string };
+  const signed = { ...confirmed, secretProof: JSON.stringify({ salt, challenge, assertion: assertionPayload(passkey, challenge, handle) }) };
+  expect(await send(signed)).toMatchObject({ ok: true, threadId });
+  expect(await send(signed)).toMatchObject({ ok: true, threadId, replayed: true });
+  const rows = store.handle.prepare("SELECT detail FROM action_ledger WHERE action='chat.direct.send proved'").all();
+  expect(rows).toHaveLength(1);
+  expect(JSON.stringify(rows)).not.toContain(message);
 });
 
 test("Lead returns the complete saved proposal and a dedicated action, never a plain card tap", async () => {

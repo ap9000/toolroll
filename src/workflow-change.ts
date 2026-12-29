@@ -51,10 +51,11 @@ const notMerging = (store: Store, who: VerifiedApprover, flow: FlowRow, definiti
 };
 
 /** A signed-in person's tap. One transaction: what was saved is read, checked and changed together. */
-export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown, now: Date): { said: string } {
+export function changeWorkflow(store: Store, who: VerifiedApprover, raw: unknown, now: Date, authorize?: (repo: string) => void): { said: string } {
   const change = tapSelection.parse(raw);
   return store.transact(() => {
     const { flow, definition, starts } = savedFlow(store, who, change);
+    authorize?.(flow.repo);
     if (change.act === "option") {
       // Only one this phone could show: nobody flips what they can't read.
       if (!workflowIntent(store, who, flow, definition, true).options.some(one => one.id === change.option)) throw new EditProblem("options", optionMoved);

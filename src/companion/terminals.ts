@@ -218,14 +218,15 @@ export class TerminalConnection {
     requireTerminal(r && r.operation === operation && r.challenge === params.challenge && r.scopeDigest === params.scopeDigest);
     const { store, host } = this.handlers;
     const { deviceId, accountName } = this.p;
-    const sessionId = proof === null ? activePasskeyLease(store, deviceId, accountName, new Date(this.now()))?.id : undefined;
+    let sessionId: string | undefined;
     const a = store.transact(() => {
       const project = this.read(r);
       const expectedBinding = this.binding(r, this.scope(r));
       const now = new Date(this.now());
       requireTerminal(active() && performance.now() < r.monotonicExpiry && expectedBinding.scopeDigest === r.scopeDigest && now.getTime() >= r.at && now.getTime() < r.at + 60_000);
+      if (!proof) sessionId = activePasskeyLease(store, deviceId, accountName, now)?.id;
       const checked = verifyBoundPhoneAction(store, { accountName, repo: project.repo, verb: "terminal", expectedBinding, now,
-        proof: proof === null ? { kind: "lease", deviceId, challenge: r.challenge } : { deviceId, challenge: r.challenge, assertion: proof } });
+        proof: proof === null ? { kind: "lease", deviceId, sessionId: sessionId ?? "", challenge: r.challenge } : { deviceId, challenge: r.challenge, assertion: proof } });
       requireTerminal(checked.ok, proof === null ? "passkey_step_up_required" : "passkey_failed");
       this.db.prepare("INSERT INTO terminal_operation VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'reserved')")
         .run(operation, deviceId, r.principal, r.project, r.terminal, accountName, r.target.action, digest([r.challenge, proof]), r.scopeDigest, now.getTime());
@@ -299,7 +300,7 @@ export class TerminalConnection {
       level, relay: relay || null, exceptions: exceptions as Params };
     const { store, access } = this.handlers;
     const { accountName, deviceId, workspaceId, recoveryGeneration } = this.p;
-    let approval: object | undefined;
+    let approval: object | undefined, sessionId: string | undefined;
     access.change(this.p, edit, wider => {
       requireTerminal(active() && this.connected());
       if (!wider) {
@@ -324,14 +325,15 @@ export class TerminalConnection {
       requireTerminal(pending && pending.challenge === params.challenge && at >= pending.at &&
         at < pending.at + 60_000 && performance.now() < pending.deadline, "passkey_failed");
       const scope = { repo: null, anyProject: true as const, now: new Date(at) };
+      if (sessionRequested(params)) sessionId = activePasskeyLease(store, deviceId, accountName, scope.now)?.id;
       const checked = verifyBoundPhoneAction(store, { ...scope, accountName, verb: "terminal", expectedBinding: binding,
-        proof: sessionRequested(params) ? { kind: "lease", deviceId, challenge: pending.challenge } : { deviceId, challenge: pending.challenge, assertion: assertion(params.assertion) } });
+        proof: sessionRequested(params) ? { kind: "lease", deviceId, sessionId: sessionId ?? "", challenge: pending.challenge } : { deviceId, challenge: pending.challenge, assertion: assertion(params.assertion) } });
       requireTerminal(checked.ok, sessionRequested(params) ? "passkey_step_up_required" : "passkey_failed");
       return true;
     }, { route: this.route });
     if (approval) return { saved: false, approval, edit: input };
     this.pendingAccess = undefined;
-    if (signed && sessionRequested(params)) renewPasskeyLease(store, { ...this.p, now: new Date(this.now()) });
+    if (signed && sessionId) renewPasskeyLease(store, { ...this.p, id: sessionId, now: new Date(this.now()) });
     return { saved: true };
   }
 

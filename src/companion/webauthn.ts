@@ -107,6 +107,7 @@ export type VerbChallengeBinding =
   /** Unlock routine approvals on this phone for `minutes` (the account and device are bound by the challenge row). */
   | { verb: "unlock"; minutes: number; coverage?: 1; idleMinutes?: 15; hardMinutes?: number }
   | { verb: "policy"; action: "secret"; digest: string }
+  | { verb: "policy"; action: "phone"; digest: string }
   /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
   | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
   /** Change the exact Fast settings shown to this owner. */
@@ -224,6 +225,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
     case "policy":
       if ("action" in binding) {
+        if (binding.action === "phone") return "Confirm this change on your iPhone";
         if (binding.action === "secret") return "Confirm this secret request";
         if (binding.action === "fast") return binding.on ? "Turn on Fast approvals" : "Restore previous approval settings";
         const choice = binding.provider === null

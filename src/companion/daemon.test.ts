@@ -418,7 +418,7 @@ test("hosted terminal saturation and late input leave workspace, Lead and run wa
     const s = await PhoneSession.connect(phone, wire);
     const p = { kind: "paired-device", accountName: "owner", deviceId: phone.deviceId, workspaceId: phone.qr.workspaceId,
       recoveryGeneration: phone.recoveryGeneration, requestFromThisComputer: false } as const;
-    f.enable(relay);
+    f.enable(relay, "owner");
     f.change(p, "control", relay);
     const handle = derivePasskeyUserHandle(p.workspaceId, p.accountName), key = simulatedPasskey();
     await enrollAndUnlock(createCompanionActions({ runtime: { store, clock } as CompanionReadRuntime,
@@ -520,7 +520,7 @@ test("an operator phone watches over its relay and confirms only increases in Se
   try {
     const phone = await pair(), relay = "wss://relay.example.test";
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId, { relay }));
-    f.enable(relay);
+    f.enable(relay, "owner");
     const p = { kind: "paired-device", accountName: "owner", deviceId: phone.deviceId, workspaceId: phone.qr.workspaceId,
       recoveryGeneration: phone.recoveryGeneration, requestFromThisComputer: false } as const;
     const key = simulatedPasskey(), handle = derivePasskeyUserHandle(p.workspaceId, p.accountName);

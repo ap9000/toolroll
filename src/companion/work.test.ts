@@ -4,6 +4,7 @@
  * same act), the per-tap receipt (a replay is the same task, other words with the same key are refused), the limits, and
  * the GitHub link read through this Mac's own gh.
  */
+import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -282,6 +283,7 @@ describe("task.create: review round 1", () => {
 });
 
 describe("task.revise", () => {
+  const unlocked = (account: string) => unlockPhone(store, clock, pairPhone("dev-" + account, account));
   const fileTask = (id: string, where: string): number => {
     store.createTask({ id, title: `Work ${id}` }, T0);
     const ref = store.refFor("built-in", id).id;
@@ -309,7 +311,7 @@ describe("task.revise", () => {
 
   test("seals the phone's comments into one unapproved revision that plans afresh; a replay is the same revision", async () => {
     const work = harness();
-    const alex = pairPhone("dev-alex", "alex");
+    const alex = await unlocked("alex");
     const run = finished("alpha", fileTask("alpha", repo));
     const params = { task: "alpha", run, source: source("alpha"), idempotencyKey: KEY(1), note: "Also cover rounding.",
       comments: [{ path: "src/total.ts", line: 2, side: "new", note: "Return the real total." }, { path: "src/total.ts", line: 2, side: "old", note: "Why was this 1?" }] };
@@ -334,7 +336,7 @@ describe("task.revise", () => {
     store.handle.prepare("INSERT INTO operating_mode (repo, name, terms_json, digest, signed_by, signed_at, absolute_expiry) VALUES (?, 'hands-off', ?, 'd', 'alex', ?, ?)")
       .run(repo, JSON.stringify({ autoApproveFiling: true, planAuto: true }), T0.toISOString(), new Date(T0.getTime() + 86_400_000).toISOString());
     const work = harness();
-    const alex = pairPhone("dev-alex", "alex");
+    const alex = await unlocked("alex");
     const run = finished("alpha", fileTask("alpha", repo));
     const revised = await work.call(alex, "task.revise", { task: "alpha", run, source: source("alpha"), idempotencyKey: KEY(1), comments: [], note: "Tighten it." }) as { task: string };
     expect(approved(revised.task)).toBe(false);
@@ -342,7 +344,7 @@ describe("task.revise", () => {
 
   test("refusals seal nothing: a viewer, a removed phone, a task out of view, changed terms, a file the result didn't change", async () => {
     const work = harness();
-    const bea = pairPhone("dev-bea", "bea");
+    const bea = await unlocked("bea");
     const run = finished("alpha", fileTask("alpha", repo));
     const hiddenRun = finished("beta", fileTask("beta", other));
     const ok = { task: "alpha", run, source: source("alpha"), comments: [{ path: "src/total.ts", line: 2, side: "new", note: "Fix it." }] };

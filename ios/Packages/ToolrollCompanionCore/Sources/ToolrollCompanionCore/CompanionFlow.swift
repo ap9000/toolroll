@@ -197,9 +197,12 @@ public enum FlowDecisionRunner {
         let note = trimmed?.isEmpty == false ? trimmed : nil
         do {
             let challenge = try await source.flowChallenge(read, choice: choice, note: note)
-            let assertion = try await confirm(challenge)
-            let response = try await source.flowAct(read, choice: choice, note: note, challenge: challenge.challenge,
-                                                    idempotencyKey: idempotencyKey, assertion: assertion)
+            var key = idempotencyKey
+            let response = try await PhoneWriteGate.submit(challenge, confirm: confirm) { assertion in
+                defer { key = UUID().uuidString.lowercased() }
+                return try await source.flowAct(read, choice: choice, note: note, challenge: challenge.challenge,
+                                                idempotencyKey: key, assertion: assertion)
+            }
             return .done(response.said ?? "Done.")
         } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.changed {
             return .changed(try await source.flowCard(flow: read.flow.id, card: read.card.id))

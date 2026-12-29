@@ -13,6 +13,12 @@ import { protectedStorageNames } from "./protected-storage.js";
 import { BROWSER_FEATURE, CompanionDaemonEngine } from "./companion/daemon.js";
 import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
+import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./companion/store.js";
+import { phoneSecretDigest } from "./companion/passkey-gate.js";
+import { createCompanionActions } from "./companion/actions.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../test/webauthn-test-support.js";
+import { derivePasskeyUserHandle } from "./companion/webauthn.js";
+import type { CompanionReadRuntime } from "./companion/reads.js";
 import { EngineWire, PairingPhone, PhoneSession } from "../test/companion-phone.js";
 
 const dirs: string[] = [];
@@ -666,6 +672,32 @@ describe("Chrome launch", () => {
 describe("companion browser.v1 over Noise E2EE wire", () => {
   // The shared browser is instance-wide (any project's sites and their 1Password sign-ins): an approver limited to some
   // projects is refused every browser RPC from its phone, as the web refuses it (route-table.ts SHARED_BROWSER).
+  test("password input without a secure flag cannot ride a phone session", async () => {
+    const store = openStore(":memory:"), now = new Date("2026-12-28T00:00:00Z");
+    stores.push(store);
+    expect(addApprover(store, "owner", now).ok).toBe(true);
+    loadOrCreateCompanionHostKeys(store.handle, now);
+    const { id: workspaceId, recoveryGeneration } = store.workspaceIdentity();
+    const phone = { kind: "paired-device" as const, workspaceId, recoveryGeneration, deviceId: "browser", accountName: "owner", requestFromThisComputer: false as const };
+    savePendingDevice(store.handle, { ...phone, deviceName: "phone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+      devicePsk: Buffer.alloc(32, 3), accountGeneration: store.accountOf("owner")!.generation, createdAt: now.toISOString() });
+    expect(activatePendingDevice(store, phone.deviceId, now)).toBe("activated");
+    const runtime = { store, managedRepos: () => [], visible: () => true, clock: () => now };
+    const actions = createCompanionActions({ runtime: runtime as unknown as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+    const key = simulatedPasskey(), handle = derivePasskeyUserHandle(workspaceId, "owner");
+    await enrollAndUnlock(actions, phone, key, handle, { unlock: false });
+    const { challenge } = await actions.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await actions.passkeyUnlock(phone, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle) });
+    const cdp = mockCdp("https://developer.apple.com/account"), manager = managerWith(cdp);
+    const browser = createCompanionBrowser({ runtime, manager, credentials: mockBroker() });
+    const s = await manager.openSession({ profile: "work", url: "https://developer.apple.com/account" });
+    manager.setTakeover(s.id, true, null);
+    await expect(browser.call(phone, "browser.input", { session: s.id, kind: "text", text: "private", secure: false }))
+      .rejects.toMatchObject({ code: "passkey_step_up_required" });
+    expect(filledWith(cdp, "private")).toBe(false);
+    browser.closeAll();
+  });
+
   test("a project-limited approver's phone is refused every shared-browser RPC", async () => {
     const dir = mkdtempSync(join(tmpdir(), "toolroll-browser-wire-limited-"));
     dirs.push(dir);
@@ -750,13 +782,26 @@ describe("companion browser.v1 over Noise E2EE wire", () => {
     await pairing.answer(3);
 
     const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
-    const hello = await session.call("device.hello");
+    const hello = await session.call("device.hello", { features: ["passkey.act.v1"] });
     expect(hello).toMatchObject({ ok: true, result: { features: expect.arrayContaining([BROWSER_FEATURE]) } });
 
     const profiles = await session.call("browser.profiles");
     expect(profiles).toMatchObject({ ok: true, result: { onePasswordAvailable: true } });
 
-    const opened = await session.call("browser.open", { profile: "work", url: "https://developer.apple.com/account" });
+    // An address changes what the browser shows, so it waits for the unlock and opens nothing before it.
+    const address = { profile: "work", url: "https://developer.apple.com/account" };
+    expect(await session.call("browser.open", address)).toMatchObject({ ok: false, code: "phone_session_required" });
+    expect((await session.call("browser.profiles") as { result: { profiles: { active?: boolean }[] } }).result.profiles.some(profile => profile.active)).toBe(false);
+
+    const { id: workspaceId, recoveryGeneration } = store.workspaceIdentity();
+    const principal = { kind: "paired-device" as const, workspaceId, recoveryGeneration, deviceId: phone.deviceId, accountName: "owner", requestFromThisComputer: false as const };
+    const runtime = { store, managedRepos: () => [], visible: () => true, clock: () => new Date("2026-11-30T10:00:00Z") };
+    const actions = createCompanionActions({ runtime: runtime as unknown as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+    const key = simulatedPasskey(), handle = derivePasskeyUserHandle(workspaceId, "owner");
+    await enrollAndUnlock(actions, principal, key, handle, { unlock: false });
+    const { challenge } = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await actions.passkeyUnlock(principal, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle) });
+    const opened = await session.call("browser.open", address);
     // Before taking over, the phone's input is refused.
     expect(await session.call("browser.input", { session: "br-work", kind: "tap", x: 0.5, y: 0.5 })).toMatchObject({ ok: false, code: "takeover_required" });
     expect(await session.call("browser.credential.fill", { session: "br-work", itemId: "itemapple12345", field: "password" })).toMatchObject({ ok: false, code: "takeover_required" });
@@ -768,21 +813,28 @@ describe("companion browser.v1 over Noise E2EE wire", () => {
     const taken = await session.call("browser.takeover", { session: "br-work", active: true });
     expect(taken).toMatchObject({ ok: true, result: { session: { takeover: true } } });
 
+    const proved = async (method: string, params: Record<string, unknown>) => {
+      const salt = "s".repeat(32), digest = phoneSecretDigest(salt, method, params);
+      const { challenge } = await actions.approvalChallenge(principal, { verb: "policy", action: "secret", digest }) as { challenge: string };
+      const secretProof = JSON.stringify({ salt, challenge, assertion: assertionPayload(key, challenge, handle) });
+      return session.call(method, { ...params, secretProof });
+    };
+    expect(await session.call("browser.input", { session: "br-work", kind: "text", text: "private", secure: false })).toMatchObject({ ok: false, code: "phone_live_required" });
     const tapped = await session.call("browser.input", { session: "br-work", kind: "tap", x: 0.5, y: 0.5 });
     expect(tapped).toMatchObject({ ok: true });
-    const typed = await session.call("browser.input", { session: "br-work", kind: "text", text: "phone-typed-secret-42", secure: true });
+    const typed = await proved("browser.input", { session: "br-work", kind: "text", text: "phone-typed-secret-42", secure: true });
     expect(typed).toMatchObject({ ok: true });
     expect(JSON.stringify(typed)).not.toContain("phone-typed-secret-42");
 
-    const creds = await session.call("browser.credentials", { session: "br-work" });
+    const creds = await proved("browser.credentials", { session: "br-work" });
     expect(creds).toMatchObject({ ok: true, result: { origin: "https://developer.apple.com", available: true, items: [expect.objectContaining({ id: "itemapple12345", title: "Apple Developer" })] } });
     expect(JSON.stringify(creds)).not.toContain("s3cr3t");
 
-    const filled = await session.call("browser.credential.fill", { session: "br-work", itemId: "itemapple12345", field: "password" });
+    const filled = await proved("browser.credential.fill", { session: "br-work", itemId: "itemapple12345", field: "password" });
     expect(filled).toEqual({ ok: true, result: { ok: true, filled: "password", origin: "https://developer.apple.com" } });
     expect(JSON.stringify(filled)).not.toContain("s3cr3t");
 
-    const wrongOrigin = await session.call("browser.credential.fill", { session: "br-work", itemId: "itemstripe1234", field: "password" });
+    const wrongOrigin = await proved("browser.credential.fill", { session: "br-work", itemId: "itemstripe1234", field: "password" });
     expect(wrongOrigin).toMatchObject({ ok: false, code: "origin_mismatch" });
 
     // Neither the 1Password secret nor the phone's secure text reaches the ledger or anything else on disk.

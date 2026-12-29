@@ -1,4 +1,5 @@
 import struct ToolrollShared.TaskRecovery
+import CryptoKit
 import Foundation
 import UserNotifications
 import LocalAuthentication
@@ -237,6 +238,7 @@ final class CompanionAppState {
     }
     @ObservationIgnored private var lockRevision = 0
     @ObservationIgnored private var lastTouch: ContinuousClock.Instant?
+    var supportsPhoneActs: Bool { macFeatures?.contains("passkey.act.v1") == true }
     var supportsChangeSessions: Bool { macFeatures?.contains("passkey.session.v1") == true }
 
     func beginPhoneWrite() throws {
@@ -260,7 +262,12 @@ final class CompanionAppState {
 
     private func activity(_ event: String, _ session: MacSession) async {
         let revision = lockRevision
-        guard session === sessions.active, !session.lockOwed, isActive == (event != "background") else { return }
+        guard session === sessions.active, isActive == (event != "background") else { return }
+        if event == "foreground" {
+            guard UIApplication.shared.isProtectedDataAvailable, await windowSafe(session),
+                  session === sessions.active, isActive, revision == lockRevision else { return }
+        }
+        guard !session.lockOwed else { return }
         do {
             let status = try await session.source.activity(event)
             if session === sessions.active, revision == lockRevision, isActive, event != "background" { passkeyStatus = status }
@@ -594,9 +601,12 @@ final class CompanionAppState {
               change.matches(challenge), let ticket = sessions.ticket(), let session = sessions.current(ticket) else { throw OfflineError() }
         actionInFlight = true
         defer { actionInFlight = false }
-        let assertion = try await changeProof(challenge, session: session, demo: false)
-        guard isCurrent(ticket, session), pairing == chatScope else { throw CompanionMacRoutingError.notActive }
-        let result = try await session.source.setModel(change, challenge: challenge.challenge, assertion: assertion)
+        let result = try await PhoneWriteGate.submit(challenge, confirm: {
+            try await self.changeProof($0, session: session, demo: false)
+        }) { assertion in
+            guard self.isCurrent(ticket, session), pairing == self.chatScope else { throw CompanionMacRoutingError.notActive }
+            return try await session.source.setModel(change, challenge: challenge.challenge, assertion: assertion)
+        }
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
         if change.role == "lead" { leadChat.leadSettingChanged() }
         return result
@@ -1139,6 +1149,7 @@ final class CompanionAppState {
             self.connectionGeneration &+= 1
             return await withCheckedContinuation { continuation in
                 Task {
+                    await self.installConfirmation(session)
                     await session.client.connectInBackground(
                         record: record,
                         devicePsk: keys[0],
@@ -1244,6 +1255,7 @@ final class CompanionAppState {
         }
         connectionGeneration &+= 1
         do {
+            await installConfirmation(session)
             let result = try await session.client.connect(record: record, devicePsk: keys[0], phoneNoisePriv: keys[1], deviceRelayPriv: keys[2])
             guard started == epoch, startedConnect == connectEpoch, pairedRecord == record, !isDemoMode, isCurrent(ticket, session) else {
                 // Another Mac is on screen now: this one isn't kept connected (nor read) behind it.
@@ -1304,6 +1316,7 @@ final class CompanionAppState {
         restartLiveEvents()
         if lockState == .open { Task { await self.payOwedLock() } }
         Task {
+            guard self.sessions.active === session, await self.windowSafe(session) else { return }
             await self.refreshPasskeyStatus()
             if self.isActive, self.supportsChangeSessions { await self.activity("foreground", session) }
         }
@@ -1859,10 +1872,13 @@ final class CompanionAppState {
             guard isCurrent(ticket, session), challenge.verb == "flow", challenge.binding?.action == "workflow",
                   challenge.binding?.sawDigest == review.digest, challenge.freshApproved != true,
                   challenge.userVerification == "required", !challenge.challenge.isEmpty else { throw WorkflowProblem.unavailable }
-            let assertion = try await changeProof(challenge, session: session, demo: false)
-            guard isCurrent(ticket, session), canRunActions else { throw OfflineError() }
-            sent = true
-            let result = try await session.source.workflowConfirm(input, review: review, challenge: challenge.challenge, assertion: assertion)
+            let result = try await PhoneWriteGate.submit(challenge, confirm: {
+                try await self.changeProof($0, session: session, demo: false)
+            }) { assertion in
+                guard self.isCurrent(ticket, session), self.canRunActions else { throw OfflineError() }
+                sent = true
+                return try await session.source.workflowConfirm(input, review: review, challenge: challenge.challenge, assertion: assertion)
+            }
             guard isCurrent(ticket, session) else { throw OfflineError() }
             return result
         } catch where changes { throw workflowSaveFailure(error, sent: sent) }
@@ -3698,6 +3714,10 @@ final class CompanionAppState {
         let ticket = sessionTicket(), session = currentSession(ticket), asked = alwaysAsk
         defer { finishPhoneWrite(session, ticket: ticket, asked: asked) }
         guard supportsChangeSessions, let session else { return try await send() }
+        if supportsPhoneActs {
+            guard await windowSafe(session), isCurrent(ticket, session), !Task.isCancelled else { throw CancellationError() }
+            return try await send()
+        }
         if await needsUnlock(session) {
             try await unlockApprovalsNow(ticket: ticket, session: session)
         }
@@ -3769,7 +3789,9 @@ final class CompanionAppState {
                     try await session.source.submit(signed, key: key)
                 }
             } else {
-                if let session = owner.session, needsSession, await needsUnlock(session) {
+                if let session = owner.session, supportsPhoneActs {
+                    guard await windowSafe(session), owns(owner.ticket, session), !Task.isCancelled else { throw CancellationError() }
+                } else if let session = owner.session, needsSession, await needsUnlock(session) {
                     guard owns(owner.ticket, session) else { return false }
                     try await unlockApprovalsNow(ticket: owner.ticket, session: session)
                     guard owns(owner.ticket, session) else { throw CompanionMacRoutingError.notActive }
@@ -3781,7 +3803,7 @@ final class CompanionAppState {
             setNotice(.init(kind: .confirmed, text: confirmMessage, at: Date()), for: task, clearAfter: .seconds(8))
             if !demo { await refreshAfterAction(task) }
             return true
-        } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !demo && change == nil {
+        } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.stepUpRequired && !demo && !supportsPhoneActs && change == nil {
             // This act needs approvals unlocked (resume, unhold, an answer that can't be undone): one passkey unlocks them
             // on this Mac (its window, per this iPhone's setting there), then the same act — the same key — goes once more,
             // to this Mac. Another Mac on screen meanwhile: the act stops (its key is kept for that Mac's retry).
@@ -4395,6 +4417,7 @@ final class CompanionAppState {
         if await session.client.isConnected { return true }
         guard case .present(let keys) = pairings.keys(for: mac.id) else { return false }
         do {
+            await installConfirmation(session)
             let result = try await session.client.connect(record: mac.record, devicePsk: keys[0], phoneNoisePriv: keys[1], deviceRelayPriv: keys[2])
             guard !session.retired, pairings.mac(mac.id) != nil else { return false }
             pairings.updateRecord(mac.id, result.record)
@@ -4826,6 +4849,10 @@ extension CompanionAppState {
     /// the unlock may have opened there is locked again (over its own session).
     func unlockApprovalsNow(ticket: MacSessions.Ticket?, session: MacSession) async throws {
         guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
+        if supportsPhoneActs && (alwaysAsk || passkeyStatus?.windowMinutes == 0) {
+            guard await windowSafe(session) else { throw CancellationError() }
+            return
+        }
         let minutes = passkeyStatus?.windowMinutes ?? 0
         guard minutes > 0 else { throw ApprovalLocalRefusal("This \(CompanionDeviceName.current) asks for your passkey every time, so approvals can't stay unlocked. Change it in Settings, or do this on your Mac.") }
         // Owned by this Mac on screen, this lifecycle and the app in front, through every suspension: leaving the app
@@ -4859,6 +4886,39 @@ extension CompanionAppState {
             }, relock: { await self.relockAfterLeaving(session, ticket: ticket) })
     }
 
+    private func installConfirmation(_ session: MacSession) async {
+        await session.client.setConfirmation { [weak self, weak session] method, body, live in
+            guard let self, let session else { throw CancellationError() }
+            return try await self.confirmAct(session, method, body, live)
+        }
+    }
+
+    private func confirmAct(_ session: MacSession, _ method: String, _ body: String, _ live: Bool) async throws -> CompanionRelayClient.SignedAct? {
+        let ticket = sessions.ticket(), revision = lockRevision, life = currentLifecycle
+        func current() -> Bool {
+            isCurrent(ticket, session) && revision == lockRevision && life == currentLifecycle && isActive && !Task.isCancelled
+        }
+        guard current(), UIApplication.shared.isProtectedDataAvailable, await windowSafe(session), current() else { throw CancellationError() }
+        if !live && !alwaysAsk {
+            let status = try await session.source.passkeyStatus()
+            guard current(), !alwaysAsk else { throw CancellationError() }
+            passkeyStatus = status
+            if (status.windowMinutes ?? 0) > 0 {
+                try await unlockApprovalsNow(ticket: ticket, session: session)
+                guard current(), !alwaysAsk else { throw CancellationError() }
+                return nil
+            }
+        }
+        let salt = UUID().uuidString
+        let digest = SHA256.hash(data: Data([salt, method, body].joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
+        let challenge: ApprovalChallengeResponse = try await session.client.call("approval.challenge",
+            params: ["verb": "policy", "action": "phone", "digest": digest])
+        guard current(), challenge.binding?.action == "phone", challenge.binding?.digest == digest else { throw CancellationError() }
+        let assertion = try await confirmWithPasskey(challenge, demo: false)
+        guard current() else { throw CancellationError() }
+        return .init(body: body, salt: salt, challenge: challenge.challenge, assertion: assertion)
+    }
+
     func secretProof(_ method: String, _ fields: [String: String], source: LiveCompanionSource) async throws -> String? {
         guard supportsChangeSessions else { return nil }
         struct Proof: Encodable { let salt: String, challenge: String, assertion: WebAuthnAssertion }
@@ -4871,14 +4931,15 @@ extension CompanionAppState {
     }
 
     private func changeProof(_ challenge: ApprovalChallengeResponse, session: MacSession?, demo: Bool) async throws -> WebAuthnAssertion {
-        guard !demo, supportsChangeSessions, !alwaysAsk, challenge.sessionEligible == true || challenge.verb == "terminal",
+        if let session, !demo, session !== sessions.active { throw CancellationError() }
+        guard !demo, supportsChangeSessions, !alwaysAsk, challenge.sessionEligible ?? (challenge.verb == "terminal"),
               let session, session === sessions.active else { return try await confirmWithPasskey(challenge, demo: demo) }
         let ticket = sessions.ticket(), revision = lockRevision
         guard await windowSafe(session) else { throw CompanionMacRoutingError.notActive }
         let status = try await session.source.passkeyStatus()
         guard isCurrent(ticket, session), revision == lockRevision, !alwaysAsk, isActive, !Task.isCancelled else { throw CancellationError() }
         passkeyStatus = status
-        return try await PhoneWriteGate.proof(eligible: challenge.sessionEligible == true || challenge.verb == "terminal",
+        return try await PhoneWriteGate.proof(eligible: challenge.sessionEligible ?? (challenge.verb == "terminal"),
             alwaysAsk: alwaysAsk, minutes: status.windowMinutes, unlocked: status.sessionOpen == true && approvalsUnlockedUntil(now: .now) != nil,
             unlock: { try await self.unlockApprovalsNow(ticket: ticket, session: session) },
             live: { try await self.confirmWithPasskey(challenge, demo: false) })

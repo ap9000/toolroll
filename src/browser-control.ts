@@ -793,7 +793,37 @@ export class BrowserControlManager {
 
   /** Direct human input (from Mac, Web, or remote iPhone) while taken over: never logged to LLM transcripts, and secure
    * text stays masked in later agent snapshots. */
-  async humanInput(sessionId: string, input: BrowserHumanInput): Promise<BrowserSessionSummary> {
+  requireTakeover(sessionId: string) {
+    this.requireActor(this.requireSession(sessionId), "human");
+  }
+
+  async ordinaryText(sessionId: string, text: string, check: () => void) {
+    const s = this.requireSession(sessionId);
+    this.requireActor(s, "human");
+    const { frameId, origin } = await this.verifiedTop(s);
+    const uniqueContextId = await this.isolatedWorld(s, frameId);
+    this.requireActor(s, "human");
+    // Focus can move between CDP calls. Check and insert in one isolated-world turn.
+    const insert = async (value: string | null) => s.transport.send("Runtime.callFunctionOn", {
+      uniqueContextId, returnByValue: true, silent: true, arguments: [{ value: origin }, { value }],
+      functionDeclaration: `function(origin, text) {
+        const el = document.activeElement;
+        if (window !== window.top || location.origin !== origin || !el || el.disabled || el.readOnly ||
+            !(el.tagName === "TEXTAREA" || el.tagName === "INPUT" && ["text","search"].includes(el.type)) ||
+            /pass|otp|token|secret|key|code|credential|pin|auth|cc-/i.test([el.id,el.name,el.autocomplete,el.placeholder,el.getAttribute("aria-label")].join(" "))) return false;
+        if (text === null) return true;
+        el.setRangeText(text, el.selectionStart, el.selectionEnd, "end");
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: text }));
+        return true;
+      }`,
+    });
+    if (((await insert(null)).result as { value?: unknown })?.value !== true) return null;
+    this.requireActor(s, "human");
+    check();
+    return ((await insert(text)).result as { value?: unknown })?.value === true ? this.summaryOf(s) : null;
+  }
+
+  async humanInput(sessionId: string, input: BrowserHumanInput, check: () => void = () => {}): Promise<BrowserSessionSummary> {
     const s = this.requireSession(sessionId);
     this.requireActor(s, "human");
     switch (input.kind) {
@@ -826,6 +856,7 @@ export class BrowserControlManager {
       }
       case "back": {
         const nav = await s.transport.send("Page.getNavigationHistory");
+        check();
         const idx = typeof nav["currentIndex"] === "number" ? nav["currentIndex"] : 0;
         const entries = Array.isArray(nav["entries"]) ? nav["entries"] as Array<Record<string, unknown>> : [];
         if (idx > 0 && typeof entries[idx - 1]?.["id"] === "number") {
@@ -835,6 +866,7 @@ export class BrowserControlManager {
       }
       case "forward": {
         const nav = await s.transport.send("Page.getNavigationHistory");
+        check();
         const idx = typeof nav["currentIndex"] === "number" ? nav["currentIndex"] : 0;
         const entries = Array.isArray(nav["entries"]) ? nav["entries"] as Array<Record<string, unknown>> : [];
         if (idx + 1 < entries.length && typeof entries[idx + 1]?.["id"] === "number") {
@@ -884,6 +916,7 @@ export class BrowserControlManager {
     }).then(res => res["exceptionDetails"] === undefined ? (res["result"] ?? {}) as Record<string, unknown> : {});
     const refused = () => coded("field_mismatch", `Refused: select the site's ${field === "otp" ? "one-time code" : field} field on ${origin} first (not a text box, a frame or another site).`);
     if ((await inFocusedField(null))["value"] !== true) throw refused();
+    stillAllowed();
     const secret = await broker.fetchFieldForOrigin(itemId, origin, field);
     this.requireActor(s, actor); // the lock or the caller's standing may have changed while 1Password answered
     stillAllowed();

@@ -2,6 +2,7 @@
  * Track P3a: Companion RPC Parity — `agents.live`, `run.diff`, `run.window.read` / `run.watch.subscribe` with
  * `file: "sub"`, and `task.pause` / `task.resume` (live-pause vs Gate 2 stopped-run preservation).
  */
+import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
@@ -317,6 +318,10 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     store.markRunPaused(visibleRun, new Date(clockAt + 1_000));
     expect(store.pauseStateOf(visibleRun)).toBe("paused");
 
+    await expect(work.call(beaPrincipal, "task.resume", {
+      task: "t-vis", run: visibleRun, idempotencyKey: KEY(2),
+    })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+    await unlockPhone(store, clock, beaPrincipal);
     const resumed = await work.call(beaPrincipal, "task.resume", {
       task: "t-vis",
       run: visibleRun,
@@ -365,6 +370,7 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
 
       // Live pause via daemon
       store.markRunPaused(visibleRun, new Date(clockAt + 2_000));
+      await unlockPhone(store, clock, { ...beaPrincipal, accountName: "alex", deviceId: paired.deviceId });
       const liveResume = await session.call("task.resume", { task: "t-vis", run: visibleRun, idempotencyKey: KEY(3) });
       expect(liveResume).toMatchObject({ ok: true, result: { task: "t-vis", run: visibleRun, resumed: true } });
       expect(workCalls).toContain("task.resume");

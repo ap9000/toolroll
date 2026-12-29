@@ -337,6 +337,18 @@ public struct PhoneWriteGate {
     }
 
     @MainActor
+    public static func submit<T: Sendable>(_ challenge: ApprovalChallengeResponse,
+        confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion,
+        send: (WebAuthnAssertion) async throws -> T) async throws -> T {
+        let assertion = try await confirm(challenge)
+        do { return try await send(assertion) }
+        catch let error as CompanionRPCError where assertion == .session && error.code == ApprovalCopy.stepUpRequired {
+            try Task.checkCancellation()
+            return try await send(confirm(challenge.requiringLiveProof))
+        }
+    }
+
+    @MainActor
     public static func proof(eligible: Bool, alwaysAsk: Bool, minutes: Int?, unlocked: Bool,
                              unlock: () async throws -> Void, live: () async throws -> WebAuthnAssertion) async throws -> WebAuthnAssertion {
         guard eligible, !alwaysAsk, (minutes ?? 0) > 0 else { return try await live() }

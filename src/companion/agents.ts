@@ -127,6 +127,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
       return store.transact(() => derive(p, params).binding);
     },
     set: (p: Phone, params: Params) => {
+      let sessionId: string | undefined;
       const result = store.transact(() => {
         const { binding, repo, scope, state, slot } = derive(p, params);
         if ((!params["assertion"] && !sessionRequested(params)) || !params["challenge"]) refuse("passkey_required", "Confirm this change with your passkey.");
@@ -136,9 +137,11 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
           return refuse("stale", "Review the repair models before saving this change.");
         }
         const actor = p.accountName, now = runtime.clock();
+        const proof = proofOf(p, params);
+        if (proof.kind === "lease") sessionId = proof.sessionId;
         const verified = verifyBoundPhoneAction(store, { accountName: actor, repo, ...(repo === null ? { anyProject: true } : {}),
-          verb: "policy", expectedBinding: binding, proof: proofOf(p, params), now });
-        if (!verified.ok) return refuse("passkey_required", verified.message);
+          verb: "policy", expectedBinding: binding, proof, now });
+        if (!verified.ok) return refuse(proof.kind === "lease" ? "passkey_step_up_required" : "passkey_required", verified.message);
         const { provider, model } = binding;
         let notice: string | null = null;
         if (slot) {
@@ -163,7 +166,7 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
             credentialId: verified.credentialId, pairedDeviceId: verified.deviceId, be: verified.be, bs: verified.bs }) });
         return { ...read(p, { project: binding.project }), repairFollowed: binding.repairFollowed, notice };
       });
-      if (sessionRequested(params)) renewPasskeyLease(store, { ...p, now: runtime.clock() });
+      if (sessionId) renewPasskeyLease(store, { ...p, id: sessionId, now: runtime.clock() });
       changed();
       return result;
     },

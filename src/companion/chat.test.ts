@@ -2,6 +2,7 @@
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): the send's validation order and limits (F6), its durable receipt
  * (F5), threads and viewers (F8), whole-record byte bounds (F7), and the queued turn's authority and provenance (F2, F3).
  */
+import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { addApprover, approve, machineActing } from "../scope.js";
 import { openStore, type ChatConfig, type Store } from "../store.js";
@@ -46,6 +47,8 @@ function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
   expect(activatePendingDevice(store, deviceId, clock())).toBe("activated");
   return { kind: "paired-device", deviceId, accountName: account, workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
 }
+
+const unlockedPhone = (id = "dev-a") => unlockPhone(store, clock, pairPhone(id));
 
 const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: CONFIG as ChatConfig & { provider: "claude-subscription" }, key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey("claude-subscription") });
 
@@ -100,9 +103,9 @@ describe("chat.send: the order of checks (F6)", () => {
     expect(send(chat, phone, "What changed?", KEY(1)).message).toBeGreaterThan(0);
   });
 
-  test("queue moves require the current conversation and exact waiting order", () => {
+  test("queue moves require the current conversation and exact waiting order", async () => {
     const { chat } = harness();
-    const phone = pairPhone("dev-a");
+    const phone = await unlockedPhone();
     const a = send(chat, phone, "First", KEY(1)).message;
     const b = send(chat, phone, "Second", KEY(2)).message;
     const move = { thread: LEAD, expected: [a, b], order: [b, a] };
@@ -111,9 +114,9 @@ describe("chat.send: the order of checks (F6)", () => {
     expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ waiting: [b, a] });
     expect(chat.chatReorder(phone, move)).toBe(false);
   });
-  test("a waiting message can be removed from the phone, only its own, only in its conversation, only while it waits", () => {
+  test("a waiting message can be removed from the phone, only its own, only in its conversation, only while it waits", async () => {
     const { chat } = harness();
-    const phone = pairPhone("dev-a");
+    const phone = await unlockedPhone();
     const a = send(chat, phone, "First", KEY(1)).message;
     const b = send(chat, phone, "Second", KEY(2)).message;
     expect(chat.chatQueuedRemove(phone, { thread: LEAD, message: 99_999 })).toBe(false);
@@ -303,7 +306,7 @@ describe("threads and who reads them (F8)", () => {
           canCreateLead: true, projects: [REPO, "/repo/hidden"] } as never };
       },
     });
-    const phone = pairPhone("dev-a");
+    const phone = await unlockedPhone();
     const id = phoneProjects({ store, clock, managedRepos: () => [REPO], visible: (repo: string) => repo === REPO } as never, phone)[0]!.id;
     expect(await chat.teamLeads!(phone, {})).toEqual({ leads: [{ id: "lead-1", name: "Launch", projects: ["chat"] }], canCreate: true, projects: [{ id, name: "chat" }] });
     await expect(chat.teamLeadCreate!(phone, { name: "Ops", projects: ["p0000000000000000"], idempotencyKey: KEY(1) })).rejects.toMatchObject({ code: "not_found" });
@@ -510,8 +513,8 @@ describe("the watch (F7)", () => {
     if (watch.ok) watch.unsubscribe();
   });
 
-  test("a stale stop never cancels a queued message and a revoked phone cannot stop", () => {
-    const { chat } = harness(), phone = pairPhone("dev-a");
+  test("a stale stop never cancels a queued message and a revoked phone cannot stop", async () => {
+    const { chat } = harness(), phone = await unlockedPhone();
     send(chat, phone, "Keep this message", KEY(1));
     const stop = () => chat.chatStop(phone, { thread: LEAD, turn: 41 });
     expect(stop()).toBe(false);
@@ -653,7 +656,7 @@ describe("the queued phone turn (F2, F3)", () => {
   test("a personal thread and its waiting messages survive registry edits and run with today's projects", async () => {
     const repos = [REPO, "/repo/old"];
     const { chat, queue } = harness({ repos });
-    const phone = pairPhone("dev-registry");
+    const phone = await unlockedPhone("dev-registry");
     const first = send(chat, phone, "Review the latest changes.", KEY(1)).message;
     const thread = store.liveLeadThreadFor("alex")!;
     const session = store.activeLeadSession("alex")!;

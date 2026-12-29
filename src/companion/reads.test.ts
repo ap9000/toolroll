@@ -179,7 +179,11 @@ describe("the phone's reads, as its account", () => {
     const both = await reads.taskSteps(principal, { task: "t-held" }) as typeof held;
     expect(both.releasable).toMatchObject({ reason: "Waiting for confirmation\nLaunch stopped." });
     const fresh = await sign({ action: "release-hold", task: "t-held", target: both.releasable.id, digest: both.releasable.digest });
-    expect(await act(fresh)).toEqual({ ok: true });
+    const session = { ...fresh, assertion: { useFreshSession: true } };
+    expect(await refusal(() => act({ ...session, idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "passkey_failed" });
+    const open = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await actions.passkeyUnlock(principal, { coverage: 1, challenge: open.challenge, assertion: assertionPayload(key, open.challenge, handle) });
+    expect(await act(session)).toEqual({ ok: true });
     store.hold(ref, "Wait again", null, T0);
     expect(await refusal(() => act({ ...release, idempotencyKey: crypto.randomUUID() }))).toMatchObject({ code: "changed" });
     expect(store.activeHolds(ref, T0)).toHaveLength(1);

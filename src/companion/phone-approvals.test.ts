@@ -4,6 +4,7 @@
  * answer — each re-proved inside its own write transaction, never on a phone's word (a forged confirm:true is nothing).
  * Retry needs the exact build and plan it was pressed on, and never renews a person's fast-start window.
  */
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,13 +12,19 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { sendFinding, escalateFindingToPerson } from "../findings.js";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
+import { flowFromSteps } from "../flows.js";
+import { workflowProject } from "../workflow-edit.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
-import type { PairedDevicePrincipal } from "./daemon.js";
-import { phoneActivity, activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { PHONE_SHARED_ACTIONS } from "../chat-actions.js";
+import { PHONE_TASK_ACTIONS } from "../lead-doors.js";
+import { cardAct, cardActs, phoneAct, phoneParams } from "./phone-policy.js";
+import { PHONE_METHODS, type PairedDevicePrincipal } from "./daemon.js";
+import { PHONE_COVERAGE, observePhoneSessions, phoneActivity, activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, consumePasskeyChallenge, getPasskeyChallenge, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
+import { decisionsFlow } from "../../test/flow-decisions.js";
 import { phoneTerminal } from "../../test/phone-terminal.js";
 import { TerminalConnection } from "./terminals.js";
 import { FrameType, TerminalTag, type CompanionFrame } from "./framing.js";
@@ -25,6 +32,29 @@ import { declareNewInstallSolo } from "../install-mode.js";
 import { ownerModeSetting, setOwnerMode } from "../owner-mode.js";
 import { familyStamp } from "./list-actions.js";
 import { CompanionWorkError, createCompanionWork } from "./work.js";
+
+test("every phone method has a policy and unknown routes fail closed", () => {
+  for (const method of PHONE_METHODS) {
+    const act = phoneAct(method, {});
+    if (act !== "none") expect(Object.hasOwn(PHONE_COVERAGE, act), method).toBe(true);
+  }
+  for (const [method, params, expected] of [
+    ["task.respond", { action: "task-reply" }, "flow.task-reply"],
+    ["task.respond", { action: "release-hold" }, "flow.release-hold"],
+    ["task.scope", {}, "flow.task.scope"], ["finding.close", {}, "flow.finding.close"],
+    ["task.archive", { challenge: "bound" }, "flow.task.archive"],
+    ["task.archive", {}, "restore"], ["task.restore", {}, "restore"], ["task.delete", {}, "restore"],
+    ["task.unhold", {}, "unhold"], ["task.plan", { source: "earlier" }, "retry"],
+    ["passkey.policy", { action: "fast" }, "policy.fast"], ["passkey.policy", { minutes: 60 }, "policy"],
+    ["task.ship", { anyway: true }, "exception"], ["release.approve", {}, "release"],
+    ["chat.direct.send", { sendAnyway: true }, "policy.secret"], ["models.set.v1", {}, "policy.models"],
+  ] as const) expect(phoneAct(method, params), method).toBe(expected);
+  expect(cardAct("hold", undefined)).toBe("control");
+  for (const act of ["release", "exception", "protected", "policy", "policy.fast", "policy.secret",
+    "update.start", "update.cancel", "update.rollback"] as const) expect(PHONE_COVERAGE[act], act).toBe("live");
+  expect(new Set(Object.keys(cardActs))).toEqual(new Set([...PHONE_SHARED_ACTIONS, ...PHONE_TASK_ACTIONS]));
+  expect(() => phoneParams("unknown", {})).toThrow();
+});
 
 const T0 = new Date("2026-11-29T10:00:00.000Z");
 const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -89,6 +119,51 @@ beforeEach(() => {
 });
 afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
 
+test("a protected workflow cannot spend an ordinary session after review", async () => {
+  const phone = pairPhone("protected"), handlers = actions(), key = simulatedPasskey();
+  await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+  const asked = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+  await handlers.passkeyUnlock(phone, { coverage: 1, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()) });
+  store.upsertProject(repo, "shop", clock());
+  const definitionJson = JSON.stringify(flowFromSteps([
+    { id: "build", title: "Build", kind: "task", instructions: "Build." },
+    { id: "decide", title: "Continue?", kind: "approval" },
+    { id: "open", title: "Open it", kind: "pull-request" },
+  ]));
+  const id = String(store.createFlow({ repo, name: "Upkeep", by: "alex", definitionJson }, clock())), project = workflowProject(repo);
+  const { revision, intent } = handlers.workflowOpen(phone, { project, id }) as { revision: number; intent: { stamp: string } };
+  for (const change of [{ act: "merge" }, { act: "schedule", schedule: "daily:09:00@Europe/London" }]) {
+    const workflow = { project, id, revision, stamp: intent.stamp, change };
+    const { digest, nonce } = handlers.workflowPreview(phone, { workflow }) as { digest: string; nonce: string };
+    const review = { workflow, digest, nonce };
+    const request = await handlers.approvalChallenge(phone, { ...review, verb: "flow", action: "workflow" }) as { challenge: string };
+    expect(request).not.toMatchObject({ sessionEligible: true });
+    expect(await codeOf(() => handlers.workflowConfirm(phone, { ...review, challenge: request.challenge,
+      useFreshSession: true, idempotencyKey: KEY(change.act === "merge" ? 322 : 323) }))).toBe("passkey_step_up_required");
+  }
+  const { flow, cards } = decisionsFlow(store, repo), card = cards.owner!;
+  const { digest } = await handlers.flowCardRead(phone, { flow, card }) as { digest: string };
+  const target = { verb: "flow", action: "decide", decision: "approve", flow, card, digest };
+  const issued = await handlers.approvalChallenge(phone, target) as { challenge: string };
+  expect(issued).toMatchObject({ sessionEligible: true });
+  store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", clock());
+  const act = () => handlers.flowCardDecide(phone, { ...target, ...issued, useFreshSession: true, idempotencyKey: KEY(321) });
+  expect(await codeOf(act)).toBe("passkey_step_up_required");
+  expect(getPasskeyChallenge(store.handle, issued.challenge)?.consumedAt).toBeNull();
+  expect(await handlers.approvalChallenge(phone, target)).not.toMatchObject({ sessionEligible: true });
+});
+
+test("Ask every time refuses control aliases without a live proof", async () => {
+  const phone = pairPhone("control"), handlers = actions(), key = simulatedPasskey(), w = work();
+  const { runId: run } = taskWithRun("control");
+  await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+  store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 0, by: "alex", via: "phone", now: clock() }));
+  for (const [index, method] of ["task.pause", "task.resume", "task.stop"].entries()) {
+    const args = { task: "control", run, idempotencyKey: KEY(index), ...(index ? {} : { mode: "resume" }) };
+    expect.soft(await codeOf(() => w.call(phone, method, args))).toBe("passkey_step_up_required");
+  }
+});
+
 test("session idle, absence, dropped link, explicit lock and hard deadlines never depend on polling", async () => {
   const phone = pairPhone("sessions"), handlers = actions(), key = simulatedPasskey();
   await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
@@ -107,6 +182,8 @@ test("session idle, absence, dropped link, explicit lock and hard deadlines neve
   for (const [left, back] of [["background", "foreground"], ["disconnected", "connected"]] as const) {
     await open();
     phoneActivity(store, phone, clock(), left);
+    expect(active()).toBeNull();
+    expect(await handlers.passkeyStatus(phone)).toMatchObject({ freshUntil: null });
     clockAt += 119_999;
     phoneActivity(store, phone, clock(), back);
     expect(active()?.session).toBe(true);
@@ -119,12 +196,31 @@ test("session idle, absence, dropped link, explicit lock and hard deadlines neve
   for (let minute = 1; minute <= 60; minute++) {
     clockAt += 60_000;
     if (minute % 2) phoneActivity(store, phone, clock(), "touch");
-    else renewPasskeyLease(store, { ...phone, now: clock() });
+    else renewPasskeyLease(store, { ...phone, id: active()?.id ?? "", now: clock() });
     expect(!!active()).toBe(minute < 60);
   }
   await open();
   await handlers.passkeyLock(phone);
   expect(active()).toBeNull();
+  await open();
+  clockAt += 20_000;
+  expect(active()?.session).toBe(true);
+  clockAt--;
+  expect(active()).toBeNull();
+  let elapsed = 0;
+  const locked: string[] = [];
+  observePhoneSessions(store, { tick: () => elapsed, locked: (_, device) => locked.push(device!) });
+  await open();
+  const original = active()!.id;
+  elapsed += 900_000;
+  clockAt += 1;
+  expect(active()).toBeNull();
+  expect(locked).toEqual([phone.deviceId]);
+  await open();
+  clockAt += 60_000;
+  const before = active()!.expiresAtMs;
+  renewPasskeyLease(store, { ...phone, id: original, now: clock() });
+  expect(active()!.expiresAtMs).toBe(before);
   for (const minutes of [15, 480] as const) {
     store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes, by: "alex", via: "mac", now: clock() }));
     const ch = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
@@ -228,7 +324,7 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     }
   });
 
-  test("an irreversible answer: a forged confirm:true without the window is refused; inside it, it's answered as the phone's; reversible needs no window", async () => {
+  test("an irreversible answer: a forged confirm:true without the window is refused; inside it, it's answered as the phone's; reversible honors Ask every time", async () => {
     const phone = pairPhone("dev-q"), handlers = actions(), key = simulatedPasskey(), w = work();
     const { runId } = taskWithRun("t-q");
     const decision = store.saveDecision({ run: runId, urgency: "blocking", recap: "r", question: "Drop it?", recommendation: "drop",
@@ -240,12 +336,21 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
     await handlers.passkeyUnlock(phone, { challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()) });
     expect(await w.call(phone, "decision.answer", { decision, choice: "drop", confirm: true, idempotencyKey: KEY(11) })).toMatchObject({ choice: "drop" });
     expect(store.getDecision(decision)).toMatchObject({ state: "answered", answeredVia: "phone" });
-    // Reversible: no window needed (a new decision on another task).
     const second = taskWithRun("t-q2");
     const easy = store.saveDecision({ run: second.runId, urgency: "blocking", recap: "r", question: "Which?", recommendation: "a",
       options: [{ id: "a", label: "A", consequence: "a", reversible: true }] }, clock());
     store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 0, by: "alex", via: "phone", now: clock() }));
-    expect(await w.call(phone, "decision.answer", { decision: easy, choice: "a", idempotencyKey: KEY(12) })).toMatchObject({ choice: "a" });
+    const params = { decision: easy, choice: "a", idempotencyKey: KEY(12) };
+    expect(await codeOf(() => w.call(phone, "decision.answer", params))).toBe("passkey_step_up_required");
+    const body = JSON.stringify(params), salt = "s".repeat(32);
+    const digest = createHash("sha256").update([salt, "decision.answer", body].join("\n")).digest("hex");
+    const { challenge } = await handlers.approvalChallenge(phone, { verb: "policy", action: "phone", digest }) as { challenge: string };
+    const phoneAct = { body, salt, challenge, assertion: assertionPayload(key, challenge, handle()) };
+    const send = (body: string) => w.call(phone, "decision.answer", phoneParams("decision.answer", { phoneAct: { ...phoneAct, body } }));
+    expect(await codeOf(() => send(body + " "))).toBe("passkey_step_up_required");
+    expect(await send(body)).toMatchObject({ choice: "a" });
+    expect(await send(body)).toMatchObject({ choice: "a" });
+    expect(activePasskeyLease(store, phone.deviceId, phone.accountName, clock())).toBeNull();
   });
 
   test("the window lapses server-side: an act after it is refused even though the phone unlocked earlier", async () => {
@@ -263,7 +368,10 @@ describe("acts a phone may do only while its approvals are unlocked (re-proved i
 
 describe("retry from the phone", () => {
   test("needs the exact build and plan it was pressed on, and never renews a person's fast-start window", async () => {
-    const phone = pairPhone("dev-r"), w = work();
+    const phone = pairPhone("dev-r"), w = work(), handlers = actions(), key = simulatedPasskey();
+    await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+    const { challenge } = await handlers.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await handlers.passkeyUnlock(phone, { coverage: 1, challenge, assertion: assertionPayload(key, challenge, handle()) });
     const { refId, runId, digest } = taskWithRun("t-fail");
     store.finishRun(runId, { outcome: "failed", reason: "test timeout", now: clock() });
     store.handle.prepare("UPDATE task SET state = 'failed' WHERE id = ?").run("t-fail");
@@ -301,14 +409,14 @@ describe("the window's bounds (Codex final #2, #3, #4)", () => {
     const { phone } = await unlockedPhone(15);
     const openedAt = clockAt;
     clockAt = openedAt + 10 * 60_000;
-    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    renewPasskeyLease(store, { ...phone, id: activePasskeyLease(store, phone.deviceId, "alex", clock())!.id, now: clock() });
     expect(expiresAt(phone.deviceId)).toBe(openedAt + 25 * 60_000);
     clockAt = openedAt + 20 * 60_000;
-    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    renewPasskeyLease(store, { ...phone, id: activePasskeyLease(store, phone.deviceId, "alex", clock())!.id, now: clock() });
     // Not +35: the window can't run past twice its 15 minutes from the passkey that opened it.
     expect(expiresAt(phone.deviceId)).toBe(openedAt + 30 * 60_000);
     clockAt = openedAt + 29 * 60_000;
-    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    renewPasskeyLease(store, { ...phone, id: activePasskeyLease(store, phone.deviceId, "alex", clock())!.id, now: clock() });
     clockAt = openedAt + 30 * 60_000;
     expect(activePasskeyLease(store, phone.deviceId, "alex", clock())).toBeNull();
   });
@@ -331,7 +439,7 @@ describe("the window's bounds (Codex final #2, #3, #4)", () => {
     const openedAt = clockAt;
     expect(expiresAt(phone.deviceId)).toBe(openedAt + 60_000);
     clockAt += 30_000;
-    renewPasskeyLease(store, { deviceId: phone.deviceId, accountName: "alex", now: clock() });
+    renewPasskeyLease(store, { ...phone, id: activePasskeyLease(store, phone.deviceId, "alex", clock())!.id, now: clock() });
     expect((expiresAt(phone.deviceId) ?? Infinity) <= openedAt + 2 * 60_000).toBe(true);
   });
 
@@ -420,6 +528,33 @@ test("task filing actions need the phone window, current family and a distinct r
   expect(escalateFindingToPerson(store, finding.id, "alex", "Round down?", clock()).ok).toBe(true);
   await once("finding.close", { finding: finding.id, round: finding.round, note: "Round down." }, 15);
   await once("task.archive", { stamp: familyStamp(store, other, r => r === repo) }, 16);
+
+  clockAt += 60_000; // The preceding restore loop exhausted this minute’s write allowance.
+  const filing = (index: number) => ({ task: other, stamp: familyStamp(store, other, r => r === repo), idempotencyKey: KEY(index) });
+  const confirm = async (method: string, params: ReturnType<typeof filing>) => {
+    const body = JSON.stringify(params), salt = "f".repeat(32);
+    const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
+    const { challenge } = await a.approvalChallenge(every, { verb: "policy", action: "phone", digest }) as { challenge: string };
+    const phoneAct = { body, salt, challenge, assertion: assertionPayload(key, challenge, handle()) };
+    return w.call(every, method, phoneParams(method, { phoneAct }));
+  };
+  await expect(w.call(every, "task.restore", filing(17))).rejects.toMatchObject({ live: true });
+  expect(await confirm("task.restore", filing(17))).toMatchObject({ ok: true });
+  expect(activePasskeyLease(store, every.deviceId, "alex", clock())).toBeNull();
+
+  store.transact(() => setPhoneApprovalPolicy(store, { deviceId: every.deviceId, minutes: 15, by: "alex", via: "mac", now: clock() }));
+  const opened = await a.approvalChallenge(every, { verb: "unlock", coverage: 1 }) as { challenge: string };
+  await a.passkeyUnlock(every, { coverage: 1, challenge: opened.challenge, assertion: assertionPayload(key, opened.challenge, handle()) });
+  const edit = filing(18);
+  const ask = await a.approvalChallenge(every, { verb: "flow", action: "task.archive", ...edit }) as { challenge: string };
+  expect(ask).toMatchObject({ sessionEligible: true });
+  const archive = { ...edit, challenge: ask.challenge, assertion: { useFreshSession: true } };
+  expect(await w.call(every, "task.archive", archive)).toMatchObject({ ok: true });
+  expect(getPasskeyChallenge(store.handle, ask.challenge)?.consumedAt).toBe(clock().toISOString());
+  expect(await w.call(every, "task.restore", filing(19))).toMatchObject({ ok: true });
+  store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", clock());
+  await expect(w.call(every, "task.delete", filing(20))).rejects.toMatchObject({ live: true });
+  expect(await confirm("task.delete", filing(20))).toMatchObject({ ok: true });
 });
 
 describe("one terminal approval per writer", () => {
