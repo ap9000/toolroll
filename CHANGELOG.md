@@ -5,6 +5,25 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## Unreleased
+
+### New
+
+- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
+- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
+  GPT-6.3 Astra offers Persistent when Codex lists it.
+
+### Fixed
+
+- **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
+- **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
+- **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
+  and a question stays with its answer.
+- **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages, tries a slow project folder
+  again and carries on after a bad tool call.
+- **Claude can plan tasks again.** Read-only tasks on Mac use the current sign-in. If setup fails, another task
+  can check the sign-in right away. Setup errors show the last error instead of an npm warning.
+
 ## 0.9.262 — 2026-12-28
 
 Watch terminals from your iPhone without setting anything up, follow live work above the message box, and archive
@@ -12,9 +31,6 @@ several threads at once.
 
 ### New
 
-- **Agent coverage.** See [Agent use cases](docs/USE_CASES.md) for tested features and known gaps by agent.
-- **Choose Lead effort.** In Settings, choose how long the Lead works on a reply for all projects or one project.
-  GPT-6.3 Astra offers Persistent when Codex lists it.
 - **Archive several threads.** On iPhone, hold a row in For you or Threads, select more, then tap Archive.
   The old hold menu moved to More when one row is selected. Find archived chats in Threads → More → Show archived.
 - **Live work in chat.** On iPhone and Mac, expand the shelf above your message to follow tasks and direct chats,
@@ -29,14 +45,6 @@ several threads at once.
 
 ### Fixed
 
-- **Tool sign-ins.** Checks renew expired sign-ins. If refused, sign in again in Settings → Integrations.
-- **Tool diagnostics.** Toolroll’s own tool failures now appear in agent settings and stay out of Needs you.
-- **Crew updates stay in order.** Reading one on any device marks it read on the others. Earlier messages load once,
-  and a question stays with its answer.
-- **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages, tries a slow project folder
-  again and carries on after a bad tool call.
-- **Claude can plan tasks again.** Read-only tasks on Mac use the current sign-in. If setup fails, another task
-  can check the sign-in right away. Setup errors show the last error instead of an npm warning.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
