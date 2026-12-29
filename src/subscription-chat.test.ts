@@ -114,8 +114,32 @@ describe("subscription chat's isolated harness adapter", () => {
     ] } });
     expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 33000)] })))
       .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringMatching(/32 KB.*page_edit/), args: {} }] } });
-    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 65536)] })))
-      .toMatchObject({ ok: false, problem: "over-size" });
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [page("page_create", 65536), page("page_write", 100)] })))
+      .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringMatching(/32 KB.*page_edit/), args: {} }, { name: "page_write" }] } });
+    const bad = { id: "bad", name: "use_tool", argumentsJson: '{"name":"page_write","input":' + page("page_write", 12000).argumentsJson + ',"input":{}}' };
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [bad] })))
+      .toMatchObject({ ok: true, answer: { calls: [{ refusal: expect.stringContaining("malformed"), args: {} }] } });
+  });
+
+  test("two full Page calls and full text fit through both JSON layers up to the exact envelope boundary", () => {
+    const calls = ["page_create", "page_write"].map((name, index) => {
+      const id = "p" + index, args = { body: "" };
+      const room = 32768 - Buffer.byteLength(JSON.stringify({ id, name, args }));
+      args.body = "\\".repeat(Math.floor(room / 2)) + "a".repeat(room % 2);
+      expect(Buffer.byteLength(JSON.stringify({ id, name, args }))).toBe(32768);
+      return { id, name, argumentsJson: JSON.stringify(args) };
+    });
+    const output = JSON.stringify({ text: "\u0001".repeat(8192), calls });
+    const overhead = JSON.stringify({ text: "", calls: Array(4).fill({ id: "", name: "", argumentsJson: "" }) }).length;
+    const edge = output.padEnd(2 * 65536 + 6 * 8192 + overhead);
+    expect(parseSubscriptionLeadAnswer(edge)).toMatchObject({ ok: true, answer: { calls: calls.map(call => ({
+      name: call.name, args: JSON.parse(call.argumentsJson),
+    })) } });
+    expect(parseSubscriptionLeadAnswer(edge + " ")).toEqual({ ok: false, problem: "over-size" });
+    const extra = { id: "next", name: "recap", argumentsJson: "{}" };
+    expect(parseSubscriptionLeadAnswer(JSON.stringify({ text: "", calls: [...calls, extra] }))).toMatchObject({
+      ok: true, answer: { calls: [{ name: "page_create" }, { name: "page_write" }, { refusal: expect.stringContaining("together") }] },
+    });
   });
 
   test("Codex runs ephemerally in a deleted empty directory with tools, web, apps, rules, and credential env disabled", async () => {

@@ -68,6 +68,7 @@ import { releaseFactsOf, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS 
 import type { VerifiedApprover } from "./principal.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
+import { SECRET_PATTERNS } from "./secret-shapes.js";
 import { readDisplayArtifact, readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
@@ -3896,11 +3897,17 @@ const taskFields: Partial<Record<LeadToolName, string[]>> = {
   list_roadmap: ["columns.*.items.*.linkedTasks.*.taskId"],
 };
 
+// In an ID an underscore can delimit a credential and also be part of it.
+const ID_SECRETS = SECRET_PATTERNS.map(({ pattern }) =>
+  new RegExp(pattern.source.replaceAll("\\b", "(?:(?<![A-Za-z0-9])|(?![A-Za-z0-9]))"), pattern.flags));
+
 function leadIdentifier(id: string, view: LeadViewContext, chat = false): string {
-  if (!honest(id, 200) || !/^[a-z0-9][a-z0-9._-]*$/i.test(id) || scanForSecrets(id.replaceAll("_", " ")).length) return "[redacted]";
-  const checked = chat && /^[a-f0-9]{32}$/.test(id) ? "" : id;
-  if (redactForLead(checked, { repos: [], names: view.names }) !== checked ||
-      view.names.some(name => name.length >= 2 && id.toLowerCase().split(/[._-]/).includes(name.toLowerCase()))) return "[redacted]";
+  if (!honest(id, 200) || !/^[a-z0-9][a-z0-9._-]*$/i.test(id) || ID_SECRETS.some(pattern => pattern.test(id))) return "[redacted]";
+  if (/[0-9a-f]{32,}/i.test(id) && !(chat && /^[a-f0-9]{32}$/.test(id))) return "[redacted]";
+  for (const name of view.names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (name && new RegExp("(?:^|[._-])" + escaped + "(?=$|[._-])", "i").test(id)) return "[redacted]";
+  }
   return id;
 }
 

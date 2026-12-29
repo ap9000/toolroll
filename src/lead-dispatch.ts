@@ -9,7 +9,7 @@ import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
 import { redactSecretAssignments } from "./builder.js";
 import { deterministicJson } from "./canonical-json.js";
 import { preparePluginInstallAction } from "./chat-actions.js";
-import { LEAD_TOOL_RESULT_CAP_BYTES, LEAD_USE_TOOL } from "./converse.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES, LEAD_USE_TOOL, REFUSED_LEAD_TOOL, unwrapLeadCall, type LeadToolCall, type LeadHistoryMessage } from "./converse.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import { folderAnswers, scopedFolderIdentities, FolderUnavailable } from "./folder-gate.js";
@@ -20,7 +20,7 @@ import { QUICK_READ_TOOLS } from "./lead-route.js";
 import { executeLocalInstantProposal } from "./lead-doors.js";
 import { teamRoomOf } from "./lead-people.js";
 import { LEAD_FOLDER_UNAVAILABLE, leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
-import { executeLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { executeLeadTool, isLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
 // Code
 import { hasCodeReadAccess } from "./lead-code.js";
 import { runLeadCodeOffLoop, type LeadCodeOffLoopOptions } from "./lead-code-off-loop.js";
@@ -67,13 +67,30 @@ type LeadDispatchTurn<Ended> = {
 
 type LeadDispatcher<Ended> = {
   /** One call, start to finish: what the model reads back, or how the turn ended while it waited. */
-  call: (call: LeadDispatchCall, at: { step: number; index: number; advertised: ReadonlySet<string> }) => Promise<{ result: string } | { ended: Ended }>;
+  call: (call: LeadDispatchCall, at: { step: number; index: number; advertised: ReadonlySet<string> }) => Promise<{ result: string; refused?: true } | { ended: Ended }>;
   reads: () => number;
   changed: () => boolean;
   /** A page shown this turn (show_control): a reply may say it links one. */
   shownControl: () => boolean;
   finished: readonly LeadLiveTool[];
 };
+
+export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readonly LeadHistoryMessage[], steps: number): LeadToolCall[] {
+  const usedIds = new Set(history.flatMap(entry => entry.role === "assistant" ? entry.calls.map(call => call.id) : []));
+  return calls.map((one, index) => {
+    let id = one.id;
+    if (usedIds.has(id) || (one.refusal && id.startsWith("invalid-"))) {
+      let suffix = index;
+      do { id = "invalid-" + steps + "-" + suffix++; } while (usedIds.has(id) || calls.some(call => call.id === id));
+    }
+    usedIds.add(id);
+    const meant = unwrapLeadCall(one);
+    if (!one.refusal && isLeadTool(meant.name)) return { ...meant, id };
+    const refusal = one.refusal ?? (one.name === LEAD_USE_TOOL.name
+      ? "Nothing ran: `name` must be a tool's exact name." : "That tool isn't available. Use find_tools to check the name.");
+    return { id, name: REFUSED_LEAD_TOOL, args: {}, refusal };
+  });
+}
 
 type LeadDispatchCall = { refusal?: string; name: string; args: Record<string, unknown> };
 
@@ -124,7 +141,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
   const call: LeadDispatcher<Ended>["call"] = async (call, { step, index, advertised }) => {
     // Position within this turn is unique even if a provider reuses call ids.
     const progressId = `${turnId}:${step}:${index}`;
-    let label = leadToolLabel(call.name);
+    let label = call.refusal ? "Checking the tool call" : leadToolLabel(call.name);
     let projectName: string | undefined;
     let thing: { thing?: string } = {};
     if (advertised.has(call.name) && (call.name === "get_project_context" || call.name === "get_code_map")) {
@@ -138,12 +155,12 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         }
       }
     }
-    progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: { ...callWords(call.name, projectName), ...thing } });
+    progress({ kind: "tool", turn: turnId, step, id: progressId, label, ...(call.refusal ? {} : { words: { ...callWords(call.name, projectName), ...thing } }) });
     if (call.refusal) {
       const outcome = { state: "failed" as const, reason: "The tool call was too large or invalid." };
       if (turn.watched) finished.push({ id: progressId, label, ...outcome });
       progress({ kind: "tool-result", turn: turnId, step, id: progressId, label, outcome });
-      return { result: capped({ ok: false, message: call.refusal }) };
+      return { result: capped({ ok: false, message: call.refusal }), refused: true };
     }
     // A registered tool this request did not advertise is refused before it is read or run (the only production
     // caller of executeLeadTool). It loads for the next step, as if find_tools had been asked for it, and the reply goes on.
@@ -350,7 +367,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       const blanked = (_: string, value: unknown) => typeof value === "string" ? redactSecretAssignments(redactSecretLines(value, scanForSecrets(value))) : value;
       const args = JSON.stringify(call.args, blanked).slice(0, 1500);
       const result = JSON.stringify(outcome.ok ? outcome.body : null, blanked)?.slice(0, 2000) ?? null;
-      process.stderr.write(`mate-trace ${JSON.stringify({ turn: turnId, step, tool: call.name, args: args.length < 1500 ? call.args : args, ok: outcome.ok, ...(outcome.ok ? { result } : { message: outcome.message }) }, blanked)}\n`);
+      process.stderr.write(`mate-trace ${JSON.stringify({ turn: turnId, step, tool: call.name, args: !outcome.ok ? {} : args.length < 1500 ? call.args : args, ok: outcome.ok, ...(outcome.ok ? { result } : { message: outcome.message }) }, blanked)}\n`);
     }
     return { result: capped(toolPayload) };
   };

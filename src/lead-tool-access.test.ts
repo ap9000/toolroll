@@ -19,6 +19,7 @@ import { LEAD_TOOL_CALL_DEPTH, parseLeadProviderWrapper, unwrapLeadCall } from "
 import { createLeadDispatcher } from "./lead-dispatch.js";
 import { leadToolLabel } from "./lead-progress.js";
 import { QUICK_READ_TOOLS } from "./lead-route.js";
+import { seedMap } from "../test/code-map-seed.js";
 import { fileTaskProposal } from "./proposal.js";
 import { executeLeadTool, findLeadTools, leadViewContextFor, LEAD_CORE_TOOLS, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { callWords } from "./lead-words.js";
@@ -115,6 +116,12 @@ test("the console still answers while two Lead reads share the rest of a step's 
 });
 
 test("all project read contracts survive a closed gate and only the named project gets a second look", async () => {
+  store.upsertProject("/repo/beta", "beta", NOW);
+  store.upsertProject("/repo/alpha", "alpha", NOW, { remoteUrl: "https://git.example/repo.git" });
+  seedMap(store, "/repo/alpha", { "index.ts": { names: ["main"] } }, NOW);
+  const standing = verifyApproverStanding(store, who.name, who.generation, ["/repo/beta", "/repo/alpha"]);
+  if (!standing.ok) throw Error(standing.reason);
+  who = standing.who;
   const looks: string[][] = [];
   const { read } = folderStep(request => {
     if (request.op === "identities") looks.push([...request.paths]);
@@ -130,14 +137,14 @@ test("all project read contracts survive a closed gate and only the named projec
   for (const { name, inputSchema } of LEAD_TOOL_SCHEMAS) {
     if (!QUICK_READ_TOOLS.has(name) && !otherReads.includes(name)) continue;
     if (!(inputSchema as Shape).properties?.repo) continue;
-    const args = { repo: "r1", ...extra[name] };
+    const args = { repo: "r2", ...extra[name] };
     expect(parseContract(LEAD_TOOL_INPUTS[name as keyof typeof LEAD_TOOL_INPUTS] as never, args).ok, name).toBe(true);
     const result = await read(name, args);
     expect(result.message, name).not.toBe(generic);
     if (["get_skills", "get_project_knowledge", "get_project_context", "page_read", "page_list",
       "canvas_list_screens", "canvas_read_pins", "list_files", "search_code", "read_code"].includes(name)) {
       expect(result, name).toEqual({ ok: false, message: folderMessage });
-    }
+    } else expect(result.ok, name + ": " + result.message).not.toBe(false);
     if (name === "list_tasks") expect(result.tasks).toEqual([]);
     seen.add(name);
   }
@@ -208,7 +215,7 @@ test("a draft never replays, and a failed read shares only this step's look", as
   expect(await read("show_control", { control: "skills", repo: "r1" })).toEqual({ ok: false, message: folderMessage });
   expect(drafts).toEqual(["control"]);
   expect(deadlines).toEqual([]);
-  const both = await Promise.all([read("get_project_knowledge"), read("get_skills")]);
+  const both = [await read("get_project_knowledge"), await read("get_skills")];
   expect(both).toEqual(Array(2).fill({ ok: false, message: folderMessage }));
   expect(deadlines).toEqual([4_000]);
   await read("get_project_knowledge", { repo: "r1" }, 2);
@@ -244,7 +251,11 @@ test("unexpected failures log one bounded diagnostic without arguments, secrets 
 test("only admitted IDs survive the filter, never a lookalike title, account, credential or foreign task", () => {
   const secret = "AKIAABCDEFGHIJKLMNOP";
   const outside = "foreign-unlisted-id";
-  for (const id of ["build-alpha-a", "build-alex-stage", "task-" + secret, outside]) {
+  const accounts = ["pat-ops", "pat.ops", "pat_ops"];
+  for (const account of accounts) store.saveApprover(account, "fixture", NOW);
+  const hidden = [...accounts, "b".repeat(32), "ghp_" + "Z".repeat(36), "sk_live_" + "Y".repeat(24),
+    "whsec_" + "Z".repeat(24), "AIza" + "z_".repeat(17) + "z", "sk-" + "X_".repeat(16)].map(part => "t_" + part + "_1");
+  for (const id of ["build-alpha-a", "build-alex-stage", "task-" + secret, outside, ...hidden]) {
     const repo = id === outside ? "/repo/other" : "/repo/alpha";
     expect(fileTaskProposal(store, { id, title: "build-alpha-a /Users/person/file alex", repo, filedVia: "cli" }, NOW).ok).toBe(true);
   }
@@ -253,7 +264,12 @@ test("only admitted IDs survive the filter, never a lookalike title, account, cr
   store.recordAction({ taskId: "/Users/person/file", repo: "/repo/alpha", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
   store.recordAction({ taskId: outside, repo: "/repo/other", actor: who.name, runId: null, action: "fixture", outcome: "done", source: "work", at: NOW.toISOString() });
   const ctx = { store, who, step: 1, now: NOW, readDecisions: new Map(), draft: () => null };
-  const list = executeLeadTool(ctx, "list_tasks", {});
+  for (const task of hidden) {
+    const result = executeLeadTool(ctx, "get_task", { task });
+    expect(result).toMatchObject({ ok: true, body: { root: "[redacted]", currentExecution: "[redacted]" } });
+    expect(JSON.stringify(result)).not.toContain(task);
+  }
+  const list = executeLeadTool(ctx, "list_tasks", { limit: 50 });
   expect(list).toMatchObject({ ok: true, body: { tasks: expect.arrayContaining([
     expect.objectContaining({ task: "build-alpha-a", title: "build-[path]-a [path] [approver]" }),
   ]) } });

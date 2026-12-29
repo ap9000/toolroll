@@ -870,6 +870,17 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
       usage: { input_tokens: 10, output_tokens: 1 },
     })))).toMatchObject({ ok: false, problem: "bad-stop-reason" });
 
+    const omitted = parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
+      choices: [{ message: { content: null, tool_calls: [
+        { id: "a", function: { name: "recap" } }, { id: "b", type: "function", function: { name: "list_repos" } },
+        { id: "c", function: { name: "recap", arguments: null } }, { id: "d", type: "other", function: { name: "recap" } },
+      ] } }], usage: { prompt_tokens: 10, completion_tokens: 10 },
+    })));
+    expect(omitted.ok && omitted.answer.calls).toEqual([
+      { id: "a", name: "recap", args: {} }, { id: "b", name: "list_repos", args: {} },
+      expect.objectContaining({ refusal: expect.any(String) }), expect.objectContaining({ refusal: expect.any(String) }),
+    ]);
+
     // Lead wrapper (OpenRouter): length -> max_tokens; content_filter / message.refusal -> refusal.
     expect(parseLeadProviderWrapper("openrouter-api", Buffer.from(JSON.stringify({
       choices: [{ finish_reason: "length", message: { content: "cut off", tool_calls: [{ id: "c1", function: { name: "recap", arguments: "{broken" } }] } }],

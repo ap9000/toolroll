@@ -295,6 +295,11 @@ export type LeadAsk = { turn: number; thread: number; question: string; options:
 export const LEAD_ASK_OTHER = "Something else";
 /** How long the question's buttons work, on every channel. */
 export const LEAD_ASK_TTL_MS = 7 * 86_400_000;
+// Place automatic replies at their turn start while keeping delivery timestamps for unread marks.
+// Bind the activity prefix so a WITH query is still counted as a read.
+export const LEAD_DISPLAY_TIME = `CASE WHEN m.role='assistant' AND m.activity GLOB ?
+  THEN COALESCE((SELECT t.created_at FROM mate_turn t WHERE t.id=m.turn AND t.thread=m.thread), m.created_at)
+  ELSE m.created_at END`;
 export const AUTOMATIC_LEAD_WORK = JSON.stringify({ v: 1, ms: 0, parts: [], automatic: true });
 /** What a turn the lead starts itself for automatic crew updates says in the owner's place (lead-follow.ts): never their answer. */
 export const LEAD_FOLLOW_MESSAGE = "Automatic crew update: read the saved results, decisions, and stalls, then take the next step you are allowed to take and tell me what needs attention. Do not rerun finished work.";
@@ -13301,11 +13306,11 @@ export class Store {
     const automatic = "Automatic update";
     return this.mapAll(
       `WITH visible AS (
-        SELECT id, turn, created_at FROM lead_message
+        SELECT id, turn, ${LEAD_DISPLAY_TIME} AS display_at FROM lead_message m
         WHERE thread = ?
           AND NOT (role = 'operator' AND (coalesce(activity, '') = ?
             OR (turn IS NOT NULL AND pending = 0 AND activity IS NULL AND text = ?)))
-        ORDER BY created_at DESC, id DESC LIMIT ?
+        ORDER BY display_at DESC, id DESC LIMIT ?
       )
       SELECT * FROM lead_message
       WHERE id IN (SELECT id FROM visible)
@@ -13314,7 +13319,7 @@ export class Store {
            AND turn IN (SELECT turn FROM visible WHERE turn IS NOT NULL))
       ORDER BY created_at ASC, id ASC`,
       readLeadMessageRow,
-      thread, automatic, LEAD_FOLLOW_MESSAGE, limit, thread, automatic, LEAD_FOLLOW_MESSAGE,
+      automatic + "*", thread, automatic, LEAD_FOLLOW_MESSAGE, limit, thread, automatic, LEAD_FOLLOW_MESSAGE,
     );
   }
 

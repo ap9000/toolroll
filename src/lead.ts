@@ -22,7 +22,7 @@ import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
 import { Buffer } from "node:buffer";
 import { withActor } from "./actor.js";
 import { PHONE_ORIGIN_GONE, phoneOriginStands } from "./companion/chat-origin.js";
-import { createLeadDispatcher } from "./lead-dispatch.js";
+import { createLeadDispatcher, prepareLeadCalls } from "./lead-dispatch.js";
 import {
   markJoinedMessagesSent,
   notifyPhoneAnswersForTurn,
@@ -71,8 +71,8 @@ import {
   settleWithCache,
   subscriptionCredentialKey,
   supportsAnthropicDeferredTools,
-  unwrapLeadCall,
-  LEAD_USE_TOOL,
+  leadAssistantEntry,
+  LEAD_USE_TOOL, REFUSED_LEAD_TOOL,
   type LeadEffort,
   type LeadHistoryMessage,
   type LeadImageAttachment,
@@ -83,7 +83,7 @@ import { scanForSecrets } from "./evidence.js";
 import { LEAD_CONTRACT } from "./lead-contract.js";
 import { livePin, reconcileStaleChatPricePin } from "./model-catalog.js";
 import { renderStandingDirectionsPrompt } from "./standing-directions.js";
-import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, isLeadTool, leadTaskIdentifier, leadViewContextFor, projectLabelForLead, redactForLead } from "./lead-tools.js";
+import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOL_SCHEMAS, leadTaskIdentifier, leadViewContextFor, projectLabelForLead, redactForLead } from "./lead-tools.js";
 import {
   composeSubscriptionFollowUpMessage,
   composeSubscriptionLeadPrompt,
@@ -1692,12 +1692,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       return malformed("reportedCostUsd" in result ? result.reportedCostUsd : null);
     }
-    const answer: LeadProviderAnswer = { ...result.answer, calls: result.answer.calls.map(one => {
-      const meant = unwrapLeadCall(one);
-      // A name that is no tool stays a `use_tool` call, which the dispatcher refuses and the model can correct.
-      return isLeadTool(meant.name) ? meant : one.name === LEAD_USE_TOOL.name ? one
-        : { id: one.id, name: LEAD_USE_TOOL.name, args: {}, refusal: "That tool isn't available. Use find_tools to check the name." };
-    }) };
+    const answer = { ...result.answer, calls: prepareLeadCalls(result.answer.calls, history, steps) };
     const halted = answer.stopReason === "refusal" || answer.stopReason === "max_tokens" || answer.stopReason === "schema_enforcement_failed";
     // The streamed reply's finished narration beside tool calls, once, secret-checked whole.
     // Final answers (calls.length === 0) are recorded once below after repair/shorten/secret checks so `answer: true`
@@ -1799,13 +1794,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       });
     }
 
-    const assistantEntry = (calls: typeof answer.calls, textOverride?: string): LeadHistoryMessage => ({
-      role: "assistant",
-      text: textOverride ?? answer.text,
-      calls,
-      ...(answer.thinking === undefined ? {} : { thinking: answer.thinking }),
-      ...(answer.assistantBlocks === undefined ? {} : { blocks: answer.assistantBlocks }),
-    });
     if (answer.calls.length === 0) {
       if (answer.text.trim() === "") return fail("malformed-reply", LEAD_FAILURE_COPY.empty, false);
       // "Here's the screenshot" with nothing attached or linked: one repair step to attach it or drop the claim; never the claim alone.
@@ -1818,7 +1806,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         repaired = true;
         nextReason = "repair";
         const repairPrompt = deliverableRepair(claim);
-        history.push(assistantEntry([]));
+        history.push(leadAssistantEntry(answer, []));
         history.push({ role: "operator", text: repairPrompt });
         pendingSubToolResults = [];
         pendingSubOperatorFollowUp = repairPrompt;
@@ -1835,7 +1823,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         shortened = true;
         nextReason = "shorten";
         const shortenPrompt = shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]);
-        history.push(assistantEntry([]));
+        history.push(leadAssistantEntry(answer, []));
         history.push({ role: "operator", text: shortenPrompt });
         pendingSubToolResults = [];
         pendingSubOperatorFollowUp = shortenPrompt;
@@ -1853,7 +1841,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         if (beforeJoin !== null) return beforeJoin;
         const joined = tryJoinAtBoundary();
         if (joined.length > 0) {
-          history.push(assistantEntry([], candidate));
+          history.push(leadAssistantEntry(answer, [], candidate));
           for (const one of joined) history.push({ role: "operator", text: one.text });
           pendingJoinedToSend.push(...joined);
           repaired = false;
@@ -1869,7 +1857,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       break;
     }
     if (answer.calls.length > LEAD_MAX_CALLS_PER_STEP) return fail("malformed-reply", LEAD_FAILURE_COPY.unusable, false);
-    history.push(assistantEntry(answer.calls));
+    if (answer.calls.some(call => hasSecretInDecodedValue(call.args))) return fail("secret-refused", LEAD_FAILURE_COPY.secretRead, false);
+    const replay: typeof answer.calls = [];
+    const results: typeof pendingSubToolResults = [];
     const foundBeforeStep = direct ? new Set(findTools.found) : null;
     for (const [index, call] of answer.calls.entries()) {
       if (index > 0) {
@@ -1881,10 +1871,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         : await dispatcher.call(call, { step: steps, index, advertised: advertisedNames });
       if ("ended" in handled) return handled.ended;
       const resultJson = handled.result;
-      history.push({ role: "tool", callId: call.id, name: call.name, result: resultJson });
-      pendingSubToolResults.push({ callId: call.id, name: call.name, result: resultJson });
+      const saved = handled.refused ? { id: call.id, name: REFUSED_LEAD_TOOL, args: {} } : call;
+      replay.push(saved);
+      results.push({ callId: saved.id, name: saved.name, result: resultJson });
       persistWork(true);
     }
+    history.push(leadAssistantEntry(answer, replay));
+    for (const result of results) history.push({ role: "tool", ...result });
+    pendingSubToolResults = results;
     // After tools run, emit a deterministic DATA DELTA only when state actually changed since the last snapshot;
     // Step 1's full DATA stays byte-identical and unchanged steps append zero bytes.
     const freshSnapshot = buildContextSnapshot(clock(), admitted.messageId);
@@ -1937,7 +1931,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       || store.handle.prepare("SELECT 1 FROM lead_turn_page_ref WHERE turn=? LIMIT 1").get(turnId);
     if (!post) return store.finalizeLeadTurn(turnId, started.generation, { ...outcome, quietWork: checkpointWork() }, now);
     if (!stillOurs()) return false;
-    store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: message, activity: automaticTitle() }, now);
+    store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: message, activity: automaticTitle() }, new Date(turnStartedAt));
     if (!postAnswer()) throw Error("Crew update lost its turn.");
     for (const change of news.changed) store.recordAction({ ...change, at: now.toISOString(), source: "work" });
     return true;

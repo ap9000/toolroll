@@ -19,9 +19,11 @@ import {
   WILL_BE_READ_NEXT,
   cancelFallenJoinedPhoneWork,
   stoppedTurnHistoryText,
-  takeJoinableMessages,
+  takeJoinableMessages, unregisterRunningLeadTurn,
   type RunningTurnJoinMeta,
 } from "./lead-join.js";
+import { readTimeline } from "./chat-v2/timeline.js";
+import { displayLeadMessages } from "./lead-display.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
 import { createPersonalQueueRuntime } from "./lead-queue-runtime.js";
@@ -33,7 +35,7 @@ import { addApprover, machineActing } from "./scope.js";
 import type { ChatEnablement, LiveTurn } from "./server/chat-projection.js";
 import { chatSnapshot } from "./server/live.js";
 import {
-  LEAD_STOPPED_NOTICE,
+  LEAD_STOPPED_NOTICE, LEAD_FOLLOW_MESSAGE,
   openStore,
   type ChatConfig,
   type LeadSession,
@@ -754,7 +756,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(ranOrder[4]).toBe("Plain follow-up behind attachments");
   });
 
-  test("automatic updates never take a person's message and a waiting message says why while it runs", async () => {
+  test.each([true, false])("a crew post precedes the queued question and its answer, with live registration %s", async registered => {
     const cfg = SUB_CONFIG("claude-subscription");
     store.setChatConfig(cfg, "alex", T0);
     const queue = new PersonalQueue(store);
@@ -766,22 +768,73 @@ for await (const line of createInterface({ input: process.stdin })) {
     const subscriptionRunner: SubscriptionLeadRunner = async req => {
       steps++;
       if (steps === 1) {
+        clockMs += 2000;
+        const live = store.liveLeadTurnFor("alex")!;
+        if (!registered) unregisterRunningLeadTurn(live.id, live.generation);
         const queued = enqueue(queue, alex, session, thread, "User message during automatic update", 70);
+        const stale = {
+          turnId: live.id, generation: live.generation, approver: "alex", approverGeneration: alex.generation,
+          session: session.id, thread: thread.id, ceilingDigest: alex.ceilingDigest, provider: cfg.provider,
+          model: cfg.model, stepModel: cfg.model, isQuick: false, channel: "console", automatic: false, context: null,
+        };
+        expect(takeJoinableMessages(store, { who: alex, meta: stale, now: clock() })).toEqual([]);
         userMsgId = queued.message;
         expect(queued.error).toBe("Waiting: Waiting for automatic update to finish");
         return { ok: true, answer: { text: "", calls: [{ id: "a1", name: "list_repos", args: {} }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
       }
       expect(req.history.some(h => h.role === "operator" && h.text.includes("User message during automatic update"))).toBe(false);
+      clockMs += 3000;
       return { ok: true, answer: { text: "Automatic update summary.", calls: [], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
     };
 
     const outcome = await runLeadTurn({
       store, who: alex, session, thread, config: cfg, key: null,
-      message: "Summarize updates", automatic: true, updateTasks: ["t-1"],
+      message: LEAD_FOLLOW_MESSAGE, automatic: true, updateTasks: ["t-1"],
+      crewFacts: [{ task: "t-1", active: "t-1", state: "stalled", result: null, checks: null, run: null, action: null, decision: null }],
       subscriptionRunner, clock,
     });
     expect(outcome).toMatchObject({ ok: true, steps: 2 });
     expect(queue.get(userMsgId)).toMatchObject({ status: "queued", turnId: null });
+    const post = store.listLeadMessages(thread.id, 10).at(-1)!;
+    expect(post).toMatchObject({ role: "assistant", createdAt: clock().toISOString() });
+    expect(displayLeadMessages(store.listLeadMessages(thread.id, 10)).map(m => m.id)).toEqual([post.id, userMsgId]);
+    clockMs += 5000;
+    const runtime = createPersonalQueueRuntime({
+      store, evidenceRoot: "/nowhere", clock, provider: () => ({ config: cfg, key: null }),
+      admittedReposFor: () => [REPO, OTHER_REPO], contextStands: () => true, names: { project: p => p, modes: {} },
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "Your answer.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } }),
+    });
+    try { await runtime.drain(); } finally { await runtime.close(); }
+    const answer = store.listLeadMessages(thread.id, 10).at(-1)!;
+    expect(answer.text).toBe("Your answer.");
+    const order = [post.id, userMsgId, answer.id];
+    expect(displayLeadMessages(store.listLeadMessages(thread.id, 10)).map(m => m.id)).toEqual(order);
+    expect(displayLeadMessages(store.listVisibleLeadMessages(thread.id, 2)).map(m => m.id)).toEqual(order.slice(1));
+    let before: string | null = null;
+    for (const id of order.reverse()) {
+      const page = readTimeline(store, alex, "lead:" + thread.id, { limit: 1, ...(before ? { before } : {}) });
+      if (!page.ok) throw Error(page.reason);
+      expect(page.window.items.map(m => m.key)).toEqual(["lm:" + id]);
+      before = page.window.older;
+    }
+    expect(before).toBeNull();
+  });
+
+  test("a crew turn swept before it posts leaves no orphaned chat reply", async () => {
+    const cfg = SUB_CONFIG("claude-subscription");
+    store.setChatConfig(cfg, "alex", T0);
+    const session = openSession(alex, cfg, null), thread = openThread(alex);
+    let swept = 0;
+    await runLeadTurn({
+      store, who: alex, session, thread, config: cfg, key: null, clock, message: LEAD_FOLLOW_MESSAGE, automatic: true,
+      subscriptionRunner: async () => {
+        clockMs = Date.parse(store.liveLeadTurnFor("alex")!.deadlineAt) + 1;
+        swept = store.sweepStaleLeadTurns(clock());
+        return { ok: false, problem: "timeout" };
+      },
+    });
+    expect(swept).toBe(1);
+    expect(store.listLeadMessages(thread.id, 10)).toEqual([]);
   });
 
   test("joined message updates ctx.operatorMessage verbatim (used by propose_task) and narrows authority", async () => {

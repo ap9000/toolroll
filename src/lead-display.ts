@@ -22,7 +22,10 @@ export function displayLeadMessages(rows: readonly LeadMessage[]): DisplayMessag
   for (const row of rows) {
     if (row.turn !== null && row.role === "operator" && !row.pending &&
         (row.activity === "Automatic update" || (row.activity === null && row.text === LEAD_FOLLOW_MESSAGE))) {
-      updates.set(row.turn, result.length);
+      // An update only gets its anchor when it posts, after questions queued while it ran.
+      let position = result.length;
+      while (position && result[position - 1]!.createdAt > row.createdAt) position--;
+      updates.set(row.turn, position);
       continue;
     }
     const position = row.turn === null ? undefined : updates.get(row.turn);

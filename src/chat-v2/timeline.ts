@@ -27,7 +27,7 @@ import { tokenProjects } from "../api-tokens.js";
 import { admitsHistory, ALL_PROJECTS_HISTORY, personalHistory } from "../principal.js";
 import { leadNameOf } from "../lead-identity.js";
 import { projectAccessAllows, readProjectAccess, type ProjectAccess } from "../project-access.js";
-import { LEAD_FOLLOW_MESSAGE, type Store } from "../store.js";
+import { LEAD_DISPLAY_TIME, LEAD_FOLLOW_MESSAGE, type Store } from "../store.js";
 import { comparePositions, decodeCursor, encodeCursor, parseThreadKey, threadKeyText, type ThreadKey, type TimelinePosition } from "./keys.js";
 
 type TimelineRole = "owner" | "viewer" | "contributor" | "manager";
@@ -252,19 +252,21 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
   const keys = admission.threads.map(one => one.key);
   const leadThreads = admission.threads.map(one => one.leadThread).filter((one): one is number => one !== null);
   if (leadThreads.length > 0) {
-    const where = bound("m.created_at", "m.id", RANK.message, cursor, direction);
-    const rows = db.prepare(`SELECT m.id, m.thread, m.role, m.text, m.activity, m.created_at, m.pending, tm.author
-        FROM lead_message m LEFT JOIN team_message tm ON tm.message = m.id
-        WHERE m.thread IN (${leadThreads.map(() => "?").join(",")}) AND ${where.sql}
+    const where = bound("m.display_at", "m.id", RANK.message, cursor, direction);
+    const rows = db.prepare(`SELECT m.id, m.thread, m.role, m.text, m.activity, m.display_at, m.pending, tm.author
+        FROM (SELECT m.*, ${LEAD_DISPLAY_TIME} AS display_at FROM lead_message m
+          WHERE m.thread IN (${leadThreads.map(() => "?").join(",")})) m
+        LEFT JOIN team_message tm ON tm.message = m.id
+        WHERE ${where.sql}
           AND NOT (m.role = 'operator' AND (coalesce(m.activity, '') = 'Automatic update'
             OR (m.turn IS NOT NULL AND m.pending = 0 AND m.activity IS NULL AND m.text = ?)))
-        ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`).all(...leadThreads, ...where.params, LEAD_FOLLOW_MESSAGE, take) as Row[];
+        ORDER BY m.display_at ${order}, m.id ${order} LIMIT ?`).all("Automatic update*", ...leadThreads, ...where.params, LEAD_FOLLOW_MESSAGE, take) as Row[];
     const origins = new Map<string, string>();
     if (rows.length > 0) {
       for (const ref of db.prepare(`SELECT message_key, provider FROM chat_external_ref WHERE direction = 'in' AND message_key IN (${rows.map(() => "?").join(",")})`).all(...rows.map(one => `lm:${num(one["id"])}`)) as Row[]) origins.set(text(ref["message_key"]), text(ref["provider"]));
     }
     for (const row of rows) {
-      const key = `lm:${num(row["id"])}`, at = text(row["created_at"]);
+      const key = `lm:${num(row["id"])}`, at = text(row["display_at"]);
       const title = text(row["activity"]).split("\n", 1)[0]!;
       const automatic = /^Automatic update(?: · \d+ tasks?)?$/.test(title);
       const sender: Sender = text(row["role"]) === "assistant"

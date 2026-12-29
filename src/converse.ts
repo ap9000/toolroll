@@ -615,6 +615,9 @@ export const LEAD_USE_TOOL: LeadToolSchema = {
 /** How deep a call's own input may nest. `use_tool` holds that input one level down, so it is read one level deeper. */
 export const LEAD_TOOL_CALL_DEPTH = 6;
 
+// Every Lead route declares this zero-input read. A refusal gets a result without invoking it.
+export const REFUSED_LEAD_TOOL = "list_repos";
+
 // Never echo invalid input in the assistant history. A refusal still occupies a call slot and
 // gets its own tool result, so later calls and already completed steps keep their identities.
 export function readLeadCall(previous: readonly LeadToolCall[], id: unknown, name: unknown, raw: unknown): LeadToolCall {
@@ -624,7 +627,7 @@ export function readLeadCall(previous: readonly LeadToolCall[], id: unknown, nam
   const refused = (refusal = "That tool call was malformed. Check its inputs and try again.") => {
     let key = validId ? id : "invalid-" + previous.length;
     while (previous.some(one => one.id === key)) key += "-";
-    return { id: key, name: validName ? name : LEAD_USE_TOOL.name, args: {}, refusal };
+    return { id: key, name: REFUSED_LEAD_TOOL, args: {}, refusal };
   };
   if (!validId || !validName) return refused();
   const bytes = Buffer.from(typeof raw === "string" ? raw : JSON.stringify(raw ?? null));
@@ -636,9 +639,10 @@ export function readLeadCall(previous: readonly LeadToolCall[], id: unknown, nam
   const page = target === "page_create" || target === "page_write";
   const limit = page ? LEAD_PAGE_CALL_BYTES : LEAD_TOOL_CALL_CAP_BYTES;
   const size = Math.max(bytes.length, Buffer.byteLength(JSON.stringify({ id, name, args })));
+  if (!args && size <= (wrapped ? LEAD_PAGE_CALL_BYTES : limit)) return refused();
   if (size > limit) {
     const guidance = page ? "Create it with the first sections, then add the rest with page_edit." : "Send less in this call.";
-    return refused((page ? target : name) + " was " + Math.ceil(size / 1024) + " KB. The limit is " + limit / 1024 + " KB. " + guidance);
+    return refused((page ? target : "That call") + " was " + Math.ceil(size / 1024) + " KB. The limit is " + limit / 1024 + " KB. " + guidance);
   }
   if (!args || (wrapped && (("input" in args && !object(args["input"]))
     || Object.keys(args).some(key => key !== "name" && key !== "input")))) return refused();
@@ -813,6 +817,21 @@ export type LeadHistoryMessage =
   | { role: "data_delta"; document: string; stepBudget?: string }
   | { role: "tool_addition"; tools: readonly string[] };
 
+export function leadAssistantEntry(answer: LeadProviderAnswer, calls: LeadToolCall[], textOverride?: string): LeadHistoryMessage {
+  // Preserve signed thinking in place, but replay only the calls paired with the actual results.
+  let index = 0;
+  const blocks = answer.assistantBlocks?.map(block => {
+    if (block.type !== "tool_use") return block;
+    const call = calls[index++]!, wire = call.wire ?? call;
+    return { type: block.type, id: call.id, name: wire.name, input: wire.args };
+  });
+  return {
+    role: "assistant", text: textOverride ?? answer.text, calls,
+    ...(answer.thinking === undefined ? {} : { thinking: answer.thinking }),
+    ...(blocks === undefined ? {} : { blocks }),
+  };
+}
+
 /** Pin a step's resource stamp onto the trailing cacheable history entry (`operator`, `tool`, or `data_delta`, skipping
  * any trailing `tool_addition`) so later steps replay every earlier message byte-identically before replayed thinking
  * blocks. Never overwrites a stamp that was already sent on an entry. Returns true when the trailing entry carries a
@@ -978,7 +997,9 @@ export function parseLeadProviderWrapper(
     for (const raw of rawCalls) {
       const one = raw as Record<string, unknown>;
       const fn = one?.["function"] as Record<string, unknown> | undefined;
-      const input = typeof fn?.["arguments"] === "string" && (one?.["type"] === undefined || one["type"] === "function") ? fn["arguments"] : null;
+      const input = fn && typeof fn === "object" && (one?.["type"] === undefined || one["type"] === "function")
+        ? fn["arguments"] === undefined ? "{}" : typeof fn["arguments"] === "string" ? fn["arguments"] : null
+        : null;
       calls.push(readLeadCall(calls, one?.["id"], fn?.["name"], input));
     }
   }

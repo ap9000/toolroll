@@ -14,6 +14,8 @@ the older format.
 
 ### Fixed
 
+- **Lead reports when work stops again.** Crew updates stay above questions sent while they ran.
+  Lead hides sensitive IDs and keeps going after a bad tool call, even beside a long Page.
 - **Fewer interruptions in Lead chat.** Lead keeps task links usable, saves longer Pages and continues after a bad tool call.
   Automatic crew updates stay quiet when there’s nothing new to report.
 - **Project reads in Lead chat.** If a project folder misses a check, Lead tries again once and tells you if the folder still doesn't answer.

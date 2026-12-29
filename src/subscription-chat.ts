@@ -105,7 +105,10 @@ const SIGNED_OUT = /\b(?:not (?:logged|signed) in|please (?:run \/login|log in|s
 const exitProblem = (code: number | null, stderr: string) =>
   SIGNED_OUT.test(stderr) ? "sign-in" : code === null ? "session-crashed" : "status-" + code;
 
-const RESPONSE_CAP_BYTES = LEAD_CALLS_BYTES;
+// argumentsJson can double every byte. A text byte can become a six-byte JSON control escape.
+const RESPONSE_CAP_BYTES = 2 * LEAD_CALLS_BYTES + 6 * LEAD_STEP_TEXT_CAP_BYTES + Buffer.byteLength(JSON.stringify({
+  text: "", calls: Array.from({ length: LEAD_MAX_CALLS_PER_STEP }, () => ({ id: "", name: "", argumentsJson: "" })),
+}));
 
 export function subscriptionLeadOutputSchema(tools: readonly LeadToolSchema[]): Record<string, unknown> {
   return {
@@ -610,7 +613,7 @@ export async function performSubscriptionLeadRequest(
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(extraEnv === undefined ? {} : { env: extraEnv }),
       // Events repeat the answer (deltas, the message, the result line).
-      maxBuffer: streaming || args.includes("stream-json") ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
+      maxBuffer: streaming || args.includes("stream-json") ? LEAD_CALLS_BYTES * 16 : RESPONSE_CAP_BYTES,
       omitEnv: ALL_CREDENTIAL_ENV,
       processGroup: true,
       own: { inputs: ownInputs },
@@ -1020,7 +1023,7 @@ function createClaudeStreamSession(
         const bytes = typeof chunk === "string" ? Buffer.byteLength(chunk, "utf8") : chunk.byteLength;
         if (active !== null) {
           active.stepBytes += bytes;
-          if (active.stepBytes > RESPONSE_CAP_BYTES * 16) {
+          if (active.stepBytes > LEAD_CALLS_BYTES * 16) {
             broken = true;
             failActive({ ok: false, problem: "session-crashed", fallbackEligible: true });
             void teardownChild();
@@ -1241,7 +1244,7 @@ function createCodexResumeSession(
         timeoutMs: stepInput.request.timeoutMs,
         ...(stepInput.request.signal === undefined ? {} : { signal: stepInput.request.signal }),
         env: { CODEX_HOME: codexHome!.dir },
-        maxBuffer: RESPONSE_CAP_BYTES * 4,
+        maxBuffer: LEAD_CALLS_BYTES * 4,
         omitEnv: ALL_CREDENTIAL_ENV,
         processGroup: true,
         own: {},
@@ -1327,7 +1330,7 @@ function createAgyConversationSession(
         stdin: "",
         timeoutMs: stepInput.request.timeoutMs,
         ...(stepInput.request.signal === undefined ? {} : { signal: stepInput.request.signal }),
-        maxBuffer: RESPONSE_CAP_BYTES * 8,
+        maxBuffer: LEAD_CALLS_BYTES * 8,
         omitEnv: ALL_CREDENTIAL_ENV,
         ...geminiLaunch(stepInput.request),
         ...(stepInput.request.onText === undefined ? {} : { onStdout: geminiStreamReader("agy", stepInput.request.onText, RESPONSE_CAP_BYTES) }),

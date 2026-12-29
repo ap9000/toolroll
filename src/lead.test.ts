@@ -19,6 +19,8 @@ import { leadToolLabel } from "./lead-progress.js";
 import { cacheWorstPrice, settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
 import { searchMemory } from "./project-memory.js";
+import { assignmentOf } from "./assignment.js";
+import { followActor, noteFollowStatus } from "./assignment-status.js";
 import { taskComposerContext } from "./lead-context.js";
 import { displayLeadMessages } from "./lead-display.js";
 import { LEAD_QUEUE_EXPIRY_MS, LEAD_QUEUE_MAX_MESSAGES, PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
@@ -370,10 +372,39 @@ describe("the lead's turn", () => {
     expect(await turn("cancel it", corrected.fetcher)).toMatchObject({ ok: true, steps: 2, proposals: 0, reply: "Which task?" });
     expect(corrected.bodies[1]!.split("Nothing ran: `name` must be a tool's exact name.")).toHaveLength(3);
     expect(corrected.bodies[1]).not.toContain("TOOLS LOADED");
-    expect(corrected.bodies[1]).toContain('"input":{"input":{"reason":"x","task":"in-1"},"name":"propose_cancle"}');
+    expect(corrected.bodies[1]).not.toContain("propose_cancle");
     const unknown = scripted([answer([call("no_such_tool", {})]), text("Done.")]);
     expect(await turn("x", unknown.fetcher)).toMatchObject({ ok: true, steps: 2 });
     expect(unknown.bodies[1]).toContain("That tool isn't available");
+  });
+
+  test("refusals replay as declared empty calls with distinct matching results beside signed thinking", async () => {
+    const thought = { type: "thinking" as const, thinking: "Checking.", signature: "sig-refused" };
+    const privateInput = { reason: "rejected-canary" };
+    const script = scripted([
+      answer([thought, call("not_declared", privateInput, "a"), call("!", privateInput, ""), call("list_repos", {}, "ok")]),
+      answer([thought, call("use_tool", { name: "bad_name", input: privateInput }, "b"), call("get_task", privateInput, ""),
+        call("get_task", { task: "nowhere" }, "invalid-1-1")]),
+      text("Finished."),
+    ]);
+    expect(await turn("check", script.fetcher, {
+      config: { ...CONFIG, model: "claude-opus-5", weeklyCeilingMicrousd: 200_000_000 }, session: session(200_000_000),
+    })).toMatchObject({ ok: true, steps: 3 });
+    const sent = script.bodies[2]!;
+    expect(sent).not.toMatch(/rejected-canary|not_declared|bad_name/);
+    const body = JSON.parse(sent) as { tools: { name: string }[]; messages: { content: string | { type: string; id: string; name: string; input: unknown; tool_use_id: string }[] }[] };
+    const blocks = body.messages.flatMap(m => typeof m.content === "string" ? [] : m.content);
+    const uses = blocks.filter(b => b.type === "tool_use");
+    expect(blocks.filter(b => b.type === "thinking")).toEqual([thought, thought]);
+    expect(uses).toHaveLength(6);
+    for (const use of uses) {
+      expect(body.tools.some(t => t.name === use.name)).toBe(true);
+      // A real call that failed stays as it was sent, so the model can correct it.
+      expect(use.input).toEqual(use.name === "get_task" ? { task: "nowhere" } : {});
+    }
+    expect(uses.filter(u => u.name === "get_task")).toHaveLength(1);
+    expect(new Set(uses.map(u => u.id)).size).toBe(6);
+    expect(blocks.filter(b => b.type === "tool_result").map(b => b.tool_use_id)).toEqual(uses.map(u => u.id));
   });
 
   test("fixed tools array on supported direct Anthropic models: declares all tools with defer_loading, offers found tools via tool_addition, keeps signed thinking", async () => {
@@ -1238,12 +1269,26 @@ describe("the lead's turn", () => {
   });
 
   test("only new crew facts post, even after two quiet checks and regardless of the answer's words", async () => {
-    const live = session(), where = thread(), events: leadProgress.LeadProgress[] = [];
+    const where = thread(), events: leadProgress.LeadProgress[] = [];
+    const config: ChatConfig = { ...CONFIG, provider: "claude-subscription", model: "default", weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
+    const live = session(0, "alex", subscriptionCredentialKey("claude-subscription"));
     const fact = { task: "in-1", active: "in-1", state: "needs-decision", decision: 1, result: null, checks: null, run: 1, action: "answer-decision" };
-    const check = (state: string, task = "in-1") => {
-      const script = scripted([answer([call("list_tasks")]), text("Nothing needs you right now.")]);
-      return turn(LEAD_FOLLOW_MESSAGE, script.fetcher, { automatic: true, session: live, thread: where, updateTasks: [task],
-        crewFacts: [{ ...fact, task, active: task, state, decision: state === "needs-decision" ? 1 : null }], onProgress: e => events.push(e) });
+    let previews = 0;
+    const check = (state: "needs-decision" | "stalled" | "complete", task = "in-1") => {
+      const snapshot = assignmentOf(store, task, clock(), { principal: "operator", repos: who.repos })!;
+      const id = noteFollowStatus(store, 7, { ...snapshot, state, title: "New title " + previews }, clock())!;
+      expect(id).toBeGreaterThan(0);
+      let steps = 0;
+      return runLeadTurn({ store, who, session: live, thread: where, config, key: null, clock, message: LEAD_FOLLOW_MESSAGE,
+        automatic: true, updateTasks: [task], onProgress: e => events.push(e),
+        crewFacts: [{ ...fact, id, stream: followActor(7), task, active: task, state, decision: snapshot.primaryAction?.target.decisionId ?? null }],
+        subscriptionRunner: async request => {
+          const read = steps++ === 0;
+          if (request.onText) { previews++; request.onText("Checking for changes."); }
+          return { ok: true, answer: { text: read ? "" : "Nothing needs you right now.", tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null,
+            calls: read ? [{ id: "list", name: "list_tasks", args: {} }] : [] } };
+        },
+      });
     };
     const rows = () => store.listLeadMessages(where.id, 20);
     expect(await check("needs-decision")).toMatchObject({ ok: true, steps: 2 });
@@ -1259,12 +1304,13 @@ describe("the lead's turn", () => {
       if (!quiet.ok || quiet.replayed) throw Error("turn failed");
       expect(store.getLeadTurn(quiet.turn)).toMatchObject({ state: "answered", steps: 2 });
       const saved = readLeadWork(store.handle.prepare("SELECT work FROM mate_turn WHERE id=?").get(quiet.turn)!["work"]);
+      expect(rows()).toEqual(before);
       expect(saved?.parts).toContainEqual(expect.objectContaining({ kind: "work" }));
       expect(saved?.parts).toContainEqual(expect.objectContaining({ kind: "say", answer: true, text: "Nothing needs you right now." }));
-      expect(rows()).toEqual(before);
       expect(store.liveLeadTurnFor(who.name)).toBeNull();
       expect(phoneNeedsCount(store, who.name, clock())).toBe(badge);
     }
+    expect(previews).toBe(6);
     expect(events.some(e => e.kind === "tool-result")).toBe(true);
     expect(events.some(e => e.kind === "text")).toBe(false);
     expect(store.handle.prepare("SELECT last_read_key FROM thread_read WHERE thread_key=? AND account=?").get("lead:" + where.id, who.name)?.["last_read_key"]).toBe(mark);
@@ -1279,12 +1325,36 @@ describe("the lead's turn", () => {
       store.noteTaskAct(store.lookupRef("in-2")!.id, "approved", clock(), undefined, { account: who.name, lead: true });
       return text("Nothing new.");
     }]);
-    await turn(LEAD_FOLLOW_MESSAGE, acted.fetcher, { automatic: true, session: live, thread: where,
+    await turn(LEAD_FOLLOW_MESSAGE, acted.fetcher, { automatic: true, thread: where,
       crewFacts: [{ ...fact, task: "in-2", active: "in-2", state: "working", decision: null }] });
     expect(rows()).toHaveLength(10);
-    await turn(LEAD_FOLLOW_MESSAGE, scripted([text("No changes.")]).fetcher, { session: live, thread: where });
+    await turn(LEAD_FOLLOW_MESSAGE, scripted([text("No changes.")]).fetcher, { thread: where });
     expect(rows().at(-1)).toMatchObject({ role: "assistant", text: "No changes." });
     expect(rows()).toHaveLength(12);
+  });
+
+  test.each(["needs-decision", "ready-to-check"] as const)("work returning to %s during a crew turn is new, even across quiet events", async state => {
+    const where = thread(), task = "in-1";
+    const snapshot = { ...assignmentOf(store, task, clock(), { principal: "operator", repos: who.repos })!, state };
+    const note = (next: typeof state | "working", title: string) =>
+      noteFollowStatus(store, 7, { ...snapshot, state: next, title }, clock())!;
+    const post = (id: number, during?: () => void) => turn(LEAD_FOLLOW_MESSAGE,
+      scripted([() => { during?.(); return text("No changes."); }]).fetcher, {
+        automatic: true, thread: where, crewFacts: [{ task, active: task, state, id, stream: followActor(7),
+          decision: snapshot.primaryAction?.target.decisionId ?? null, result: null, checks: null, run: null, action: null }],
+      });
+    const first = note(state, "First");
+    expect(await post(first, () => {
+      note("working", "Resumed");
+      note(state, "Stopped again");
+    })).toMatchObject({ ok: true });
+    expect(await post(note(state, "Renamed"))).toMatchObject({ ok: true });
+    expect(store.listLeadMessages(where.id, 10)).toHaveLength(4);
+    expect(await post(note(state, "Same status"))).toMatchObject({ ok: true });
+    expect(store.listLeadMessages(where.id, 10)).toHaveLength(4);
+    // A missing endpoint cannot establish that only the title changed.
+    expect(await post(999999)).toMatchObject({ ok: true });
+    expect(store.listLeadMessages(where.id, 10)).toHaveLength(6);
   });
 
   test("a crew proposal, question or card always reaches its person", async () => {
@@ -2881,7 +2951,8 @@ describe("the lead's turn", () => {
                 ok: true,
                 answer: {
                   text: "",
-                  calls: [{ id: "c2", name: "list_repos", args: {} }],
+                  calls: [{ id: "c2", name: "list_repos", args: {} },
+                    { id: "c3", name: "unknown_name", args: { value: "rejected-canary" } }],
                   tokensIn: 12220,
                   tokensOut: 25,
                   cacheReadTokens: 12050,
@@ -2931,7 +3002,10 @@ describe("the lead's turn", () => {
       expect(recordedSteps[1]!.followUp?.newTools?.map(t => t.name)).toContain("propose_flow");
       expect(recordedSteps[1]!.followUp?.dataDelta).toBeUndefined();
       // Step 3 receives list_repos result + DATA DELTA for in-sub-delta (and does not re-send already-sent newTools).
-      expect(recordedSteps[2]!.followUp?.toolResults).toHaveLength(1);
+      expect(recordedSteps[2]!.followUp?.toolResults).toMatchObject([
+        { callId: "c2", name: "list_repos" }, { callId: "c3", result: expect.stringContaining("isn't available") },
+      ]);
+      expect(JSON.stringify(recordedSteps[2])).not.toMatch(/unknown_name|rejected-canary/);
       expect(recordedSteps[2]!.followUp?.dataDelta).toContain("Subscription mid-reply task");
       expect(recordedSteps[2]!.followUp?.newTools).toBeUndefined();
 
