@@ -397,11 +397,11 @@ public struct InboxSidebarView: View {
                 if store.workspaceMode == .decide { store.workspaceMode = .workbench } else { store.openDecideDeck() }
             }
         }
-        navigationRow("Live Fleet", icon: "square.grid.2x2", count: active, selected: store.workspaceMode == .fleet) {
-            if store.workspaceMode == .fleet { store.workspaceMode = .workbench } else { store.openLiveFleet() }
+        navigationRow("Agents", icon: "square.grid.2x2", count: active, selected: store.workspaceMode == .fleet) {
+            store.toggleAgents()
         }
-        .accessibilityLabel(active > 0 ? "Live Fleet, \(active) active" : "Live Fleet")
-        .help("Live Fleet Grid (⌘⇧L)")
+        .accessibilityLabel(active > 0 ? "Agents, \(active) active" : "Agents")
+        .help("Agents (⇧⌘L)")
         navigationRow("Canvas", icon: "rectangle.on.rectangle", selected: store.workspaceMode == .canvas) {
             store.workspaceMode = store.workspaceMode == .canvas ? .workbench : .canvas
         }
@@ -564,7 +564,7 @@ public struct InboxSidebarView: View {
                 Button("Add Local Project…") {
                     store.isAddProjectSheetOpen = true
                 }
-                Button("Pair Phone for Push Alerts…") {
+                Button("Connect a chat app…") {
                     store.showPhonePairing()
                 }
                 Divider()
@@ -735,7 +735,7 @@ struct WorkspaceMenu: View {
                 Task { _ = await store.connectToLocalConsoleIfAvailable(silent: false) }
             }
             Button("Connect Remote Workspace…") { store.showWorkspacePairing() }
-            Button("Pair Phone (Telegram / Slack / Discord)…") { store.showPhonePairing() }
+            Button("Connect a chat app…") { store.showPhonePairing() }
             Button("Appearance…") { store.showSettings(.appearance) }
         } label: {
             HStack(spacing: 7) {

@@ -36,6 +36,11 @@ enum SettingsPane: String, CaseIterable {
 }
 
 extension WorkbenchStore {
+    func toggleAgents() {
+        isSetupOpen = false
+        if workspaceMode == .fleet { workspaceMode = .workbench } else { openLiveFleet() }
+    }
+
     func showSettings(_ pane: SettingsPane) {
         settingsPane = pane
         ToolrollWindowCoordinator.shared.openSettingsWindow?()
@@ -181,7 +186,7 @@ struct WorkbenchSettings: View {
             }
             Section {
                 Toggle("Only when something needs me", isOn: $store.onlyWhenNeeded)
-                Button("Pair phone…") { store.isPhonePairSheetOpen = true }
+                Button("Connect a chat app…") { store.isPhonePairSheetOpen = true }
                 Button("Manage permissions…") { PermissionPanel.shared.show(store: store) }
             }
         }
@@ -231,6 +236,9 @@ struct WorkbenchSettings: View {
                     Text("Applies to plans, permissions, and merges.")
                 }
             }
+            if !store.activeProfile.isDemo {
+                MacServiceSettings(store: store).id(store.accountMark)
+            }
         }
     }
 
@@ -272,6 +280,68 @@ struct WorkbenchSettings: View {
                 Button("Connect to a remote server…") { store.isPairSheetOpen = true }
             }
         }
+    }
+}
+
+private struct MacServiceSettings: View {
+    let store: WorkbenchStore
+    @State private var password = ""
+    @State private var approvalError: String?
+    @State private var serviceError: String?
+
+    var body: some View {
+        if store.isLocalSession, !store.usesSavedLogin {
+            Section("\(store.touchIDLabel) approvals") {
+                if !store.isTouchIDAvailable {
+                    Text("Unavailable on this Mac.").foregroundStyle(.secondary)
+                } else if store.isTouchIDEnabled {
+                    Button("Remove password from Keychain") {
+                        store.disableTouchID()
+                        approvalError = store.isTouchIDEnabled ? "Couldn’t remove the password." : nil
+                    }
+                } else {
+                    Text("Save your Toolroll password in Keychain. Use \(store.touchIDLabel) to confirm approvals that require it.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    HStack {
+                        SecureField("Toolroll password", text: $password)
+                            .textContentType(.password)
+                            .onSubmit(enableApprovals)
+                        Button("Enable \(store.touchIDLabel)", action: enableApprovals)
+                            .disabled(password.isEmpty)
+                    }
+                    ForgotPasswordLink()
+                }
+                if let approvalError { Text(approvalError).foregroundStyle(ToolrollPalette.danger) }
+            }
+        }
+        Section("Background service") {
+            if let status = store.backgroundServiceStatus {
+                Text(status.detail).fixedSize(horizontal: false, vertical: true)
+                Button(status.enabled ? "Remove login item" : "Start at login") {
+                    serviceError = nil
+                    Task {
+                        let result = await store.setBackgroundServiceEnabled(!status.enabled)
+                        if !result.ok { serviceError = result.message }
+                    }
+                }
+                .disabled(store.isUpdatingBackgroundService)
+                if store.isUpdatingBackgroundService { ProgressView().controlSize(.small) }
+                if let serviceError { Text(serviceError).foregroundStyle(ToolrollPalette.danger) }
+            } else {
+                ProgressView("Checking login settings…")
+            }
+        }
+        .task {
+            store.refreshTouchIDState()
+            await store.refreshBackgroundServiceStatus()
+        }
+    }
+
+    private func enableApprovals() {
+        guard !password.isEmpty else { return }
+        let result = store.enableTouchID(password: password)
+        password = ""
+        approvalError = result.ok ? nil : result.message
     }
 }
 

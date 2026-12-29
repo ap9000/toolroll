@@ -216,6 +216,11 @@ struct ToolrollMacApp: App {
             MainWorkbenchView(store: store)
                 .frame(minWidth: 740, minHeight: 580)
                 .modifier(WindowOpenerRegistrar())
+                .background {
+                    Button("Agents", action: store.toggleAgents)
+                        .keyboardShortcut("l", modifiers: [.command, .shift])
+                        .hidden()
+                }
                 .task(id: "\(store.client.map(ObjectIdentifier.init).debugDescription) \(store.sseConnected)") {
                     let version = try? await store.client?.serviceVersion()
                     if !Task.isCancelled { AutoUpdater.shared.connected(to: version) }
@@ -251,7 +256,7 @@ struct ToolrollMacApp: App {
                 .disabled(store.client == nil || !store.sseConnected || store.activeProfile.isDemo)
             }
             CommandGroup(after: .newItem) {
-                Button("New Conversation") {
+                Button("New Lead conversation") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                     store.isSetupOpen = false
                     Task { [sender = store.sender] in await store.newLeadConversation(from: sender) }
@@ -336,7 +341,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.control, .shift])
 
-                Button("New Thread") {
+                Button("New work") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
                     store.isSetupOpen = false
                     store.openNewWorkCanvas()
@@ -374,7 +379,7 @@ struct ToolrollMacApp: App {
                     .keyboardShortcut(store.shortcut(.library))
                 Button("Chat") { store.isSetupOpen = false; store.openLeadCanvas() }
                     .keyboardShortcut(store.shortcut(.chat))
-                Button("Agents") { store.isSetupOpen = false; store.openLiveFleet() }
+                Button("Agents", action: store.toggleAgents)
                     .keyboardShortcut(store.shortcut(.agents))
                 SettingsLink { Text("Settings…") }
                     .keyboardShortcut(store.shortcut(.settings))
@@ -408,11 +413,11 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("\\", modifiers: [.command])
 
-                Button("Balanced 2-Pane Layout") {
+                Button("Two columns") {
                     store.setLayoutPreset(sidebar: true, inspector: false)
                 }
 
-                Button("Full 3-Pane Multiplexer") {
+                Button("Three columns") {
                     store.setLayoutPreset(sidebar: true, inspector: true)
                 }
 
@@ -477,15 +482,6 @@ struct ToolrollMacApp: App {
                 Button("Toggle Artifact Window") {
                     store.toggleInspector(tab: .artifact)
                 }
-
-                Button("Live Fleet Grid") {
-                    if store.workspaceMode == .fleet {
-                        store.workspaceMode = .workbench
-                    } else {
-                        store.openLiveFleet()
-                    }
-                }
-                .keyboardShortcut("l", modifiers: [.command, .shift])
 
                 Button("Toggle Lead Thread") {
                     store.toggleInspector(tab: .lead)
@@ -569,7 +565,7 @@ struct ToolrollMacApp: App {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
 
-                Button("Pair Phone for Push Alerts…") {
+                Button("Connect a chat app…") {
                     store.showPhonePairing()
                 }
                 .keyboardShortcut("m", modifiers: [.command, .shift])

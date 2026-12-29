@@ -40,9 +40,13 @@ public struct NotificationBellPopover: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
 
-            Toggle("Only when something needs me", isOn: $store.onlyWhenNeeded)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+            Button("Notification settings…") {
+                store.isNotificationBellOpen = false
+                store.showSettings(.notifications)
+            }
+            .buttonStyle(.link)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
 
             HairlineDivider()
 

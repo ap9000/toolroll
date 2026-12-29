@@ -65,22 +65,16 @@ public final class WorkspaceThemeEngine {
     public func apply(
         theme: String? = nil,
         accent: String? = nil,
-        density: String? = nil,
         listSide: String? = nil,
-        showCosts: Bool? = nil,
         glassChrome: Bool? = nil,
-        sidebarVibrancy: Bool? = nil,
         notifyAsks: Bool? = nil,
         notifyFinished: Bool? = nil
     ) {
         if preview {
             if let theme { config.activeTheme = theme }
             if let accent { config.accent = accent }
-            if let density { config.density = density }
             if let listSide { config.listSide = listSide }
-            if let showCosts { config.showCosts = showCosts }
             if let glassChrome { config.glassChrome = glassChrome }
-            if let sidebarVibrancy { config.sidebarVibrancy = sidebarVibrancy }
             if let notifyAsks { config.notifyAsks = notifyAsks }
             if let notifyFinished { config.notifyFinished = notifyFinished }
             return
@@ -88,25 +82,17 @@ public final class WorkspaceThemeEngine {
         WorkspaceThemeStore.savePreferences(
             theme: theme,
             accent: accent,
-            density: density,
             listSide: listSide,
-            showCosts: showCosts,
             glassChrome: glassChrome,
-            sidebarVibrancy: sidebarVibrancy,
             notifyAsks: notifyAsks,
             notifyFinished: notifyFinished
         )
         reload()
     }
 
-    public func resetToSignal() {
+    public func resetAppearance() {
         appearance.change(AppearancePreference())
-        apply(
-            density: "comfortable",
-            listSide: "left",
-            showCosts: true,
-            sidebarVibrancy: false
-        )
+        apply(listSide: "left")
     }
 
     public var snappyAnimation: Animation? {
