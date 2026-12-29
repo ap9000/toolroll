@@ -593,7 +593,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const queueRows = deps.queue.queue.forThread(thread.id);
     const queued = new Map(queueRows.map(row => [row.message, row] as const));
     const waitingRows = queueRows.filter(row => row.status === "queued");
-    const liveTurn = readOnly ? null : (pending ?? livePersonalTurnFor(store, who.name));
+    const liveTurn = readOnly ? null : (pending ?? livePersonalTurnFor(store, who.name, runtime.clock()));
     const keys = chatKeysOf(store.handle, principal.deviceId, thread.id);
     const files = filesOf(messages);
     const proposalById = new Map(proposals.map(p => [p.id, p] as const));
@@ -803,7 +803,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (receipt !== null) {
       if (receipt.requestHash !== hash) throw new CompanionChatError("idempotency_key_conflict", "This message was already sent with different words. Check the conversation.");
       const row = deps.queue.queue.get(receipt.message);
-      const liveTurn = livePersonalTurnFor(store, who.name);
+      const liveTurn = livePersonalTurnFor(store, who.name, runtime.clock());
       const waitingRows = row === null ? undefined : deps.queue.queue.forThread(row.thread).filter(one => one.status === "queued");
       return { message: receipt.message, key, replayed: true, delivery: row === null ? { state: "not_sent", detail: "It was not sent." } : deliveryOf(store, row, false, liveTurn, waitingRows) };
     }
@@ -846,7 +846,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     });
     deps.queue.kick();
     for (const watcher of watchers) watcher();
-    const liveTurn = livePersonalTurnFor(store, who.name);
+    const liveTurn = livePersonalTurnFor(store, who.name, runtime.clock());
     const waitingRows = deps.queue.queue.forThread(queued.row.thread).filter(one => one.status === "queued");
     return { message: queued.row.message, key, replayed: queued.already, delivery: deliveryOf(store, queued.row, false, liveTurn, waitingRows) };
   }

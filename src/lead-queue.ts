@@ -1,6 +1,6 @@
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { leadFailureText } from "./lead.js";
-import { initialWaitingError, notifyLeadQueueMessagesLeft, readQueueContextJson, turnAnsweredMessage } from "./lead-join.js";
+import { initialWaitingError, LIVE_PERSONAL_TURN, notifyLeadQueueMessagesLeft, readQueueContextJson, turnAnsweredMessage } from "./lead-join.js";
 import { queueSlot } from "./lead-queue-order.js";
 /**
  * The personal lead queue (docs/plans/lead-message-queue.md): a message sent while one of its author's personal lead
@@ -147,7 +147,7 @@ export class PersonalQueue {
         context: input.context,
         origin: "console",
         hasAttachments,
-      }, priorInThread);
+      }, priorInThread, now);
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
       this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, error, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
@@ -171,8 +171,7 @@ export class PersonalQueue {
     return this.store.transact(() => {
       const heads = this.db.prepare(`${SELECT} WHERE q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM lead_queue r WHERE r.approver = q.approver AND r.status = 'running')
-        AND NOT EXISTS (SELECT 1 FROM mate_turn t WHERE t.approver = q.approver AND t.state IN ('queued','running') AND t.deadline_at >= ?
-          AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.thread))
+        AND NOT EXISTS (SELECT 1 FROM mate_turn t WHERE t.approver = q.approver AND ${LIVE_PERSONAL_TURN})
         AND NOT EXISTS (SELECT 1 FROM lead_queue e WHERE e.approver = q.approver AND e.status = 'queued' AND ${queueSlot("e")} < ${queueSlot("q")})
         ORDER BY ${queueSlot("q")} LIMIT 50`).all(now.toISOString()).map(readRow);
       for (const row of heads) {
@@ -270,7 +269,7 @@ export class PersonalQueue {
         context: input.context,
         origin: "phone",
         ...(input.hasAttachments === true ? { hasAttachments: true } : {}),
-      }, priorInThread);
+      }, priorInThread, now);
       const hash = leadQueuePayloadHash(input.thread, input.text, input.context);
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
       this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, error, created_at, origin)

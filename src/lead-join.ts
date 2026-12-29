@@ -189,12 +189,15 @@ export function readQueuedMessageContext(store: Store, messageId: number): Joina
   return row === undefined ? null : readQueueContextJson(row.context_json);
 }
 
+/** A `mate_turn` row `t` that is a live personal turn: not a team's, and not past its deadline (the `?`), as its process
+ * is then gone and the next turn sweeps it. */
+export const LIVE_PERSONAL_TURN = `t.state IN ('queued','running') AND t.deadline_at >= ?
+  AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.thread)`;
+
 /** Current live personal (non-team) turn for this approver, if any. */
-export function livePersonalTurnFor(store: Store, approver: string): LeadTurn | null {
-  const row = store.handle.prepare(`SELECT id FROM mate_turn
-    WHERE approver = ? AND state IN ('queued','running')
-      AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = mate_turn.thread)
-    ORDER BY id DESC LIMIT 1`).get(approver) as { id?: unknown } | undefined;
+export function livePersonalTurnFor(store: Store, approver: string, now: Date): LeadTurn | null {
+  const row = store.handle.prepare(`SELECT t.id FROM mate_turn t WHERE t.approver = ? AND ${LIVE_PERSONAL_TURN}
+    ORDER BY t.id DESC LIMIT 1`).get(approver, now.toISOString()) as { id?: unknown } | undefined;
   return row === undefined ? null : store.getLeadTurn(Number(row.id));
 }
 
@@ -389,8 +392,9 @@ export function initialWaitingError(
   store: Store,
   candidate: JoinCandidate,
   priorQueuedInThread: readonly JoinCandidate[],
+  now: Date,
 ): string | null {
-  const live = livePersonalTurnFor(store, candidate.approver);
+  const live = livePersonalTurnFor(store, candidate.approver, now);
   if (live === null) return null;
   const meta = runningTurnMetaOf(store, live);
   const cfg = leadConfigFor(store, meta.context?.project ?? null);
