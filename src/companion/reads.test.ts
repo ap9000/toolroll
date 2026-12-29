@@ -14,6 +14,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import { acquire } from "../claim.js";
 import { register } from "../runner.js";
+import { decisionsFlow } from "../../test/flow-decisions.js";
 import { serverRequest } from "../../test/server-request.js";
 import { PersistentSessions, SESSION_COOKIE } from "../server/session.js";
 import { outcomeFixture } from "../../test/project-outcomes-fixture.js";
@@ -156,6 +157,60 @@ describe("the phone's reads, as its account", () => {
     expect(await get()).toMatchObject({ messages: [{ receipt: "used" }, { receipt: "used" }] });
     store.handle.prepare("UPDATE decision SET answered_by='alex' WHERE id=?").run(decision);
     expect(await get()).toMatchObject({ messages: [{ text: "Check the footer" }] });
+  });
+
+  test("a tap rechecks the recipient, project and card on the phone, desktop and web", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    const mine = decisionsFlow(store, repo), other = decisionsFlow(store, hidden);
+    const id = "a".repeat(64), host = "127.0.0.1:49321";
+    store.saveWebSession({ idHash: PersistentSessions.hash(id), account: "bea", csrf: "b".repeat(64), role: "approver",
+      generation: store.approverGeneration("bea")!, createdAt: T0.getTime(), lastSeen: T0.getTime(), project: repo, projectRevision: 0,
+      ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+    const headers = { host, cookie: SESSION_COOKIE + "=" + id };
+    const href = `/flows/${mine.flow}?card=${mine.cards.anyone}`;
+    const theirs = `/flows/${other.flow}?card=${other.cards.anyone}`;
+    for (const [link, project, recipient, allowed] of [
+      [href, repo, "bea", true], [href, repo, "alex", false], [theirs, hidden, "bea", false],
+      [theirs, repo, "bea", false], [`/flows/${mine.flow}?card=${other.cards.anyone}`, repo, "bea", false],
+      ["https://evil.example" + href, repo, "bea", false], [href + "&next=//evil", repo, "bea", false],
+    ] as const) {
+      const dedupeKey = [link, project, recipient].join(":");
+      store.enqueueNotification({ kind: "flow-decision", dedupeKey, link, recipient, subject: "Private", body: "Private",
+        pushClass: "attention", source: { project } }, T0);
+      const alert = String(store.listNotifications("all").find(n => n.dedupeKey === dedupeKey)!.id);
+      const target = { id: Number(alert), place: "workflow", flow: mine.flow, card: mine.cards.anyone };
+      expect(await reads.workRows(principal, { alert })).toEqual(allowed ? target : {});
+      expect(JSON.parse((await serverRequest(server, "/work/rows?alert=" + alert, headers)).body)).toEqual(allowed ? { ...target, project } : {});
+      expect((await serverRequest(server, "/?alert=" + alert, headers)).headers.get("location")).toBe(allowed ? href : "/");
+    }
+    const alex = store.listNotifications("all").find(n => n.recipient === "alex" && n.link === href)!;
+    const destination = "/?alert=" + alex.id;
+    const login = (await serverRequest(server, destination, { host })).headers.get("location");
+    expect(login).toBe("/login?return=" + encodeURIComponent(destination));
+    expect((await serverRequest(server, login!, { host })).body).toContain(`name="return" value="${destination}"`);
+    const signedIn = await serverRequest(server, "/login", { host, "content-type": "application/x-www-form-urlencoded" },
+      { method: "POST", body: new URLSearchParams({ name: "alex", token: operatorToken, return: destination }).toString() });
+    expect(signedIn.headers.get("location")).toBe(destination);
+    const cookie = signedIn.headers.get("set-cookie")!.split(";")[0]!;
+    expect((await serverRequest(server, destination, { host, cookie })).headers.get("location")).toBe(href);
+    for (const value of ["0", "01", "1234567890123456", "1&next=//evil", "1&alert=2", "%31"]) {
+      expect((await serverRequest(server, "/?alert=" + value, { host })).headers.get("location")).toBe("/login");
+    }
+    const list = async () => JSON.parse((await serverRequest(server, "/work/rows", { ...headers, "x-toolroll-alerts": "1" })).body).alerts;
+    const alerts = await list();
+    expect(alerts).toHaveLength(1);
+    store.resolveEpisode([href, repo, "bea"].join(":"), T0);
+    expect(await list()).toEqual([]);
+    expect(await reads.workRows(principal, { alert: String(alerts[0]) })).toEqual({});
+    const card = store.getFlowCard(mine.cards.pick!)!;
+    for (const entry of [card.entry, card.entry + 1]) {
+      const dedupeKey = `flow-choose:${card.id}:${entry}`;
+      store.enqueueNotification({ kind: "flow-decision", dedupeKey, link: "/t/result", recipient: "bea", subject: "", body: "",
+        pushClass: "attention", source: { project: repo } }, T0);
+      const id = store.listNotifications("all").find(one => one.dedupeKey === dedupeKey)!.id;
+      expect(await reads.workRows(principal, { alert: String(id) })).toEqual(entry === card.entry
+        ? { id, place: "workflow", flow: mine.flow, card: card.id } : {});
+    }
   });
 
   test("a project the account isn't admitted to answers exactly like a task or run that doesn't exist", async () => {

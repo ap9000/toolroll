@@ -173,6 +173,7 @@ struct RoadmapView: View {
             await appState.loadRoadmap(boardRequest, quiet: state.value != nil)
             syncPendingFromAppState()
         }
+        .onChange(of: path) { SystemRouter.shared.cancelAlert() }
         .onChange(of: boardRequest) { _, req in
             Task { await appState.loadRoadmap(req, quiet: true) }
         }
@@ -182,6 +183,7 @@ struct RoadmapView: View {
         .onChange(of: appState.refreshTick) { _, _ in
             Task { await appState.loadRoadmap(boardRequest, quiet: true) }
         }
+        .cancelAlertOnPresentation(showQuickAdd || showDisplaySheet)
         .onChange(of: appState.pendingRoadmapDraft) { _, _ in syncPendingFromAppState() }
         .onChange(of: appState.pendingRoadmapItemId) { _, _ in syncPendingFromAppState() }
         .sheet(isPresented: $showDisplaySheet) {
@@ -787,6 +789,7 @@ struct IPadRoadmapView: View {
         .onChange(of: appState.refreshTick) { _, _ in
             Task { await appState.loadRoadmap(boardRequest, quiet: true) }
         }
+        .cancelAlertOnPresentation(showQuickAdd || showDisplaySheet)
         .onChange(of: appState.pendingRoadmapDraft) { _, _ in syncPendingFromAppState() }
         .onChange(of: appState.pendingRoadmapItemId) { _, _ in syncPendingFromAppState() }
         .sheet(isPresented: $showDisplaySheet) {

@@ -429,7 +429,7 @@ export function safeReturn(raw: string | null | undefined): string {
 const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|canvas\/[a-zA-Z0-9_-]{1,100}|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
 export function loginReturn(raw: string | null | undefined): string {
   const safe = safeReturn(raw);
-  if (safe === "/") return "/";
+  if (safe === "/" || /^\/\?alert=[1-9]\d{0,14}$/.test(safe)) return safe;
   let parsed: URL;
   try {
     parsed = new URL(safe, "http://standing-orders.local");

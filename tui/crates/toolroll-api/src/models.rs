@@ -4,68 +4,10 @@ pub use crate::task_overview::*;
 use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
-pub const CONTRACT_DIGEST: &str =
-    "1a23f270d39330a1ad98e40fcd213c4068879569b400a3a0dcfd6df3a7026970";
-pub const CONTRACT_RESPONSES: &[&str] = &[
-    "agents",
-    "approvalCard",
-    "automations",
-    "chatThread",
-    "chatTray",
-    "decideDeck",
-    "directChatAttached",
-    "directChatDetail",
-    "directChatMutated",
-    "directChatQueueChanged",
-    "directChatSecretChoices",
-    "directChatShipPreview",
-    "directChatShipped",
-    "directChatStarted",
-    "directChatSteps",
-    "directChatsList",
-    "hello",
-    "leadChat",
-    "linkRedemption",
-    "liveSessionWindow",
-    "liveThreads",
-    "models",
-    "projects",
-    "refusal",
-    "resultDiff",
-    "resultDiffContext",
-    "resultDiffFile",
-    "roadmapBatch",
-    "roadmapBoard",
-    "roadmapColumnPage",
-    "roadmapEvents",
-    "roadmapFilterPreview",
-    "roadmapImport",
-    "roadmapItemDetail",
-    "roadmapMutated",
-    "roadmapPromotePreview",
-    "roadmapPromoted",
-    "roadmapRanked",
-    "roadmapReorderProposal",
-    "roadmapSchema",
-    "roadmapSplit",
-    "roadmapViews",
-    "stepCards",
-    "taskResult",
-    "termStarted",
-    "termState",
-    "whatsNew",
-    "workRows",
-];
+pub const CONTRACT_DIGEST: &str = "307f30de8f0ca963bf4b9452090d916c933c05dc2fafb0fd868b9a1f6fa25f3a";
+pub const CONTRACT_RESPONSES: &[&str] = &["agents", "approvalCard", "automations", "chatThread", "chatTray", "decideDeck", "directChatAttached", "directChatDetail", "directChatMutated", "directChatQueueChanged", "directChatSecretChoices", "directChatShipPreview", "directChatShipped", "directChatStarted", "directChatSteps", "directChatsList", "hello", "leadChat", "linkRedemption", "liveSessionWindow", "liveThreads", "models", "projects", "refusal", "resultDiff", "resultDiffContext", "resultDiffFile", "roadmapBatch", "roadmapBoard", "roadmapColumnPage", "roadmapEvents", "roadmapFilterPreview", "roadmapImport", "roadmapItemDetail", "roadmapMutated", "roadmapPromotePreview", "roadmapPromoted", "roadmapRanked", "roadmapReorderProposal", "roadmapSchema", "roadmapSplit", "roadmapViews", "sessionInfo", "stepCards", "taskResult", "termStarted", "termState", "whatsNew", "workRows"];
 pub const WORK_ROW_GROUPS: &[&str] = &["decide", "review", "unblock", "building", "rest"];
-pub const WORK_STATUS_TONES: &[&str] = &[
-    "attention",
-    "problem",
-    "live",
-    "ready",
-    "done",
-    "muted",
-    "neutral",
-];
+pub const WORK_STATUS_TONES: &[&str] = &["attention", "problem", "live", "ready", "done", "muted", "neutral"];
 
 pub fn contract_digest() -> String {
     CONTRACT_DIGEST.to_string()
@@ -73,11 +15,7 @@ pub fn contract_digest() -> String {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum NotePart {
-    Plain(String),
-    Code { code: String },
-    Strong { strong: Vec<NotePart> },
-}
+pub enum NotePart { Plain(String), Code { code: String }, Strong { strong: Vec<NotePart> } }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -127,10 +65,82 @@ pub enum DefaultChain {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionProcess {
+    pub pid: i64,
+    pub group: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rss_bytes: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    pub live: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_turn_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_in: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_out: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub covered_by_plan: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<Vec<SessionProcess>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub more_processes: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum SessionRef {
-    Run { id: i64, task: Option<String> },
-    Thread { id: String, task: Option<String> },
+    Run {
+        id: i64,
+        task: Option<String>,
+    },
+    Thread {
+        id: String,
+        task: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -635,6 +645,8 @@ pub struct ProviderLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct WorkRows {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alerts: Option<Vec<i64>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alert_badge: Option<i64>,
     pub version: u32,
@@ -2048,8 +2060,12 @@ pub struct DirectChatArtifact {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum DirectChatTimelineItem {
-    Text { text: String },
-    Tool { id: String },
+    Text {
+        text: String,
+    },
+    Tool {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2768,10 +2784,19 @@ pub struct RoadmapColumnPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum RoadmapMarkdownInline {
-    Text { text: String },
-    Bold { text: String },
-    Code { text: String },
-    Link { label: String, url: String },
+    Text {
+        text: String,
+    },
+    Bold {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Link {
+        label: String,
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3674,3 +3699,4 @@ pub struct RoadmapBatchRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apply: Option<bool>,
 }
+

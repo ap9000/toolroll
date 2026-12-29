@@ -28,6 +28,7 @@ import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api
 import { readWhatsNew } from "../server/whats-new.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
 import { releaseCheckScope } from "../scope.js";
+import { resolveAlert } from "../alert-place.js";
 import { createHash } from "node:crypto";
 import { FOLLOW_UP_LOG } from "../result-follow-ups.js";
 import { assignmentChecksForRun } from "../assignment.js";
@@ -361,6 +362,14 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
 
     workRows: (principal, params) => asDevice(principal, async () => {
       if (WORK_ROUTE === undefined) refuse("unavailable", "Work isn't available.");
+      if ("alert" in params) {
+        onlyKeys(params, ["alert"]);
+        const found = resolveAlert(runtime, principal.accountName, stringParam(params, "alert"));
+        if (found?.target.place === "models" && found.project && runtime.managedRepos().includes(found.project)) {
+          return { ...found.target, project: canvasProjectId(found.project, canvasIdKey(store)) };
+        }
+        return found?.target ?? {};
+      }
       const view = WORK_VIEWS.get(stringParam(params, "view") ?? "all");
       const cursor = stringParam(params, "cursor");
       if (view === undefined) refuse("invalid_params", "Unknown view.");

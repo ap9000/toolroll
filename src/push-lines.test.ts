@@ -6,7 +6,13 @@ import { describe, expect, test } from "vitest";
 import { createContext, runInContext } from "node:vm";
 import { buildPushPayload, LINK_SHAPES, PUSH_WORDS, pushLineOf } from "./push.js";
 import { PWA_WORKER } from "./server/pages-assets.js";
-import type { Notification } from "./store.js";
+import { openStore, type Notification } from "./store.js";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { addApprover } from "./scope.js";
+import { ALERT_PLACES, resolveAlert } from "./alert-place.js";
+import { decisionsFlow, FLOW_NOW, FLOW_REPO } from "../test/flow-decisions.js";
 
 const HOSTILE = "Secret pricing change <script>alert(1)</script> https://evil.example";
 function notice(over: Partial<Notification>): Notification {
@@ -27,6 +33,30 @@ describe("the payload rule table", () => {
   test.each(rows)("%o says %s, opens /n/41, and carries nothing else", (over, line) => {
     const payload = JSON.parse(buildPushPayload(notice(over), 2)) as Record<string, unknown>;
     expect(payload).toEqual({ title: "Toolroll", body: line, url: "/n/41", tag: "so-7", waiting: 2 });
+  });
+
+  test("each non-task alert has a checked web destination and a place handled by both apps", () => {
+    const places = JSON.parse(readFileSync("test/fixtures/alert-places.json", "utf8")) as Record<string, [string, string]>;
+    expect(Object.keys(ALERT_PLACES).sort()).toEqual(Object.keys(places).sort());
+    const dir = mkdtempSync(join(tmpdir(), "alert-"));
+    const store = openStore(join(dir, "store.db"));
+    try {
+      expect(addApprover(store, "alex", FLOW_NOW).ok).toBe(true);
+      const { flow, cards } = decisionsFlow(store);
+      const runtime = { store, visible: () => true, blockedProjectVisible: () => true, managedRepos: () => [FLOW_REPO], options: { configDir: dir } };
+      for (const kind of Object.keys(ALERT_PLACES) as (keyof typeof ALERT_PLACES)[]) {
+        const [place, href] = places[kind]!;
+        const project = ["workflow", "projects", "project", "sync", "board", "models", "integrations"].includes(place) || kind === "lead-ask";
+        const link = place === "workflow" ? `/flows/${flow}?card=${cards.sam}` : place === "spend" ? href : HOSTILE;
+        store.enqueueNotification({ kind, dedupeKey: kind, pushClass: "attention", subject: HOSTILE, body: HOSTILE, link,
+          source: project ? { project: FLOW_REPO } : { installation: true }, recipient: "alex" }, FLOW_NOW);
+        const row = store.listNotifications("all").find(one => one.kind === kind)!;
+        const payload = JSON.parse(buildPushPayload(row));
+        expect(payload.url, kind).toBe(`/?alert=${row.id}`);
+        expect(JSON.stringify(payload)).not.toMatch(/Secret|flows-home|evil/);
+        expect(resolveAlert(runtime, "alex", String(row.id)), kind).toMatchObject({ target: { id: row.id, place }, href });
+      }
+    } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 
   test("a fact with no task keeps its class's fixed words and its own allowed link; a disallowed one falls back", () => {
@@ -86,6 +116,16 @@ describe("the worker", () => {
       await done;
     }
     expect(opened).toEqual(["https://toolroll.example/n/41", "https://toolroll.example/n/41"]);
+    for (const url of ["/?alert=7", "/?alert=0", "/?alert=7&next=//evil", "//evil.example", "/unknown"]) {
+      handlers["push"]!({ data: { json: () => ({ url }) }, waitUntil: () => {} });
+      const data = shown.at(-1)!.options.data;
+      const expected = url === "/?alert=7" ? url : "/";
+      expect(data.url).toBe(expected);
+      let done: Promise<unknown> = Promise.resolve();
+      handlers["notificationclick"]!({ notification: { close: () => {}, data: { url } }, waitUntil: (promise: Promise<unknown>) => { done = promise; } });
+      await done;
+      expect(opened.at(-1)).toBe("https://toolroll.example" + expected);
+    }
   });
 });
 

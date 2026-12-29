@@ -117,6 +117,7 @@ final class LeadChatModel {
     }
 
     func openThread(_ page: ThreadPage, from origin: RootTab) {
+        SystemRouter.shared.cancelAlert()
         direct.openLead()
         returnTab = origin
         lastThread = page
@@ -125,6 +126,7 @@ final class LeadChatModel {
     }
 
     func selectTab(_ target: RootTab) {
+        SystemRouter.shared.cancelAlert()
         if target == .threads && tab == .threads {
             showThreadList()
             return
@@ -138,6 +140,7 @@ final class LeadChatModel {
     }
 
     func showThreadList() {
+        SystemRouter.shared.cancelAlert()
         direct.openLead()
         returnTab = .threads
         lastThread = nil
@@ -146,6 +149,7 @@ final class LeadChatModel {
     }
 
     func setThreadPath(_ path: [ThreadPage]) {
+        if path != threadPath { SystemRouter.shared.cancelAlert() }
         let popped = path.isEmpty && !threadPath.isEmpty
         threadPath = path
         guard popped else { return }

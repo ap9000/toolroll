@@ -418,19 +418,22 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
       transport: async req => { requests.push(req); return { status: 200, apnsId: "ok", reason: null }; },
     });
     nowRef.value += 1000;
-    const actions = ["decision", "task-ask", "lead-ask", "budget-alert"];
+    const actions = ["decision", "task-ask", "lead-ask", "budget-alert"] as const;
     const routine = ["check-progress", "run-started", "run-phase", "turn-finished"];
-    for (const kind of [...actions, ...routine]) {
+    for (const kind of actions) {
       store.enqueueNotification({ dedupeKey: kind, kind, recipient: "owner", subject: kind, body: "Details",
-        ...(actions.includes(kind) ? { pushClass: kind === "decision" ? "decision" : "attention" } as const : {}) }, new Date(nowRef.value));
+        pushClass: kind === "decision" ? "decision" : "attention" }, new Date(nowRef.value));
+    }
+    for (const kind of routine) {
+      store.enqueueNotification({ dedupeKey: kind, kind, recipient: "owner", subject: kind, body: "Details" }, new Date(nowRef.value));
     }
     store.enqueueNotification({ dedupeKey: "life:run-finished:r1:1", kind: "run-finished", subject: "Ready", body: "" }, new Date(nowRef.value));
-    actions.push("run-finished");
+    const needed = [...actions, "run-finished"];
     await coordinator.pass();
     const received = (token: string) => requests.filter(req => req.path.endsWith(token))
       .map(req => store.notificationById(Number(req.headers["apns-collapse-id"]))!.kind).sort();
-    expect(received(ALERT_TOKEN)).toEqual([...actions, ...routine].sort());
-    expect(received(quiet)).toEqual(actions.sort());
+    expect(received(ALERT_TOKEN)).toEqual([...needed, ...routine].sort());
+    expect(received(quiet)).toEqual(needed.sort());
   });
 
   test("a budget alert opens its month on Spend, through the same line rule as web push", async () => {
@@ -443,7 +446,7 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const requests: ApnsRequest[] = [];
     const coordinator = new ApnsPushCoordinator({
       store,
-      config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      config: { showTitles: true, keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
       clock: () => nowRef.value,
       probe: () => ({ screenLocked: true, idleMs: 600_000 }),
       transport: async req => {
@@ -459,6 +462,13 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     const report = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
     expect(report.apns).toMatchObject({ sent: 1 });
     expect(JSON.parse(requests[0]!.body)).toMatchObject({ url: "/spend?month=2026-12" });
+    nowRef.value += 1_000;
+    store.enqueueNotification({ dedupeKey: "backup", kind: "backup-failed", subject: "Private project", body: "Private path",
+      link: "https://evil.example", source: { installation: true }, pushClass: "attention" }, new Date(nowRef.value));
+    await coordinator.pass();
+    const payload = JSON.parse(requests[1]!.body);
+    expect(payload).toMatchObject({ url: "/?alert=" + payload.notificationId, alertScope: expect.stringMatching(/^[0-9a-f]{24}$/) });
+    expect(requests[1]!.body).not.toMatch(/Private|evil|taskId/);
   });
 
   test("at Mac holds alert; answering before flush produces zero buzz; locking Mac flushes held alert", async () => {

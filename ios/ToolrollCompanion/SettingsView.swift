@@ -31,7 +31,7 @@ enum SettingsPage: String {
 }
 
 /// A search result opens the same page and control as navigating there by hand.
-private struct SettingsLink: Identifiable {
+struct SettingsLink: Identifiable {
     let page: SettingsPage
     let title: String
     let anchor: String?
@@ -55,6 +55,7 @@ struct SettingsView: View {
     @Bindable var appState: CompanionAppState
     var terminalSetup = false
     var initialPage: SettingsPage?
+    var initialLink: SettingsLink?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.scenePhase) private var phase
@@ -159,8 +160,8 @@ struct SettingsView: View {
             if terminalSetup {
                 destination(SettingsLink(.approvals, "Set up passkey", "enroll"))
                     .toolbar { Button("Done") { dismiss() } }
-            } else if let initialPage {
-                destination(SettingsLink(initialPage))
+            } else if let link = initialLink ?? initialPage.map({ SettingsLink($0) }) {
+                destination(link)
                     .toolbar { closeButton }
             } else { settingsHome }
         }

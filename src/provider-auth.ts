@@ -199,7 +199,7 @@ export function pauseForAuth(
  * person on every channel they paired (Telegram, Slack, Discord, Teams) and in
  * the console, whichever projects those channels follow.
  */
-function notifyOperators(store: Store, key: string, message: { kind: string; subject: string; body: string }, now: Date): void {
+function notifyOperators(store: Store, key: string, message: { kind: "auth-expired" | "auth-restored"; subject: string; body: string }, now: Date): void {
   const operators = store.accountFacts().map(one => one.name).filter(name => store.isInstanceOperator(name));
   for (const recipient of operators) {
     store.enqueueNotification({

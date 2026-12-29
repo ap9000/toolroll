@@ -353,6 +353,7 @@ const workRowSchema = z.object({
 
 /** `GET /work/rows`: Work's list (`/`) as data, same grouping and Needs-you facts, under the same query keys. */
 export const workRowsSchema = z.object({
+  alerts: z.array(z.number().int()).optional(),
   alertBadge: z.number().int().optional(),
   version,
   project: z.string().nullable(),
@@ -577,7 +578,6 @@ export const approvalCardSchema = z.object({
 const diffProblemSchema = z.string().nullable();
 const diffEntrySchema = z.object({ file: z.number().int(), path: z.string(), oldPath: z.string().nullable(), additions: z.number().int(), deletions: z.number().int(), binary: z.boolean(),
   hunks: z.number().int() });
-const count = z.int().nonnegative();
 const evidenceChecksSchema = z.strictObject({
   status: z.enum(["passed", "failed", "not-run", "unavailable"]),
   level: z.enum(["quick", "full", "off"]).nullable(),

@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "1a23f270d39330a1ad98e40fcd213c4068879569b400a3a0dcfd6df3a7026970"
+    public static let engineContractDigest = "307f30de8f0ca963bf4b9452090d916c933c05dc2fafb0fd868b9a1f6fa25f3a"
     public static let engineAPIVersion = 1
 }
 
@@ -476,6 +476,78 @@ public enum LiveSessionId: Codable, Equatable, Sendable {
         case .run(let n): try c.encode(n)
         case .thread(let s): try c.encode(s)
         }
+    }
+}
+
+public struct SessionProcess: Codable, Equatable, Sendable {
+    public let pid: Int
+    public let group: Bool
+    public let cpuPercent: Double?
+    public let rssBytes: Int?
+
+    public init(pid: Int, group: Bool, cpuPercent: Double? = nil, rssBytes: Int? = nil) {
+        self.pid = pid
+        self.group = group
+        self.cpuPercent = cpuPercent
+        self.rssBytes = rssBytes
+    }
+}
+
+public struct SessionInfo: Codable, Equatable, Sendable {
+    public let version: Int
+    public let run: Int?
+    public let threadId: String?
+    public let live: Bool
+    public let provider: String?
+    public let model: String?
+    public let effort: String?
+    public let requestedEffort: String?
+    public let startedAt: String?
+    public let finishedAt: String?
+    public let elapsedMs: Int?
+    public let latestTurnOnly: Bool?
+    public let tokensIn: Int?
+    public let tokensOut: Int?
+    public let cacheRead: Int?
+    public let cacheWrite: Int?
+    public let costUsd: Double?
+    public let coveredByPlan: Bool?
+    public let providerSessionId: String?
+    public let project: String?
+    public let folder: String?
+    public let branch: String?
+    public let access: String?
+    public let network: String?
+    public let processes: [SessionProcess]?
+    public let moreProcesses: Bool?
+
+    public init(version: Int = 1, run: Int? = nil, threadId: String? = nil, live: Bool, provider: String? = nil, model: String? = nil, effort: String? = nil, requestedEffort: String? = nil, startedAt: String? = nil, finishedAt: String? = nil, elapsedMs: Int? = nil, latestTurnOnly: Bool? = nil, tokensIn: Int? = nil, tokensOut: Int? = nil, cacheRead: Int? = nil, cacheWrite: Int? = nil, costUsd: Double? = nil, coveredByPlan: Bool? = nil, providerSessionId: String? = nil, project: String? = nil, folder: String? = nil, branch: String? = nil, access: String? = nil, network: String? = nil, processes: [SessionProcess]? = nil, moreProcesses: Bool? = nil) {
+        self.version = version
+        self.run = run
+        self.threadId = threadId
+        self.live = live
+        self.provider = provider
+        self.model = model
+        self.effort = effort
+        self.requestedEffort = requestedEffort
+        self.startedAt = startedAt
+        self.finishedAt = finishedAt
+        self.elapsedMs = elapsedMs
+        self.latestTurnOnly = latestTurnOnly
+        self.tokensIn = tokensIn
+        self.tokensOut = tokensOut
+        self.cacheRead = cacheRead
+        self.cacheWrite = cacheWrite
+        self.costUsd = costUsd
+        self.coveredByPlan = coveredByPlan
+        self.providerSessionId = providerSessionId
+        self.project = project
+        self.folder = folder
+        self.branch = branch
+        self.access = access
+        self.network = network
+        self.processes = processes
+        self.moreProcesses = moreProcesses
     }
 }
 
@@ -1183,6 +1255,7 @@ public struct ProviderLimit: Codable, Equatable, Sendable {
 }
 
 public struct WorkRows: Codable, Equatable, Sendable {
+    public let alerts: [Int]?
     public let alertBadge: Int?
     public let version: Int
     public let project: String?
@@ -1197,7 +1270,8 @@ public struct WorkRows: Codable, Equatable, Sendable {
     public let spend: SpendSummary?
     public let limits: [ProviderLimit]?
 
-    public init(alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+    public init(alerts: [Int]? = nil, alertBadge: Int? = nil, version: Int = 1, project: String? = nil, projectName: String, needsCount: Int, forYou: ForYou? = nil, groups: [WorkGroup]? = nil, rows: [WorkRow] = [], needs: [NeedGroup] = [], next: String? = nil, room: String, spend: SpendSummary? = nil, limits: [ProviderLimit]? = nil) {
+        self.alerts = alerts
         self.alertBadge = alertBadge
         self.version = version
         self.project = project
