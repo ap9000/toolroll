@@ -90,8 +90,9 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ca
   function view(p: Phone, provider: Agent) {
     current?.check();
     const one = current;
-    if (one === null || one.agent !== provider) return { provider, state: "none" as const };
-    if (!mine(p, one)) return { provider, state: one.state === "done" || one.state === "failed" ? "none" as const : "busy" as const };
+    const over = one === null || one.state === "done" || one.state === "failed";
+    // One sign-in at a time, whichever agent it is for.
+    if (one === null || one.agent !== provider || !mine(p, one)) return { provider, state: over ? "none" as const : "busy" as const };
     return { provider, id: one.id, state: one.state === "sent" ? "checking" as const : one.state,
       ...(one.state !== "waiting" ? {} : { ...(one.code === null ? { url: one.link! } : { url: CODEX_SIGN_IN_URL, code: one.code }), expiresAt: new Date(one.expiresAt).toISOString() }),
       ...(one.message === undefined ? {} : { message: one.message }) };
@@ -137,8 +138,9 @@ export function createAgentSignIn(runtime: ServerRuntime, start: StartSignIn, ca
       pty.onData(data => {
         // Claude says no in words and keeps running. Only that is looked for, in the last thing it printed.
         if (one.state === "sent") {
-          output = (output + data).slice(-512);
+          output += data;
           if (output.includes("Couldn't log in")) one.end("failed", "Claude didn't accept that code. Try again to get a new link.");
+          else output = output.slice(-512);
           return;
         }
         if (one.state !== "starting" || output.length >= OUTPUT_CAP) return;

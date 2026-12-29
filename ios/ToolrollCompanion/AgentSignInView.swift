@@ -32,7 +32,7 @@ struct AgentSignInView: View {
                     if let problem {
                         Section {
                             Text(problem)
-                            Button("Try again") { self.problem = nil; read = nil; sent = false; codeProblem = nil; attempt += 1 }
+                            Button("Try again") { self.problem = nil; read = nil; sent = false; pasted = ""; codeProblem = nil; attempt += 1 }
                                 .accessibilityIdentifier("signin.retry")
                         }
                     } else if read?.state == .done {
@@ -89,11 +89,10 @@ struct AgentSignInView: View {
                     .accessibilityIdentifier("signin.copy")
             }
             .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-            Button("Copy code and open OpenAI", systemImage: "arrow.up.right.square") {
+            Button {
                 copy(code)
                 openURL(AgentSignIn.codexAddress)
-            }
-            .frame(minHeight: 44)
+            } label: { row { Label("Copy code and open OpenAI", systemImage: "arrow.up.right.square") } }
             .accessibilityIdentifier("signin.open")
         } header: {
             Text("Your code").textCase(nil)
@@ -105,10 +104,14 @@ struct AgentSignInView: View {
         }
     }
 
+    /// The whole row answers a tap, not only its words.
+    private func row(_ label: () -> some View) -> some View {
+        label().frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(.rect)
+    }
+
     @ViewBuilder private func claude(_ link: URL) -> some View {
         Section {
-            Button("Open Claude", systemImage: "arrow.up.right.square") { openURL(link) }
-                .frame(minHeight: 44)
+            Button { openURL(link) } label: { row { Label("Open Claude", systemImage: "arrow.up.right.square") } }
                 .accessibilityIdentifier("signin.open")
         } footer: {
             Text("Sign in there, then copy the code it shows.")
@@ -138,8 +141,9 @@ struct AgentSignInView: View {
             if sending {
                 working("Sending…")
             } else {
-                Button("Continue", action: send)
-                    .frame(minHeight: 44)
+                Button(action: send) { row { Text("Continue") } }
+                    // A row that starts out disabled goes on ignoring taps; a button with its own style doesn't.
+                    .buttonStyle(.borderless)
                     .disabled(AgentSignIn.claudeCode(pasted) == nil)
                     .accessibilityIdentifier("signin.continue")
             }
@@ -201,7 +205,7 @@ struct AgentSignInView: View {
             let now = try await appState.agentSignIn(provider)
             guard pairing == appState.chatScope, !Task.isCancelled else { return dismiss() }
             if now.state == .busy {
-                problem = "Another iPhone is signing in to \(name). Try again when it finishes."
+                problem = "Another sign-in is still open. Finish or cancel it, then try again."
                 return
             }
             if now.isOpen {

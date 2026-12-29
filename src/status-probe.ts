@@ -386,9 +386,10 @@ export function prepareCommand(file: string, env: Env, untrusted: readonly strin
   } } as const;
 }
 
-/** The checked command as it starts, inside the guard. */
-export function ownStart(found: { file: string; args: string[]; env: Record<string, string> }, args: readonly string[], options: { cwd: string; terminal?: boolean }) {
-  return ownCommand(found.file, [...found.args, ...args], { ...options, env: found.env, agent: agentNamed(found.args[0] ?? found.file) });
+/** The checked command as it starts, inside the guard, as the agent it was asked for by name: an installer's `claude` can be a
+ * link to a file with any name. */
+export function ownStart(name: string, found: { file: string; args: string[]; env: Record<string, string> }, args: readonly string[], options: { cwd: string; terminal?: boolean }) {
+  return ownCommand(found.file, [...found.args, ...args], { ...options, env: found.env, agent: agentNamed(name) });
 }
 
 type ProbeOptions = StatusProbeOptions & {
@@ -439,7 +440,7 @@ export function statusProbe(options: ProbeOptions = {}): (file: string, args: re
     try { cwd = mkdtempSync(join(tmpdir(), "toolroll-status-")); } catch { return REFUSED; }
     try {
       // runBoundedStatus gives it a session of its own, and time to finish when it is stopped.
-      const start = ownStart(found, args, { cwd, terminal: true });
+      const start = ownStart(file, found, args, { cwd, terminal: true });
       return await runBoundedStatus(start.file, start.args, { env: start.env, cwd, group: options.group, signal: options.signal, timeoutMs: deadline - Date.now(), maxBuffer: Math.min(runOptions?.maxBuffer ?? STATUS_MAX_BUFFER, STATUS_MAX_BUFFER) });
     } finally {
       rmSync(cwd, { recursive: true, force: true });

@@ -292,7 +292,7 @@ test("a code Claude refuses, one it never answers and a cancelled sign-in all en
   const waiting = async () => { const n = programs.length; await start(); await expect.poll(() => programs.length, { timeout: 10_000 }).toBe(n + 1); programs[n]!.print(CLAUDE_PRINTED); return programs[n]!; };
   let program = await waiting();
   signIn.code(phone, { provider, id: read().id, code });
-  program.print("Couldn't log "); program.print("in: That code wasn't accepted.\r\n");
+  program.print("Couldn't log "); program.print("in: That code wasn't accepted.\r\n" + "\u001b[2K".repeat(400));
   expect(read()).toMatchObject({ state: "failed", message: expect.stringContaining("didn't accept that code") });
   program = await waiting();
   signIn.code(phone, { provider, id: read().id, code });
