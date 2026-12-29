@@ -38,6 +38,8 @@ test("a picture is found only by the name its list gives it, and the refusal sho
     expect(readInCheckout(repo, path, bytes.length, platform)).toEqual({ ok: false, missing: false, problem });
     expect(existsSync(join(repo, "proof.json"))).toBe(false);
   }
+  // The rest reads real files, which only these two systems can do safely.
+  if (process.platform !== "darwin" && process.platform !== "linux") return;
   const link = join(repo, "linked");
   symlinkSync(repo, link, "junction");
   expect.soft(readInCheckout(link, path, bytes.length).ok).toBe(true);
