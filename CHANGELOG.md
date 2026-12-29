@@ -9,18 +9,26 @@ the older format.
 
 ### New
 
+- **Needs you checks.** The demo walk flags requests that stay open after you act on iPhone, Mac or the web.
 - **Interactive app files.** The Lead can save and revise self-contained Canvas apps, including ones that generate HTML.
   Current viewers show a plain message without running the app.
-- **Result evidence.** Result, diff and decision reads now include check outcomes, screenshots and a short diff.
+- **Result evidence.** Result and decision reads now include check outcomes, screenshots and a short diff.
 - **Session details.** The engine API now reports timing, usage and access for runs and direct chats.
   Remote requests omit folders and process details.
 
 ### Changed
 
+- **One passkey per session.** On iPhone, unlock changes, merging and landing for up to an hour.
+  Releases and secrets still ask. Stop never does. End a session in Settings → Phone on your Mac.
+- **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
+  If the build finished first, open the result and send it back with your answer.
 - **Waiting has its own group.** Threads and the Mac sidebar no longer count tasks that are only waiting as Running.
 
 ### Fixed
 
+- **Test a connected tool at any time.** Test no longer says it didn't run when its sign-in renews at that moment.
+- **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
+  Resolved requests and workflow decisions clear across devices.
 - **Open alerts directly.** Alert taps wait for iPhone or Mac to unlock and connect. On the web, sign in
   to continue to the alert’s destination.
 - **Alert taps expire.** On iPhone and Mac, only the latest tap waits, for up to 30 seconds. Going elsewhere cancels it.

@@ -7,6 +7,8 @@
  *  - task.stop (run_stop with requested_via = 'phone' + replay)
  *  - chat.card.confirm / chat.card.dismiss (solo seat check + allowlist + dismiss)
  */
+import { unlockPhone } from "../../test/webauthn-test-support.js";
+import { clearPasskeyLeases } from "./passkey-gate.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -117,7 +119,7 @@ describe("Wave 2 companion actions (v192)", () => {
   test.each([null, "drafted", "requested"] as const)("task.replan requests a plan with the person's note, retaining the task (%s)", async plan => {
     let mutations = 0;
     const work = workHarness(() => { mutations++; });
-    const phone = pairPhone("dev-replan", "alex");
+    const phone = await unlockPhone(store, clock, pairPhone("dev-replan", "alex"));
     const task = "t-replan", refId = makeUnstartedTask(task);
     store.setPlanState(refId, plan);
     const scope = store.getScope(task);
@@ -146,7 +148,7 @@ describe("Wave 2 companion actions (v192)", () => {
 
   test("task.decline cancels an unapproved task and records the person's reason once", async () => {
     const work = workHarness();
-    const phone = pairPhone("dev-decline", "alex");
+    const phone = await unlockPhone(store, clock, pairPhone("dev-decline", "alex"));
     const task = "t-decline", refId = makeUnstartedTask(task);
     const params = { task, note: "We no longer need this change.", idempotencyKey: KEY(91) };
     expect(await work.call(phone, "task.decline", params)).toMatchObject({ task, declined: true, replayed: false });
@@ -162,7 +164,7 @@ describe("Wave 2 companion actions (v192)", () => {
 
   test.each(["running", "running-without-claim", "claimed", "approved", "done", "cancelled", "previous-build"])("decision-card RPCs refuse %s tasks without changing them", async state => {
     const work = workHarness();
-    const phone = pairPhone("dev-refused", "alex");
+    const phone = await unlockPhone(store, clock, pairPhone("dev-refused", "alex"));
     const task = "t-refused";
     let refId: number;
     if (state === "running" || state === "running-without-claim" || state === "claimed" || state === "previous-build") {
@@ -213,7 +215,7 @@ describe("Wave 2 companion actions (v192)", () => {
 
   test.each(["task.replan", "task.decline"])("%s rechecks eligibility in the write transaction", async method => {
     const work = workHarness();
-    const phone = pairPhone("dev-race", "alex");
+    const phone = await unlockPhone(store, clock, pairPhone("dev-race", "alex"));
     makeUnstartedTask("t-race");
     const transact = store.transact.bind(store);
     vi.spyOn(store, "transact").mockImplementationOnce(work => {
@@ -265,7 +267,7 @@ describe("Wave 2 companion actions (v192)", () => {
       decision: decisionId, choice: "keep", note: "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890", idempotencyKey: KEY(2),
     }))).toBe("secret_in_message");
 
-    // Reversible choice succeeds and records via='phone'.
+    await unlockPhone(store, clock, phone);
     const first = await work.call(phone, "decision.answer", {
       decision: decisionId, choice: "keep", note: "Safe rollover", idempotencyKey: KEY(3),
     });
@@ -283,6 +285,7 @@ describe("Wave 2 companion actions (v192)", () => {
     expect(replay).toMatchObject({ decision: decisionId, choice: "keep", replayed: true });
     expect(mutations).toBe(1);
 
+    clearPasskeyLeases(store);
     // Irreversible choice WITH confirm: true is still refused without this phone's unlocked approvals: the phone's word
     // isn't a person's proof (Codex Wave 2 #3). The unlocked path: phone-approvals.test.ts.
     const { runId: run2 } = makeTaskAndRun("t-q2");
@@ -321,7 +324,7 @@ describe("Wave 2 companion actions (v192)", () => {
 
   test("task.requeue retries a failed task with an optional steering note", async () => {
     const work = workHarness();
-    const phone = pairPhone("dev-3", "alex");
+    const phone = await unlockPhone(store, clock, pairPhone("dev-3", "alex"));
     const { refId, runId } = makeTaskAndRun("t-fail");
     store.finishRun(runId, { outcome: "failed", reason: "test timeout", now: clock() });
     store.handle.prepare("UPDATE task SET state = 'failed' WHERE id = ?").run("t-fail");

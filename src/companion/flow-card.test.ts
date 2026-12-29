@@ -71,10 +71,25 @@ describe("flow.card.read", () => {
     expect(sam.digest).toBe(flowCardDigest(flowRow, row, view.card));
     // Another person's decision reads, but asks nothing of sam.
     expect((await read(flow.cards.owner!)).ask).toBe("none");
-    // A subagent's question stays on the Mac.
+    // Earlier clients cannot distinguish an ordinary question from tool approval.
     const asked = await read(flow.cards.askedSam!);
     expect(asked.ask).toBe("elsewhere");
     expect(asked.said).toContain("Answer it on your Mac");
+  });
+
+  test.each([true, false])("only the named recipient can answer a plain helper question by option or text (%s)", async option => {
+    const card = flow.cards.askedSam!;
+    const open = async (id: number) => await actions.flowCardRead(phone, { flow: flow.flow, card: id, questions: true }) as Read;
+    expect((await open(flow.cards.askedJo!)).ask).toBe("none");
+    const shown = await open(card);
+    expect(shown.card.choose).toMatchObject({ summary: "Refund it?", reply: true });
+    const entry = shown.card.choose!.entry;
+    const params = { card, digest: shown.digest, entry, ...(option ? { choice: 1, label: "No" } : { note: "Check the receipt first." }) };
+    const signed = await challenge({ action: "choose", ...params });
+    const id = store.openSubagentQuestionOn(card, entry)!.id;
+    expect(await actions.flowCardChoose(phone, { ...params, flow: flow.flow, challenge: signed.challenge,
+      assertion: assertionPayload(key, signed.challenge, handle()), idempotencyKey: fresh() })).toMatchObject({ ok: true });
+    expect(store.subagentQuestion(id)).toMatchObject({ state: "answered", choice: option ? "no" : null });
   });
 
   test("a missing card, another flow's card and a project out of view answer alike", async () => {

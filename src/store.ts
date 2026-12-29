@@ -7676,6 +7676,11 @@ export class Store {
     return null;
   }
 
+  // A finished plan or review leaves the pinned build current. A newer build or a run still in flight does not.
+  retryRunMoved(taskRef: number, run: number): boolean {
+    return this.exists("SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? AND (role = 'builder' OR finished_at IS NULL) LIMIT 1", taskRef, run);
+  }
+
   requeueTask(
     taskId: string,
     by: string,
@@ -7698,14 +7703,15 @@ export class Store {
       const { taskRef, incidents, state, rejectedRun } = eligible;
       if (expect !== undefined) {
         const scope = this.getOne("SELECT digest, approved_digest FROM task_scope WHERE task_id = ?", taskId);
-        if (state !== "done" || rejectedRun !== expect.run || scope === undefined || String(scope["digest"]) !== expect.scopeDigest ||
+        if (state !== "done" || rejectedRun !== expect.run || this.retryRunMoved(taskRef, expect.run) ||
+          scope === undefined || String(scope["digest"]) !== expect.scopeDigest ||
           scope["approved_digest"] !== scope["digest"]) return { ok: false as const, reason: "moved" as const };
       }
       if (pins !== undefined) {
         const latest = this.lastBuilderRun(taskRef);
         const scope = this.getOne("SELECT digest FROM task_scope WHERE task_id = ?", taskId);
         if (latest === null || latest.id !== pins.run || scope === undefined || String(scope["digest"]) !== pins.digest ||
-          this.exists("SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? LIMIT 1", taskRef, pins.run)) return { ok: false as const, reason: "stale" as const };
+          this.retryRunMoved(taskRef, pins.run)) return { ok: false as const, reason: "stale" as const };
       }
 
       for (const incident of incidents) this.resolveIncidentLocked(incident, by, now);
@@ -12469,11 +12475,18 @@ export class Store {
     return this.transact(() => {
       const card = this.getFlowCard(id);
       if (card === null || card.state !== "active" || (move.expectEntry !== undefined && card.entry !== move.expectEntry)) return false;
+      this.resolveCardEntry(id, card.entry, now);
       const stamp = now.toISOString();
       this.runSql("UPDATE flow_card SET stage = ?, entry = entry + 1, task = ?, waiting = NULL, note = COALESCE(?, note), updated_at = ? WHERE id = ?", move.to, move.task ?? null, move.note ?? null, stamp, id);
       this.runSql("INSERT INTO flow_event (card, from_stage, to_stage, outcome, actor, note, at, authority) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, card.stage, move.to, move.outcome, move.actor, move.historyNote ?? move.note ?? null, stamp, move.authority ?? null);
       return true;
     });
+  }
+
+  private resolveCardEntry(id: number, entry: number, now: Date): void {
+    const key = "flow-decide:" + id + ":" + entry;
+    this.resolveEpisode(key, now);
+    this.resolveEpisodes(key + ":ask", now);
   }
 
   /** What a card's current zone is doing: its task, the card's main work, what it waits on, what zones reported. */
@@ -12484,6 +12497,7 @@ export class Store {
     this.transact(() => {
       const card = this.getFlowCard(id);
       if (card === null) return;
+      if (change.state) this.resolveCardEntry(id, card.entry, now);
       this.runSql("UPDATE flow_card SET task = ?, primary_task = ?, waiting = ?, state = ?, updated_at = ? WHERE id = ?", change.task === undefined ? card.task : change.task, change.primaryTask ?? card.primaryTask, change.waiting === undefined ? card.waiting : change.waiting, change.state ?? card.state, now.toISOString(), id);
       if (change.outputs === undefined && change.attached === undefined) return;
       const saved = this.getOne("SELECT outputs_json FROM flow_card WHERE id = ?", id);

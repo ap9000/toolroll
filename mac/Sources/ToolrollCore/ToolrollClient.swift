@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import Foundation
 import ToolrollShared
 
@@ -2212,7 +2213,7 @@ public actor ToolrollClient {
         do {
             return try await sendFormAct(path: "/t/\(enc)/approve",
                 fields: [("digest", digest), ("nonce", nonce), ("token", password)],
-                defaultDone: "Approved. Build queued next.")
+                defaultDone: "Plan approved.")
         } catch let error as ToolrollClientError where password.hasPrefix(SavedLogin.prefix)
                 && error.localizedDescription.localizedCaseInsensitiveContains("stale") {
             throw ToolrollClientError.passwordRequired("Confirm again to approve this plan.")
@@ -2275,6 +2276,36 @@ public actor ToolrollClient {
             fields: fields,
             defaultDone: "Planning started. You'll approve the plan in-app before it builds."
         )
+    }
+
+    public func recoverTask(_ edit: TaskRecovery) async throws -> String {
+        let request = edit.request
+        let enc = request.task.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? request.task
+        switch request.kind {
+        case "plan":
+            if let source = request.source { return try await planTask(taskId: request.task, source: source) }
+        case "archive":
+            if let version = request.version {
+                return try await sendFormAct(path: "/t/\(enc)/archive", fields: [("version", version)], defaultDone: "Archived.")
+            }
+        case "scope":
+            if let source = request.source, let requirements = edit.requirements, let budget = request.budget {
+                let fields = [("sawDigest", source), ("goal", edit.goal ?? ""), ("not", edit.exclusions ?? ""),
+                              ("touches", edit.paths ?? ""), ("budget-microusd", budget), ("requirement-new", "")]
+                return try await sendFormAct(path: "/t/\(enc)/scope", fields: fields + requirements.map { ("requirement", $0) },
+                                             defaultDone: "Request saved.")
+            }
+        case "finding":
+            if let finding = request.finding, let round = request.round, let note = edit.note {
+                var fields = [("act", "close"), ("finding", String(finding)), ("round", String(round)), ("note", note)]
+                if let run = request.run, let head = request.head, let digest = request.digest {
+                    fields += [("run", String(run)), ("head", head), ("scope_digest", digest)]
+                }
+                return try await sendFormAct(path: "/t/\(enc)/follow-through", fields: fields, defaultDone: "Finding closed.")
+            }
+        default: break
+        }
+        throw ToolrollClientError.refused("Refresh the task and try again.")
     }
 
     public func retryTask(taskId: String, runId: Int, digest: String) async throws -> String {
@@ -3328,6 +3359,19 @@ public enum SSEParser {
 }
 
 public struct PhoneTerminalAccess: Decodable, Sendable {
+    public struct Unlocked: Decodable, Sendable {
+        public let device, name, account, session: String
+        public let unlocked, end: Double
+        public init(device: String, name: String, account: String, session: String, unlocked: Double, end: Double) {
+            self.device = device
+            self.name = name
+            self.account = account
+            self.session = session
+            self.unlocked = unlocked
+            self.end = end
+        }
+    }
+    public let unlocked: [Unlocked]?
     public enum Level: String, CaseIterable, Decodable, Sendable {
         case off, watch, control
         public var label: String {
@@ -3357,6 +3401,17 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
 }
 
 extension ToolrollClient {
+    public func endPhoneSession(_ phone: PhoneTerminalAccess.Unlocked) async throws {
+        guard case .localSession(let local) = transport else { throw ToolrollClientError.unauthenticated }
+        let fields = [("csrf", local.csrf), ("device", phone.device), ("session", phone.session)]
+        let request = try makeRequest(path: "/settings/phone/lock", method: "POST",
+            body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        struct Result: Decodable { let saved: Bool }
+        guard try await send(request, as: Result.self, allowRedirects: false, fields: fields).saved else {
+            throw ToolrollClientError.refused("Check the session again.")
+        }
+    }
+
     public func phoneTerminalAccess() async throws -> PhoneTerminalAccess {
         guard transport.isLocalSession else { throw ToolrollClientError.fullSignInNeeded("Open Settings on your Mac.") }
         return try await send(makeRequest(path: "/settings/phone?terminals=1"), as: PhoneTerminalAccess.self, allowRedirects: false)

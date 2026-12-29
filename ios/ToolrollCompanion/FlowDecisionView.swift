@@ -4,7 +4,7 @@ import ToolrollShared
 import ToolrollSharedUI
 
 /// A workflow card's decision on iPhone: approve or send back, pick an option, or reply — each signed with Face ID for
-/// exactly this card. A subagent's question and allowing browser use stay on the Mac (Codex review, parity plan).
+/// exactly this card. Tool and browser permissions need separate approval.
 struct FlowDecisionView: View {
     @Bindable var appState: CompanionAppState
     let read: FlowCardRead
@@ -41,7 +41,7 @@ struct FlowDecisionView: View {
             }
             .background(ToolrollTheme.paper)
             .composerBar { dock }
-            .navigationTitle(read.flow.name)
+            .phoneTitle(read.flow.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -128,7 +128,7 @@ struct FlowDecisionView: View {
             case .reply:
                 replyRow(placeholder: "Your reply")
             case .elsewhere, .none:
-                Label(read.said ?? (read.kind == .none ? "Nothing on this card waits on you now." : "Answer this on your Mac."),
+                Label(read.said ?? (read.kind == .none ? "Nothing on this card waits on you now." : "This step needs a separate approval."),
                       systemImage: read.kind == .none ? "checkmark.circle" : "desktopcomputer")
                     .font(.subheadline)
                     .foregroundStyle(ToolrollTheme.muted)

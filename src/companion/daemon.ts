@@ -21,12 +21,13 @@
 import { TerminalRelayBudget } from "./terminal-stream.js";
 import { strictJsonParse } from "../converse.js";
 import { PHONE_QUEUE_BYTES } from "../live-terminal.js";
+import { phoneAct, phoneParams, PhoneProofRequired } from "./phone-policy.js";
 import { TerminalConnection, TERMINAL_FEATURE, TERMINAL_SETTINGS, TERMINAL_METHODS, type TerminalHandlers } from "./terminals.js";
 import { TerminalRefusal } from "./terminal-access.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { recordPhoneConnection } from "../mac-permission-status.js";
 import type { Store } from "../store.js";
-import { clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { activePasskeyLease, observePhoneSessions, phoneActivity, clearPasskeyLeases, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import { DEFAULT_PHONE_APPROVAL_WINDOW } from "../phone-approvals-schema.js";
 import { pathsAllowed, type CompanionPath } from "./paths.js";
 import type { CompanionCanvasHandlers } from "./canvas.js";
@@ -158,12 +159,13 @@ const PAIRED_DEVICE_GATE1_ROUTES = new Set<string>([
 /** Explicit static Gate 2 Passkey Approval RPC allowlist (ADR 0005). */
 const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "passkey.status",
-  "passkey.lock",
+  "passkey.lock", "passkey.activity",
   "passkey.unlock",
   "passkey.register.begin",
   "passkey.register.finish",
   "approval.challenge",
   "task.approve",
+  "task.respond",
   "release.approve",
   "workflow.list", "workflow.open", "workflow.preview", "workflow.confirm", "workflow.change", "workflow.say", "workflow.adjust", "workflow.presets", "workflow.skill.read", "workflow.skill.act",
   "flow.card.read",
@@ -300,6 +302,8 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "list.preferences", "list.set", "task.archive", "task.delete", "task.restore",
   "task.unhold",
   "task.requeue",
+  "task.scope",
+  "finding.close",
   "task.plan",
   "task.replan",
   "task.decline",
@@ -313,6 +317,11 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "roadmap.promote",
   "harness_problem.dismiss",
 ]);
+
+export const PHONE_METHODS = new Set([PAIRED_DEVICE_GATE1_ROUTES, PAIRED_DEVICE_GATE2_ROUTES, PAIRED_DEVICE_CHAT_ROUTES,
+  PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES, PAIRED_DEVICE_CANVAS_ROUTES, PAIRED_DEVICE_ROADMAP_READ_ROUTES, PAIRED_DEVICE_ROADMAP_WRITE_ROUTES,
+  PAIRED_DEVICE_PUSH_ROUTES, PAIRED_DEVICE_UPDATE_ROUTES, PAIRED_DEVICE_BROWSER_ROUTES, PAIRED_DEVICE_WORK_ROUTES, DIRECT_ROUTES,
+  TERMINAL_METHODS, ["thread.opened", "appearance.read", "appearance.save", "team.leads.v1", "team.lead.create.v1"]].flatMap(group => [...group]));
 
 export interface CompanionReadHandlers {
   /** The Canvas reads (companion/canvas.ts); absent: PAIRED_DEVICE_CANVAS_ROUTES are refused. */
@@ -491,6 +500,7 @@ interface ActivePeerConn {
   watchStreams: Map<number, WatchEntry>;
   terminals?: TerminalConnection;
   secretCards?: boolean;
+  phoneActs?: boolean;
   terminalId?: number;
   terminalValid: Map<number, () => boolean>;
   /** Each open stream's access fingerprint when its read began (accessSignature). */
@@ -507,7 +517,7 @@ interface ActivePeerConn {
 
 type StandingCode = "device_revoked" | "account_revoked";
 
-interface WatchEntry { buffer: LiveWatchBuffer; unsubscribe: () => void; seq: number; ending: boolean; lastCreditAtMs: number }
+interface WatchEntry { workspace?: boolean; buffer: LiveWatchBuffer; unsubscribe: () => void; seq: number; ending: boolean; lastCreditAtMs: number }
 
 /** A PING's payload is echoed back: anything bigger than a keepalive's token is refused. */
 const MAX_PING_PAYLOAD_BYTES = 64;
@@ -596,6 +606,7 @@ export interface CompanionDaemonOptions {
   helloDeadlineMs?: number;
   readyDeadlineMs?: number;
   nowMs?: () => number;
+  monotonicMs?: () => number;
   /** The ways a phone can reach this Mac (setPathsProvider replaces it). */
   paths?: () => CompanionPath[];
   /** This console's address for the phone's Handoff links (device.hello's `consoleUrl`), or null when unknown. */
@@ -648,6 +659,17 @@ export class CompanionDaemonEngine {
 
   constructor(opts: CompanionDaemonOptions) {
     this.store = opts.store;
+    observePhoneSessions(this.store, {
+      tick: opts.monotonicMs ?? (() => performance.now()),
+      locked: (account, device) => {
+        if (device) return this.phoneLocked(device);
+        const devices = new Set<string>();
+        for (const { principal } of this.peers.values()) {
+          if (principal && (!account || principal.accountName === account)) devices.add(principal.deviceId);
+        }
+        for (const id of devices) this.phoneLocked(id);
+      },
+    });
     this.handlers = opts.handlers;
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
@@ -947,6 +969,7 @@ export class CompanionDaemonEngine {
     }
     for (const cancel of this.leaveLocks.values()) cancel();
     this.leaveLocks.clear();
+    clearPasskeyLeases(this.store);
     if (this.sweepTimer !== null) clearInterval(this.sweepTimer);
     this.sweepTimer = null;
   }
@@ -1518,6 +1541,7 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      peer.phoneActs = Array.isArray(params.features) && params.features.includes("passkey.act.v1");
       peer.secretCards = this.directChat !== null && Array.isArray(params.features) && params.features.includes(SECRET_FEATURE);
       // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
       if (this.terminals && Array.isArray(params.features) && params.features.includes(TERMINAL_FEATURE) &&
@@ -1527,6 +1551,7 @@ export class CompanionDaemonEngine {
             !this.needsRekey(peer.session) && this.standingOf(peer, true) === null);
       }
       // Back within the grace: its approvals window stands (a network blip, the app switching paths).
+      if (!peer.phoneActs) phoneActivity(this.store, principal, new Date(this.nowMs()), "connected");
       this.leaveLocks.get(principal.deviceId)?.();
       this.leaveLocks.delete(principal.deviceId);
       // One live session per phone: an older one (another path, a socket the phone gave up on) is closed.
@@ -1537,10 +1562,8 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
-    if (method === "passkey.lock") {
-      peer.terminals?.lock();
-      if (peer.principal) this.directChat?.lock?.(peer.principal.deviceId);
-    }
+    try { phoneAct(method, params); }
+    catch { this.sendRpcError(peer, frame.streamId, "route_not_allowed", "Not allowed."); return; }
     if (peer.terminals && TERMINAL_METHODS.has(method)) {
       await this.dispatchTerminal(peer, peer.terminals, frame.streamId, method, params);
       return;
@@ -1638,6 +1661,7 @@ export class CompanionDaemonEngine {
     // The account's access as the read begins: what it yields is delivered only while this still holds.
     if (this.handlers.accessSignature !== undefined) peer.streamAccess.set(streamId, this.handlers.accessSignature(principal));
     try {
+      params = phoneParams(method, params);
       if (method === "device.self.revoke") {
         this.sendRpcResult(peer, streamId, { ok: true, revoked: true });
         this.revokeDevice(principal.deviceId, "removed");
@@ -1659,7 +1683,7 @@ export class CompanionDaemonEngine {
         }
         // Charged to this phone's budget (and the daemon's) while held: a record the budget can't take becomes a cut.
         const buffer = new LiveWatchBuffer({ reserve: bytes => peer.streamGuard.reserveWatch(bytes), release: bytes => peer.streamGuard.releaseWatch(bytes) });
-        const watchEntry: WatchEntry = { buffer, unsubscribe: () => {}, seq: 0, ending: false, lastCreditAtMs: this.nowMs() };
+        const watchEntry: WatchEntry = { workspace: method === "workspace.events", buffer, unsubscribe: () => {}, seq: 0, ending: false, lastCreditAtMs: this.nowMs() };
         // Admitted before the handler runs, so records it emits (or an end) inside the call are delivered (L6).
         peer.watchStreams.set(streamId, watchEntry);
         let unsubscribed = false;
@@ -1712,10 +1736,17 @@ export class CompanionDaemonEngine {
             "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
             "task.result": () => r.taskResult !== undefined ? r.taskResult(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
             "task.result.image": () => r.taskResultImage !== undefined ? r.taskResultImage(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
+            "passkey.activity": () => {
+              const event = params.event;
+              if (event === "background" || event === "foreground" || event === "touch")
+                phoneActivity(this.store, p, new Date(this.nowMs()), event);
+              return a.passkeyStatus(p);
+            },
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
             "workflow.list": () => a.workflowList(p, params), "workflow.open": () => a.workflowOpen(p, params), "workflow.preview": () => a.workflowPreview(p, params), "workflow.confirm": () => a.workflowConfirm(p, params), "workflow.change": () => a.workflowChange(p, params), "workflow.say": () => a.workflowSay(p, params), "workflow.adjust": () => a.workflowAdjust(p, params),
             "workflow.presets": () => a.workflowPresets(p, params), "workflow.skill.read": () => a.workflowSkillRead(p, params), "workflow.skill.act": () => a.workflowSkillAct(p, params),
+            "task.respond": () => a.taskRespond(p, params),
             "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "flow.card.read": () => a.flowCardRead(p, params), "flow.card.decide": () => a.flowCardDecide(p, params), "flow.card.choose": () => a.flowCardChoose(p, params),
             "release.approve": () => a.releaseApprove(p, params), "task.accept": () => a.taskAccept(p, params),
             "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
@@ -1764,8 +1795,18 @@ export class CompanionDaemonEngine {
     } catch (err) {
       // A read's own refusal keeps its code (not_found, invalid_params, invalid_cursor, standing_revoked); anything
       // else is a server failure the phone shows as "Couldn't load", without the internal message.
+      if (err instanceof PhoneProofRequired) {
+        if (peer.phoneActs) this.sendRpcError(peer, streamId, err.live ? "phone_live_required" : "phone_session_required", err.message);
+        else if (!err.live && err.legacy) this.sendRpcError(peer, streamId, err.code, err.message);
+        else this.sendRpcError(peer, streamId, "update_required", "Update the iPhone app to confirm this change.");
+        return;
+      }
       const raw = err instanceof Error ? (err as Error & { code?: unknown }).code : undefined;
       const code = typeof raw === "string" && /^[a-z_]{1,40}$/.test(raw) ? raw : "handler_error";
+      if (code === "passkey_step_up_required" && (err as Error).message.startsWith("Update the iPhone app")) {
+        this.sendRpcError(peer, streamId, "update_required", (err as Error).message);
+        return;
+      }
       const msg = code === "handler_error" ? "Something went wrong reading that on your Mac." : (err as Error).message;
       if (!gone?.aborted) this.sendRpcError(peer, streamId, code, msg);
       if (code === "standing_revoked" && this.peers.get(peer.key) === peer) this.refuseLive(peer, this.standingOf(peer, true) ?? "account_revoked");
@@ -1776,6 +1817,7 @@ export class CompanionDaemonEngine {
   private helloFeatures(hello: object, principal: PairedDevicePrincipal, secretCards = false, terminals?: TerminalConnection): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
     const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE && one !== TERMINAL_SETTINGS && one !== SECRET_FEATURE && one !== SECRET_ENTRY_FEATURE && one !== SECRET_ONEPASSWORD_FEATURE) : [];
+    if (this.actions) features.push("passkey.session.v1", "passkey.act.v1");
     if (this.terminals) features.push(TERMINAL_FEATURE);
     if (terminals?.offersSettings()) features.push(TERMINAL_SETTINGS);
     if (this.actions?.workflowList && !features.includes("workflows.v1")) features.push("workflows.v1");
@@ -2028,6 +2070,7 @@ export class CompanionDaemonEngine {
       if (peer.state !== "authenticated" || peer.session === null) continue;
       const standing = this.standingOf(peer, true);
       if (standing !== null) { this.refuseLive(peer, standing); continue; }
+      if (peer.principal) activePasskeyLease(this.store, peer.principal.deviceId, peer.principal.accountName, new Date(this.nowMs()));
       if (this.needsRekey(peer.session)) { this.endForRekey(peer); continue; }
       for (const streamId of peer.streamGuard.expireAssemblies(now)) {
         this.sendRpcError(peer, streamId, "deadline_exceeded", "The request didn't arrive in time.");
@@ -2047,6 +2090,18 @@ export class CompanionDaemonEngine {
     }
   }
 
+  phoneLocked(deviceId: string): void {
+    this.directChat?.lock?.(deviceId);
+    for (const peer of this.peers.values()) {
+      if (peer.state !== "authenticated" || peer.principal?.deviceId !== deviceId) continue;
+      peer.terminals?.lock();
+      for (const [id, watch] of peer.watchStreams) if (watch.workspace) {
+        watch.buffer.push(Buffer.from('{"k":"change","room":"passkey"}'));
+        this.pumpWatchStream(peer, id, watch);
+      }
+    }
+  }
+
   private dropPeer(peer: ActivePeerConn, reason: string, code?: number): void {
     if (this.peers.get(peer.key) !== peer) return; // already gone (a late callback for a replaced peer)
     this.cleanupPeerLocal(peer);
@@ -2058,9 +2113,11 @@ export class CompanionDaemonEngine {
    * or crashed never sends that lock: if the phone isn't back (authenticated again) within the grace, its approvals
    * window on this Mac ends (ADR 0005). A reconnect within the grace keeps it.
    */
-  private armLeaveLock(deviceId: string): void {
+  private armLeaveLock(principal: PairedDevicePrincipal): void {
+    const { deviceId } = principal;
     const stillHere = [...this.peers.values()].some(other => other.state === "authenticated" && other.principal?.deviceId === deviceId);
     if (stillHere) return;
+    phoneActivity(this.store, principal, new Date(this.nowMs()), "disconnected", this.leaveLockGraceMs);
     this.leaveLocks.get(deviceId)?.();
     const cancel = this.schedule(() => {
       if (this.leaveLocks.get(deviceId) !== cancel) return;
@@ -2088,7 +2145,7 @@ export class CompanionDaemonEngine {
     peer.session = null;
     peer.pairProof = null;
     this.peers.delete(peer.key);
-    if (leaving !== null) this.armLeaveLock(leaving);
+    if (leaving !== null && peer.principal) this.armLeaveLock(peer.principal);
     // The attached phone left before it was given its keys: the pairing can't be confirmed any more.
     for (const p of this.pairings.values()) {
       if (p.attachedKey !== peer.key) continue;

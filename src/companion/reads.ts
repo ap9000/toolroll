@@ -62,6 +62,8 @@ import { projectName } from "../project.js";
 import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
+import { closedQuestionReason } from "../decision.js";
+import { phoneHold, taskQuestion } from "./task-question.js";
 import { askingAgent } from "../provider-auth.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
@@ -189,11 +191,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
   }
 
   /** The task's family, in view for the current actor, with its project proved again by name. */
-  function familyInView(params: Record<string, unknown>): TaskFamily {
+  function familyInView(params: Record<string, unknown>, allowIsolated = false): TaskFamily {
     const task = stringParam(params, "task");
     if (task === null || !TASK_ID.test(task)) refuse("invalid_params", "task is required");
     const family = runtime.familyOf(task);
-    if (family === null || family.problem !== null || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) {
+    if (family === null || (!allowIsolated && family.problem !== null) || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) {
       refuse("not_found", "No such task.");
     }
     return family;
@@ -514,9 +516,11 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
     }),
 
     taskSteps: (principal, params) => asDevice(principal, () => {
-      const family = familyInView(params);
+      const family = familyInView(params, true);
       const now = runtime.clock();
-      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName, withChoices: false, canSee: repo => runtime.visible(repo) });
+      const cards = stepCardsOf({ store, family, now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, viewer: principal.accountName,
+        canRecover: store.accountOf(principal.accountName)?.role === "approver", withChoices: false, canSee: repo => runtime.visible(repo) });
+      if (family.problem !== null) return checkEngineResponse("stepCards", cards);
       Object.assign(cards, openingFor(store, principal.accountName, "task:" + family.current.id, now, null, cards.latestRun));
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
@@ -565,9 +569,18 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const cap = steerCapabilityOf(store, cards.liveRun, now);
         return cap === null ? { canSteer: true, reason: null } : { canSteer: cap.send !== null, reason: cap.send === null ? cap.words : null };
       })();
+      const latest = cards.latestRun === null ? null : store.getRun(cards.latestRun);
+      const build = cards.review?.run ?? (latest?.role === "reviewer" || latest?.role === "repair" ? latest.parentRun : cards.latestRun);
+      const closed = decisions.find(d => d.run === build && d.supersededReason !== null);
+      const agentQuestion = taskQuestion(store, ref, family.current.repo, build) ?? (closed?.supersededReason ? {
+        id: closed.id, run: closed.run, agent: askingAgent(store, closed.run), text: phoneChatText(closed.question, 2000),
+        closed: closedQuestionReason(closed.supersededReason), digest: "",
+      } : null);
+      const releasable = cards.movedToRoadmap || family.current.state === "cancelled"
+        ? null : phoneHold(store, ref, family.current.repo, now);
       familyInView(params);
       // `passkey`, `finish`, `question`, and `steer` are the phone's own additions (not the Engine API's).
-      return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer, ...(messages.length ? { messages } : {}) };
+      return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, taskReplies: true, agentQuestion, releasable, steer, ...(messages.length ? { messages } : {}) };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {

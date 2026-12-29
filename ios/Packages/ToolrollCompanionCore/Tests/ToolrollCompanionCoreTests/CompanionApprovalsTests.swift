@@ -306,6 +306,22 @@ func stepUpRotatesKey() async throws {
     #expect(sent[3] == .init(method: "task.approve", key: "key-2", fresh: false, forceFresh: nil, hasAssertion: true))
 }
 
+@Test("a refused session proof retries the same terms with one live assertion")
+@MainActor
+func phoneSessionStepUp() async throws {
+    let source = ScriptedApprovals(submits: [.failure(CompanionRPCError(code: ApprovalCopy.stepUpRequired, message: "")), .success(())])
+    let challenge = ApprovalChallengeResponse(challenge: "review", rpId: "toolroll.dev", allowCredentials: [], userVerification: "required",
+        verb: "approve", wording: "Approve", expiresAt: "", sessionEligible: true)
+    var prompts = 0
+    let result = try await ApprovalRunner.confirmAndSend(intent, challenge: challenge, source: source, keys: counterLedger()) { request in
+        #expect(request.challenge == "review")
+        if request.sessionEligible == true { return .session }
+        prompts += 1
+        return assertion
+    }
+    #expect(result.usedPasskey && prompts == 1)
+}
+
 @Test("inside the window without a step-up, the approval goes through with no passkey prompt")
 @MainActor
 func freshWindowApproves() async throws {

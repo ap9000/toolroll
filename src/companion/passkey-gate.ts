@@ -7,6 +7,7 @@
  * (leases): only a committed consumption of a routine approve/accept or an unlock opens one.
  */
 
+import { createHash } from "node:crypto";
 import type { Store } from "../store.js";
 import { isPhoneApprovalWindow, type PhoneApprovalWindow } from "../phone-approvals-schema.js";
 import {
@@ -18,7 +19,7 @@ import {
   updateAccountPasskeyUsage,
 } from "./store.js";
 import {
-  canonicalJson,
+  canonicalJson, passkeyProofDetail,
   derivePasskeyUserHandle,
   PASSKEY_CHALLENGE_TTL_MS,
   PASSKEY_ORIGIN,
@@ -43,14 +44,11 @@ export interface PasskeyAssertionProof {
   readonly consoleOrigin?: boolean;
 }
 
-/**
- * "Use this device's approvals window" (ADR 0005 tiered freshness). It carries no timestamps or credential: the gate
- * looks the window up in its own registry and re-checks every standing. Domain gates accept it ONLY for a routine
- * `approve` (one approver, standard permissions, not protected, no release terms) and a clean `accept` (not an
- * exception, not publishing, not protected, no release terms); never for land, ship or a second approver's vote.
- */
+/** The daemon resolves this phone against its own registry and the domain gate selects the covered act. */
 export interface PasskeyLeaseUse {
   readonly kind: "lease";
+  readonly challenge?: string;
+  readonly sessionId?: string;
   readonly deviceId: string;
 }
 
@@ -329,6 +327,10 @@ export function consumePasskeyAction(
   if (checked.deviceId !== CONSOLE_PASSKEY_DEVICE_ID && input.startsLease !== undefined && (checked.verb === "approve" || checked.verb === "accept" || checked.verb === "unlock" || checked.verb === "resume")) {
     for (const [k, one] of pending) if (provedAtMs - one.provedAtMs > PASSKEY_CHALLENGE_TTL_MS) pending.delete(k);
     pending.set(checked.challenge, {
+      session: checked.verb === "unlock" && JSON.parse(checked.bindingJson).coverage === 1,
+      identity: getPairedDevice(store.handle, checked.deviceId)!.phoneStaticPub.toString("base64url"),
+      id: checked.challenge,
+      tick: hosts.get(store)?.tick(),
       deviceId: checked.deviceId,
       accountName: checked.accountName,
       credentialId: checked.credentialId,
@@ -375,6 +377,15 @@ export function verifyPasskeyAction(
 
 /** A device's approvals window: in memory only (gone on restart), keyed by device and account, per store. */
 interface PasskeyLease {
+  id: string;
+  identity: string;
+  session: boolean;
+  highWater?: number;
+  tick: number | undefined;
+  elapsed?: number;
+  background?: number;
+  disconnected?: number;
+  touched?: number;
   deviceId: string;
   accountName: string;
   credentialId: string;
@@ -390,11 +401,18 @@ interface PasskeyLease {
   bs: boolean;
 }
 
+type SessionHost = { tick: () => number; locked: (account?: string, device?: string) => void };
+const hosts = new WeakMap<Store, SessionHost>();
+export function observePhoneSessions(store: Store, host: SessionHost) { hosts.set(store, host); }
+
 const LEASES = new WeakMap<Store, Map<string, PasskeyLease>>();
 /** Window grants parked by a consumption, by challenge, until `startPasskeyLease` sees that consumption committed. */
 const PENDING = new WeakMap<Store, Map<string, PasskeyLease>>();
 
-function registry(of: WeakMap<Store, Map<string, PasskeyLease>>, store: Store): Map<string, PasskeyLease> {
+// A lock also cancels in-flight secret reads, including when the phone never opened a window.
+const SECRET_READS = new WeakMap<Store, Map<string, { deviceId: string; accountName: string }>>();
+
+function registry<T>(of: WeakMap<Store, Map<string, T>>, store: Store): Map<string, T> {
   let map = of.get(store);
   if (map === undefined) { map = new Map(); of.set(store, map); }
   return map;
@@ -420,45 +438,156 @@ export function startPasskeyLease(store: Store, input: { deviceId: string; accou
   const signedMinutes = Math.round((grant.expiresAtMs - grant.provedAtMs) / 60_000);
   const lease = { ...grant, signedMinutes, expiresAtMs: Math.min(grant.expiresAtMs, grant.provedAtMs + windowMinutes * 60_000) };
   registry(LEASES, store).set(leaseKey(input.deviceId, input.accountName), lease);
-  return new Date(lease.expiresAtMs).toISOString();
+  return new Date(leaseEnd(lease, windowMinutes)).toISOString();
 }
 
 /** The device's approvals window, if it still stands now: window setting above zero (and never longer than it now
  * allows), same recovery and account generations, and the account, device and credential all still standing. */
 export function activePasskeyLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
+  const lease = standingPasskeyLease(store, deviceId, accountName, now);
+  return lease && lease.background === undefined && lease.disconnected === undefined ? lease : null;
+}
+
+// A paused session can still be ended from Settings, but must never authorize a change.
+export function standingPasskeyLease(store: Store, deviceId: string, accountName: string, now: Date): PasskeyLease | null {
   const leases = registry(LEASES, store);
   const key = leaseKey(deviceId, accountName);
   const lease = leases.get(key);
   if (lease === undefined) return null;
   const windowMinutes = deviceApprovalWindowMinutes(store, deviceId);
-  const expiresAtMs = Math.min(lease.expiresAtMs, (lease.renewedAtMs ?? lease.provedAtMs) + windowMinutes * 60_000, absoluteEndMs(lease, windowMinutes));
+  const tick = hosts.get(store)?.tick();
+  const last = lease.highWater ?? lease.provedAtMs;
+  const elapsed = Math.max(now.getTime(), (lease.elapsed ?? last) + (tick !== undefined && lease.tick !== undefined ? tick - lease.tick : 0));
+  const expiresAtMs = leaseEnd(lease, windowMinutes) - Math.floor(elapsed - now.getTime());
   const standing = standingProblem(store, { accountName, repo: null, anyProject: true, deviceId, credentialId: lease.credentialId });
   if (
     windowMinutes <= 0 ||
-    now.getTime() >= expiresAtMs ||
+    !(now.getTime() >= (lease.highWater ?? lease.provedAtMs) && now.getTime() < expiresAtMs) ||
+    lease.identity !== getPairedDevice(store.handle, deviceId)?.phoneStaticPub.toString("base64url") ||
     lease.recoveryGeneration !== store.workspaceIdentity().recoveryGeneration ||
     !("account" in standing) ||
     standing.account.generation !== lease.accountGeneration
   ) {
     leases.delete(key);
+    hosts.get(store)?.locked(accountName, deviceId);
     return null;
   }
+  lease.highWater = now.getTime();
+  lease.elapsed = elapsed;
+  lease.tick = tick;
   return { ...lease, expiresAtMs };
 }
 
-/** Verbs that an approvals window (lease) may carry. High-trust acts (`land`, `ship`, `policy`, `update`) are always refused. */
-const LEASE_ELIGIBLE_VERBS: ReadonlySet<PasskeyVerb> = new Set(["approve", "accept", "resume"]);
+type Act<B> = B extends { verb: infer V extends string; action: infer A extends string } ? `${V}.${A}` : never;
+type PhoneAct = PasskeyVerb | Act<VerbChallengeBinding> | "lead" | "answer" | "unhold" | "restore" | "direct" |
+  "browser" | "workflow" | "workflow.tap" | "control" | "release" | "publish" | "protected" | "exception" | "vote" | "pair" | "enroll" | "decline" | "retry" | "send-back";
+export const PHONE_COVERAGE = {
+  approve: "routine", accept: "routine", resume: "routine", lead: "routine", answer: "routine",
+  unhold: "routine", restore: "routine", direct: "routine", decline: "session", retry: "session", "send-back": "session",
+  "flow.task.archive": "session", "flow.task.scope": "session", "flow.finding.close": "session",
+  "flow.task-reply": "session", "flow.release-hold": "session",
+  flow: "live", "flow.workflow": "session", "flow.decide": "session", "flow.choose": "session",
+  terminal: "live", "terminal.control": "session", "terminal.start-and-control": "session", "terminal.access": "session",
+  browser: "session", workflow: "session", "workflow.tap": "routine", control: "session",
+  policy: "live", "policy.phone": "live", "policy.models": "session", "policy.secret": "live", "policy.fast": "live",
+  update: "live", "update.start": "live", "update.cancel": "live", "update.rollback": "live",
+  unlock: "live", ship: "session", land: "session", release: "live", publish: "session", protected: "live",
+  exception: "live", vote: "live", pair: "live", enroll: "live",
+} satisfies Record<PhoneAct, "routine" | "session" | "live">;
 
-/** Re-verifies a device's approvals window inside a verb's transaction (the domain gate's side of `PasskeyLeaseUse`). */
-export function verifyPasskeyLease(store: Store, input: { accountName: string; repo: string | null; proof: PasskeyLeaseUse; now: Date; verb?: PasskeyVerb }): PasskeyGateResult {
-  if (input.verb !== undefined && !LEASE_ELIGIBLE_VERBS.has(input.verb)) {
-    return { ok: false, code: "step_up_required", message: "Confirm with your passkey for this action." };
+export function coverageOf(binding: VerbChallengeBinding) {
+  if (binding.verb === "accept" && binding.publish) return PHONE_COVERAGE.publish;
+  if (binding.verb === "flow" && "exception" in binding && binding.exception) return PHONE_COVERAGE.exception;
+  if (binding.verb === "ship" && binding.anyway) return "live";
+  const key = "action" in binding ? `${binding.verb}.${binding.action}` as PhoneAct : binding.verb;
+  return Object.hasOwn(PHONE_COVERAGE, key) ? PHONE_COVERAGE[key] : "live";
+}
+
+export function phoneSecretDigest(salt: string, method: string, params: Record<string, unknown>) {
+  const fields = ["threadId", "turn", "secretCard", "secretName", "destination", "secretValue", "secretRef", "replace", "githubRepo",
+    "message", "sendAnyway", "session", "itemId", "field", "text"];
+  return createHash("sha256").update(JSON.stringify([salt, method, ...fields.map(key => params[key] ?? null)])).digest("hex");
+}
+
+export function phoneStanding(store: Store, result: Extract<PasskeyGateResult, { ok: true }>, repo: string | null) {
+  const identity = store.workspaceIdentity();
+  const key = () => getPairedDevice(store.handle, result.deviceId)?.phoneStaticPub.toString("base64url");
+  const device = key();
+  return () => {
+    const current = standingProblem(store, { ...result, repo, ...(repo === null && { anyProject: true as const }) });
+    return !!device && key() === device && identity.id === store.workspaceIdentity().id &&
+      identity.recoveryGeneration === store.workspaceIdentity().recoveryGeneration &&
+      "account" in current && current.account.generation === result.accountGeneration;
+  };
+}
+
+export function provePhoneSecret(store: Store, p: { deviceId: string; accountName: string }, repo: string | null,
+  method: string, params: Record<string, unknown>, now: Date) {
+  if (sessionRequested(params) || typeof params.secretProof !== "string") return null;
+  let proof;
+  try { proof = JSON.parse(params.secretProof); } catch { return null; }
+  if (typeof proof?.salt !== "string" || proof.salt.length < 32 || typeof proof.challenge !== "string") return null;
+  // The random salt travels only inside Noise so the saved challenge cannot serve as a password verifier.
+  const digest = phoneSecretDigest(proof.salt, method, params);
+  const scope = { repo, ...(repo === null ? { anyProject: true as const } : {}) };
+  const result = checkPasskeyAction(store, {
+    accountName: p.accountName, ...scope, now, verb: "policy",
+    expectedBinding: { verb: "policy", action: "secret", digest },
+    proof: { deviceId: p.deviceId, challenge: proof.challenge, assertion: proof.assertion },
+  });
+  if (!result.ok) return null;
+  const valid = phoneStanding(store, result, repo);
+  const reads = registry(SECRET_READS, store);
+  const key = leaseKey(p.deviceId, p.accountName);
+  const token = reads.get(key) ?? { deviceId: p.deviceId, accountName: p.accountName };
+  reads.set(key, token);
+  let spent = false;
+  const stands = () => reads.get(key) === token && valid() && (spent || getPasskeyChallenge(store.handle, result.challenge)?.consumedAt === null);
+  return Object.assign(stands, { spend(at: Date) {
+    if (!(store.handle as { isTransaction?: boolean }).isTransaction || spent || !stands() || !consumePasskeyAction(store, result, { ...scope, now: at }).ok)
+      throw Error("Confirm this secret again.");
+    spent = true;
+    store.recordAction({ at: at.toISOString(), actor: p.accountName, repo, taskId: null, runId: null,
+      action: method + " proved", outcome: "passkey", source: "request",
+      detail: passkeyProofDetail({ ...result, at, generation: result.accountGeneration, digest, verb: "policy", pairedDeviceId: p.deviceId }) });
+  } });
+}
+
+export function sessionRequested(params: Record<string, unknown>) {
+  const proof = params.assertion;
+  return params.useFreshSession === true || (!!proof && typeof proof === "object" && "useFreshSession" in proof && proof.useFreshSession === true);
+}
+
+export function verifyBoundPhoneAction(store: Store, input: Omit<Parameters<typeof checkPasskeyAction>[1], "proof"> & { proof: PasskeyActionProof; startsLease?: { minutes: number }; preview?: true }): PasskeyGateResult {
+  if (!usesPasskeyLease(input.proof)) return input.preview ? checkPasskeyAction(store, { ...input, proof: input.proof })
+    : verifyPasskeyAction(store, { ...input, proof: input.proof });
+  const { proof, expectedBinding: binding, now } = input;
+  const row = proof.challenge && getPasskeyChallenge(store.handle, proof.challenge);
+  const mismatch = { ok: false, code: "binding_mismatch", message: "This request changed or expired. Review it again." } as const;
+  if (!row || row.kind !== binding.verb || row.deviceId !== proof.deviceId || row.accountName !== input.accountName ||
+      row.workspaceId !== store.workspaceIdentity().id || row.recoveryGeneration !== store.workspaceIdentity().recoveryGeneration ||
+      row.bindingJson !== canonicalJson(binding) || row.consumedAt !== null || !(Date.parse(row.expiresAt) > now.getTime())) return mismatch;
+  const verified = verifyPasskeyLease(store, { ...input, proof, binding });
+  if (!verified.ok) return verified;
+  if (!input.preview && !consumePasskeyChallenge(store.handle, row.challenge, now)) return mismatch;
+  if (!input.preview && binding.verb === "terminal") {
+    store.recordAction({ at: now.toISOString(), actor: input.accountName, repo: input.repo, taskId: null, runId: null,
+      source: "request", action: "terminal " + binding.action, outcome: "passkey-fresh",
+      detail: passkeyProofDetail({ ...verified, at: now, generation: verified.accountGeneration, digest: binding.scopeDigest,
+        verb: "terminal", pairedDeviceId: proof.deviceId }) });
   }
+  return verified;
+}
+
+export function verifyPasskeyLease(store: Store, input: { accountName: string; repo: string | null; proof: PasskeyLeaseUse; now: Date; verb?: PhoneAct; binding?: VerbChallengeBinding; anyProject?: true }): PasskeyGateResult {
   const lease = activePasskeyLease(store, input.proof.deviceId, input.accountName, input.now);
-  if (lease === null) {
-    return { ok: false, code: "step_up_required", message: "Your approvals window ended. Confirm with your passkey." };
+  const coverage = input.binding ? (input.binding.verb === input.verb ? coverageOf(input.binding) : "live")
+    : input.verb && Object.hasOwn(PHONE_COVERAGE, input.verb) ? PHONE_COVERAGE[input.verb] : "live";
+  if (!lease || (input.proof.sessionId !== undefined && input.proof.sessionId !== lease.id) ||
+      !(coverage === "routine" || (coverage === "session" && lease.session))) {
+    return { ok: false, code: "step_up_required", message: "Confirm with your passkey." };
   }
-  const standing = standingProblem(store, { accountName: input.accountName, repo: input.repo, deviceId: lease.deviceId, credentialId: lease.credentialId });
+  const standing = standingProblem(store, { ...input, deviceId: lease.deviceId, credentialId: lease.credentialId });
   if (!("account" in standing)) return { ok: false, ...standing };
   // Read-only (Codex final #2): a use renews the window only once its act committed (renewPasskeyLease), never here,
   // where the act may still be refused.
@@ -476,11 +605,12 @@ export function verifyPasskeyLease(store: Store, input: { accountName: string; r
 
 /** Ends approvals windows (all, an account's, or one device's): lock, passkey revoke, window change, device removal. */
 export function clearPasskeyLeases(store: Store, accountName?: string, deviceId?: string): void {
-  for (const map of [registry(LEASES, store), registry(PENDING, store)]) {
+  for (const map of [registry(LEASES, store), registry(PENDING, store), registry(SECRET_READS, store)]) {
     for (const [k, lease] of map) {
       if ((accountName === undefined || lease.accountName === accountName) && (deviceId === undefined || lease.deviceId === deviceId)) map.delete(k);
     }
   }
+  hosts.get(store)?.locked(accountName, deviceId);
 }
 
 /**
@@ -525,7 +655,7 @@ export function setPasskeyRequiredForApprovals(store: Store, enabled: boolean, r
 
 /**
  * Workspace-level Passkey freshness window for routine phone approvals (`0` = every time, `15` = 15 min,
- * `60` = 1 hour default). High-impact acts (`Ship`, `Land`, protected scopes, exception accepts) always prompt every time.
+ * `60` = 1 hour default).
  */
 export function passkeyApprovalWindowMinutes(store: Store): PasskeyWindowMinutes {
   const row = store.handle
@@ -602,28 +732,39 @@ function policyWords(policy: { minutes: number; source: "phone" | "workspace" })
   return `${policy.source === "phone" ? "renewable" : "fixed"} ${policy.minutes} min`;
 }
 
-/** The latest a renewable window may run, from the live passkey that opened it, whatever its renewals (Codex final #2):
- * twice its span (the shorter of what the passkey signed and the setting), and never more than 12 hours. */
-const WINDOW_RENEWAL_MAX_MS = 12 * 3_600_000;
-function absoluteEndMs(lease: { provedAtMs: number; signedMinutes?: number }, windowMinutes: number): number {
-  const span = Math.min(windowMinutes, lease.signedMinutes ?? windowMinutes) * 60_000;
-  return lease.provedAtMs + Math.min(2 * span, WINDOW_RENEWAL_MAX_MS);
+function leaseEnd(lease: PasskeyLease, minutes: number): number {
+  const span = Math.min(minutes, lease.signedMinutes ?? minutes) * 60_000;
+  const last = lease.renewedAtMs ?? lease.provedAtMs;
+  const hard = lease.session ? Math.min(span, 3_600_000) : Math.min(span * 2, 12 * 3_600_000);
+  return Math.min(lease.provedAtMs + hard, last + (lease.session ? Math.min(span, 900_000) : span),
+    lease.background ?? Infinity, lease.disconnected ?? Infinity);
 }
 
-/**
- * Renews this phone's window after an act that rode it committed (owner decision: renewed by use; Codex final #2: only
- * after the act succeeded). A phone with its own renewable setting only — an older pairing keeps its fixed span. The
- * window runs again for its span (never more than the passkey that opened it signed), up to its absolute end.
- */
-export function renewPasskeyLease(store: Store, input: { deviceId: string; accountName: string; now: Date }): void {
-  const policy = phoneApprovalPolicyOf(store, input.deviceId);
-  if (policy.source !== "phone" || policy.minutes <= 0) return;
-  if (activePasskeyLease(store, input.deviceId, input.accountName, input.now) === null) return;
-  const stored = registry(LEASES, store).get(leaseKey(input.deviceId, input.accountName));
-  if (stored === undefined) return;
-  const span = Math.min(policy.minutes, stored.signedMinutes ?? policy.minutes) * 60_000;
-  stored.renewedAtMs = input.now.getTime();
-  stored.expiresAtMs = Math.min(input.now.getTime() + span, absoluteEndMs(stored, policy.minutes));
+export function phoneActivity(store: Store, p: { deviceId: string; accountName: string }, now: Date,
+  event: "background" | "foreground" | "touch" | "connected" | "disconnected", grace = 120_000) {
+  const lease = standingPasskeyLease(store, p.deviceId, p.accountName, now);
+  if (event === "background" || event === "disconnected") {
+    registry(SECRET_READS, store).delete(leaseKey(p.deviceId, p.accountName));
+    hosts.get(store)?.locked(p.accountName, p.deviceId);
+  }
+  if (!lease) return;
+  const stored = registry(LEASES, store).get(leaseKey(p.deviceId, p.accountName))!;
+  if (event === "background" || event === "disconnected") {
+    stored[event] ??= now.getTime() + grace;
+  }
+  if (event === "foreground") delete stored.background;
+  if (event === "connected" || event === "foreground") delete stored.disconnected;
+  if (event === "touch" && lease.session && !lease.background && !lease.disconnected && now.getTime() - (lease.touched ?? -Infinity) >= 60_000) {
+    stored.touched = now.getTime();
+    stored.renewedAtMs = now.getTime();
+  }
+}
+
+export function renewPasskeyLease(store: Store, input: { deviceId: string; accountName: string; now: Date; id: string }): void {
+  const lease = activePasskeyLease(store, input.deviceId, input.accountName, input.now);
+  if (!lease || lease.id !== input.id) return;
+  if (!lease.session && phoneApprovalPolicyOf(store, input.deviceId).source !== "phone") return;
+  registry(LEASES, store).get(leaseKey(input.deviceId, input.accountName))!.renewedAtMs = input.now.getTime();
 }
 
 /** How a phone's approvals setting reads ("Ask every time", "Ask once an hour"). */

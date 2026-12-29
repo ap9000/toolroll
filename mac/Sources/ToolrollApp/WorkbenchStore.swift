@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import AppKit
 import Combine
 import CryptoKit
@@ -5532,7 +5533,7 @@ public final class WorkbenchStore {
 
             let needsApproval = steps.cards.contains(where: { $0.needsYou && $0.terms != nil })
                 || (selectedRow?.status == .needs && steps.review == nil && selectedRow?.need?.question == nil)
-            if needsApproval && isLocalSession {
+            if needsApproval && isLocalSession && steps.recovery == nil && steps.retry == nil && steps.held == nil {
                 let card = try? await client.fetchApprovalCard(taskId: taskId)
                 guard detailRead == read, selectedTaskId == taskId, self.client === client else { return }
                 approvalCard = card.flatMap { reviewablePlan($0, root: taskId) }
@@ -5836,6 +5837,15 @@ public final class WorkbenchStore {
 
     static let planChangedWords = "The plan changed. Review it, then approve."
 
+    #if DEBUG
+    func loadWalkRead(card: ApprovalCard?, result: TaskResultResponse?, diff: ResultDiffResponse?) {
+        precondition(activeProfile.isDemo)
+        approvalCard = card.flatMap { reviewablePlan($0, root: selectedTaskId ?? "") }
+        taskResult = result
+        diffResponse = diff
+    }
+    #endif
+
     private func reviewablePlan(_ card: ApprovalCard, root: String) -> ApprovalCard? {
         guard card.task == (stepCards?.task.id ?? root), card.task == root || stepCards?.task.root == root,
               card.digest?.isEmpty == false, card.nonce?.isEmpty == false,
@@ -6008,8 +6018,24 @@ public final class WorkbenchStore {
         }
     }
 
+    func recoverTask(_ edit: TaskRecovery, from sender: Sender) async {
+        guard busyLabel == nil, let sender = still(sender), let client = sender.client, stepCards?.recovery == edit.request else { return }
+        busyLabel = "Saving…"
+        defer { busyLabel = nil }
+        do {
+            let reply = try await client.recoverTask(edit)
+            guard still(sender) != nil else { return }
+            notice = WorkbenchNotice(kind: .info, message: reply)
+            await refreshAll()
+        } catch let error as ToolrollClientError where handleSignInRefusal(error) {
+        } catch {
+            guard still(sender) != nil else { return }
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
     func retrySelectedTask(from sender: Sender) async {
-        guard let sender = still(sender) else { return }
+        guard busyLabel == nil, let sender = still(sender) else { return }
         guard let taskId = stepCards?.task.id ?? selectedTaskId,
               let retry = stepCards?.retry
         else { return }

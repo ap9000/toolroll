@@ -82,7 +82,7 @@ function runAccess(store: Store, run: number) {
   // The check sandbox belongs to project checks. Only the agent's own launch record describes its access.
   if (fence?.engine === "Toolroll guard" && fence.policy === undefined && fence.paths > 0
     && (fence.method === "macos-sandbox" || fence.method === "linux-bubblewrap") && network !== "allowlist") {
-    return { access: network ? "This computer, except Toolroll’s data" : COMPUTER_ACCESS, network };
+    return { access: network ? "Files and commands, except Toolroll’s data" : COMPUTER_ACCESS, network };
   }
   const access = fence?.method === "none" ? "No sandbox"
     : fence?.method === "macos-sandbox" ? "macOS sandbox" : fence?.method === "linux-bubblewrap" ? "Linux sandbox"

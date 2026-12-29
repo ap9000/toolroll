@@ -429,3 +429,66 @@ describe("a step's questions never stand in for an approval", () => {
     expect(stageOf(cardId)).toBe("done");
   });
 });
+
+test.each(["decide", "choose", "workflow", "skill"] as const)("a %s cannot use a session to reach another project's protected step", async action => {
+  const target = "/repos/billing", repos = [REPO, target];
+  store.upsertProject(target, "Billing", NOW);
+  const runtime = { store, clock: () => NOW, evidenceRoot: "/tmp/none", visible: (repo: string) => repos.includes(repo),
+    managedRepos: () => repos, liveCeiling: () => ({ repos, roots: repos }), options: {} } as unknown as CompanionReadRuntime;
+  actions = createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
+  const unlock = await actions.approvalChallenge(phone, { verb: "unlock", coverage: 1 }) as { challenge: string };
+  await actions.passkeyUnlock(phone, { coverage: 1, challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, handle()) });
+  const definition = flowFromSteps([
+    { id: "decide", title: "Approve", kind: "approval" },
+    { id: "choose", title: "Choose", kind: "choose", options: [{ label: "Ship it", goesTo: "Build" }, { label: "Ignore", goesTo: "end" }] },
+    ...(action === "skill" ? [{ id: "ask", title: "Ask", kind: "skill", skill: "grill-me" }] : []),
+    { id: "build", title: "Build", kind: "task", repo: target, instructions: "Check totals." },
+  ]);
+  const id = store.createFlow({ repo: REPO, name: "Refund", by: "sam", definitionJson: JSON.stringify(definition) }, NOW);
+  const protect = () => store.setApprovalRules(target, { notRequester: false, protectProject: false, protectedPaths: ["ledger/"] }, "alex", NOW);
+  const card = store.addFlowCard({ flow: id, title: "Invoice", stage: action === "skill" ? "ask" : action === "choose" ? "choose" : "decide",
+    description: null, by: "sam", byKind: "person" }, NOW);
+  const entry = store.getFlowCard(card)!.entry;
+  if (action === "skill") {
+    const { advanceFlows } = await import("../../src/flow-engine.js");
+    const { runFlowSteps } = await import("../../src/flow-steps.js");
+    const { readSkillStepSession } = await import("../../src/skill-step-runtime.js");
+    advanceFlows(store, REPO, NOW);
+    const text = JSON.stringify({ questions: [{ heading: "Refund", prompt: "Refund in full?", choices: [{ label: "Yes", recommended: true }, { label: "No" }] }] });
+    const unexpected = async (): Promise<never> => { throw Error("Unexpected external action"); };
+    await runFlowSteps(store, REPO, NOW, { gh: unexpected, git: unexpected, shell: unexpected, fetch: unexpected,
+      dir: null, scratch: "/tmp/none", base: "main", draft: async () => ({ ok: true, text, ms: 1 }) });
+    const session = () => readSkillStepSession(store.getFlowCard(card)!);
+    const expectedRevision = session()!.revision;
+    protect();
+    expect(await codeOf(() => actions.workflowSkillAct(phone, { flow: id, card,
+      action: { action: "answer-question", expectedRevision, questionId: "q1", customText: "In full." } }))).toBe("passkey_step_up_required");
+    expect(session()?.revision).toBe(expectedRevision);
+    return;
+  }
+  if (action === "choose") {
+    store.setFlowCardOwner(card, "sam", "sam", NOW);
+    store.recordFlowSend({ card, entry, stage: "choose", person: "sam", contentJson: flowSendForStore({ title: "Choose", summary: "Refund?",
+      links: [], shots: null, options: [{ choice: 0, label: "Ship it" }, { choice: 1, label: "Ignore" }], reply: false }) }, NOW);
+  }
+  const workflow = { project: (await import("../../src/workflow-edit.js")).workflowProject(REPO), id: String(id), revision: 1, answers: ["Invoice", ""] };
+  const targetFields = async () => {
+    if (action === "workflow") {
+      const { digest, nonce } = preview(workflow);
+      return { workflow, digest, nonce };
+    }
+    const { digest } = await actions.flowCardRead(phone, { flow: id, card }) as { digest: string };
+    return { flow: id, card, digest, ...(action === "choose" ? { entry, choice: 0, label: "Ship it" } : { decision: "approve" }) };
+  };
+  const params = await targetFields();
+  const ask = () => actions.approvalChallenge(phone, { ...params, verb: "flow", action });
+  const issued = await ask() as { challenge: string };
+  expect(issued).toMatchObject({ sessionEligible: true });
+  protect();
+  expect.soft(await ask()).not.toMatchObject({ sessionEligible: true });
+  const send = action === "workflow" ? actions.workflowConfirm : action === "choose" ? actions.flowCardChoose : actions.flowCardDecide;
+  const attempt = { ...params, challenge: issued.challenge, idempotencyKey: fresh() };
+  expect(await codeOf(() => send(phone, { ...attempt, useFreshSession: true }))).toBe("passkey_step_up_required");
+  expect(unspent(issued.challenge)).toBe(true);
+  expect(await codeOf(() => send(phone, { ...attempt, assertion: assertionPayload(key, issued.challenge, handle()) }))).toBe("ok");
+});

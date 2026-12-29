@@ -10,7 +10,7 @@ import { listPhones as listPhoneRows, renamePhone as renamePhoneRow, revokePaire
   type AccountPasskeyRow, type PhoneRow, type RetiredReason } from "../companion/store.js";
 import type { PairingQrPayload, PairingView } from "../companion/daemon.js";
 import {
-  passkeyApprovalWindowMinutes,
+  clearPasskeyLeases, passkeyApprovalWindowMinutes,
   setPasskeyApprovalWindowMinutes,
   parsePasskeyWindowMinutes,
   type PasskeyWindowMinutes,
@@ -92,7 +92,10 @@ export function isPasskeyEnrollmentOpen(service: PhoneService | null, accountNam
 /** Independently revokes one passkey credential without removing paired devices (ADR 0005), and clears active fresh leases. */
 export function revokePasskey(store: Store, credentialId: string, accountName: string, now: Date, service: PhoneService | null = null): boolean {
   const revoked = revokeAccountPasskey(store.handle, credentialId, accountName, now);
-  if (revoked) service?.engine.actions?.clearFreshLeases(accountName);
+  if (revoked) {
+    if (service?.engine.actions) service.engine.actions.clearFreshLeases(accountName);
+    else clearPasskeyLeases(store, accountName);
+  }
   return revoked;
 }
 

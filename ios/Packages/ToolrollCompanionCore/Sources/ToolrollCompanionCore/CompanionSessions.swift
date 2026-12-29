@@ -233,19 +233,19 @@ public enum ApprovalsUnlockFlow {
         unlock: (Challenge, Assertion) async throws -> Answer,
         relock: () async -> Void
     ) async throws -> Answer {
-        guard stillOwns() else { throw notOwned }
+        guard !Task.isCancelled, stillOwns() else { throw notOwned }
         let asked = try await challenge()
-        guard stillOwns() else { throw notOwned }
+        guard !Task.isCancelled, stillOwns() else { throw notOwned }
         let assertion = try await assert(asked)
-        guard stillOwns() else { throw notOwned }
+        guard !Task.isCancelled, stillOwns() else { throw notOwned }
         let answer: Answer
         do {
             answer = try await unlock(asked, assertion)
         } catch {
-            if !stillOwns() { await relock() }
+            if Task.isCancelled || !stillOwns() { await relock() }
             throw error
         }
-        guard stillOwns() else {
+        guard !Task.isCancelled, stillOwns() else {
             await relock()
             throw notOwned
         }
@@ -318,5 +318,42 @@ public enum LeaveRelock {
         }
         if left() { await relock() }
         return value
+    }
+}
+
+public struct PhoneWriteGate {
+    public var busy = false
+    public init() {}
+
+    public mutating func begin() -> Bool {
+        guard !busy else { return false }
+        busy = true
+        return true
+    }
+
+    public mutating func finish(asked: Bool, alwaysAsk: Bool, cancelled: Bool) -> Bool {
+        busy = false
+        return asked || alwaysAsk || cancelled
+    }
+
+    @MainActor
+    public static func submit<T: Sendable>(_ challenge: ApprovalChallengeResponse,
+        confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion,
+        send: (WebAuthnAssertion) async throws -> T) async throws -> T {
+        let assertion = try await confirm(challenge)
+        do { return try await send(assertion) }
+        catch let error as CompanionRPCError where assertion == .session && error.code == ApprovalCopy.stepUpRequired {
+            try Task.checkCancellation()
+            return try await send(confirm(challenge.requiringLiveProof))
+        }
+    }
+
+    @MainActor
+    public static func proof(eligible: Bool, alwaysAsk: Bool, minutes: Int?, unlocked: Bool,
+                             unlock: () async throws -> Void, live: () async throws -> WebAuthnAssertion) async throws -> WebAuthnAssertion {
+        guard eligible, !alwaysAsk, (minutes ?? 0) > 0 else { return try await live() }
+        if !unlocked { try await unlock() }
+        try Task.checkCancellation()
+        return .session
     }
 }

@@ -154,6 +154,7 @@ const PATH_TYPE_NAMES = {
 
   // Step cards
   "responses.stepCards": { rust: "StepCards", swift: "StepCards" },
+  "responses.stepCards.recovery": { rust: "StepRecovery", swift: "StepRecovery" },
   "responses.stepCards.task": { rust: "StepTask", swift: "StepTask" },
   "responses.stepCards.waitsFor[]": { rust: "LinkedWords", swift: "LinkedWords" },
   "responses.stepCards.models[]": { rust: "TaskStepModel", swift: "StepModel" },

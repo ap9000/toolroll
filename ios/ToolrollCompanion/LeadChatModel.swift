@@ -814,12 +814,17 @@ final class LeadChatModel {
         if let request { owner.keys.restore(action, key: request) }
         let sent: (reply: DirectChatStartedResponse, request: String)
         do {
-            sent = try await unlockedWrite(action, app: app, owner: owner, ridesWindow: true) { key in
+            sent = try await unlockedWrite(action, app: app, owner: owner, ridesWindow: asking?.sendAnyway == nil || !app.supportsChangeSessions) { key in
+                var signed = asking
+                if let anyway = asking?.sendAnyway, let session = app.currentSession(owner.session) {
+                    signed?.secretProof = try await app.secretProof("chat.direct.send", ["threadId": thread, "message": message, "sendAnyway": anyway], source: session.source)
+                }
+                let confirmed = signed
                 // Revalidate right after any asynchronous passkey unlock or lock settlement, and again right before wire dispatch.
                 try validateBeforeDispatch()
                 let reply = try await app.chatFetch(scope: scope) { source in
                     try await MainActor.run { try validateBeforeDispatch() }
-                    return try await source.directSend(thread, message: message, key: key, asking: asking)
+                    return try await source.directSend(thread, message: message, key: key, asking: confirmed)
                 }
                 return (reply, key)
             }
@@ -914,12 +919,15 @@ final class LeadChatModel {
 
     private func unlockedWrite<T: Sendable>(_ action: WorkAction, app: CompanionAppState, owner: CardOwner, ridesWindow: Bool,
                                              send: (String) async throws -> T) async throws -> T {
+        try app.beginPhoneWrite()
+        let asked = app.alwaysAsk, original = app.currentSession(owner.session)
+        defer { app.finishPhoneWrite(original, ticket: owner.session, asked: asked) }
         let keys = owner.keys, key = keys.key(for: action)
         // A card that rides the approvals window (a steer Resume) waits for any lock owed to its Mac to be confirmed; if
         // it can't be, it doesn't ride the window: one live passkey first, for that Mac only.
         if ridesWindow, !app.isDemoMode {
             guard let session = app.currentSession(owner.session) else { throw CompanionMacRoutingError.notActive }
-            if !(await app.windowSafe(session)) {
+            if await app.needsUnlock(session) {
                 guard app.currentSession(owner.session) === session else { throw CompanionMacRoutingError.notActive }
                 try await app.unlockApprovalsNow(ticket: owner.session, session: session)
             }

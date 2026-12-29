@@ -241,6 +241,7 @@ public enum DirectChat {
     public struct Asking: Sendable {
         /// The Mac's own yes for exactly this message, once the person chose "Send anyway".
         public let sendAnyway: String?
+        public var secretProof: String?
         public init(sendAnyway: String? = nil) { self.sendAnyway = sendAnyway }
     }
 
@@ -515,6 +516,7 @@ private struct DirectSend: Encodable {
     let idempotencyKey: String
     let askSecrets: Bool?
     let sendAnyway: String?
+    let secretProof: String?
 }
 private struct DirectSent: Decodable { let threadId: String?; let turnId: String?; let error: String?; let pastedSecret: DirectChatPastedSecret? }
 private struct DirectTerminalCommitParams: Encodable {
@@ -618,9 +620,21 @@ extension LiveCompanionSource {
         return reply.threadId
     }
 
+    public func secretChallenge(method: String, fields: [String: String], salt: String) async throws -> ApprovalChallengeResponse {
+        let names = ["threadId", "turn", "secretCard", "secretName", "destination", "secretValue", "secretRef", "replace",
+                     "githubRepo", "message", "sendAnyway", "session", "itemId", "field", "text"]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let values: [String?] = [salt, method] + names.map { fields[$0] }
+        let digest = SHA256.hash(data: try encoder.encode(values)).map { String(format: "%02x", $0) }.joined()
+        let challenge: ApprovalChallengeResponse = try await client.call("approval.challenge", params: ["verb": "policy", "action": "secret", "digest": digest])
+        guard challenge.binding?.action == "secret", challenge.binding?.digest == digest else { throw DirectSecretFailure.changed }
+        return challenge
+    }
+
     public func directSend(_ id: String, message: String, key: String, asking: DirectChat.Asking?) async throws -> DirectChatStartedResponse {
         let sent: DirectSent = try await client.call("chat.direct.send", params: DirectSend(
-            threadId: id, message: message, idempotencyKey: key, askSecrets: asking == nil ? nil : true, sendAnyway: asking?.sendAnyway))
+            threadId: id, message: message, idempotencyKey: key, askSecrets: asking == nil ? nil : true, sendAnyway: asking?.sendAnyway, secretProof: asking?.secretProof))
         return DirectChatStartedResponse(ok: sent.pastedSecret == nil, threadId: sent.threadId, turnId: sent.turnId, error: sent.error,
                                          pastedSecret: sent.pastedSecret)
     }
@@ -643,9 +657,10 @@ extension LiveCompanionSource {
     }
 
     /// Without an item, the items. With one, its fields. Names only.
-    public func directSecretChoices(_ id: String, turn: String, secretCard: String, item: String?) async throws -> [DirectChatSecretChoice] {
+    public func directSecretChoices(_ id: String, turn: String, secretCard: String, item: String?, proof: String? = nil) async throws -> [DirectChatSecretChoice] {
         var params = ["threadId": id, "turn": turn, "secretCard": secretCard]
         params["secretRef"] = item
+        params["secretProof"] = proof
         let reply: DirectChatSecretChoicesResponse
         do {
             reply = try await client.call("chat.direct.secret.choices", params: params, timeout: .seconds(DirectSecretEntry.patience))

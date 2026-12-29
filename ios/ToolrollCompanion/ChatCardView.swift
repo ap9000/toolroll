@@ -359,7 +359,7 @@ struct CardApprovalSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle(title)
+            .phoneTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel", action: onCancel).disabled(pending.working && pending.prepared != nil) }

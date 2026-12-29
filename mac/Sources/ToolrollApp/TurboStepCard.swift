@@ -43,6 +43,7 @@ struct TurboStepCard: View {
                 }
                 Button("Don't allow") { answer(.deny) }
                     .buttonStyle(ThemeButtonStyle(.secondary, compact: false))
+                    .accessibilityIdentifier("step.deny")
                 if sending { ProgressView().controlSize(.small).accessibilityLabel("Sending answer") }
             }
             .controlSize(.large)

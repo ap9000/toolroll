@@ -23,7 +23,7 @@ import { run as execRun } from "./exec.js";
 import { flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { bodyHashOf, publicationBody, publicationGrantOf, type ObservedPullRequest, type PublishExec } from "./publish.js";
 import { failingChecks, summarizeChecks } from "./pulls.js";
-import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
+import { assignmentOf, checkAssignmentAsOperator, resultSessionAllowed } from "./assignment.js";
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import { authenticateApprover, personProof } from "./scope.js";
@@ -36,7 +36,7 @@ import { NIGHTLY_CHECK_ONLY, RELEASE_MERGES_ONLY, nightlyTaskRef, refArchived, r
 import { belongsToRelease } from "./release-authority.js";
 import { autoReleaseSealed } from "./release-auto.js";
 import { fullCheckGate, requestFollowUpChecks, type FullCheckGate } from "./result-follow-ups.js";
-import { checkPasskeyAction, consumePasskeyAction, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import { usesPasskeyLease, verifyPasskeyLease, verifyBoundPhoneAction, type PasskeyActionProof } from "./companion/passkey-gate.js";
 import { getPasskeyChallenge } from "./companion/store.js";
 import { canonicalJson, passkeyProofDetail, publishDestinationForRun, type PublishDestination } from "./companion/webauthn.js";
 
@@ -423,7 +423,7 @@ export const MERGED_ELSEWHERE_ACTION = "merged elsewhere";
 /** A person's merge: their password or a verified Passkey assertion (ADR 0005), then the same checked merge. */
 export async function mergeAsPerson(
   store: Store,
-  input: { runId: number; name: string; password?: string; passkey?: PasskeyAssertionProof; fastOwner?: FastOwnerPrincipal | null; exec?: PublishExec; clock?: () => Date;
+  input: { runId: number; name: string; password?: string; passkey?: PasskeyActionProof; evidenceRoot?: string; fastOwner?: FastOwnerPrincipal | null; exec?: PublishExec; clock?: () => Date;
     /** A person's choice to merge without waiting for the full check (Quick or Off results). */
     anyway?: boolean },
 ): Promise<Result<{ commit: string | null }>> {
@@ -444,9 +444,12 @@ export async function mergeAsPerson(
       headSha: publication.headSha, method, anyway: input.anyway === true, githubRepo: publication.githubRepo, base });
     // The person's passkey, proved before anything else runs (a follow-up check request, a GitHub read): everything it
     // signed but the base, which only GitHub's fresh read below can confirm.
-    const row = getPasskeyChallenge(store.handle, passkey.challenge);
+    const allowed = () => !usesPasskeyLease(passkey) || (!input.anyway && !!input.evidenceRoot &&
+      resultSessionAllowed(store, taskRef.externalId, input.runId, input.evidenceRoot) && fullCheckGate(store, input.runId, clock()).state === "clear");
+    if (!allowed()) return refuse("password", "Confirm this merge with your passkey.");
+    const row = getPasskeyChallenge(store.handle, passkey.challenge ?? "");
     const bound = row === null ? null : (JSON.parse(row.bindingJson) as { base?: unknown }).base;
-    const early = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding: bindingOf(typeof bound === "string" ? bound : ""), proof: passkey, now: clock() });
+    const early = verifyBoundPhoneAction(store, { preview: true, accountName: input.name, repo, verb: "ship", expectedBinding: bindingOf(typeof bound === "string" ? bound : ""), proof: passkey, now: clock() });
     if (!early.ok) return refuse(early.code === "binding_mismatch" ? "changed" : "password", early.message);
     /** What the verified passkey signed: the base (proved by the check above) and the head. Every merged observation
      * GitHub reports — an already-merged pull request as much as this merge's answer — is held to it. */
@@ -463,18 +466,23 @@ export async function mergeAsPerson(
       destination: seen => seen.base !== signed.base
         ? `It merged into ${seen.base ?? "another branch"}, not ${signed.base}: the pull request's base changed on GitHub.`
         : seen.head !== signed.head ? `It merged at ${(seen.head ?? "another commit").slice(0, 7)}, not the approved ${signed.head.slice(0, 7)}.` : null,
+      beforeMerge: () => !usesPasskeyLease(passkey) || (allowed() && verifyPasskeyLease(store, {
+        verb: "ship", accountName: input.name, repo, proof: passkey, now: clock(),
+      }).ok),
       beforeReserve: seen => {
         if (seen.head !== publication.headSha) return { ok: false, message: "The pull request head moved before merging." };
         // The binding, from what GitHub said just now (the pull request's repository and base) and Toolroll's record
         // (its number, head and the project's method): checked and consumed in the write that reserves the merge.
         const expectedBinding = bindingOf(seen.base ?? "");
-        const checked = checkPasskeyAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding, proof: passkey, now: clock() });
-        // The pull request, its base, head or method the passkey signed is no longer this one: a change (the phone looks
-        // again), and nothing is consumed.
-        if (!checked.ok) return { ok: false, message: checked.message, ...(checked.code === "binding_mismatch" ? { reason: "changed" } : {}) };
+        const latest = store.publicationForRun(input.runId);
+        const current = repo ? store.publicationGrantFor(repo) : null;
+        if (!allowed() || !current?.merge || current.githubRepo !== publication.githubRepo || (current.mergeMethod ?? "squash") !== method ||
+            latest?.id !== publication.id || latest.prNumber !== publication.prNumber || latest.githubRepo !== publication.githubRepo ||
+            latest.headSha !== publication.headSha || latest.base !== publication.base || belongsToRelease(store, taskRef.externalId))
+          return { ok: false, reason: "changed", message: "Review this pull request again." };
         const now = clock();
-        const consumed = consumePasskeyAction(store, checked, { repo, now });
-        if (!consumed.ok) return { ok: false, message: consumed.message };
+        const consumed = verifyBoundPhoneAction(store, { accountName: input.name, repo, verb: "ship", expectedBinding, proof: passkey, now });
+        if (!consumed.ok) return { ok: false, message: consumed.message, ...(consumed.code === "binding_mismatch" ? { reason: "changed" } : {}) };
         store.recordAction({
           at: now.toISOString(),
           actor: input.name,
@@ -482,11 +490,11 @@ export async function mergeAsPerson(
           taskId: taskRef.externalId,
           runId: input.runId,
           action: MERGE_PROVED_ACTION,
-          outcome: "passkey",
+          outcome: usesPasskeyLease(passkey) ? "passkey-fresh" : "passkey",
           source: "request",
           detail: passkeyProofDetail({
             at: now,
-            generation: consumed.accountGeneration,
+            provedAtMs: consumed.provedAtMs, generation: consumed.accountGeneration,
             digest: publication.headSha,
             verb: "ship",
             credentialId: consumed.credentialId,
@@ -559,6 +567,7 @@ export async function mergePullRequest(
     destination?: (seen: PullRequestSeen) => string | null;
     /** ADR 0005: runs inside the reservation transaction right before `merge_in_flight` is inserted (atomically consumes
      * the single-use `ship` passkey challenge and writes the `merge proved` row). */
+    beforeMerge?: () => boolean;
     beforeReserve?: (seen: PullRequestSeen) => { ok: true } | { ok: false; message: string; reason?: string } },
 ): Promise<Result<{ commit: string | null; seen?: PullRequestSeen }>> {
   const exec = input.exec ?? execRun;
@@ -684,6 +693,7 @@ export async function mergePullRequest(
   if (reserved === "merging") return refuse("merging", "This pull request is already being merged. Wait for that to finish.");
   let merged: Awaited<ReturnType<typeof exec>>, after: Awaited<ReturnType<typeof view>>;
   try {
+    if (input.beforeMerge && !input.beforeMerge()) return refuse("password", "Unlock again to merge.");
     merged = await exec("gh", ["pr", "merge", pr, "--repo", publication.githubRepo, `--${method}`, "--match-head-commit", publication.headSha, "--delete-branch"],
       { timeoutMs: EXEC_TIMEOUT_MS, env: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1" } });
     after = await view();

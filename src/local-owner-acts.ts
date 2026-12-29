@@ -147,7 +147,7 @@ function localRetriesOf(store: Store, taskId: string, account: string, seal: Sea
  * - bound to what the screen read: `digest` is the approved scope digest, and `run` the latest finished build;
  * - the same request again (this owner's retry of `run` under this seal) answers "already" and writes nothing while
  *   that build is still the latest one;
- * - its own stop proof: no unfinished run of the task, no run after `run`, Toolroll's durable stop facts settled for
+ * - its own stop proof: no unfinished run of the task, no newer build after `run`, Toolroll's durable stop facts settled for
  *   every run (an expired claim alone proves nothing), no final result (accepted or published) in any task state, and a
  *   failed task or a finished one whose result wasn't accepted (requeueEligibility re-reads the claim and archive);
  * - at most three local retries of this task under this exact seal (a fresh approval, even of the same bytes, is a new
@@ -185,7 +185,7 @@ export function retryAsLocalOwner(store: Store, taskId: string, pins: { run: num
       if (store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND finished_at IS NULL LIMIT 1").get(ref.id) !== undefined) {
         return { ok: false, reason: "stopping", message: LOCAL_RETRY_STOPPING };
       }
-      if (latest === null || latest.id !== pins.run || store.handle.prepare("SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? LIMIT 1").get(ref.id, pins.run) !== undefined) {
+      if (latest === null || latest.id !== pins.run || store.retryRunMoved(ref.id, pins.run)) {
         return { ok: false, reason: "stale", message: LOCAL_TASK_CHANGED };
       }
       for (const run of store.runsFor(ref.id)) {

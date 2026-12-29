@@ -12,6 +12,9 @@
  *  - browser.credential.fill {session, itemId, field} host-side 1Password injection via CDP (zero secret bytes over wire)
  */
 
+import { scanForSecrets } from "../evidence.js";
+import { authorizePhoneChange, PhoneProofRequired, signedPhoneAct, phoneAct } from "./phone-policy.js";
+import { provePhoneSecret } from "./passkey-gate.js";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
 import { BrowserControlManager, type BrowserControlDeps, type BrowserHumanInput } from "../browser-control.js";
 import { CredentialBroker, type CredentialBrokerDeps, type CredentialField } from "../credential-broker.js";
@@ -108,13 +111,22 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
 
   async function dispatch(principal: PairedDevicePrincipal, method: string, params: Record<string, unknown>): Promise<unknown> {
     requireApprover(principal);
+    phoneAct(method, params);
+    const secret = () => {
+      const stands = provePhoneSecret(store, principal, null, method, params, runtime.clock());
+      if (!stands) refuse("update_required", "Update the iPhone app to confirm this secret.");
+      store.transact(() => stands.spend(runtime.clock()));
+      return () => { requireApprover(principal); if (!stands()) refuse("standing_revoked", "Access changed."); };
+    };
     switch (method) {
       case "browser.profiles":
         return { profiles: manager.listProfiles("human"), onePasswordAvailable: broker.isAvailable() };
       case "browser.open": {
         const profile = typeof params["profile"] === "string" ? params["profile"] : undefined;
         const url = typeof params["url"] === "string" && params["url"].trim() !== "" ? params["url"] : undefined;
+        const use = store.transact(() => authorizePhoneChange(store, principal, method, params, null, runtime.clock()));
         const session = await manager.openSession({ ...(profile ? { profile } : {}), ...(url ? { url } : {}) }, "human");
+        use?.committed(runtime.clock());
         return { session };
       }
       case "browser.frame": {
@@ -127,7 +139,29 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
         if (!sessionId) throw err("invalid_params", "session is required");
         const input = parseHumanInput(params);
-        const session = await manager.humanInput(sessionId, input);
+        manager.requireTakeover(sessionId);
+        if (input.kind === "text" && params.secretProof) {
+          const check = secret();
+          check();
+          const session = await manager.humanInput(sessionId, { ...input, secure: true }, check);
+          check();
+          return { session };
+        }
+        const sensitive = input.kind === "text" && (input.secure || signedPhoneAct(params) || scanForSecrets(input.text).length > 0) ||
+          input.kind === "key" && !/^(Enter|Tab|Escape|Arrow(Up|Down|Left|Right)|Home|End|PageUp|PageDown)$/.test(input.key);
+        let use: ReturnType<typeof authorizePhoneChange> = undefined;
+        const authorize = () => store.transact(() => authorizePhoneChange(store, principal, method, params, null, runtime.clock(), sensitive));
+        const check = () => {
+          requireApprover(principal);
+          use ??= authorize();
+          if (!use?.valid(runtime.clock())) throw new PhoneProofRequired(true);
+        };
+        if (input.kind !== "text" || sensitive) check();
+        const session = input.kind === "text" && !sensitive
+          ? await manager.ordinaryText(sessionId, input.text, check)
+          : await manager.humanInput(sessionId, input.kind === "text" ? { ...input, secure: true } : input, check);
+        if (!session) throw new PhoneProofRequired(true);
+        (use as ReturnType<typeof authorizePhoneChange>)?.committed(runtime.clock());
         return { session };
       }
       case "browser.takeover": {
@@ -145,8 +179,11 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
       case "browser.credentials": {
         const sessionId = typeof params["session"] === "string" ? params["session"] : "";
         if (!sessionId) throw err("invalid_params", "session is required");
+        const check = secret();
         const origin = await manager.verifiedOrigin(sessionId, "human");
+        check();
         const items = origin ? await broker.listMatching(origin) : [];
+        check();
         return { origin, available: broker.isAvailable(), items };
       }
       case "browser.credential.fill": {
@@ -155,7 +192,10 @@ export function createCompanionBrowser(deps: CompanionBrowserDeps): CompanionBro
         const fieldRaw = params["field"];
         const field: CredentialField | null = fieldRaw === "username" || fieldRaw === "password" || fieldRaw === "otp" ? fieldRaw : null;
         if (!sessionId || !itemId || field === null) throw err("invalid_params", "session, itemId, and field (username|password|otp) are required");
-        const res = await manager.fillCredential(sessionId, itemId, field, broker, "human", () => requireApprover(principal));
+        manager.requireTakeover(sessionId);
+        const check = secret();
+        const res = await manager.fillCredential(sessionId, itemId, field, broker, "human", check);
+        check();
         store.recordAction({
           at: runtime.clock().toISOString(), actor: principal.accountName, repo: null, taskId: null, runId: null,
           action: "1Password credential filled in remote browser", outcome: "filled", source: "work",

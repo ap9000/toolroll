@@ -106,7 +106,7 @@ struct TerminalsListView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
-        .navigationTitle("Terminals")
+        .phoneTitle("Terminals")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: store.showsMacSubtitle ? store.macName : nil))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
@@ -355,7 +355,7 @@ struct TaskTerminalsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .task(id: store.app?.refreshTick) { await store.refresh(); await store.observeList() }
-        .navigationTitle("Terminal")
+        .phoneTitle("Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: "Run \(runNumber)"))
         .modifier(TerminalAccessSheet(store: store, editing: $editingAccess))
@@ -528,7 +528,7 @@ struct TerminalAccessView: View {
                 ProgressView("Loading access…")
             }
         }
-        .navigationTitle("Terminals")
+        .phoneTitle("Terminals")
         .task(id: reload) {
             loadFailed = false
             do {
@@ -643,7 +643,7 @@ struct TerminalAccessView: View {
                 switch code {
                 case "passkey_required": issue = "Set up a passkey to allow more access."
                 case "passkey_failed": issue = "Couldn’t verify your passkey."
-                case "not_found": issue = "Access changed on your Mac."
+                case "not_found": issue = "Terminal access changed. Review the new settings."
                 case _ where error is CancellationError: issue = "Change cancelled."
                 default: issue = (error as? ApprovalLocalRefusal)?.message ?? "Couldn’t confirm the change."
                 }

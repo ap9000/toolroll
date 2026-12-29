@@ -1,3 +1,4 @@
+import struct ToolrollShared.StepRecovery
 import Foundation
 import ToolrollShared
 
@@ -370,7 +371,25 @@ public struct TaskMessage: Codable, Equatable, Sendable {
     public let receipt: String
 }
 
+public struct AgentQuestion: Codable, Equatable, Sendable {
+    public let id: Int
+    public let run: Int
+    public let text: String
+    public let agent: String?
+    public let digest: String
+    public let closed: String?
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
+    public private(set) var taskReplies: Bool?
+    public private(set) var agentQuestion: AgentQuestion?
+    public struct Release: Codable, Equatable, Sendable {
+        public let id: Int
+        public let reason: String
+        public let digest: String
+    }
+    public private(set) var releasable: Release?
+    public var phoneHold: StepHeld? { releasable.map { StepHeld(id: $0.id, reason: $0.reason) } ?? held }
     public private(set) var opening: String?
     public let version: Int
     public let task: StepTask
@@ -389,6 +408,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let failure: StepFailure?
     public let waiting: StepWaiting?
     public let held: StepHeld?
+    public private(set) var recovery: StepRecovery?
     public let retry: StepRetry?
     public let planStopped: StepPlanStopped?
     public let plan: PlanAsk?

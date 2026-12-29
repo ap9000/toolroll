@@ -101,7 +101,7 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
   test("inside this phone's approvals window a resume needs no new passkey; without the window useFreshSession is refused", async () => {
     const run = stopped();
     await expect(Promise.resolve(actions.taskResume(principal, { task: "t-1", runId: run, useFreshSession: true, challenge: "", idempotencyKey: crypto.randomUUID() })))
-      .rejects.toMatchObject({ code: "passkey_failed" });
+      .rejects.toMatchObject({ code: "passkey_step_up_required" });
     expect(store.stopOf(run)?.resumedAt ?? null).toBeNull();
     const unlock = await actions.approvalChallenge(principal, { verb: "unlock" }) as { challenge: string };
     await actions.passkeyUnlock(principal, { challenge: unlock.challenge, assertion: assertionPayload(key, unlock.challenge, userHandle()) });

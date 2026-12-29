@@ -178,7 +178,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
             XCTAssertEqual(changed, 200)
         }
         select("Watch")
-        waitFor("Access changed on your Mac.")
+        waitFor("Terminal access changed. Review the new settings.")
         XCTAssertFalse(save.isEnabled)
         select("Off")
         XCTAssertTrue(save.waitForNonExistence(timeout: 10))

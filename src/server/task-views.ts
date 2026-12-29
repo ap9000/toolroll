@@ -1,3 +1,4 @@
+import { refArchived } from "../store.js";
 import { displayRuns } from "../run-model.js";
 import { broughtInOnBranch, keptHandoffOf, landingHistoryOf, landingOf, publishesThroughPullRequests } from "../local-landing.js";
 import type { TaskLanding } from "../task-projection.js";
@@ -984,6 +985,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         workspace: {
           view: {
             kind: "task-history-problem",
+            ...(who.via === "cookie" && who.role === "approver" && !refArchived(runtime.store, admittedFamily.current.refId)
+              ? { archive: { href: taskHref(taskId) + "/archive", version: archiveVersionOf(runtime.store, [admittedFamily.current.refId]) } } : {}),
             title: admittedFamily.root.title,
             state: admittedFamily.current.state,
             problem: admittedFamily.problem,

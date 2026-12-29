@@ -1,3 +1,4 @@
+import { closeFinding } from "../task-recovery.js";
 import { recordThreadOpening } from "../thread-opening.js";
 import type {
   BrowserCodeShippingView,
@@ -64,7 +65,7 @@ import { canSendApns, listActivePushTokens } from "../companion/push.js";
 import { buildActionChallenge, PASSKEY_CHALLENGE_TTL_MS, PASSKEY_RP_ID } from "../companion/webauthn.js";
 import { startCheckRepair } from "../check-repair.js";
 import { askFailingFirst, dropFailingFirst, rerunEvidence, saveEvidencePair } from "../evidence-pair.js";
-import { closeFinding, familyInWebReach, familyRootOf, getFinding, NOT_ON_TASK, resendFinding, runOnTask, sendFinding, sendReviewFinding } from "../findings.js";
+import { familyInWebReach, familyRootOf, getFinding, NOT_ON_TASK, resendFinding, runOnTask, sendFinding, sendReviewFinding } from "../findings.js";
 import { labelProviderCapture, providerCapture } from "../provider-capture.js";
 import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts } from "../fast-start.js";
 import { evidencePack } from "../evidence-pack.js";
@@ -2107,13 +2108,10 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         // the release's own transaction). A browser's form names none and releases as before.
         const shown = readForm(posted, CONSOLE_FORMS.taskUnhold).get("hold");
         if (shown !== null && !/^[1-9][0-9]{0,15}$/.test(shown)) return taskScreen(response, who, taskId, "not resumed: name the hold that was shown", 400);
-        // A cancelled or finished task has nothing to resume: refused in its own words, never answered as resumed.
         const ended = store.getTask(taskId)?.state;
-        if (ended === "cancelled" || ended === "done") {
-          return taskScreen(response, who, taskId, ended === "cancelled" ? "This task was cancelled, so there is nothing to resume." : "This task is finished, so there is nothing to resume.", 409);
-        }
+        if (ended === "cancelled") return taskScreen(response, who, taskId, "This task was cancelled, so there is nothing to resume.", 409);
         const released = store.unhold(ref.id, {}, now, shown === null ? undefined : Number(shown));
-        if (shown !== null && !released) return taskScreen(response, who, taskId, "This task's hold changed since it was shown — look again before resuming.", 409);
+        if ((shown !== null || ended === "done") && !released) return taskScreen(response, who, taskId, "This task's hold changed since it was shown — look again before resuming.", 409);
         return redirect(response, taskHref(taskId));
       }
       case "stop-carrying": {
@@ -3394,7 +3392,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const { taskId } = act;
     // Chat's gate, here too (findings.ts familyInReach): every project in this task's family, not only this page's.
     if (familyInWebReach(store, who, taskId, visible) === null) return refuse(response, who, 403, "That task is outside your access.", "/");
-    if (who.via === "cookie" && who.authority === "local-owner" && body.get("act") !== "repair") return refuse(response, who, 403, "Set a password to change findings or evidence.", taskHref(taskId));
+    const local = who.via === "cookie" && who.authority === "local-owner";
+    if (local && body.get("act") !== "repair") return refuse(response, who, 403, localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, taskHref(taskId)).message, taskHref(taskId));
     const number = (name: "finding" | "run" | "capture") => Number(body.get(name) ?? "");
     const back = () => redirect(response, `${taskHref(taskId)}#findings`);
     const refused = (message: string) => taskScreen(response, who, taskId, message, 409);
@@ -3415,22 +3414,22 @@ export function createTasksHandlers(runtime: ServerRuntime) {
         return sent.ok ? back() : refused(sent.message);
       }
       case "close": {
-        if (ownFinding() === null) return refused("That finding isn't on this task.");
         const roundRaw = (body.get("round") ?? "").trim();
         const runRaw = (body.get("run") ?? "").trim();
         const headRaw = (body.get("head") ?? "").trim();
         const scopeRaw = (body.get("scope_digest") ?? "").trim();
         const expectedRound = roundRaw === "" ? NaN : Number(roundRaw);
         const runId = runRaw === "" ? null : Number(runRaw);
-        const closed = closeFinding(store, {
-          id: number("finding"),
-          expectedRound,
-          runId,
-          head: headRaw === "" ? null : headRaw,
-          scopeDigest: scopeRaw === "" ? null : scopeRaw,
-          by: who.name,
-          note: body.get("note") ?? "",
-        }, now);
+        const closed = store.transact(() => {
+          const finding = ownFinding();
+          if (!finding || !familyInWebReach(store, who, taskId, visible)) {
+            return { ok: false, message: "That finding isn't on this task." };
+          }
+          return closeFinding(store, {
+            id: finding.id, expectedRound, runId, head: headRaw || null, scopeDigest: scopeRaw || null,
+            by: who.name, note: body.get("note") ?? "",
+          }, now);
+        });
         return closed.ok ? back() : refused(closed.message);
       }
       case "repair": {
@@ -3804,7 +3803,7 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     const done = kind === "archive"
       ? archiveTaskFamily(store, act.taskId, { by: who.name, byKind: "person", rule: null, reason: (body.get("reason") ?? "").trim() || "Put away by hand" }, now, { guard: standing })
       : restoreTaskFamily(store, act.taskId, who.name, now, standing);
-    if (!done.ok && changed) return answerActInPlace(response, "refused", done.message, 409);
+    if (!done.ok && changed && answersInPlace(ctx.request)) return answerActInPlace(response, "refused", done.message, 409);
     if (!done.ok) return refuse(response, who, done.reason === "unknown-task" ? 404 : done.reason === "blocked" ? 403 : 409, done.message, taskHref(act.taskId));
     bustBadge();
     if (version != null && answersInPlace(ctx.request)) return answerActInPlace(response, "done", "Archived.", 200);

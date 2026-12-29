@@ -115,7 +115,7 @@ export function secretView(store: Store, thread: DirectChatThreadRow, turn: stri
   } };
 }
 
-type Context = { store: Store; host: Pick<DirectChatHost, "sendMessage" | "stateRoot" | "notifyThreadChanged">;
+type Context = { spend?: () => void; store: Store; host: Pick<DirectChatHost, "sendMessage" | "stateRoot" | "notifyThreadChanged">;
   thread: DirectChatThreadRow; turn: string; clock: () => Date; allowed: () => boolean;
   /** Ends a wait for 1Password when the person's request goes away. */
   signal?: AbortSignal;
@@ -144,7 +144,11 @@ export async function secretChoices(input: Omit<Context, "host"> & { root: strin
   try {
     if (Array.from(form.keys()).some(k => form.getAll(k).length !== 1 || !["csrf","turn","secretCard","secretRef"].includes(k))) throw new DestinationIssue(stale);
     const id = form.get("secretCard"), item = form.get("secretRef");
-    const { name, label } = openVault(input, id);
+    const { name, label } = input.store.transact(() => {
+      const card = openVault(input, id);
+      input.spend?.();
+      return card;
+    });
     const choices = item === null ? await onePasswordItems(input, name + " " + label) : await onePasswordFields(input, item);
     openVault(input, id);
     return { ok: true, choices };
@@ -197,6 +201,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
       const card = current();
       if (card.name || form.has("destination") || form.has("secretValue") || ref !== null) throw new DestinationIssue(stale);
       if (!permittedSecret(naming) || looksLikeValue(naming)) throw new DestinationIssue(NAME_WORDS);
+      input.spend?.();
       update({ ...card, name: naming });
       return { ok: true as const, turnId: turn };
     });
@@ -205,7 +210,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
       const card = current(), last = reusable(store, thread, card);
       // A one-turn answer commits inside admission. A restart before admission leaves its card open.
       const next = ref !== null || (using && destination !== "reuse-env" && last === vault) ? claim + ":" + vault : destination === "run" ? undefined : claim;
-      if (next) update({ ...card, held: next });
+      if (next) { input.spend?.(); update({ ...card, held: next }); }
       held = next;
       return { card, last };
     });
@@ -265,6 +270,7 @@ export async function answerSecret(input: Context, form: URLSearchParams) {
     }
     const record = () => {
       current();
+      if (!held) input.spend?.();
       update({ ...card, outcome });
       store.recordAction({ at: clock().toISOString(), actor: thread.owner, repo: thread.repo, taskId: null, runId: null,
         action: destination === "decline" ? "Secret declined" : using ? "Secret used" : saved,

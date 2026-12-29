@@ -28,12 +28,8 @@ import { TokenBucket } from "./companion/framing.js";
 import type { PairedDevicePrincipal } from "./companion/daemon.js";
 import { claimDeviceIdempotency, deviceAccountStands, DURABLE_RECEIPTS_PER_DEVICE, durableReceiptsOf, getDeviceIdempotency, getPairedDevice, settleDeviceIdempotency } from "./companion/store.js";
 
-/** A refusal with a code a transport sends as is (the phone's RPC error `{code, message}`). */
-export class EngineError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-  }
-}
+import { EngineError } from "./engine-error.js";
+export { EngineError };
 
 export function refuse(code: string, message: string): never {
   throw new EngineError(code, message);

@@ -3,6 +3,37 @@ import XCTest
 /// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
+    func testTaskQuestionsAndHold() {
+        continueAfterFailure = false
+        for scheme in ["light", "dark"] {
+            for (state, task, button) in [
+                ("live-question", "t-live-watch", "question.submit"),
+                ("closed-question", "t-frame-limits", "Send back with an answer"),
+                ("held-task", "t-auth-refresh", "Release hold")
+            ] {
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--debug-state", state, "--screen", "task:" + task, "--scheme", scheme]
+                app.launch()
+                let action = app.buttons[button].firstMatch
+                XCTAssertTrue(action.waitForExistence(timeout: 15))
+                if !action.wait(for: \.isHittable, toEqual: true, timeout: 5) { app.swipeUp() }
+                XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                keep(app, "fixture-" + state + "-" + scheme)
+                if state == "live-question" {
+                    XCTAssertFalse(action.isEnabled)
+                    let field = app.descendants(matching: .any)["question.answer"].firstMatch
+                    field.tap()
+                    field.typeText("Keep the lock until we verify the new permissions.")
+                    XCTAssertTrue(action.isEnabled)
+                } else if state == "closed-question" {
+                    action.tap()
+                    XCTAssertTrue(app.buttons["Send back"].firstMatch.waitForExistence(timeout: 5))
+                }
+                app.terminate()
+            }
+        }
+    }
+
     func testDemoAlertOpensWorkflowDecision() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo", "--demo-alert"]
@@ -67,6 +98,30 @@ final class SmokeUITests: XCTestCase {
         shot.lifetime = .keepAlways
         add(shot)
         if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneForYou(app) }
+    }
+
+    func testPhoneSessionIndicator() {
+        continueAfterFailure = false
+        for mode in ["light", "dark"] {
+            for large in [false, true] {
+                let name = mode + (large ? "-largest" : "")
+                let app = XCUIApplication()
+                app.launchArguments = ["--demo", "--screen", "unlocked", "--scheme", mode]
+                if large { app.launchArguments += ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] }
+                app.launch()
+                let button = app.buttons["session.indicator"].firstMatch
+                XCTAssertTrue(button.waitForExistence(timeout: 10))
+                keep(app, "session-" + name)
+                button.tap()
+                let lock = app.buttons["Lock now"].firstMatch
+                XCTAssertTrue(lock.waitForExistence(timeout: 5))
+                keep(app, "session-menu-" + name)
+                lock.tap()
+                XCTAssertTrue(button.waitForNonExistence(timeout: 5))
+                keep(app, "session-locked-" + name)
+                app.terminate()
+            }
+        }
     }
 
     func testPhoneTerminalAccessAndEmptyStates() {
@@ -891,5 +946,55 @@ final class WatchOutputUITests: JourneyCase {
         shot("09-demo-output-dark")
         tap("Done")
         waitFor("Watch live output")
+    }
+}
+
+@MainActor
+final class NeedWalkTests: JourneyCase {
+    func testNeedsYou() throws {
+        continueAfterFailure = true
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let data = try Data(contentsOf: root.appendingPathComponent("evidence/needs/phone.json"))
+        let cases = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: [String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for size in ["L", "AccessibilityXXXL"] {
+            for reason in cases.keys.sorted() {
+                let fixture = try XCTUnwrap(cases[reason])
+                let id = try XCTUnwrap(fixture["id"] as? String)
+                let control = try XCTUnwrap(fixture["control"] as? String)
+                let missing = try XCTUnwrap(fixture["missing"] as? Bool)
+                let screen: String
+                switch reason {
+                case "harness": screen = "walk-harness"
+                case "permission": screen = "direct:deca0000000000000000000000000001"
+                case "card": screen = "walk-" + id
+                default: screen = "task:" + id
+                }
+                let name = "phone-\(reason)-\(size)"
+                let json = try JSONSerialization.data(withJSONObject: fixture)
+                app.launchEnvironment["TOOLROLL_NEED_READ"] = String(decoding: json, as: UTF8.self)
+                launch(["--demo", "--screen", screen, "--scheme", "light",
+                        "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategory" + size])
+                let button = app.buttons[control].firstMatch
+                if missing {
+                    let row = try XCTUnwrap(fixture["row"] as? [String: Any])
+                    let title = try XCTUnwrap(row["title"] as? String)
+                    XCTAssertTrue(element(containing: title).waitForExistence(timeout: 15), name)
+                } else if reason == "agent-question" {
+                    let input = app.descendants(matching: .any)["question.answer"].firstMatch
+                    XCTAssertTrue(input.waitForExistence(timeout: 15), name)
+                    input.tap()
+                    input.typeText("Include shipping.")
+                }
+                if !missing { XCTAssertTrue(button.waitForExistence(timeout: 15), name) }
+                for _ in 0..<8 {
+                    if button.isHittable || (missing && !button.exists) { break }
+                    app.swipeUp()
+                }
+                shot(name)
+                XCTAssertEqual(button.exists, !missing, name)
+                if !missing { XCTAssertTrue(button.isEnabled && button.isHittable, name) }
+            }
+        }
     }
 }

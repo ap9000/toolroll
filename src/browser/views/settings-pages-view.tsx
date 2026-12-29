@@ -3723,6 +3723,18 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
         </KSettingsSection>
       ) : null}
 
+      {data.devices.unlocked?.length ? (
+        <KSettingsSection id="phone-sessions" title="Unlocked phones">
+          {data.devices.unlocked.map(phone => (
+            <KSettingsRecord key={phone.device} title={phone.name}
+              sub={`${phone.account} · Unlocked at ${new Date(phone.unlocked).toISOString().slice(11, 16)} UTC · ${phone.minutes} min left`}>
+              <HiddenPostForm action="/settings/phone/lock" hiddenFields={{ device: phone.device, session: phone.session }}>
+                <KButton type="submit" sm label="End session" />
+              </HiddenPostForm>
+            </KSettingsRecord>
+          ))}
+        </KSettingsSection>
+      ) : null}
       {data.devices.showSection ? (
         <KSettingsSection id="phone-devices" title="Your phones" state={data.devices.current.length === 0 ? " · None" : ` · ${data.devices.current.length}`}>
           {data.devices.current.length === 0 ? (
@@ -3864,7 +3876,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
                   native: true,
                   save: { label: "Save", variant: "tinted" },
                   confirm: "Change the passkey prompt",
-                  note: "Shipping, landing, protected work and exceptions always ask. Opening the app and confirming with your passkey unlocks approvals for this window.",
+                  note: "Releases, secrets, protected work and exceptions always ask.",
                   fields: [
                     {
                       kind: "select",
@@ -3880,7 +3892,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
           ) : (
             <KSettingsRecord title="Passkey prompt" sub={`${data.passkeys.promptText} · Whoever runs this Toolroll sets this.`}>
               <KNote>
-                Shipping, landing, protected work and exceptions always ask. Opening the app and confirming with your passkey unlocks approvals for this window.
+                Releases, secrets, protected work and exceptions always ask.
               </KNote>
             </KSettingsRecord>
           )}

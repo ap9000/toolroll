@@ -139,6 +139,7 @@ struct FlowDecisionSheet: View {
                     send { await store.decideFlow(session, decision: .approve, note: note, draft: edited, from: $0) }
                 }
                 .buttonStyle(KitButtonStyle(.primary))
+                .accessibilityIdentifier("flow.approve")
                 .keyboardShortcut(.defaultAction)
             }
         case .choose(let choose):

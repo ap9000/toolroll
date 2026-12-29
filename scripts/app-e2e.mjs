@@ -5011,7 +5011,7 @@ await journey("flows", SCRIPTED, "One-click connections: Connect Stripe on the k
     await watchHydration(page); await page.goto(`${base}/settings/tools?repo=${encodeURIComponent(repo)}`); await untilHydrated(page);
     await Promise.all([page.waitForNavigation(), page.locator('#tool-stripe button:has-text("Test")').click()]);
     const tested = await page.locator('.k-notice.info, [role="status"]').first().innerText();
-    if (!/stripe works: 2 tools/.test(tested)) throw new Error(`the test after renewal: ${tested}`);
+    if (!/stripe works: 2 tools/.test(tested)) throw new Error(`the test after renewal: ${JSON.stringify(tested)}; the page at ${page.url()} says ${JSON.stringify(await page.locator('.k-notice, [role="status"], [role="alert"]').allInnerTexts())}`);
     return { grants: stand.grants.map(one => one.grant_type) };
   } finally {
     rmSync(secrets, { force: true });

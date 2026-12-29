@@ -35,6 +35,18 @@ final class Screen {
         return own + (read(node, "accessibilityChildren") as? [Any] ?? []).flatMap { buttons(in: $0) }
     }
 
+    func control(_ identifier: String) -> AnyObject? {
+        func find(_ value: Any?) -> NSObject? {
+            guard let node = value as? NSObject else { return nil }
+            if read(node, "accessibilityIdentifier") as? String == identifier { return node }
+            for child in read(node, "accessibilityChildren") as? [Any] ?? [] {
+                if let match = find(child) { return match }
+            }
+            return nil
+        }
+        return find(window.contentView)
+    }
+
     func containsIdentifier(_ id: String) -> Bool {
         func contains(_ node: Any?) -> Bool {
             guard let node = node as? NSObject else { return false }

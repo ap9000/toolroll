@@ -1,3 +1,4 @@
+import { PhoneProofRequired, workflowNeedsLive } from "./companion/phone-policy.js";
 /** A picker doesn't create a Lead thread. Reconstruct its selection under the caller's current project access on
  * every read and write. The only passkey target is a whole, server-built review, never a chat or Page string. */
 import { randomBytes } from "node:crypto";
@@ -5,7 +6,7 @@ import { z } from "zod";
 import { currentWorkflowDraft, mintSharedActionReview } from "./chat-actions.js";
 import { confirmLeadProposal } from "./lead-doors.js";
 import { canonicalJson, sha256 } from "./companion/webauthn.js";
-import type { PasskeyAssertionProof } from "./companion/passkey-gate.js";
+import type { PasskeyActionProof } from "./companion/passkey-gate.js";
 import { changed, checkWorkflowText, manualStart, onMac, workflowDraftTerms, workflowDrawing, type WorkflowReviewRow } from "./workflow-terms.js";
 import { hasDisguisedText } from "./decision.js";
 import { scanForSecrets } from "./evidence.js";
@@ -280,18 +281,23 @@ export function previewWorkflow(store: Store, who: VerifiedApprover, target: unk
   return { ...display, rows, nonce };
 }
 
-export function workflowChallenge(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date) {
-  const { binding } = review(store, who, params["workflow"], now, true);
+const liveReview = (store: Store, draft: Draft) =>
+  workflowNeedsLive(store, draft.repo, draft.exact, draft.operation);
+
+export function workflowChallenge(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, eligible?: (allowed: boolean) => void) {
+  const { binding, draft } = review(store, who, params["workflow"], now, true);
   if (binding.sawDigest !== params["digest"] || typeof params["nonce"] !== "string" || store.isDemo()) throw Error(changed);
   const nonce = hash(params["nonce"]);
   if (!store.handle.prepare("SELECT 1 FROM ceremony_nonce WHERE hash=? AND approver=? AND subject='workflow-phone' AND subject_id=? AND digest=? AND consumed_at IS NULL AND expires_at >= ?")
     .get(nonce, who.name, binding.proposal, binding.sawDigest, now.toISOString())) throw Error(changed);
+  eligible?.(!liveReview(store, draft));
   return { ...binding, review: nonce };
 }
 
-export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyAssertionProof): WorkflowResult {
+export function confirmWorkflow(store: Store, who: VerifiedApprover, params: Record<string, unknown>, now: Date, root: string, proof?: PasskeyActionProof): WorkflowResult {
   return store.transact(() => {
     const { draft, binding, display } = review(store, who, params["workflow"], now, !!proof);
+    if (proof?.kind === "lease" && liveReview(store, draft)) throw new PhoneProofRequired(true);
     if (store.isDemo() || display.digest !== params["digest"] || typeof params["nonce"] !== "string" ||
       !store.consumeCeremonyNonce(hash(params["nonce"]), who.name, proof ? "workflow-phone" : "workflow", binding.proposal, display.digest, now)) throw Error(changed);
     const execute = (workflowTap?: WorkflowTap) => {

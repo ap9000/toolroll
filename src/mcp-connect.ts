@@ -511,7 +511,7 @@ async function renew(store: Store, tool: ProjectTool, seen: Record<string, strin
   }
 }
 
-export async function checkSignIn(store: Store, tool: ProjectTool, now: Date, options: RenewOptions, justRenewed = false): Promise<ToolTest | null> {
+export async function checkSignIn(store: Store, tool: ProjectTool, now: Date, options: RenewOptions, justRenewed = false, rechecked = false): Promise<ToolTest | null> {
   const { repo, name } = tool;
   if (!signedIn(tool.spec) || !active(store, tool)) return null;
   if (!options.remaining) {
@@ -565,7 +565,11 @@ export async function checkSignIn(store: Store, tool: ProjectTool, now: Date, op
         saveTest(store, tool, test, now);
         return true;
       }, { waitMs: budget(options, RUN_SIGN_IN_WAIT_MS) });
-      if (!saved) return null;
+      // A renewal or reconnection landed during this check, so check the current sign-in once. If another lands then, a
+      // working answer still stands for the person who asked, unsaved.
+      if (!saved && (!active(store, tool) || read()[ACCESS] === values[ACCESS])) return null;
+      if (!saved && !rechecked) return await checkSignIn(store, tool, now, options, justRenewed, true);
+      if (!saved && !test.ok) return null;
     }
     return test;
   } catch (error) {

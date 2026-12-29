@@ -1,3 +1,4 @@
+import struct ToolrollShared.TaskRecovery
 import Foundation
 
 /// Starting work and sending a result back from the phone (`work.v1`, src/companion/work.ts). Both end at a person's
@@ -474,6 +475,7 @@ public enum WorkAction: Hashable, Sendable {
     case filing(task: String, stamp: String, operation: TaskFiling)
     case archiveListItem(String)
     case unhold(task: String, hold: Int?)
+    case recover(TaskRecovery)
     case requeue(task: String, run: Int?, digest: String?, note: String?)
     case plan(task: String, incident: Int)
     case replan(task: String, note: String?)
@@ -567,6 +569,7 @@ public extension WorkAction {
     /// can't be undone. They wait for any lock owed to the Mac to be confirmed first (AppState.windowSafe).
     var ridesApprovalsWindow: Bool {
         switch self {
+        case .recover(let edit): return edit.request.kind != "plan"
         case .unhold, .filing: return true
         case .answer(_, _, _, let confirm): return confirm
         default: return false

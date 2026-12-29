@@ -1,4 +1,5 @@
 import struct ToolrollShared.AlertTarget
+import struct ToolrollShared.TaskRecovery
 import Foundation
 import struct ToolrollShared.WorkflowList
 import struct ToolrollShared.WorkflowEdit
@@ -147,6 +148,7 @@ public protocol CompanionDataSource: Sendable {
     func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult
     /// `task.unhold`: lifts the exact hold the person saw.
     func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult
+    func recoverTask(_ request: TaskRecovery, key: String) async throws
     /// `task.requeue`: retries the exact build and plan the person saw.
     func requeueTask(_ request: TaskRequeueRequest) async throws -> TaskRequeueResult
     /// `task.plan`: plans again after a planner stop.
@@ -772,10 +774,28 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     private struct UnlockChallengeParams: Encodable, Sendable {
         let verb = "unlock"
+        var coverage: Int? = nil
         let minutes: Int
     }
 
+    public func activity(_ event: String) async throws -> PasskeyStatus {
+        try await client.call("passkey.activity", params: ["event": event])
+    }
+
+    public func sessionChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
+        let request: ApprovalChallengeResponse = try await client.call("approval.challenge", params: UnlockChallengeParams(coverage: 1, minutes: minutes))
+        guard request.verb == "unlock", let binding = request.binding, binding.verb == "unlock",
+              binding.coverage == 1, binding.idleMinutes == 15, binding.hardMinutes == min(60, minutes),
+              minutes > 0 else { throw ApprovalLocalRefusal("Unlock settings changed. Try again.") }
+        return request
+    }
+
+    public func openSession(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse {
+        try await client.call(Self.unlockMethod, params: UnlockParams(coverage: 1, challenge: challenge, assertion: assertion, minutes: minutes))
+    }
+
     private struct UnlockParams: Encodable, Sendable {
+        var coverage: Int? = nil
         let challenge: String
         let assertion: WebAuthnAssertion
         let minutes: Int

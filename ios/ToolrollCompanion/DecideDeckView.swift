@@ -157,8 +157,8 @@ struct DecideDeckView: View {
             .frame(maxWidth: .infinity)
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .phoneTitle("Swipe to decide")
         .scrollPauseGate(appState.scrollGate, surface: "decide-deck")
-        .navigationTitle("Swipe to decide")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let onDismiss, notePrompt == nil {

@@ -41,7 +41,7 @@ import { validateTaskAgentChoice } from "./agentconfig.js";
 import { fileTaskProposal } from "./proposal.js";
 import { APPROVAL_PROOF, approvalOf, machineActing, proofDetailOf, proposeGuarded } from "./scope.js";
 import { ACCEPT_PROVED_ACTION } from "./assignment.js";
-import { renewPasskeyLease, verifyPasskeyLease } from "./companion/passkey-gate.js";
+import { verifyPasskeyLease } from "./companion/passkey-gate.js";
 import { isTaskSize, PHASES, specWords } from "./phase-routing.js";
 import { isProviderId } from "./provider.js";
 import type { Phase, ProviderId } from "./provider.js";
@@ -108,6 +108,7 @@ export type DoorOptions = {
   deviceId?: string;
   /** Only the dedicated, unlocked Direct Chat dispatch. Never a chat.card.confirm tap. */
   directChatRequest?: string;
+  phoneChange?: ReturnType<typeof import("./companion/phone-policy.js").authorizePhoneChange>;
   workflowTap?: SharedActionOptions["workflowTap"];
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5), set only by confirmTypedStart: the one new way past
    * the "confirm this" gate, for `task_start` alone. It is not `confirm`, mints no review and changes no `via`. */
@@ -293,14 +294,14 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
           const card = proposal.kind === "action" && proposal.state === "pending" && !shared && !store.isDemo()
             && options.deviceId && options.authority === "full" && store.isInstanceOperator(who.name)
             ? currentDirectCard(store, who, proposalId, "pending", now) : null;
-          if (!card || !options.deviceId || !verifyPasskeyLease(store, { accountName: who.name, repo: card.repo, proof: { kind: "lease", deviceId: options.deviceId }, now }).ok)
+          if (!card || !options.deviceId || !(options.phoneChange?.valid(now) ?? verifyPasskeyLease(store, { verb: "lead", accountName: who.name, repo: card.repo, proof: { kind: "lease", deviceId: options.deviceId }, now }).ok))
             return { ok: false, kind: proposal.kind, reason: "refused", said: "This chat card is no longer available." } as const;
           if (!store.casLeadProposal(proposalId, "pending", "confirming", who.name, { via: "phone", deviceId: options.deviceId, request: options.directChatRequest }, now))
             return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This card was already used." } as const;
           return { ok: true, kind: proposal.kind, said: "Confirmed.", taskId: null } as const;
         }
         const target = typeof proposal.payload["task"] === "string" ? store.lookupRef(proposal.payload["task"]) : null;
-        const locked = phoneUnlockRefusal(store, proposal.kind, proposal.payload, who, options.deviceId, target?.repo ?? null, now);
+        const locked = options.phoneChange?.valid(now) ? null : phoneUnlockRefusal(store, proposal.kind, proposal.payload, who, options.deviceId, target?.repo ?? null, now);
         if (locked !== null) return { ok: false, kind: proposal.kind, reason: "needs-unlock", said: locked } as const;
       }
       // A typed yes opens nothing but a Start card's own gate (checked with the action below): any other kind refuses.
@@ -511,16 +512,12 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
   const mode = payload["mode"];
   if (mode === "resume") {
     if (options.via === "phone") {
-      const locked = phoneUnlockRefusal(store, kind, payload, actor, options.deviceId, ref.repo, now);
+      const locked = options.phoneChange?.valid(now) ? null : phoneUnlockRefusal(store, kind, payload, actor, options.deviceId, ref.repo, now);
       if (locked !== null) return refuse("needs-unlock", locked);
     }
     const sawRun = payloadNumber(payload, "sawRun"), request = payloadString(payload, "request");
     if (sawRun === null || request === null) return refuse("refused", "this proposal is missing what it saw");
     const asked = store.requestResume({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request }, now);
-    if (asked.ok && options.via === "phone" && options.deviceId !== undefined) {
-      const deviceId = options.deviceId;
-      options.deferSignal(() => renewPasskeyLease(store, { deviceId, accountName: actor.name, now }));
-    }
     if (!asked.ok) {
       return refuse(asked.reason === "stale" || asked.reason === "not-paused" ? "stale" : "refused",
         asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.reason === "not-paused" ? "that build isn't paused any more — look again" : asked.detail);
@@ -907,7 +904,7 @@ const PHONE_STEER_MODES: ReadonlySet<string> = new Set(["pause", "pause-and-stee
 function phoneUnlockRefusal(store: Store, kind: ProposalKind, payload: Record<string, unknown>, who: { name: string }, deviceId: string | undefined, repo: string | null, now: Date): string | null {
   if (!(kind === "steer" && payload["mode"] === "resume")) return null;
   if (deviceId === undefined) return PHONE_UNLOCK_WORDS;
-  const leased = verifyPasskeyLease(store, { accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });
+  const leased = verifyPasskeyLease(store, { verb: "lead", accountName: who.name, repo, proof: { kind: "lease", deviceId }, now });
   return leased.ok ? null : PHONE_UNLOCK_WORDS;
 }
 const PHONE_UNLOCK_WORDS = "Unlock approvals with your passkey, then tap again.";

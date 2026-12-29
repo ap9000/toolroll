@@ -42,9 +42,12 @@ final class PasskeyManager: NSObject {
 
     private var registerContinuation: CheckedContinuation<RegistrationOutput, Error>?
     private var assertContinuation: CheckedContinuation<WebAuthnAssertion, Error>?
+    private var prompt = PhoneWriteGate()
     private var activeController: ASAuthorizationController?
 
     func register(challengeB64Url: String, rpId: String, userIdB64Url: String, userName: String) async throws -> RegistrationOutput {
+        guard prompt.begin() else { throw PasskeyError.authorizationFailed("Finish the open passkey request first.") }
+        defer { prompt.busy = false }
         guard let challenge = CompanionRelayAuth.base64UrlDecode(challengeB64Url),
               let userId = CompanionRelayAuth.base64UrlDecode(userIdB64Url) else {
             throw PasskeyError.invalidChallenge
@@ -70,6 +73,8 @@ final class PasskeyManager: NSObject {
     }
 
     func assert(challengeB64Url: String, rpId: String, allowCredentialIds: [String]) async throws -> WebAuthnAssertion {
+        guard prompt.begin() else { throw PasskeyError.authorizationFailed("Finish the open passkey request first.") }
+        defer { prompt.busy = false }
         guard let challenge = CompanionRelayAuth.base64UrlDecode(challengeB64Url) else {
             throw PasskeyError.invalidChallenge
         }
@@ -116,7 +121,9 @@ final class PasskeyManager: NSObject {
 // cleared right after.
 extension PasskeyManager: ASAuthorizationControllerDelegate {
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithAuthorization authorization: ASAuthorization) {
+        let finished = ObjectIdentifier(controller)
         MainActor.assumeIsolated {
+            guard self.activeController.map(ObjectIdentifier.init) == finished else { return }
             self.activeController = nil
             if let reg = authorization.credential as? ASAuthorizationPlatformPublicKeyCredentialRegistration {
                 guard let attestationObject = reg.rawAttestationObject else {
@@ -166,7 +173,9 @@ extension PasskeyManager: ASAuthorizationControllerDelegate {
     }
 
     nonisolated func authorizationController(controller: ASAuthorizationController, didCompleteWithError error: Error) {
+        let finished = ObjectIdentifier(controller)
         MainActor.assumeIsolated {
+            guard self.activeController.map(ObjectIdentifier.init) == finished else { return }
             self.activeController = nil
             let mapped: Error
             if let authErr = error as? ASAuthorizationError, authErr.code == .canceled {

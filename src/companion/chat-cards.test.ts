@@ -3,6 +3,7 @@
  * `chat.proposal.confirm` through the shared door as this iPhone's own tap, approval cards only settled by an exact
  * passkey proof, `chat.proposal.dismiss`, and every adversarial road refused with nothing written.
  */
+import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { alertOpened } from "../thread-alerts.js";
 import { recordThreadOpening } from "../thread-opening.js";
 import { flowFromSteps } from "../flows.js";
@@ -43,6 +44,8 @@ function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
 }
 const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: { provider: "claude-subscription" } as never, key: null, keySource: null, price: null,
   credentialKey: subscriptionCredentialKey("claude-subscription") });
+const unlockedPhone = (id = "dev-a") => unlockPhone(store, () => T0, pairPhone(id));
+
 function harness(repos = [REPO]) {
   return createCompanionChat({
     runtime: { store, clock: () => T0, managedRepos: () => repos, visible: repo => repo !== null && repos.includes(repo), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
@@ -289,8 +292,8 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(old).not.toHaveProperty("workflow");
   });
 
-  test("an unchanged card survives a new project, but cannot act after its target leaves", () => {
-    const repos = ["/repo/new", REPO], chat = harness(repos), phone = pairPhone("dev-a");
+  test("an unchanged card survives a new project, but cannot act after its target leaves", async () => {
+    const repos = ["/repo/new", REPO], chat = harness(repos), phone = await unlockedPhone();
     const archive = action("task_archive", { task: "t-1" });
     repos.pop();
     expect(codeOf(() => chat.chatCardConfirm(phone, { card: archive, idempotencyKey: KEY(8) }))).toBe("refused");
@@ -300,7 +303,7 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(chat.chatCardConfirm(phone, { card: next, idempotencyKey: KEY(9) })).toMatchObject({ ok: true });
   });
 
-  test("a tap card confirms as this iPhone's own tap; a replay is the same answer; the key can't be reused for another card", () => {
+  test("a tap card confirms as this iPhone's own tap; a replay is the same answer; the key can't be reused for another card", async () => {
     const chat = harness(), phone = pairPhone("dev-a");
     const run = building();
     const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
@@ -409,17 +412,17 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(store.getLeadProposal(stop)?.state).toBe("pending");
   });
 
-  test("solo install: the owner's live iPhone taps a Stop card through the whole road", () => {
+  test("solo install: the owner's live iPhone taps a Stop card through the whole road", async () => {
     declareNewInstallSolo(store, "alex", T0);
-    const chat = harness(), phone = pairPhone("dev-a");
+    const chat = harness(), phone = await unlockedPhone();
     const run = building();
     const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
     expect(chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(50) })).toMatchObject({ ok: true, state: "confirmed" });
     expect(store.stopOf(run)?.requestedVia).toBe("phone");
   });
 
-  test("receipts are atomic and lasting: a refused confirm leaves none; a confirmed one replays its answer days later", () => {
-    const chat = harness(), phone = pairPhone("dev-a");
+  test("receipts are atomic and lasting: a refused confirm leaves none; a confirmed one replays its answer days later", async () => {
+    const chat = harness(), phone = await unlockedPhone();
     const run = building();
     const unhold = card("unhold", { task: "t-1", holdId: 1 });
     expect(codeOf(() => chat.chatCardConfirm(phone, { card: unhold, idempotencyKey: KEY(60) }))).toBe("not_confirmable");

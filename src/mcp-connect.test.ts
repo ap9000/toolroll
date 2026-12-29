@@ -134,6 +134,22 @@ test("a check between worker passes renews before using an expired sign-in and s
   expect(toolStanding(projectToolsOf(store, repo)[0]!, ["OAUTH_ACCESS_TOKEN"]).words).toBe("Connected");
 });
 
+test.each([1, 2])("a check still answers when %i renewals land while it runs, and saves only what the current sign-in showed", async renewals => {
+  addToolTo(store, repo, connectedSpec("stripe")!, "fixture", "alex", T0, { home: dir });
+  setToolSecrets(repo, "stripe", { OAUTH_ACCESS_TOKEN: "access-0", OAUTH_REFRESH_TOKEN: "refresh", OAUTH_CLIENT_ID: "client",
+    OAUTH_TOKEN_URL: "https://orchard.invalid/renew", OAUTH_EXPIRES_AT: new Date(T0.getTime() + 120_000).toISOString() }, dir);
+  let landed = 0, checks = 0;
+  const service: typeof fetch = async (_url, init) => {
+    if (!String(init?.body).includes("tools/list")) return Response.json({ result: {} });
+    checks++;
+    if (landed < renewals) setToolSecrets(repo, "stripe", { OAUTH_ACCESS_TOKEN: `access-${++landed}` }, dir);
+    return Response.json({ result: { tools: [{ name: "list_pears" }] } });
+  };
+  expect(await testToolOf(store, repo, "stripe", T0, { home: dir, fetcher: service })).toMatchObject({ ok: true, tools: ["list_pears"] });
+  expect(checks).toBe(2);
+  expect(projectToolsOf(store, repo)[0]!.lastTest?.ok === true).toBe(renewals === 1);
+});
+
 test("signed-in tool checks agree across HTTP, the Lead and saved state, with one alert until every project recovers", async () => {
   const { serverRequest } = await import("../test/server-request.js");
   const { createDecisionServer } = await import("./serve.js");

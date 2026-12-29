@@ -509,7 +509,7 @@ struct LeadChatView: View {
                 .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .environment(\.showsStaleData, chat.stale)
             .background(VisibleThread(app: appState, opening: visibleOpening))
-            .navigationTitle(navigationTitleText)
+            .phoneTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LeadNavigationSubtitle(text: subtitle))
             .toolbarTitleMenu { conversationMenu }
@@ -639,7 +639,7 @@ struct LeadChatView: View {
                 }
                 .themedGroupedSurface()
                 .environment(\.editMode, .constant(.active))
-                .navigationTitle("Queued messages")
+                .phoneTitle("Queued messages")
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editingQueue = false } }
                     ToolbarItem(placement: .confirmationAction) {
@@ -1020,7 +1020,7 @@ struct LeadChatView: View {
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
             .themedGroupedSurface()
-            .navigationTitle("Conversations")
+            .phoneTitle("Conversations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
             .task { await appState.loadLists() }
@@ -2137,7 +2137,7 @@ struct NewLeadSheet: View {
                 }
             }
             .themedGroupedSurface()
-            .navigationTitle("New Lead")
+            .phoneTitle("New Lead")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

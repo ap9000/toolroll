@@ -1,3 +1,4 @@
+import struct ToolrollShared.StepRecovery
 import Foundation
 import ToolrollShared
 
@@ -990,6 +991,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public let failure: TaskFailure?
     public let planStopped: PlanStopped?
     public let plan: PlanAsk?
+    public private(set) var recovery: StepRecovery?
     public let retry: RetryPins?
     public let held: TaskHold?
     public let question: TaskQuestion?
@@ -998,7 +1000,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case opening
-        case version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
+        case recovery, version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
         case liveRun = "live_run"
         case latestRun = "latest_run"
         case planStopped = "plan_stopped"
@@ -1052,6 +1054,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        recovery = try c.decodeIfPresent(StepRecovery.self, forKey: .recovery)
         opening = try c.decodeIfPresent(String.self, forKey: .opening)
         let alt = try decoder.container(keyedBy: CamelKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1

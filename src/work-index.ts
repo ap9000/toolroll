@@ -1,6 +1,7 @@
 /** Paginated, permission-bound summaries of saved task facts. These reads do
  * not verify artifacts or authorize task operations; a build Toolroll can't
  * yet confirm stopped is read through the store's own read-only probe. */
+import { plannerSourceProblemOf } from "./planner-source.js";
 import { fileOverlapOf } from './file-overlap.js';
 import { authorityStandsSql } from "./approval-authority.js";
 import { vanishedStopSentence, type RetryStop } from "./vanished-retry.js";
@@ -173,7 +174,7 @@ type StopFact = NonNullable<ReturnType<Store['stopQuiescenceFact']>>;
 const INDEX_NEED: Readonly<Record<string, NeedKey>> = Object.fromEntries(['earlier-active', 'process-needs-attention', 'invalid-scope', 'history-problem']
   .map(code => [code, CODE_READING[code]!.need!] as const));
 /** Every index code that can wait on a person. A wait (stopping, waiting its turn, a retry later) is never one. */
-const PERSON_CODES = ['finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'result-needs-attention',
+const PERSON_CODES = ['planner-source', 'finding-held', 'history-problem', 'earlier-active', 'ready-to-check', 'waiting-decision', 'result-needs-attention',
   'process-needs-attention', 'failed', 'vanished-run', 'stopped', 'held', 'waiting-incident', 'plan-stopped', 'planning-stopped', 'terminal-dependency', 'needs-project',
   'needs-scope', 'invalid-scope', 'needs-agent-profile', 'needs-approval', 'missing-requirement', 'no-worker-registered', 'no-worker-online', 'signed-out', 'agent-not-installed', 'project-detached', 'storage-blocked', 'launch-blocked'];
 const DETACHED = `EXISTS(SELECT 1 FROM dispatch_skip WHERE task_ref=f.ref_id AND reason='project-detached' AND ended_at IS NULL)`;
@@ -235,7 +236,7 @@ const LIST_ORDER = `${ORDER},CASE WHEN ${ASCENDING} THEN list_at END,CASE WHEN $
 /** A row whose build may still be running (the store's reading, custodyReadings): Waiting, not Needs you. */
 const CUSTODY_WAITS = `(custody_unresolved AND code IN ('process-needs-attention','result-needs-attention') AND ref_id IN (SELECT value FROM json_each($waitingCustody)))`;
 /** ONE_READ: SQLite expands every CTE reference, including references inside it, toward its cursor limit.
- * Group the materialized members once, then join only the current member to its family. From facts on,
+ * Group the materialized members once, then classify the current member and any single earlier version it waits for. From facts on,
  * each CTE is referenced once. sqlite-compat.test.ts checks the resulting statements at a third of the limit. */
 /** A free builder for the task's project (as dispatch.ts buildersFor decides). */
 const FREE_WORKER = `w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive AND w.watching AND w.occupied<w.capacity`;
@@ -300,7 +301,7 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
 ), facts AS MATERIALIZED (
   SELECT c.*,fam.version_count,fam.family_updated,
     fam.active_count-(NOT c.member_archived AND (c.state IN ('queued','running') OR c.live_lease IS NOT NULL OR c.unfinished IS NOT NULL OR c.custody_unresolved)) earlier_active,
-    earlier.id earlier_id,fam.family_running,COALESCE(c.decision_id,fam.fam_question_id) question_id,
+    fam.current_ref,earlier.id earlier_id,fam.family_running,COALESCE(c.decision_id,fam.fam_question_id) question_id,
     root.id root_id,root.title root_title,fam.fam_refs,fam.fam_ids,
     result.role result_role,result.outcome result_outcome,result.head_revision,result.scope_digest,result.finished_at,
     CASE WHEN c.live_lease IS NULL THEN NULL ELSE (SELECT id FROM run WHERE task_ref=c.ref_id AND lease_id=c.live_lease AND outcome IS NULL ORDER BY id DESC LIMIT 1) END live_run,
@@ -372,9 +373,10 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     (SELECT settled_at FROM run_stop WHERE task_ref=c.ref_id AND resumed_at IS NULL ORDER BY requested_at DESC LIMIT 1) stop_settled,
     ${HELD_FINDINGS} held_findings,
     ${REVIEW_PENDING} review_pending
-  FROM families fam JOIN members c ON c.root_ref=fam.root_ref AND c.ref_id=fam.current_ref
+  FROM families fam JOIN members c ON c.root_ref=fam.root_ref AND (c.ref_id=fam.current_ref
+    OR (fam.active_count=1 AND c.ref_id=fam.first_active AND (c.plan='requested' OR c.state='running')))
   JOIN admitted root ON root.ref_id=c.root_ref
-  LEFT JOIN admitted earlier ON earlier.ref_id=CASE WHEN fam.first_active=fam.current_ref THEN fam.last_active ELSE fam.first_active END
+  LEFT JOIN members earlier ON earlier.ref_id=CASE WHEN fam.first_active=fam.current_ref THEN fam.last_active ELSE fam.first_active END
   LEFT JOIN run result INDEXED BY work_result ON result.task_ref=c.ref_id AND result.id=c.result_id
     AND result.finished_at IS NOT NULL AND result.role IN ('builder','scout') LEFT JOIN hold h ON h.id=c.hold_id
   LEFT JOIN task_scope sc ON sc.task_id=c.id
@@ -403,15 +405,15 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     AND NOT EXISTS(SELECT 1 FROM proof_acceptance p WHERE p.run=f.result_id AND p.accepted_at>a.at)
     ORDER BY a.id DESC LIMIT 1) checked_id
   FROM ready f
-), classified AS MATERIALIZED (
+), versions AS MATERIALIZED (
   -- Leave classification-only facts behind before sorting and copying the families.
-  SELECT id,state,created_at,updated_at,ref_id,repo,assigned_runner,root_ref,root_id,root_title,broken,member_archived,member_moved_item,
+  SELECT current_ref,id,state,created_at,updated_at,ref_id,repo,assigned_runner,root_ref,root_id,root_title,broken,member_archived,member_moved_item,
     live_lease,unfinished,result_id,hold_id,agent_ask,custody_unresolved,version_count,family_updated,earlier_active,earlier_id,
     family_running,question_id,fam_refs,fam_ids,result_role,head_revision,scope_digest,finished_at,live_run,hold_kind,hold_reason,
     hold_until,digest,proposed_at,machine_check,signed_out,approved,dependency_id,dependency_state,dependency_until_landed,
     no_agent,models_cleared,missing_agent,stop_run,stop_settled,held_findings,review_pending,reviewing,checked_id,CASE
-    WHEN broken THEN 'history-problem'
     WHEN state='cancelled' THEN 'cancelled'
+    WHEN broken THEN 'history-problem'
     WHEN earlier_active>0 AND state='done' THEN 'earlier-active'
     WHEN stop_run IS NOT NULL THEN CASE WHEN stop_settled IS NULL THEN 'stopping' ELSE 'stopped' END
     WHEN reviewing THEN 'reviewing'
@@ -455,6 +457,7 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN scope_id IS NOT NULL AND NOT scope_valid THEN 'invalid-scope'
     WHEN (plan IS NOT 'requested' OR COALESCE(approved AND dispatch_approval,0)) AND profile_state='unresolved' THEN 'needs-agent-profile'
     WHEN (plan IS NOT 'requested' OR COALESCE(approved AND dispatch_approval,0)) AND (NOT approved OR NOT dispatch_approval) THEN 'needs-approval'
+    WHEN plan='requested' AND NOT COALESCE(approved AND dispatch_approval,0) AND scope_id IS NOT NULL AND id IN (SELECT value FROM json_each($plannerProblems)) THEN 'planner-source'
     WHEN capability_gap THEN 'missing-requirement'
     WHEN question_id IS NOT NULL THEN 'waiting-decision'
     WHEN worker_level IS NULL THEN 'no-worker-registered'
@@ -469,12 +472,21 @@ const projectionSql = (selected: boolean) => `WITH RECURSIVE admitted AS MATERIA
     WHEN ${RELEASE_CHECK_RUNNING_SQL} THEN 'release-check-quiet'
     WHEN deliverable='report' THEN 'scouting-ready'
     WHEN ${DETACHED} THEN 'project-detached'
-    ELSE 'queued' END code,
+    ELSE 'queued' END version_code,
     -- Where its plan stands, whatever stops it now: for a task that waits for another (for-you.ts).
     CASE WHEN scope_id IS NULL OR (plan IS 'requested' AND NOT COALESCE(approved AND dispatch_approval,0)) THEN 'plan'
       WHEN NOT scope_valid OR profile_state='unresolved' THEN 'unready'
       WHEN NOT COALESCE(approved AND dispatch_approval,0) THEN 'approval' WHEN capability_gap OR repo IS NULL THEN 'approved' ELSE 'ready' END standing
   FROM checked f
+), family_status AS (
+  -- An earlier plan or run only waits when its own dispatch status waits too.
+  SELECT v.*,MAX(ref_id<>current_ref AND agent_ask IS NULL AND question_id IS NULL
+    AND version_code IN (${WAITING_SQL})) OVER (PARTITION BY root_ref) earlier_waits
+  FROM versions v
+), classified AS MATERIALIZED (
+  SELECT f.*,CASE WHEN version_code='earlier-active' AND earlier_active=1 AND earlier_waits
+    THEN 'waiting-dependency' ELSE version_code END code
+  FROM family_status f WHERE ref_id=current_ref
 ), claimed AS (
   SELECT c.*,CASE WHEN $leadOf IS NULL OR code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
     CASE WHEN state='done' AND code IN ('ready-to-check','result-needs-attention') AND broken=0 AND earlier_active=0 AND custody_unresolved=0 AND live_lease IS NULL AND unfinished IS NULL AND stop_run IS NULL AND reviewing=0 AND held_findings=0 AND question_id IS NULL AND hold_id IS NULL THEN ${SENT_BACK_REVIEW} END sent_back_to FROM classified c
@@ -619,10 +631,22 @@ function releaseTaskIds(store: Store): string {
   return JSON.stringify(sealed.filter(taskId => releaseTaskOf(store, taskId) !== null));
 }
 
+/** As for release terms, check only filed plan requests, outside SQLite callbacks.
+ * Keep the exact source gate, including the revision brief and verified feedback. */
+function plannerProblems(store: Store, selected?: string): string {
+  const rows = store.handle.prepare(`SELECT r.external_id FROM task_ref r JOIN task t ON t.id=r.external_id
+    JOIN task_scope s ON s.task_id=t.id WHERE r.backend='built-in' AND r.plan='requested' AND t.state='queued'
+    ${selected === undefined ? '' : 'AND r.id IN (SELECT value FROM json_each(?))'}`)
+    .all(...(selected === undefined ? [] : [selected]));
+  return JSON.stringify(rows.map(row => String(row['external_id'])).filter(id => plannerSourceProblemOf(store, id) !== null));
+}
+
 function parameters(store: Store, now: Date, access: WorkSummaryAccess, options: WorkIndexOptions, custody: ReturnType<typeof custodyReadings>, reads: WorkReads | null = null) {
   const ids = (keep: (ref: number, fact: StopFact | null) => boolean) => JSON.stringify([...custody.readings].filter(([ref, fact]) => keep(ref, fact)).map(([ref]) => ref));
   // Release grouping only affects list counts and actions, never a headline.
-  return { ...custody.selection, $releaseTasks: custody.selection ? '[]' : reads === null ? releaseTaskIds(store) : reads.value('release-tasks', () => releaseTaskIds(store)), $settledCustody: ids((_, fact) => fact === null), $waitingCustody: ids((_, fact) => fact !== null && 'wait' in (processNeedOf(fact) ?? {})),
+  const problems = () => plannerProblems(store, custody.selection?.$refs);
+  return { ...custody.selection, $plannerProblems: reads && !custody.selection ? reads.value('planner-problems', problems) : problems(),
+    $releaseTasks: custody.selection ? '[]' : reads === null ? releaseTaskIds(store) : reads.value('release-tasks', () => releaseTaskIds(store)), $settledCustody: ids((_, fact) => fact === null), $waitingCustody: ids((_, fact) => fact !== null && 'wait' in (processNeedOf(fact) ?? {})),
     $workspaceCustody: ids((ref, fact) => fact !== null && custody.workspace.has(ref)),
     $now: now.toISOString(), $alive: new Date(now.getTime() - WORK_HEARTBEAT_MS).toISOString(),
     $all: access.repos === null ? 1 : 0, $repos: JSON.stringify(access.repos ?? []),

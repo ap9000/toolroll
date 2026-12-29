@@ -194,7 +194,7 @@ struct ThreadSelectionBars: ViewModifier {
         let all = !visible.isEmpty && selection.ids == visible
         return content
             .environment(\.editMode, $editMode)
-            .navigationTitle(selection.active ? (count == 0 ? "Select threads" : "\(count) selected") : title)
+            .phoneTitle(selection.active ? (count == 0 ? "Select threads" : "\(count) selected") : title)
             .toolbar(selection.active || keyboardVisible ? .hidden : .automatic, for: .tabBar)
             .toolbar {
                 if selection.active {

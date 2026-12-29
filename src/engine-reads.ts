@@ -12,7 +12,7 @@ import { fileOverlapOf } from "./file-overlap.js";
 import { displayRuns, type DisplayRun } from "./run-model.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
-import { agentSaidOf, movedToRoadmapOf, planProblemsOf, taskVersionLanded, type Artifact, type Run, type Store, type TaskFamily } from "./store.js";
+import { agentSaidOf, refArchived, movedToRoadmapOf, planProblemsOf, taskVersionLanded, type Artifact, type Run, type Store, type TaskFamily } from "./store.js";
 import { movedToRoadmapLabel } from "./move-to-roadmap.js";
 import { parseRoadmapItemId } from "./roadmap-types.js";
 import { codexOfflineDependencySuggestion, failedAttemptSentence, latestFinishedAttempt, stopSuggestionOf } from "./needs-you.js";
@@ -30,7 +30,10 @@ import { approvalOf } from "./scope.js";
 import { approvalSummaryOf, summaryContextOf } from "./approval-summary.js";
 import { approvalDecisionFor } from "./approval-decision.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
-import { prefetchResultRuns } from "./work-index.js";
+import { familyStamp } from "./companion/list-actions.js";
+import { findingCandidate } from "./task-recovery.js";
+import { plannerSourceProblemOf } from "./planner-source.js";
+import { archiveVersionOf, prefetchResultRuns } from "./work-index.js";
 import { workReadsOf } from "./work-reads.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
 import { leadScreenshots, previewChanges, previewChecks } from "./result-evidence-summary.js";
@@ -49,7 +52,7 @@ import { viewedGitSync } from "./teardown-git.js";
 import { wasInterrupted } from "./run-ending.js";
 import { shownRunCostUsd } from "./reported-usage.js";
 import { agentChoicesFor, routeOfTask } from "./agentconfig.js";
-import { cleanFindingText, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
+import { cleanFindingText, getFinding, findingFromWords, findingRowsOfFamily, FINDING_TEXT_LIMIT } from "./findings.js";
 import { FINDINGS_MAX } from "./contracts/review-findings.js";
 import { taskControlOf } from "./task-control.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -77,6 +80,7 @@ const AUTOMATIC = new Set(["auto-check", "auto-green"]);
 type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSummaryAccess; evidenceRoot: string;
   /** Who is reading (their completion is what `review.accept.needs` speaks of); null: nobody in particular. */
   viewer?: string | null;
+  canRecover?: boolean;
   canSee?: (repo: string | null) => boolean;
   /** Compute `agentChoices` (the model picker asks with `?choices=1`); every other read leaves it null — it is the
    * costly part of the read and only the picker needs it. */
@@ -84,9 +88,25 @@ type StepRead = { store: Store; family: TaskFamily; now: Date; access: WorkSumma
 
 /** One task's step cards: the task page's road and rows (taskRoad, stepRowsOf) over the facts they read, each with
  * the agent, time and cost of the runs behind it. */
-export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, withChoices = false,
+export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer = null, canRecover = false, withChoices = false,
   canSee = repo => repo === null ? access.principal === "operator" && access.includeUnplaced === true : access.repos === null || access.repos.includes(repo) }: StepRead): StepCards {
   const current = family.current, root = family.root;
+  const recoveryAvailable = () => canRecover && current.state !== "running" && current.state !== "cancelled"
+    && !store.hasLiveClaim(current.refId, now) && !refArchived(store, current.refId);
+  // An unverified link never grants access to another version or to any build action.
+  if (family.problem !== null) {
+    const archived = refArchived(store, current.refId);
+    const stamp = recoveryAvailable() && !store.handle.prepare("SELECT 1 FROM run WHERE task_ref=? AND finished_at IS NULL LIMIT 1").get(current.refId)
+      ? familyStamp(store, current.id, canSee) : null;
+    return {
+      version: ENGINE_API_VERSION, task: { id: current.id, root: current.id, title: current.title, state: current.state, project: current.repo },
+      chain: "plan-first", headline: archived ? "Archived" : current.state === "cancelled" ? "Cancelled" : "Needs you", room: "task:" + encodeURIComponent(current.id),
+      cards: null, models: null, liveRun: null, latestRun: null, review: null, shell: null, failure: null, waiting: null,
+      held: null, retry: null, planStopped: null, plan: null, planQueued: false, approval: null, scopeDigest: null,
+      agentChoices: null, pendingAgentChange: null, landing: null,
+      ...(stamp ? { recovery: { kind: "archive", task: current.id, summary: family.problem, stamp, version: archiveVersionOf(store, [current.refId]) } } : {}),
+    };
+  }
   // Share the assignment's request-local reads of the current task and its check history.
   const reads = workReadsOf(store), reader = reads?.store ?? store;
   const ref = reader.lookupRef(current.id);
@@ -134,7 +154,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
   // The Plan card's attempts are the planning attempts (root planner runs), never their correction children.
   const behind: Record<StepCard["key"], Run[]> = { plan: plannerRuns.filter(run => run.parentRun === null), approve: [], build: builds, checks: [], review: reviews, ready: [] };
   // The waiting approval's terms: the one summary every surface shows (approval-summary.ts), its key what a yes pins.
-  const terms = scope === null || approved ? null : (() => {
+  const terms = scope === null || approved || ref?.plan === "requested" ? null : (() => {
     const summary = approvalSummaryOf(scope, summaryContextOf(store, current.id, scope, now));
     return { key: summary.key, revision: summary.revision,
       decision: approvalDecisionFor(store, current.id, scope, now, { evidenceRoot, access, viewer, canSee }),
@@ -166,7 +186,40 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     const itemTitle = row?.title != null && canSee(itemRepo) ? String(row.title) : null;
     return { itemId: moved.roadmapItemId, itemTitle, by: moved.by, reason: moved.reason, at: moved.at };
   })();
+  const findings = findingsOf(store, root.id, canSee);
+  function recoveryOf(): StepCards["recovery"] {
+    const task = current.id;
+    if (movedMeta || live || !recoveryAvailable()) return;
+    const held = findings.find(one => one.state === "with-person");
+    if (held) {
+      const one = getFinding(store, held.id);
+      if (one && one.repo === current.repo) {
+        const builder = store.lastBuilderRun(current.refId);
+        const bound = findingCandidate(store, one, task, builder, builder?.scopeDigest ?? scope?.digest ?? null);
+        if (!bound.requiresCandidate || (bound.head && bound.runId && bound.scopeDigest)) {
+          const reply = one.answer?.round === one.rounds ? cleanFindingText(one.answer.detail, FINDING_TEXT_LIMIT) : "";
+          const summary = [held.summary, reply].filter(Boolean).join("\n\n");
+          return { kind: "finding", task, summary, finding: one.id, round: one.rounds,
+            ...(bound.runId && bound.head && bound.scopeDigest ? { run: bound.runId, head: bound.head, digest: bound.scopeDigest } : {}) };
+        }
+      }
+    }
+    if (scope && ref?.plan === "requested" && !approved && current.state === "queued" && item?.status.token === "planner-source") {
+      const issue = plannerSourceProblemOf(store, task);
+      if (issue) return { kind: "scope", task, summary: issue.detail, source: scope.digest, goal: scope.goal,
+        paths: scope.touches.join("\n"), exclusions: scope.outOfScope ?? "", requirements: scope.acceptance.map(c => c.statement),
+        budget: String(scope.budgetMicrousd ?? "none") };
+    }
+    const prior = family.otherActive.find(version => version.id === assignment?.primaryAction?.target.taskId);
+    if (prior && current.state === "done" && prior.repo === current.repo && canSee(prior.repo)) {
+      const ask = planAskOf(store, prior.id, prior.state, store.lookupRef(prior.id), store.getScope(prior.id),
+        store.runsFor(prior.refId).some(run => run.finishedAt === null), now);
+      if (ask) return { kind: "plan", task: prior.id, summary: prior.title, source: ask.source };
+    }
+  }
+  const recovery = recoveryOf();
   return {
+    ...(recovery ? { recovery } : {}),
     version: ENGINE_API_VERSION,
     task: { id: current.id, root: root.id, title: root.title, state: current.state, project: current.repo },
     chain: justCode ? "just-code" : "plan-first",
@@ -200,12 +253,12 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
       const last = waiting.attempt === "plan" ? latestFinishedPlanner(plannerRuns) : latestFinishedAttempt(builds);
       return { ...waiting, agentSaid: last !== null && last.outcome === "failed" ? agentSaidOf(store, last.id) : null };
     })(),
-    // A hold matters only while the task could still run: a cancelled, finished, or moved task has nothing to resume.
-    held: movedMeta !== null || current.state === "cancelled" || current.state === "done" ? null : heldOf(store, ref?.id ?? null, builds, now),
-    retry: movedMeta !== null ? null : current.state === "failed" ? (() => { const pins = retryPinsOf(store, current.id); return pins === null ? null : { run: pins.run, digest: pins.digest }; })() : null,
+    held: movedMeta !== null || current.state === "cancelled" ? null : heldOf(store, ref?.id ?? null, builds, now),
+    retry: movedMeta === null && (current.state === "failed" || (assignment?.primaryAction?.code === "retry-task" && assignment.primaryAction.target.taskId === current.id))
+      ? retryPinsOf(store, current.id) : null,
     planStopped: movedMeta !== null ? null : planStoppedOf(store, current.id, ref?.id ?? null, plannerRuns),
     plan: movedMeta !== null ? null : planAskOf(store, current.id, current.state, ref, scope, live !== null, now),
-    planQueued: movedMeta !== null ? false : planQueuedOf(store, current.state, ref, scope, live !== null, now),
+    planQueued: movedMeta !== null || recovery ? false : planQueuedOf(store, current.state, ref, scope, live !== null, now),
     ...(movedMeta === null && item?.status.token === "waiting-dependency" ? waitsForOf(store, current.id, now, access, canSee) : {}),
     approval: scope !== null && approved && scope.approvedBy !== null
       ? { by: scope.approvedBy, you: viewer !== null && scope.approvedBy === viewer, automatic: AUTOMATIC.has(String(scope.approvalBasis ?? "")) } : null,
@@ -226,10 +279,7 @@ export function stepCardsOf({ store, family, now, access, evidenceRoot, viewer =
     familyBuilds: familyBuildsOf(store, family, current.refId, runs),
     // The findings sent to this family (omitted when empty), and the stopped attempt its Resume names (omitted when none;
     // skipped for done, cancelled, live, or ready-to-check tasks so ordinary step reads stay within wire/SQL budgets).
-    ...(() => {
-      const findings = findingsOf(store, family.problem === null ? root.id : current.id, canSee);
-      return findings.length === 0 ? {} : { findings };
-    })(),
+    ...(findings.length === 0 ? {} : { findings }),
     ...(() => {
       if (movedMeta !== null || ref === null || current.state === "done" || current.state === "cancelled" || live !== null || assignment?.state === "ready-to-check" || !runs.some(r => r.role !== "reviewer" && r.outcome !== null)) return {};
       const control = taskControlOf(store, ref.id, now);

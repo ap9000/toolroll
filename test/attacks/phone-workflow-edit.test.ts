@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { phoneParams } from "../../src/companion/phone-policy.js";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, expect, test } from "vitest";
@@ -398,6 +400,23 @@ const grant = (id: number) => store.handle.prepare(`INSERT INTO flow_unattended_
     VALUES (?, ?, 1, '{}', ?, 'sam', ?, ?)`).run(id, repo, "c".repeat(64), now.toISOString(), "2027-01-01T00:00:00Z");
 const granted = (id: number) => store.handle.prepare("SELECT 1 FROM flow_unattended_grant WHERE flow=? AND revoked_at IS NULL").get(id) !== undefined;
 
+test.each(["schedule", "merge", "project"])("a reviewed option still needs a live passkey for a protected %s", async risk => {
+  const id = upkeep({ merge: risk === "merge" });
+  if (risk === "schedule") {
+    expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", schedule: "weekly:1:09:00", title: "Check" }, "sam", now, null).ok).toBe(true);
+  }
+  if (risk === "project") {
+    const flow = store.getFlow(id)!, definition = JSON.parse(flow.definitionJson) as FlowDefinition;
+    const target = "/repos/returns";
+    definition.stages.find(step => step.kind === "task")!.repo = target;
+    store.setApprovalRules(target, { notRequester: false, protectProject: true, protectedPaths: [] }, "operator", now);
+    store.handle.prepare("UPDATE flow SET definition_json=? WHERE id=?").run(JSON.stringify(definition), id);
+  }
+  const before = store.getFlow(id)!;
+  await expect(flip(id, "audit", "off", "on")).rejects.toMatchObject({ code: "passkey_step_up_required", live: true });
+  expect(store.getFlow(id)?.definitionJson).toBe(before.definitionJson);
+});
+
 test("a tap flips an option only between the values a person reviewed, and leaves every approval standing", async () => {
   const id = upkeep(), before = store.getFlow(id)!;
   grant(id);
@@ -619,7 +638,14 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   expect(shown.intent!.steps.map(step => [step.title, step.name, step.symbol])).toContainEqual(["Tell the desk", "Run a script", "gearshape.fill"]);
   // Which step holds something back isn't said either: each step reads as any other of its kind.
   for (const secret of ["tell-desk", "DESK_TOKEN", "desk.internal", "Posts to the desk", "vault desk", "Priya", "See what is out of date", "Update them.", "Only direct dependencies", "known security problems"]) expect(JSON.stringify(shown)).not.toContain(secret);
-  await flip(id, "audit", "off", "on");
+  const change = { project, revision: 1, id: String(id), act: "option", option: "audit", from: "off", to: "on" };
+  const request = { change, idempotencyKey: crypto.randomUUID() };
+  await expect(actions.workflowChange(phone, request)).rejects.toMatchObject({ code: "passkey_step_up_required", live: true });
+  const body = JSON.stringify(request), salt = "s".repeat(32);
+  const digest = createHash("sha256").update([salt, "workflow.change", body].join("\n")).digest("hex");
+  const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "phone", digest }) as { challenge: string };
+  const phoneAct = { body, salt, challenge, assertion: assertionPayload(key, challenge, handle()) };
+  await actions.workflowChange(phone, phoneParams("workflow.change", { phoneAct }));
   expect(intentOf(id).brief).toContain("with Security audit on and Depth set to Quick");
   const { revision, intent } = open(String(id));
   for (const change of [{ act: "schedule", schedule: "daily:09:00" }, { act: "merge" }]) expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change } })).toThrow(/Mac/);

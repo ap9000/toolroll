@@ -113,6 +113,7 @@ public func flowCardRef(_ href: String?) -> (flow: Int, card: Int)? {
 
 /// The params each call sends, exactly (nil fields are omitted).
 struct FlowCardParams: Encodable, Sendable {
+    var questions: Bool? = nil
     let flow: Int
     let card: Int
 }
@@ -192,9 +193,12 @@ public enum FlowDecisionRunner {
         let note = trimmed?.isEmpty == false ? trimmed : nil
         do {
             let challenge = try await source.flowChallenge(read, choice: choice, note: note)
-            let assertion = try await confirm(challenge)
-            let response = try await source.flowAct(read, choice: choice, note: note, challenge: challenge.challenge,
-                                                    idempotencyKey: idempotencyKey, assertion: assertion)
+            var key = idempotencyKey
+            let response = try await PhoneWriteGate.submit(challenge, confirm: confirm) { assertion in
+                defer { key = UUID().uuidString.lowercased() }
+                return try await source.flowAct(read, choice: choice, note: note, challenge: challenge.challenge,
+                                                idempotencyKey: key, assertion: assertion)
+            }
             return .done(response.said ?? "Done.")
         } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.changed {
             return .changed(try await source.flowCard(flow: read.flow.id, card: read.card.id))
@@ -223,7 +227,7 @@ public extension CompanionDataSource {
 
 extension LiveCompanionSource {
     public func flowCard(flow: Int, card: Int) async throws -> FlowCardRead {
-        try await client.call("flow.card.read", params: FlowCardParams(flow: flow, card: card))
+        try await client.call("flow.card.read", params: FlowCardParams(questions: true, flow: flow, card: card))
     }
 
     public func flowChallenge(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async throws -> ApprovalChallengeResponse {

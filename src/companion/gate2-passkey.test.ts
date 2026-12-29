@@ -1471,6 +1471,75 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     }
     const mainHead = () => execFileSync("git", ["-C", REPO, "rev-parse", "main"]).toString("utf8").trim();
 
+    test("a session confirms ordinary landing, undo, merge and publication only on the reviewed terms", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const task = "session-land";
+      const land = await accepted(task, key);
+      const unlock = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
+      await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
+      const proof = (challenge: string) => ({ challenge, useFreshSession: true, idempotencyKey: randomUUID() });
+      const restricted = async (taskId: string, run: number, act: () => unknown) => {
+        const protect = (protectProject: boolean) => store.setApprovalRules(REPO, { notRequester: false, protectProject, protectedPaths: [] }, "alex", now);
+        protect(true);
+        await expect(act()).rejects.toThrow();
+        protect(false);
+        const terms = JSON.stringify({ version: 1, purpose: "release-check", repo: REPO, packageVersion: "1.0.0",
+          branch: "release-1", pr: 42, base: "main", approvedSha: "a".repeat(40), approvedTree: "b".repeat(40),
+          grant: { id: 1, digest: "grant" }, access: "sandboxed" });
+        const change = store.handle.prepare("UPDATE task_scope SET release_check_json=? WHERE task_id=?");
+        change.run(terms, taskId);
+        expect(store.getScope(taskId)?.releaseCheck?.purpose).toBe("release-check");
+        await expect(act()).rejects.toThrow();
+        change.run(null, taskId);
+        const prior = store.proofAcceptance(run);
+        store.acceptProof(run, "alex", "Exception", now);
+        await expect(act()).rejects.toThrow();
+        if (prior) store.acceptProof(run, prior.approver, prior.note, new Date(prior.acceptedAt));
+        else store.handle.prepare("DELETE FROM proof_acceptance WHERE run=?").run(run);
+      };
+      const before = mainHead();
+      execFileSync("git", ["-C", REPO, "checkout", "-q", "-b", "elsewhere"]);
+      for (const undo of [false, true]) {
+        const ch = await actions.approvalChallenge(principal, { verb: "land", task, undo, into: "main" }) as { challenge: string; binding: { planKey: string } };
+        expect(ch).toMatchObject({ sessionEligible: true });
+        const act = () => actions.taskLand(principal, { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) });
+        await restricted(task, land.runId, act);
+        expect(await act()).toMatchObject({ landed: true });
+      }
+      expect(execFileSync("git", ["-C", REPO, "diff", before, "main"]).length).toBe(0);
+      execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);
+      const { runId, headSha } = seedReviewableResult("session-ship");
+      seedPullRequest("session-ship", runId, headSha);
+      const merges: string[] = [];
+      let moved = "";
+      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: async (cmd, args, opts) => {
+        const result = await gh(headSha, merges)(cmd, args, opts);
+        if (moved && result.stdout) result.stdout = JSON.stringify({ ...JSON.parse(result.stdout), [moved]: "a".repeat(40) });
+        return result;
+      } });
+      const merge = async (anyway = false) => {
+        const ch = await ship.approvalChallenge(principal, { verb: "ship", runId, anyway }) as { challenge: string };
+        return () => ship.taskShip(principal, { runId, anyway, ...proof(ch.challenge) });
+      };
+      await expect((await merge(true))()).rejects.toThrow();
+      const act = await merge();
+      await restricted("session-ship", runId, act);
+      for (moved of ["baseRefName", "headRefOid"]) await expect(act()).rejects.toThrow();
+      moved = "";
+      expect(merges).toHaveLength(0);
+      expect(await act()).toMatchObject({ shipped: true });
+      expect(merges).toHaveLength(1);
+      const pub = { task: "session-publish", ...seedReviewableResult("session-publish"), publish: true };
+      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main",
+        capabilities: ["push-branch", "open-pr"], selector: "all", draft: false, grantedBy: "alex", merge: false, mergeMethod: "squash", mergeDeleteBranch: true, publishOn: "complete" }, now);
+      const ch = await actions.approvalChallenge(principal, { verb: "accept", ...pub }) as { challenge: string };
+      const publish = () => actions.taskAccept(principal, { ...pub, ...proof(ch.challenge) });
+      await restricted(pub.task, pub.runId, publish);
+      expect(store.publicationForRun(pub.runId)).toBeNull();
+      expect(await publish()).toMatchObject({ published: true });
+    });
+
     test("a land challenge carries the console's landing lines with its binding; a plan that moved on is refused as changed and lands nothing", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);

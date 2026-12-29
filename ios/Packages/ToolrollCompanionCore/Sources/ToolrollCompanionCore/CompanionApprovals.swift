@@ -32,8 +32,7 @@ public enum ApprovalIntent: Hashable, Sendable {
         }
     }
 
-    /// Landing, merging and publishing always take a live passkey (ADR 0005): never the unlocked window, and never a
-    /// challenge the phone fetched by itself after the person looked.
+    /// These acts require the original reviewed challenge even when the session supplies the proof.
     public var alwaysLive: Bool {
         switch self {
         case .approve: return false
@@ -166,7 +165,7 @@ public enum ApprovalRunner {
             throw ApprovalLocalRefusal("Review it first, then confirm with your passkey.")
         }
         // "Always ask" turned on since: a submission that used the window isn't sent again (the phone only tightens).
-        if let kept = keys.pendingSubmission(for: intent), !(alwaysAsk && kept.assertion == nil) {
+        if let kept = keys.pendingSubmission(for: intent), !(alwaysAsk && (kept.assertion == nil || kept.assertion == .session)) {
             do {
                 return try await submit(intent, source: source, key: kept.key, challenge: kept.challenge, assertion: kept.assertion)
             } catch let rpc as CompanionRPCError where startsOver(rpc, verb: intent.verb) {
@@ -182,12 +181,11 @@ public enum ApprovalRunner {
                 // key: the Mac settled the first one with the step-up refusal, and re-sending it would replay that.
                 let key = keys.rotate(for: intent)
                 let live = try await requestChallenge(intent, source: source, forceFresh: true)
-                let assertion = try await confirm(live)
+                let assertion = try await confirm(live.requiringLiveProof)
                 return try await send(intent, source: source, keys: keys, key: key, challenge: live.challenge, assertion: assertion)
             }
         }
-        let assertion = try await confirm(challenge)
-        return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: challenge.challenge, assertion: assertion)
+        return try await confirmAndSend(intent, challenge: challenge, source: source, keys: keys, confirm: confirm)
     }
 
     /// A card's approval, prepared (PreparedCardApproval: the Mac's terms checked against the card and shown first).
@@ -202,7 +200,7 @@ public enum ApprovalRunner {
         confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion
     ) async throws -> ApprovalResult {
         let intent = prepared.act.intent
-        if let kept = keys.pendingSubmission(for: intent), !(alwaysAsk && kept.assertion == nil) {
+        if let kept = keys.pendingSubmission(for: intent), !(alwaysAsk && (kept.assertion == nil || kept.assertion == .session)) {
             do { return try await submit(intent, source: source, key: kept.key, challenge: kept.challenge, assertion: kept.assertion) }
             catch let rpc as CompanionRPCError where startsOver(rpc, verb: intent.verb) { _ = keys.rotate(for: intent) }
         }
@@ -212,7 +210,7 @@ public enum ApprovalRunner {
             let key = keys.rotate(for: intent)
             let live = try await requestChallenge(intent, source: source, forceFresh: true)
             let checked = try PreparedCardApproval.make(card: prepared.card, act: prepared.act, challenge: live, alwaysAsk: true)
-            let assertion = try await confirm(checked.challenge)
+            let assertion = try await confirm(checked.challenge.requiringLiveProof)
             return try await send(intent, source: source, keys: keys, key: key, challenge: checked.challenge.challenge, assertion: assertion)
         }
         if !prepared.asksPasskey {
@@ -222,12 +220,25 @@ public enum ApprovalRunner {
                 let key = keys.rotate(for: intent)
                 let live = try await requestChallenge(intent, source: source, forceFresh: true)
                 let checked = try PreparedCardApproval.make(card: prepared.card, act: prepared.act, challenge: live, alwaysAsk: true)
-                let assertion = try await confirm(checked.challenge)
+                let assertion = try await confirm(checked.challenge.requiringLiveProof)
                 return try await send(intent, source: source, keys: keys, key: key, challenge: checked.challenge.challenge, assertion: assertion)
             }
         }
-        let assertion = try await confirm(prepared.challenge)
-        return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: prepared.challenge.challenge, assertion: assertion)
+        return try await confirmAndSend(intent, challenge: prepared.challenge, source: source, keys: keys, confirm: confirm)
+    }
+
+    @MainActor
+    static func confirmAndSend(_ intent: ApprovalIntent, challenge: ApprovalChallengeResponse, source: any CompanionDataSource,
+                               keys: ApprovalKeyLedger, confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion) async throws -> ApprovalResult {
+        let proof = try await confirm(challenge)
+        do {
+            return try await send(intent, source: source, keys: keys, key: keys.key(for: intent), challenge: challenge.challenge, assertion: proof)
+        } catch let rpc as CompanionRPCError where proof == .session && rpc.code == ApprovalCopy.stepUpRequired {
+            // Only a definite refusal can be retried. Keep the exact terms on screen.
+            let next = keys.rotate(for: intent)
+            let renewed = try await confirm(challenge.requiringLiveProof)
+            return try await send(intent, source: source, keys: keys, key: next, challenge: challenge.challenge, assertion: renewed)
+        }
     }
 
     /// A card's approval, step one: the Mac's challenge for exactly the card's terms (the window when it allows one),
@@ -284,7 +295,7 @@ public enum ApprovalRunner {
     static func submit(
         _ intent: ApprovalIntent, source: any CompanionDataSource, key: String, challenge: String, assertion: WebAuthnAssertion?
     ) async throws -> ApprovalResult {
-        let fresh = assertion == nil
+        let fresh = assertion == nil || assertion == .session
         switch intent {
         case .approve(let task, let digest, let note):
             let result = try await source.approveTask(
@@ -298,11 +309,11 @@ public enum ApprovalRunner {
             )
             return .accepted(result, usedPasskey: !fresh)
         case .land(let task, let planKey, let into, let undo):
-            guard let assertion else { throw ApprovalLocalRefusal("Landing always asks for your passkey.") }
+            guard let assertion else { throw ApprovalLocalRefusal("Review this landing again.") }
             let result = try await source.landTask(task: task, key: planKey, into: into, undo: undo, challenge: challenge, idempotencyKey: key, assertion: assertion)
             return .landed(result, undo: undo)
         case .ship(_, let runId, let prNumber, _, _, _, let anyway):
-            guard let assertion else { throw ApprovalLocalRefusal("Merging always asks for your passkey.") }
+            guard let assertion else { throw ApprovalLocalRefusal("Review this merge again.") }
             let result = try await source.shipTask(runId: runId, anyway: anyway, challenge: challenge, idempotencyKey: key, assertion: assertion)
             return .shipped(result, prNumber: prNumber)
         case .resume(let task, let runId):

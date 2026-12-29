@@ -90,8 +90,7 @@ struct FinishDock: View {
 
 // MARK: - Confirmation sheet
 
-/// What a finishing act will do, read from the Mac with the challenge it signs; one button confirms it with a live
-/// passkey. If the Mac's state moves on, the sheet says so and the person looks again: it never acts on new terms by itself.
+/// If the reviewed terms change, show them again before asking for confirmation.
 struct FinishSheet: View {
     let appState: CompanionAppState
     let request: FinishRequest
@@ -131,7 +130,7 @@ struct FinishSheet: View {
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .safeAreaInset(edge: .bottom) { actions }
-            .navigationTitle(navigationTitle)
+            .phoneTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -157,6 +156,10 @@ struct FinishSheet: View {
             }
         }
         .card()
+        if case .ready(let prepared) = phase, let binding = prepared.challenge.binding {
+            if let key = binding.planKey { row(Fact(label: "Plan", value: key, mono: true)) }
+            if let receipt = binding.receiptDigest { row(Fact(label: "Result", value: receipt, mono: true)) }
+        }
         if !terms.lines.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(terms.lines.enumerated()), id: \.offset) { _, line in
@@ -207,7 +210,7 @@ struct FinishSheet: View {
             // The repository and the base GitHub reports for the pull request now (what the passkey signs).
             if let repo = terms.githubRepo { facts.append(Fact(label: "Repository", value: repo)) }
             facts.append(Fact(label: "Into", value: terms.base ?? "The base branch"))
-            if let head = short(terms.head) { facts.append(Fact(label: "Head", value: head, mono: true)) }
+            if let head = terms.head { facts.append(Fact(label: "Head", value: head, mono: true)) }
             facts.append(Fact(label: "Method", value: Self.methodWords(terms.method)))
             if let checks = terms.checks { facts.append(Fact(label: "Checks", value: checks)) }
             if let anyway = terms.anyway { facts.append(Fact(label: "Full check", value: "Not waiting for it. \(anyway)", emphasis: true)) }
@@ -290,13 +293,13 @@ struct FinishSheet: View {
                 EmptyView()
             case .ready(let prepared):
                 Button { Task { await confirm(prepared) } } label: {
-                    Label(request.confirmLabel, systemImage: "faceid")
+                    Text(prepared.challenge.binding?.anyway == true ? "Merge anyway" : navigationTitle)
                 }
                 .buttonStyle(ThemeButtonStyle(FinishDock.isUndo(request) ? .stop : .primary, busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
-                Text("Always asks for your passkey.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(ToolrollTheme.muted)
+                if prepared.challenge.sessionEligible != true || appState.alwaysAsk || appState.passkeyStatus?.windowMinutes == 0 {
+                    Text("Passkey required").font(.caption).foregroundStyle(.secondary)
+                }
             case .changed:
                 Button("Review again") { Task { await prepare() } }
                     .buttonStyle(SignalButtonStyle())

@@ -484,7 +484,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   function familyAt(url: URL, verb: string) {
     const task = matchTaskPath(url.pathname, `/${verb}$`);
     const family = task === null ? null : runtime.familyOf(task.taskId);
-    return family === null || family.problem !== null ? null : family;
+    return family === null || (verb !== "steps" && family.problem !== null) ? null : family;
   }
 
   /** GET /t/<task>/steps: the task's step cards. */
@@ -496,8 +496,9 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (keys.some(key => key !== "choices") || keys.length > 1 || (keys.length === 1 && !withChoices)) return refusal(response, 400, "request");
     const family = familyAt(url, "steps");
     if (family === null) return refusal(response, 404, "task");
-    const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices });
-    Object.assign(payload, openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, payload.latestRun));
+    const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices,
+      canRecover: who.via === "cookie" && who.role === "approver" });
+    if (family.problem === null) Object.assign(payload, openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, payload.latestRun));
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;
   }

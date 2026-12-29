@@ -434,6 +434,14 @@ export const stepCardSchema = z.object({
 /** `GET /t/<task>/steps`: the task page's stepper rows (workspace-ui.ts stepRowsOf over the same road) with who ran
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
 export const stepCardsSchema = z.object({
+  recovery: z.object({
+    kind: z.enum(["archive", "scope", "plan", "finding"]), task: z.string(), summary: z.string(),
+    stamp: z.string().optional(), version: z.string().optional(), source: z.string().optional(),
+    goal: z.string().optional(), exclusions: z.string().optional(), paths: z.string().optional(),
+    requirements: z.array(z.string()).optional(), budget: z.string().optional(),
+    finding: z.number().int().optional(), round: z.number().int().optional(),
+    run: z.number().int().optional(), head: z.string().optional(), digest: z.string().optional(),
+  }).optional(),
   opening: z.string().optional(),
   fileOverlap: z.string().optional(),
   version,
@@ -484,7 +492,7 @@ export const stepCardsSchema = z.object({
   held: z.object({ id: z.number().int(), reason: z.string(), lastFailure: z.string().nullable() }).nullable(),
   /** What Retry binds to (local-owner-acts.ts retryPinsOf): the latest build and the approved scope's digest, posted
    * to POST /t/<task>/requeue as `run` and `digest`, the same act the task page's Retry is (re-proved there). Null
-   * unless the task failed and its approval stands as it is. */
+   * unless the approved task failed or its result needs rebuilding. */
   retry: z.object({ run: z.number().int(), digest: z.string() }).nullable(),
   /** A plan that stopped on this version (engine-reads.ts planStoppedOf): its open planning incident (`kind` plan: the
    * plan failed its checks; question: the planner's question did; stalled: planning failed again and again), what

@@ -4,6 +4,15 @@ import Testing
 
 @Test("Decision-card RPC models preserve task, note and receipt")
 func decisionCardRPCModels() throws {
+    let question = try JSONDecoder().decode(AgentQuestion.self, from: Data(#"{"id":9,"run":41,"text":"Keep the lock?","digest":"shown"}"#.utf8))
+    let challenge = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data(#"""
+    {"verb":"flow","challenge":"signed","rpId":"test","wording":"Answer","expiresAt":"later","freshApproved":false,
+     "binding":{"verb":"flow","action":"task-reply","taskId":"t-one","runId":41,"target":9,"sawDigest":"shown","noteHash":"c2a9fb02b6461214f58e033a696dd2c507aad51b7f2e1dd830b903e46223cdda"}}
+    """#.utf8))
+    #expect(TaskResponse(task: "t-one", question: question, answer: " Keep it. ").matches(challenge))
+    #expect(!TaskResponse(task: "t-two", question: question, answer: "Keep it.").matches(challenge))
+    #expect(!TaskResponse(task: "t-one", question: question, answer: "Remove it.").matches(challenge))
+    #expect(!TaskResponse(task: "t-one", hold: 9, digest: "shown").matches(challenge))
     let key = "00000000-0000-4000-8000-000000000001"
     let replan = TaskReplanRequest(task: "t-plan", note: "Explain the migration.", idempotencyKey: key)
     let decline = TaskDeclineRequest(task: "t-plan", note: "No longer needed.", idempotencyKey: key)

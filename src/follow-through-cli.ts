@@ -1,3 +1,4 @@
+import { closeFinding } from "./task-recovery.js";
 /**
  * The terminal's side of follow-through (docs/plans/fleet-follow-through.md): `finding`, `task handover`, `task before-after`,
  * `task failing-first` and `captures`. Each act the task page offers, in the same shared code. A write needs a verified
@@ -5,7 +6,7 @@
  */
 import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
 import { askFailingFirst, dropFailingFirst, evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords, rerunEvidence, saveEvidencePair } from "./evidence-pair.js";
-import { candidateReviewStanding, closeFinding, findingAppliesToCandidate, findingFromWords, findingLine, findingsOfTask, findingStandingWords, getFinding, resendFinding, sendCheckFinding, sendFinding, sendReviewFinding, waitingFindings, type Finding, type SendAnswer } from "./findings.js";
+import { candidateReviewStanding, findingAppliesToCandidate, findingFromWords, findingLine, findingsOfTask, findingStandingWords, getFinding, resendFinding, sendCheckFinding, sendFinding, sendReviewFinding, waitingFindings, type Finding, type SendAnswer } from "./findings.js";
 import { handoffBriefForTask, taskHandoffLines } from "./agent-handoff.js";
 import { captureFixture, labelProviderCapture, providerCapture, providerCaptures } from "./provider-capture.js";
 import type { Store } from "./store.js";

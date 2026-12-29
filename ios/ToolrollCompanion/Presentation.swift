@@ -6,12 +6,10 @@ import ToolrollCompanionCore
 enum NextStep: Equatable {
     case approvePlan
     case answerQuestion
-    case answerOnMac
     case reviewChanges
     case watchLive(run: Int)
     case viewChanges
     case unblockTask
-    case unblockOnMac
     case none
 
     init(row: WorkRow?, steps: StepCards?, diff: ResultDiff?, supportsWorkV2: Bool = true, stepsCurrent: Bool = true) {
@@ -21,30 +19,32 @@ enum NextStep: Equatable {
         }
         let kind = row?.kind
         let hasFiles = !(diff?.files.isEmpty ?? true)
-        if steps?.waitingTerms != nil || steps?.cards?.contains(where: { $0.key == .approve && $0.needsYou }) == true {
-            self = .approvePlan
-        } else if steps?.question != nil || (kind == .decide && row?.need?.ask == .answer) {
-            if supportsWorkV2, steps?.question != nil || row?.need?.question != nil {
-                self = .answerQuestion
-            } else {
-                self = .answerOnMac
-            }
-        } else if kind == .decide, row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true, !(stepsCurrent && steps?.planApproved == true) {
-            self = .approvePlan
-        } else if steps?.review != nil || kind == .review
-                    || steps?.cards?.contains(where: { $0.key == .ready && $0.needsYou }) == true {
-            self = .reviewChanges
+        if steps?.question != nil || steps?.agentQuestion.map({ $0.closed == nil }) == true {
+            self = .answerQuestion
+        } else if kind == .decide, row?.need?.ask == .answer, let steps, steps.taskReplies != true, steps.agentQuestion == nil,
+                  steps.liveRun != nil || !supportsWorkV2 {
+            self = .answerQuestion
         } else if let run = steps?.liveRun {
             self = .watchLive(run: run)
-        } else if steps?.stopped != nil {
-            // A stopped attempt the person can resume here (only a Mac that offers Resume sends `stopped`).
+        } else if steps?.recovery != nil || steps?.phoneHold != nil || steps?.retry != nil {
             self = .unblockTask
-        } else if kind == .unblock || kind == .failed || steps?.failure != nil || steps?.held != nil || steps?.planStopped != nil {
-            if supportsWorkV2, steps?.held != nil || steps?.planStopped != nil || steps?.retry != nil || steps?.failure != nil {
-                self = .unblockTask
-            } else {
-                self = .unblockOnMac
-            }
+        } else if steps?.planQueued == true {
+            self = .none
+        } else if steps?.waitingTerms != nil || steps?.cards?.contains(where: { $0.key == .approve && $0.needsYou }) == true {
+            self = .approvePlan
+        } else if steps?.review != nil || steps?.cards?.contains(where: { $0.key == .ready && $0.needsYou }) == true {
+            self = .reviewChanges
+        } else if steps?.stopped != nil || steps?.planStopped != nil || steps?.failure != nil {
+            self = .unblockTask
+        } else if kind == .decide, row?.need?.ask == .answer {
+            self = steps?.agentQuestion == nil && steps?.waiting == nil ? .answerQuestion : .none
+        } else if kind == .decide, row?.need?.ask.map({ [.approve, .release].contains($0) }) ?? true,
+                  !(stepsCurrent && steps?.planApproved == true) {
+            self = .approvePlan
+        } else if kind == .review {
+            self = .reviewChanges
+        } else if kind == .unblock || kind == .failed {
+            self = .unblockTask
         } else if hasFiles {
             self = .viewChanges
         } else {
@@ -52,22 +52,14 @@ enum NextStep: Equatable {
         }
     }
 
-    /// Answered on the Mac (only when connected to an older Mac or without actionable details).
-    var isOnMac: Bool {
-        switch self {
-        case .answerOnMac, .unblockOnMac: return true
-        default: return false
-        }
-    }
-
     /// The state word when the task's Work row isn't loaded (opened from a link).
     var fallbackStatus: (word: String, tone: WorkTone)? {
         switch self {
-        case .approvePlan, .answerQuestion, .answerOnMac: return ("Decide", .needs)
+        case .approvePlan, .answerQuestion: return ("Decide", .needs)
         case .reviewChanges: return ("Review", .needs)
         case .watchLive: return ("Running", .live)
         case .viewChanges: return ("Done", .done)
-        case .unblockTask, .unblockOnMac: return ("Unblock", .needs)
+        case .unblockTask: return ("Unblock", .needs)
         case .none: return nil
         }
     }
@@ -76,11 +68,11 @@ enum NextStep: Equatable {
     var headline: String {
         switch self {
         case .approvePlan: return "Waiting for your approval"
-        case .answerQuestion, .answerOnMac: return "Waiting for your answer"
+        case .answerQuestion: return "Waiting for your answer"
         case .reviewChanges: return "Waiting for your review"
         case .watchLive: return "An agent is working on it"
         case .viewChanges: return "Done"
-        case .unblockTask, .unblockOnMac: return "This task is stuck"
+        case .unblockTask: return "This task is stuck"
         case .none: return "Nothing needs you"
         }
     }

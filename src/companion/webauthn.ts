@@ -105,7 +105,9 @@ export type VerbChallengeBinding =
   /** `githubRepo` and `base`: the repository and the base branch the pull request targets on GitHub, read fresh. */
   | { verb: "ship"; runId: number; taskId: string; prNumber: number; headSha: string; method: string; anyway: boolean; githubRepo: string; base: string }
   /** Unlock routine approvals on this phone for `minutes` (the account and device are bound by the challenge row). */
-  | { verb: "unlock"; minutes: number }
+  | { verb: "unlock"; minutes: number; coverage?: 1; idleMinutes?: 15; hardMinutes?: number }
+  | { verb: "policy"; action: "secret"; digest: string }
+  | { verb: "policy"; action: "phone"; digest: string }
   /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
   | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
   /** Change the exact Fast settings shown to this owner. */
@@ -115,8 +117,11 @@ export type VerbChallengeBinding =
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
   | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; effort?: string; repairFollowed: RepairPreview[] }
+  // A single-use challenge, covered by a change session except for protected waivers.
+  | { verb: "flow"; action: "task.archive" | "task.scope" | "finding.close"; taskId: string; sawDigest: string; exception: boolean }
+  | { verb: "flow"; action: "task-reply" | "release-hold"; taskId: string; runId: number | null; target: number; sawDigest: string; noteHash: string }
   /** A workflow card decided from a paired iPhone (companion/flow-card.ts): the card exactly as shown (`sawDigest`, which
-   * covers its visit), the decision, and the note and any edited draft by hash. Always a live tap, never the window.
+   * covers its visit), the decision, and the note and any edited draft by hash.
    * `title` and `flowName` are shown in the confirmation only. */
   | { verb: "flow"; action: "workflow"; review?: string; stamp: string; operation: string; proposal: number; project: string; revision: number; sawDigest: string; title: string }
   | { verb: "flow"; action: "decide"; flowId: number; cardId: number; title: string; flowName: string; sawDigest: string; decision: "approve" | "send-back"; noteHash: string; draftHash: string }
@@ -220,6 +225,8 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return `Resume task ${binding.taskId} from attempt #${binding.runId}`;
     case "policy":
       if ("action" in binding) {
+        if (binding.action === "phone") return "Confirm this change on your iPhone";
+        if (binding.action === "secret") return "Confirm this secret request";
         if (binding.action === "fast") return binding.on ? "Turn on Fast approvals" : "Restore previous approval settings";
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`
@@ -233,10 +240,16 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
     case "terminal": return binding.action === "access" ? "Change terminal access for this phone" : (binding.action === "control" ? "Take control of " : "Start shell ") + binding.terminal;
     case "flow":
+      if (binding.action === "task.archive") return `Archive ${binding.taskId}`;
+      if (binding.action === "task.scope") return `Edit request for ${binding.taskId}`;
+      if (binding.action === "finding.close") return `Close ${binding.exception ? "protected " : ""}finding on ${binding.taskId}`;
+      if (binding.action === "task-reply") return `Answer question #${binding.target} on ${binding.taskId}, build #${binding.runId}`;
+      if (binding.action === "release-hold") return `Release hold #${binding.target} on ${binding.taskId}`;
       if (binding.action === "workflow") return binding.title;
       if (binding.action === "decide") {
         return binding.decision === "approve" ? `Approve “${binding.title}” in ${binding.flowName}` : `Send back “${binding.title}” in ${binding.flowName}`;
       }
+      if (binding.action !== "choose") throw new Error("Unknown action");
       return binding.label === null ? `Reply to “${binding.title}” in ${binding.flowName}` : `Choose “${binding.label}” for “${binding.title}” in ${binding.flowName}`;
     case "update":
       if (binding.action === "cancel") return `Cancel Toolroll update to ${binding.to}`;

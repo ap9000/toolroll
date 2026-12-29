@@ -429,15 +429,22 @@ private struct PhoneAccessSettings: View {
     let store: WorkbenchStore
     let client: ToolrollClient
     @State private var access: PhoneTerminalAccess?
-    @State private var failed = false
+    @State private var problem: String?
     @State private var refresh = UUID()
 
     var body: some View {
         WorkspaceForm {
-            if failed {
-                Text("Couldn’t load phone settings.")
-                Button("Retry") { refresh = UUID() }
-            } else if let access {
+            if let problem {
+                Text(problem)
+                Button("Refresh") { refresh = UUID() }
+            }
+            ForEach(access?.unlocked ?? [], id: \.session) { phone in
+                PhoneSessionRow(phone: phone, recheck: { refresh = UUID() }) {
+                    do { try await client.endPhoneSession(phone); refresh = UUID() }
+                    catch { problem = "Couldn’t end the session." }
+                }
+            }
+            if let access, problem == nil {
                 if !access.enabled {
                     Text("Terminal access is unavailable on this Mac.")
                 } else if access.rows.isEmpty {
@@ -453,12 +460,46 @@ private struct PhoneAccessSettings: View {
                         }
                     }
                 }
-            } else { ProgressView() }
+            } else if problem == nil { ProgressView() }
         }
         .task(id: refresh) {
-            failed = false
-            do { access = try await client.phoneTerminalAccess() }
-            catch { if !Task.isCancelled { failed = true } }
+            do {
+                let updated = try await client.phoneTerminalAccess()
+                if !Task.isCancelled { access = updated; problem = nil }
+            }
+            catch { if !Task.isCancelled { problem = "Couldn’t check phone settings." } }
+        }
+    }
+}
+
+struct PhoneSessionRow: View {
+    let phone: PhoneTerminalAccess.Unlocked
+    var recheck: () -> Void = {}
+    let end: () async -> Void
+    @State private var saving = false
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { tick in
+            let minutes = Int(ceil((phone.end / 1000 - tick.date.timeIntervalSince1970) / 60))
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(phone.name)
+                    let start = Date(timeIntervalSince1970: phone.unlocked / 1000)
+                    Text("\(phone.account) · Unlocked at \(start.formatted(date: .omitted, time: .shortened))")
+                        .foregroundStyle(.secondary)
+                    if minutes > 0 {
+                        Text("\(minutes) min left").foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button("End session") {
+                    saving = true
+                    Task { await end(); saving = false }
+                }.fixedSize().disabled(saving)
+            }
+            .onChange(of: minutes <= 0, initial: true) { _, due in
+                if due { recheck() }
+            }
         }
     }
 }

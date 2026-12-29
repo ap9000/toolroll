@@ -1,3 +1,4 @@
+import { findingCandidate } from "../task-recovery.js";
 /**
  * Pure non-HTML task view data builders extracted from `src/server/render-tasks.ts`
  * and `src/server/render-follow-through.ts`.
@@ -47,7 +48,7 @@ import { NO_AGENT_TITLE, type DispatchDiagnosis } from "../dispatch.js";
 import { codexCommandsOffline, networkWords } from "../egress.js";
 import type { ReportView } from "../evidence.js";
 import { evidencePairsOf, evidenceWords as evidencePairWords, failingFirstOf, failingFirstWords } from "../evidence-pair.js";
-import { candidateReviewStanding, FINDING_ROUND_LIMIT, findingAppliesToCandidate, findingFromWords, findingLine, findingsOfTask, findingStandingWords } from "../findings.js";
+import { candidateReviewStanding, FINDING_ROUND_LIMIT, findingFromWords, findingLine, findingsOfTask, findingStandingWords } from "../findings.js";
 import { taskRoad, type RoadChecks } from "../first-run.js";
 import { starterForWork } from "../flow-starters.js";
 import type { Gap } from "../gaps.js";
@@ -150,23 +151,8 @@ export function followThroughData(store: Store, root: string, taskId: string, hr
   );
   const briefView = handoffBriefForTask(store, root, taskId, now);
   const items = findings.map(one => {
-    const requiresCandidate = one.source === "build-review" || one.tier === "blocker";
+    const { runId, head, scopeDigest, requiresCandidate } = findingCandidate(store, one, taskId, currentBuilder, currentScopeDigest);
     const needsCandidateRenewal = one.state === "closed" && currentBuilder !== null && unresolvedOnCurrent.has(one.id);
-    let runId: number | null = null;
-    let head: string | null = null;
-    let scopeDigest: string | null = null;
-    if (requiresCandidate) {
-      const currentValid = currentBuilder !== null && findingAppliesToCandidate(store, one, currentBuilder.id, taskId);
-      const chosen = currentValid
-        ? currentBuilder
-        : (one.sourceRun === null ? null : store.getRun(one.sourceRun));
-      if (chosen !== null) {
-        const ownerTask = store.externalIdFor(chosen.taskRef);
-        runId = chosen.id;
-        head = chosen.headRevision ?? chosen.baseRevision ?? null;
-        scopeDigest = chosen.scopeDigest ?? (ownerTask === taskId ? currentScopeDigest : ownerTask === null ? null : store.getScope(ownerTask)?.digest ?? null);
-      }
-    }
     const hasBoundCandidate = !requiresCandidate || (runId !== null && head !== null && scopeDigest !== null);
     let state: string = one.state;
     let standing = findingStandingWords(one);

@@ -582,6 +582,7 @@ export type PhoneViewData = {
     whyNotReachable: string | null;
   } | null;
   devices: {
+    unlocked?: readonly { name: string; device: string; account: string; unlocked: number; end: number; minutes: number; session: string }[];
     showSection: boolean;
     current: ReadonlyArray<{
       terminalGrants?: readonly PhoneTerminalGrant[];

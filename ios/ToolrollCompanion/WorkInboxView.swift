@@ -489,7 +489,7 @@ struct WorkInboxView: View {
                 }
             }
             .runningUsage(appState, visible: showActivity)
-            .navigationTitle("Activity")
+            .phoneTitle("Activity")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -1525,6 +1525,14 @@ struct WorkInboxView: View {
             default:
                 path = [.terminals(project: nil)]
             }
+        #if targetEnvironment(simulator)
+        case "walk-harness":
+            appState.leadChat.selectTab(.work)
+            filter = .needsYou
+            _ = appState.loadWalkRead("harness")
+        case "walk-flow" where parts.count == 2:
+            _ = appState.loadWalkRead("flow:" + parts[1])
+        #endif
         case "task" where parts.count >= 2:
             appState.leadChat.selectTab(.work)
             path = [.task(parts[1])]
@@ -2175,6 +2183,7 @@ struct NeedOnlyRow: View {
                 .buttonStyle(ThemeButtonStyle(.secondary, busy: dismissal == .loading))
                 .padding(.horizontal, 16)
                 .disabled(dismissal == .loading)
+                .accessibilityIdentifier("harness.dismiss")
                 if case .failed(let message) = dismissal {
                     Text(verbatim: message)
                         .font(.footnote)
@@ -2472,8 +2481,6 @@ private struct InboxActions: View {
                               usual: terms.usual.map { .init(label: $0.label, words: $0.words) })
                 if let reason = steps.approveAlwaysAsks {
                     Text(reason.caption).font(.footnote)
-                } else if let until = appState.approvalsUnlockedUntil(now: Date()) {
-                    UnlockedLine(until: until, appState: appState)
                 }
                 Button("Approve and build") {
                     submit(version: "Version \(terms.key.prefix(12))") {
