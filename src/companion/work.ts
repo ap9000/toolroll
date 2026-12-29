@@ -547,7 +547,8 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
       sameApprover(principal, who);
       const ref = inView();
       // Family changes authorize once the archive guard has the full set of affected projects.
-      if (method !== "task.archive" && method !== "task.restore" && method !== "task.delete")
+      // Stopping never waits for a passkey, on protected work too.
+      if (method !== "task.stop" && method !== "task.archive" && method !== "task.restore" && method !== "task.delete")
         authorize(principal, method, params, ref.repo, task, defer);
       return act({ who, task, ref, now: runtime.clock(), key, defer });
     });

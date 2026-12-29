@@ -4144,10 +4144,8 @@ final class CompanionAppState {
     func stopTask(taskId: String, run: Int) async throws -> TaskStopResult {
         guard canRunActions, let owner = actOwner() else { throw OfflineError() }
         let source = owner.source
-        let res = try await withWorkProof {
-            try await ActionRetry.run(WorkAction.stop(task: taskId, run: run), keys: owner.workKeys) { key in
-                try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
-            }
+        let res = try await ActionRetry.run(WorkAction.stop(task: taskId, run: run), keys: owner.workKeys) { key in
+            try await source.stopTask(TaskStopRequest(task: taskId, run: run, idempotencyKey: key))
         }
         if owner.session != nil, owns(owner.ticket, owner.session) { await refreshAfterAction(taskId) }
         return res
@@ -4202,7 +4200,7 @@ final class CompanionAppState {
             // any lock owed there to be confirmed; if it can't be, it doesn't ride the window: one live passkey first.
             let needsSession: Bool
             switch action {
-            case .answer, .stop, .requeue, .replan: needsSession = supportsChangeSessions || action.ridesApprovalsWindow
+            case .answer, .requeue, .replan: needsSession = supportsChangeSessions || action.ridesApprovalsWindow
             default: needsSession = action.ridesApprovalsWindow
             }
             if let session = owner.session, let change {
@@ -4214,7 +4212,9 @@ final class CompanionAppState {
                     }
                 }
             } else {
-                if let session = owner.session, supportsPhoneActs {
+                if case .stop = action {
+                    // Stopping needs no passkey and rides no session.
+                } else if let session = owner.session, supportsPhoneActs {
                     guard await windowSafe(session), owns(owner.ticket, session), !Task.isCancelled else { throw CancellationError() }
                 } else if let session = owner.session, needsSession, await needsUnlock(session) {
                     guard owns(owner.ticket, session) else { return false }

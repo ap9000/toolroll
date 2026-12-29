@@ -480,10 +480,10 @@ export function standingPasskeyLease(store: Store, deviceId: string, accountName
 
 type Act<B> = B extends { verb: infer V extends string; action: infer A extends string } ? `${V}.${A}` : never;
 type PhoneAct = PasskeyVerb | Act<VerbChallengeBinding> | "lead" | "answer" | "unhold" | "restore" | "direct" |
-  "browser" | "workflow" | "workflow.tap" | "control" | "release" | "publish" | "protected" | "exception" | "vote" | "pair" | "enroll" | "stop" | "retry" | "send-back";
+  "browser" | "workflow" | "workflow.tap" | "control" | "release" | "publish" | "protected" | "exception" | "vote" | "pair" | "enroll" | "decline" | "retry" | "send-back";
 export const PHONE_COVERAGE = {
   approve: "routine", accept: "routine", resume: "routine", lead: "routine", answer: "routine",
-  unhold: "routine", restore: "routine", direct: "routine", stop: "session", retry: "session", "send-back": "session",
+  unhold: "routine", restore: "routine", direct: "routine", decline: "session", retry: "session", "send-back": "session",
   "flow.task.archive": "session", "flow.task.scope": "session", "flow.finding.close": "session",
   "flow.task-reply": "session", "flow.release-hold": "session",
   flow: "live", "flow.workflow": "session", "flow.decide": "session", "flow.choose": "session",

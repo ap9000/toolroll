@@ -517,12 +517,11 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           store.saveWebSession({ ...store.webSession(PersistentSessions.hash(id))!, idHash: PersistentSessions.hash(local),
             authority: "local-owner", localGeneration: 1 });
           headers.cookie = SESSION_COOKIE + "=" + local;
-          store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, name, now);
           const refused = await serverRequest(server, target, { ...headers, "x-toolroll-act": "in-place", "content-type": "application/x-www-form-urlencoded" },
             { method: "POST", body: new URLSearchParams({ csrf, ...fields }).toString() });
           expect(refused.status).toBe(403);
           expect(JSON.parse(refused.body)).toMatchObject({ outcome: "refused", words: "Sign in with your password to do this." });
-          store.setApprovalRules(repo, { notRequester: false, protectProject: false, protectedPaths: [] }, name, now);
+          headers.cookie = SESSION_COOKIE + "=" + id;
         }
         if (terminal && how === "route") {
           expect(await post(target, { ...fields, sawDigest: "old" })).toBe(409);
@@ -536,7 +535,6 @@ test.each(clients)("%s can finish what Needs you asks", async client => {
           expect(await post(target, { ...fields, shown: "old" }), label).toBe(409);
         }
         status = await post(target, fields);
-        headers.cookie = SESSION_COOKIE + "=" + id;
         expect(status, label).toBe(303);
       }
       if (task === "choose-agent") {

@@ -390,7 +390,7 @@ describe("chat.proposal.confirm and dismiss", () => {
   });
 
   test("a tap card confirms as this iPhone's own tap; a replay is the same answer; the key can't be reused for another card", async () => {
-    const chat = harness(), phone = await unlockedPhone();
+    const chat = harness(), phone = pairPhone("dev-a");
     const run = building();
     const stop = card("task_action", { task: "t-1", operation: "stop", run, stamp: chatTaskStamp(store, who, "t-1") });
     const first = chat.chatCardConfirm(phone, { card: stop, idempotencyKey: KEY(1) });

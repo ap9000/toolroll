@@ -26,8 +26,8 @@ the older format.
 
 - **Send back feedback.** On iPhone and Mac, see the character limit before sending. On iPhone, edit line comments from the summary.
 - **Automatic reviews.** Ask the Lead to change the reviewer before review is queued. If a change is too large to review, the result explains how to split it.
-- **One passkey per session.** On iPhone, unlock changes for up to an hour. Releases and secrets still ask.
-  End a session in Settings → Phone on your Mac.
+- **One passkey per session.** On iPhone, unlock changes, merging and landing for up to an hour.
+  Releases and secrets still ask. Stop never does. End a session in Settings → Phone on your Mac.
 - **Answer from your iPhone.** Reply to a running agent or release a hold with your passkey.
   If the build finished first, open the result and send it back with your answer.
 - **Waiting has its own group.** Threads and the Mac sidebar no longer count tasks that are only waiting as Running.
@@ -38,6 +38,7 @@ the older format.
 - **Older Macs.** Lead cards keep their review instructions. Browser sharing and Roadmap explain why an update is needed.
 - **Switch Macs safely.** On iPhone, a workflow approval or error from the previous Mac stays off the new one.
 - **Open cards on iPhone.** Tap a Lead card to open its task, result, workflow or settings right on your phone.
+- **Test a connected tool at any time.** Test no longer says it didn't run when its sign-in renews at that moment.
 - **Finish requests where you read them.** Release holds, edit requests, rebuild and close findings on any device.
   Resolved requests and workflow decisions clear across devices.
 - **Open alerts directly.** Alert taps wait for iPhone or Mac to unlock and connect. On the web, sign in

@@ -339,7 +339,7 @@ describe("Wave 2 companion actions (v192)", () => {
 
   test("task.steer files a run-bound steering note and task.stop records requested_via='phone'", async () => {
     const work = workHarness();
-    const phone = await unlockPhone(store, clock, pairPhone("dev-4", "alex"));
+    const phone = pairPhone("dev-4", "alex");
     const { runId } = makeTaskAndRun("t-live");
 
     const steered = await work.call(phone, "task.steer", {

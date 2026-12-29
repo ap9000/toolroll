@@ -44,8 +44,9 @@ new binding only when the Mac offers `passkey.session.v1`. No setting or grant m
 | Proof | Changes |
 | --- | --- |
 | Session | Models, agents, project and phone settings, terminal access, starting and typing in a terminal |
-| Session | Routine approvals and results, archive, edit request, close ordinary findings, answers, send back, holds, resume, stop, retry, workflow decisions, starts and edits, Lead controls and unlockable cards |
+| Session | Routine approvals and results, archive, edit request, close ordinary findings, answers, send back, holds, resume, decline, retry, workflow decisions, starts and edits, Lead controls and unlockable cards |
 | Session with confirmation | Open a pull request, merge, land or undo an ordinary landing |
+| None | Stop a running task or the Lead’s answer, on protected work too |
 | Live for one act | Release terms anywhere, protected plans or results, blocker and protected finding waivers, exception accepts, merge anyway, second votes |
 | Live for one act | Secrets, keys, sign-in values, Toolroll updates and rollback, weaker rules, Fast approvals, passkey setup and pairing |
 
