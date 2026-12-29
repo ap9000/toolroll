@@ -1,16 +1,13 @@
-import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import ts from "typescript-parser";
+import { baseGates, baseOf } from "./gate-premerge.mjs";
+import { branchMessages } from "./quick-check.mjs";
 import { countChanges } from "./clean-gates.mjs";
-import { lex } from "./guard-checks.mjs";
+import { lex, reviewBaselinePath as baselinePath, reviewBaselineProblem } from "./guard-checks.mjs";
 
-const baselinePath = "scripts/review-baseline.json";
 const sections = new Set(["New", "Changed", "Fixed", "Action needed"]);
 const maintainer = /\b(?:ci|github actions|release (?:tooling|automation|pipeline|scripts?)|build pipeline|test suite)\b/i;
-
-// The published 0.9.263 file predates Unreleased. The first edit ends this exception.
-const published = "0864f6cd94743d883298699f3f14e3ecb4b07c0512ca5c421bdd3a7feb29fb87";
 
 export function changelog(text) {
   const errors = [], versions = new Set(), seen = new Set();
@@ -49,9 +46,6 @@ export function changelog(text) {
     } else if (!value) item = undefined;
     else if (item && line === item + 2) fail(line, "Shorten the item to two lines.");
   }
-  if (!versions.has("Unreleased") && createHash("sha256").update(lines.join("\n")).digest("hex") !== published) {
-    fail(first ?? 1, "Add ## Unreleased before the first release.");
-  }
   return errors;
 }
 
@@ -77,18 +71,74 @@ function nameOf(node) {
 }
 const io = new Set(["spawn", "spawnSync", "exec", "execFile", "execSync", "execFileSync", "fetch"]);
 
-function transactionCallback(node) {
-  let arg = node;
-  while (ts.isParenthesizedExpression(arg.parent) || ts.isAsExpression(arg.parent)) arg = arg.parent;
-  const owner = arg.parent;
-  return ts.isCallExpression(owner) && nameOf(owner.expression) === "transact" && owner.arguments.includes(arg);
-}
+const locks = new Set(["transact", "savepoint"]);
+const synchronous = new Set(["map", "flatMap", "forEach", "filter", "find", "findLast", "findIndex", "findLastIndex",
+  "reduce", "reduceRight", "some", "every", "sort", "toSorted"]);
+const childProcess = name => name === "node:child_process" || name === "child_process";
 
-function externalCall(fn) {
-  const name = nameOf(fn);
-  if (!io.has(name)) return false;
-  if (name !== "exec" || !ts.isPropertyAccessExpression(fn)) return true;
-  return fn.expression.kind !== ts.SyntaxKind.RegularExpressionLiteral && !["db", "handle"].includes(nameOf(fn.expression));
+function checkTransactions(tree, calls, fail) {
+  // Bind only this file so shadowed callback names resolve without loading a project or following imports.
+  const options = { noLib: true, noResolve: true, allowJs: true, types: [] };
+  const host = ts.createCompilerHost(options);
+  host.getSourceFile = file => file === tree.fileName ? tree : undefined;
+  const checker = ts.createProgram([tree.fileName], options, host).getTypeChecker();
+  const declaration = node => checker.getSymbolAtLocation(node)?.declarations?.[0];
+  const visited = new Set();
+
+  function childBinding(node) {
+    if (ts.isCallExpression(node)) return nameOf(node.expression) === "require" && childProcess(node.arguments[0]?.text);
+    if (!ts.isIdentifier(node)) return false;
+    const def = declaration(node);
+    if (!def) return false;
+    if (ts.isVariableDeclaration(def)) return def.initializer && ts.isCallExpression(def.initializer) && childBinding(def.initializer);
+    const clause = ts.isNamespaceImport(def) ? def.parent : def;
+    return ts.isImportClause(clause) && childProcess(clause.parent.moduleSpecifier.text);
+  }
+
+  function external(fn) {
+    const name = nameOf(fn);
+    if (ts.isIdentifier(fn)) {
+      const def = declaration(fn);
+      if (def && ts.isImportSpecifier(def) && childProcess(def.parent.parent.parent.moduleSpecifier.text)) {
+        return (def.propertyName ?? def.name).text;
+      }
+      if (def && ts.isBindingElement(def) && ts.isVariableDeclaration(def.parent.parent)
+        && def.parent.parent.initializer && childBinding(def.parent.parent.initializer)) return (def.propertyName ?? def.name).text;
+    }
+    if (name !== "exec") return name;
+    return ts.isPropertyAccessExpression(fn) && childBinding(fn.expression) ? name : "";
+  }
+
+  function callback(arg) {
+    while (ts.isParenthesizedExpression(arg) || ts.isAsExpression(arg)) arg = arg.expression;
+    const name = external(arg);
+    if (io.has(name)) return fail(arg, `Move ${name} outside the transaction.`);
+    if (ts.isIdentifier(arg)) {
+      const def = declaration(arg);
+      if (!def) return;
+      arg = ts.isVariableDeclaration(def) ? def.initializer : def;
+    }
+    if (!arg || !ts.isFunctionLike(arg) || visited.has(arg)) return;
+    visited.add(arg);
+    if (arg.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) fail(arg, "Make the transaction callback synchronous.");
+    ts.forEachChild(arg, inside);
+  }
+
+  function inside(node) {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isAwaitExpression(node)) fail(node, "Move await outside the transaction.");
+    if (ts.isCallExpression(node)) {
+      const fn = node.expression, name = external(fn);
+      if (io.has(name)) fail(node, `Move ${name} outside the transaction.`);
+      if (ts.isPropertyAccessExpression(fn)) {
+        if (synchronous.has(name) && node.arguments[0]) callback(node.arguments[0]);
+        if ((name === "replace" || name === "replaceAll" || name === "from") && node.arguments[1]) callback(node.arguments[1]);
+      }
+      if (ts.isParenthesizedExpression(fn) || ts.isFunctionExpression(fn) || ts.isArrowFunction(fn)) callback(fn);
+    }
+    ts.forEachChild(node, inside);
+  }
+  for (const call of calls) call.arguments.forEach(callback);
 }
 
 function clockDefault(node) {
@@ -101,7 +151,7 @@ function clockDefault(node) {
     return /^(?:clock|now|nowMs)$/.test(nameOf(parent.left));
   }
   if (ts.isParameter(parent) || ts.isBindingElement(parent)) return parent.initializer === value;
-  return ts.isVariableDeclaration(parent) && /^(?:clock|now|nowMs)$/.test(nameOf(parent.name));
+  return false;
 }
 
 export function inspect(file, source) {
@@ -115,18 +165,12 @@ export function inspect(file, source) {
     if (match[1].trim()) allowed.add(line);
     else fail(line, "Give a reason after // wall-clock: or remove it.");
   }
-  if (tokens.some(t => t.kind === "code" && ["Date", "transact", "prepare"].includes(t.value))) {
+  if (tokens.some(t => t.kind === "code" && (locks.has(t.value) || t.value === "Date" || t.value === "prepare"))) {
     // Syntax distinguishes a default parameter from a call in its body, and a deferred closure from direct I/O.
     const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
     const lineOf = node => tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1;
-    function visit(node, inside = false) {
-      if (ts.isFunctionLike(node)) {
-        inside = transactionCallback(node);
-        if (inside && node.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword)) {
-          fail(lineOf(node), "Make the transact callback synchronous.");
-        }
-      }
-      if (inside && ts.isAwaitExpression(node)) fail(lineOf(node), "Move await outside transact.");
+    const calls = [];
+    function visit(node) {
       if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
         const fn = node.expression, name = nameOf(fn);
         if (name === "all" && ts.isPropertyAccessExpression(fn)) {
@@ -136,14 +180,15 @@ export function inspect(file, source) {
             if (ts.isStringLiteralLike(sql) && unbounded(sql.text)) reads.push(lineOf(sql));
           }
         }
-        if (inside && externalCall(fn)) fail(lineOf(node), `Move ${name} outside transact.`);
+        if (locks.has(name) && ts.isCallExpression(node)) calls.push(node);
         const now = ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression) && fn.expression.text === "Date" && name === "now";
         const date = ts.isNewExpression(node) && ts.isIdentifier(fn) && name === "Date";
         if ((now || date) && !node.arguments?.length && !clockDefault(node) && !allowed.has(lineOf(node))) clock.push(lineOf(node));
       }
-      ts.forEachChild(node, child => visit(child, inside));
+      ts.forEachChild(node, visit);
     }
     visit(tree);
+    if (calls.length) checkTransactions(tree, calls, (node, fix) => fail(lineOf(node), fix));
   }
   return { errors, clock, reads };
 }
@@ -177,8 +222,21 @@ export function reviewInput(file) {
   return [baselinePath, "scripts/review-lint.mjs", "scripts/guard-checks.mjs", "scripts/clean-gates.mjs"].includes(file);
 }
 
-export function review(changed) {
-  const baseline = JSON.parse(readFileSync(baselinePath, "utf8"));
+export function localPolicy(ref) {
+  return { messages: branchMessages(ref), before: baseGates(process.cwd(), ref, baselinePath) };
+}
+
+function checkoutPolicy() {
+  // Source archives and shallow CI checkouts have no comparison branch. The base-run guard judges the PR there.
+  if (!lstatSync(".git", { throwIfNoEntry: false })) return;
+  const { ref } = baseOf(process.cwd());
+  if (ref !== "HEAD~1") return localPolicy(ref);
+}
+
+export function review(changed, policy = checkoutPolicy()) {
+  const candidate = readFileSync(baselinePath, "utf8");
+  const problem = policy && reviewBaselineProblem(policy.before, candidate, policy.messages);
+  const baseline = JSON.parse(problem && policy.before ? policy.before : candidate);
   const all = !changed || changed.some(reviewInput);
   const files = all ? readdirSync("src", { recursive: true }).map(file => "src/" + file.replaceAll("\\", "/")) : changed;
   const results = new Map();
@@ -194,7 +252,9 @@ export function review(changed) {
       for (const file of Object.keys(counts)) if (!scope.has(file)) delete counts[file];
     }
   }
-  return compare(results, baseline);
+  const verdict = compare(results, baseline);
+  if (problem) verdict.errors.unshift(`${baselinePath}:1 ${problem}`);
+  return verdict;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

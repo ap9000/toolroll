@@ -1,2 +1,2 @@
 #!/bin/sh
-exec npm run --silent check:pre-push
+exec node "${0%/*}/toolroll-pre-push/install-pre-push.mjs" --run

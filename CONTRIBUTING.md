@@ -31,9 +31,28 @@ themselves.
 
 Run `npm run check:pre-push` to check changes since the fork from
 `origin/main` (or `main`), including local edits and new files. Use
-`npm run check:pre-push -- --base <ref>` for another base. To run it on
-each push, opt in once per clone with `git config core.hooksPath .githooks`.
-This replaces any existing hooks path. Installation leaves it alone.
+`npm run check:pre-push -- --base <ref>` for another base.
+
+To opt in once per clone, run this from a trusted, up-to-date `main`
+after installing dependencies.
+
+```sh
+npm run hook:pre-push -- "$(git rev-parse --git-common-dir)"
+```
+
+This installs only a local `pre-push` hook and a private copy of its tools
+in Git’s default hooks folder. It refuses to replace an existing hook.
+Neither this command nor `npm install` changes Git configuration. If you
+previously set a custom hooks path, restore the default yourself first.
+Remove `pre-push` and `toolroll-pre-push/` from that folder to uninstall
+or before refreshing the tools.
+
+The hook checks each pushed branch commit against its remote tip or, for
+a new branch, its fork from `origin/main`. It ignores tags, deletions and
+uncommitted edits. Fetch first to update the rules and budgets it reads
+from `origin/main`. Wire tests run the pushed application code. The hook
+keeps failed tool logs under `toolroll-pre-push/evidence/` in Git’s hooks
+folder.
 
 The check reports missing `Gate-change:` trailers, including those needed
 when you commit local changes. Rust changes need Cargo for formatting.
@@ -41,11 +60,14 @@ Browser and server changes run the full wire budgets, which can take minutes
 and need loopback access. For the complete local checks, run `npm run check:push`.
 
 `npm run check:clean` checks the same changelog and source rules across the
-tree. Keep `## Unreleased` first when editing the changelog. Inject a clock,
-keep work inside `transact` synchronous, and page unbounded reads. Explain
-unavoidable time reads on the same line with `// wall-clock: <reason>`.
+tree. If you include `## Unreleased`, put it first. Inject a clock,
+keep work inside `transact` and `savepoint` synchronous, and page unbounded
+reads. Explain unavoidable time reads on the same line with
+`// wall-clock: <reason>`.
 Lower the corresponding count in `scripts/review-baseline.json` when it
-falls, removing zero entries. New files start at zero.
+falls, removing zero entries. New files start at zero. Rule 6 compares
+both counts with the base branch. Disclose any increase or new allowance
+with a `Gate-change: scripts/review-baseline.json — <reason>` trailer.
 
 ## What makes a change land
 

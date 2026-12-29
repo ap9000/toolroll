@@ -128,7 +128,7 @@ function gateDisclosure(base) {
     ...names("diff", "--name-only", "-z", "--no-renames", mergeBase, "--"),
     ...names("ls-files", "-z", "--others", "--exclude-standard"),
   ])];
-  const missing = missingTrailers(gates, changed, mergeBase);
+  const missing = missingTrailers(gates, changed, branchMessages(mergeBase));
   if (missing.length === 0) return null;
   const uncommitted = new Set([
     ...names("diff", "--name-only", "-z", "--no-renames", "HEAD", "--"),
@@ -140,9 +140,12 @@ function gateDisclosure(base) {
   ].join("\n");
 }
 
-export function missingTrailers(gates, changed, mergeBase) {
+export function branchMessages(mergeBase) {
   const log = git("log", "-z", "--no-merges", "--no-notes", "--format=%B", `${mergeBase}..HEAD`);
-  const messages = log === "" ? [] : log.replace(/\0$/, "").split("\0");
+  return log === "" ? [] : log.replace(/\0$/, "").split("\0");
+}
+
+export function missingTrailers(gates, changed, messages) {
   const verdict = judge({ gates, changes: changed.map(path => ({ status: "M", path })), messages });
   return verdict.required.filter(one => !one.covered);
 }

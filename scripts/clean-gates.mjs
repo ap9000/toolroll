@@ -4,7 +4,6 @@
  * fails; a count below it asks for the baseline to come down (`--update` writes the current counts), so the codebase
  * only ever gets cleaner. A rule or kind missing from the baseline has a baseline of zero.
  * node scripts/clean-gates.mjs [--update] */
-import { designFindings } from "./design-lint.mjs";
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve as resolvePath } from "node:path";
@@ -218,6 +217,7 @@ export async function runGateBatches(commands, run, workers) {
 }
 
 async function measure() {
+  const { designFindings } = await import("./design-lint.mjs");
   const timeoutMs = resolveTimeoutMs();
   const run = (/** @type {string} */ bin, /** @type {readonly string[]} */ args) => runGateTool(bin, args, { timeoutMs });
   let results;

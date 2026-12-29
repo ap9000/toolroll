@@ -61,10 +61,9 @@ function mergeBase(cwd, sha) {
   try { return git(cwd, "merge-base", sha, "HEAD").trim() || null; } catch { return null; }
 }
 
-export function baseGates(cwd, ref) {
+export function baseGates(cwd, ref, path = "scripts/gate-files.json") {
   const base = commitOf(cwd, ref);
   if (!base) throw Error("Cannot read the base commit.");
-  const path = "scripts/gate-files.json";
   return git(cwd, "ls-tree", "-z", "--name-only", base, "--", path) ? git(cwd, "show", base + ":" + path) : null;
 }
 

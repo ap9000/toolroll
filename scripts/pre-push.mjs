@@ -6,8 +6,9 @@ import { parse } from "yaml";
 import { runLogged } from "./check-part.mjs";
 import { globMatches, parseGateList } from "./gate-changes.mjs";
 import { baseGates, baseOf, changedSince, RUST_FILES, rustFormat } from "./gate-premerge.mjs";
+import { reviewBaselinePath, reviewBaselineProblem } from "./guard-checks.mjs";
 import { missingTrailers } from "./quick-check.mjs";
-import { changelog, production, review, reviewInput } from "./review-lint.mjs";
+import { changelog, localPolicy, production, review, reviewInput } from "./review-lint.mjs";
 
 const read = path => readFileSync(path, "utf8");
 const workflow = ".github/workflows/wire-budgets.yml";
@@ -24,12 +25,11 @@ export function plan(changed) {
   };
 }
 
-function trailers(base, changed) {
-  const source = baseGates(process.cwd(), base.ref);
+function trailers(source, changed, messages) {
   if (source === null) return [];
   const gates = parseGateList(source);
   if (!gates) return ["scripts/gate-files.json:1 Repair the base branch's gate list."];
-  return missingTrailers(gates, changed, base.sha)
+  return missingTrailers(gates, changed, messages)
     .map(({ path }) => `${path}:1 Add “Gate-change: ${path} — <reason>” to a commit's last paragraph.`);
 }
 
@@ -71,7 +71,7 @@ async function external(dir, rust) {
   let failed;
   try { failed = await runLogged(log, file, args, cwd); }
   catch (error) {
-    if (rust && error.code === "ENOENT" && error.path === file && existsSync(cwd)) return { skipped: "cargo unavailable. Install the Rust toolchain to check formatting." };
+    if (rust && error.code === "ENOENT" && error.path === file && existsSync(cwd)) return { errors: ["tui/Cargo.toml:1 Format check skipped. Install cargo and rustfmt, then retry."] };
     throw error;
   }
   if (!failed) return { errors: [] };
@@ -81,9 +81,9 @@ async function external(dir, rust) {
 }
 
 // Let cargo and Vitest report as they finish even during a full source scan.
-function reviewInParallel(changed) {
+function reviewInParallel(changed, policy) {
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { reviewFiles: changed } });
+    const worker = new Worker(new URL(import.meta.url), { workerData: { reviewFiles: changed, policy } });
     worker.once("message", resolve);
     worker.once("error", reject);
     worker.once("exit", () => reject(Error("Review stopped without a result")));
@@ -100,18 +100,22 @@ async function part(label, path, run) {
   catch {
     result = { errors: [`${path}:1 Check that the inputs and tools for ${label} are available.`] };
   }
-  const status = result.skipped ? "SKIPPED" : result.errors.length ? "FAIL" : "PASS";
-  console.log(`${status} ${label} (${seconds(start)})${result.skipped ? " " + result.skipped : ""}`);
+  const status = result.errors.length ? "FAIL" : "PASS";
+  console.log(`${status} ${label} (${seconds(start)})`);
   for (const line of [...(result.errors ?? []), ...(result.notes ?? [])]) console.error(line.replace(/[\r\n]/g, "?"));
   return status !== "FAIL";
 }
 
 async function main() {
-  const start = performance.now(), args = process.argv.slice(2);
+  const args = process.argv.slice(2);
   const base = baseOf(process.cwd(), args.includes("--base") ? args[args.indexOf("--base") + 1] ?? "" : null);
   const changed = changedSince(process.cwd(), base.sha);
-  const selected = plan(changed);
-  console.log(`Pre-push against ${base.sha.slice(0, 8)} (${changed.length} changed)`);
+  await runChecks(base.sha, changed, baseGates(process.cwd(), base.ref), localPolicy(base.ref));
+}
+
+export async function runChecks(from, changed, gates, policy) {
+  const start = performance.now(), selected = plan(changed);
+  console.log(`Pre-push against ${from.slice(0, 8)} (${changed.length} changed)`);
   if (!changed.length) return;
   delete process.env.WIRE_WRITE_CEILINGS;
   delete process.env.WIRE_TASKS;
@@ -120,13 +124,19 @@ async function main() {
   const checks = [];
   let dir;
   if (selected.rust || selected.wire) {
-    mkdirSync("evidence", { recursive: true });
-    dir = mkdtempSync("evidence/pre-push-");
+    const evidence = policy.evidence ?? "evidence";
+    mkdirSync(evidence, { recursive: true });
+    dir = mkdtempSync(join(evidence, "pre-push-"));
     if (selected.wire) checks.push(part("Wire budgets", workflow, () => external(dir, false)));
     if (selected.rust) checks.push(part("Rust format", "tui/Cargo.toml", () => external(dir, true)));
   }
-  if (selected.review) checks.push(part("Review rules", "scripts/review-baseline.json", () => reviewInParallel(changed)));
-  checks.push(part("Gate-change", "scripts/gate-files.json", () => ({ errors: trailers(base, changed) })));
+  const { before, messages } = policy;
+  if (selected.review) checks.push(part("Review rules", reviewBaselinePath, () => reviewInParallel(changed, { before, messages })));
+  else if (before) checks.push(part("Review baseline", reviewBaselinePath, () => {
+    const issue = reviewBaselineProblem(before, read(reviewBaselinePath), messages);
+    return { errors: issue ? [`${reviewBaselinePath}:1 ${issue}`] : [] };
+  }));
+  checks.push(part("Gate-change", "scripts/gate-files.json", () => ({ errors: trailers(gates, policy.gatePaths ?? changed, messages) })));
   if (selected.changelog) checks.push(part("Changelog", "CHANGELOG.md", () => ({ errors: changelog(read("CHANGELOG.md")) })));
   const ok = (await Promise.all(checks)).every(Boolean);
   if (dir && ok) rmSync(dir, { recursive: true });
@@ -134,7 +144,7 @@ async function main() {
   if (!ok) process.exitCode = 1;
 }
 
-if (!isMainThread && workerData?.reviewFiles) parentPort.postMessage(review(workerData.reviewFiles));
+if (!isMainThread && workerData?.reviewFiles) parentPort.postMessage(review(workerData.reviewFiles, workerData.policy));
 else if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try { await main(); }
   catch {

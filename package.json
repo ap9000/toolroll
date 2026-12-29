@@ -18,6 +18,7 @@
     "test:perf:speed": "npm run build && node scripts/speed-budget.mjs",
     "test:codex-hook": "vitest run --config test/codex/vitest.config.ts",
     "test:git": "vitest run test/attacks/checkout-git- test/attacks/fence-git-views test/attacks/repository-context-git test/attacks/discover-dirty src/teardown-git.test.ts src/worktree.slow.test.ts",
+    "hook:pre-push": "node scripts/install-pre-push.mjs",
     "check:pre-push": "node scripts/pre-push.mjs",
     "check:push": "node --import tsx scripts/check-push.mjs",
     "check:quick": "node scripts/quick-check.mjs",
