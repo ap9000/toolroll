@@ -7,8 +7,9 @@ import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { performance } from "node:perf_hooks";
+import { setInterval as heartbeats } from "node:timers/promises";
 import { expect, test } from "vitest";
-import { startLoopLag } from "./loop-lag.js";
 import { childLook, lookSavedRepo, type FolderLookRunner } from "./folder-look.js";
 import {
   clearDeferredProjectBlocked,
@@ -157,37 +158,34 @@ test("slow EPERM deferred-project probe runs off the control loop with zero even
       { mode: 0o755 },
     );
 
-    const blocks: string[] = [];
-    const lag = startLoopLag({ thresholdMs: 100, everyMs: 25, say: line => blocks.push(line) });
     const prevPath = process.env["PATH"] ?? "/usr/bin:/bin";
     const runnerWithFakeGit: FolderLookRunner = (request, deadlineMs) => {
       process.env["PATH"] = `${fakeBin}${delimiter}${prevPath}`;
       try { return childLook(request, deadlineMs); } finally { process.env["PATH"] = prevPath; }
     };
+    // Charge the entire probe (including launch and final reply) for active loop time.
+    // Synchronous I/O and spawnSync count as active. Waiting in the OS poller for
+    // a timer or child does not, even when a busy runner delivers a timer late.
+    const before = performance.eventLoopUtilization();
+    let settled = false;
+    const probePromise = lookSavedRepo(repo, { runner: runnerWithFakeGit, deadlineMs: 10_000 })
+      .finally(() => { settled = true; });
     try {
-      const probePromise = lookSavedRepo(repo, { runner: runnerWithFakeGit, deadlineMs: 10_000 });
-      // Wait for the child's slow `git` to actually start, then verify the parent's event loop ticks freely 15 times
-      // (~300ms) while the child is blocked before releasing it.
-      while (!existsSync(startedFlag)) await new Promise(r => setTimeout(r, 15)); // guard: bound poll interval; waiting on child startup marker
-      let freeTicks = 0;
-      await new Promise<void>(done => {
-        const ticker = setInterval(() => {
-          freeTicks++;
-          if (freeTicks >= 15) {
-            clearInterval(ticker);
-            writeFileSync(releaseFlag, "go");
-            done();
-          }
-        }, 20);
-      });
-      const probed = await probePromise;
-      expect(freeTicks).toBeGreaterThanOrEqual(15);
-      expect(probed.kind).toBe("permission");
-      if (probed.kind === "permission") expect(probed.detail).toContain("Operation not permitted");
-      expect(blocks).toEqual([]);
+      // Only count timer callbacks after the child confirms it is blocked.
+      let ticks = 0;
+      for await (const _ of heartbeats(20)) {
+        expect(settled).toBe(false);
+        if (existsSync(startedFlag) && ++ticks === 15) break;
+      }
+      expect(ticks).toBe(15);
     } finally {
-      lag.stop();
+      writeFileSync(releaseFlag, "go");
     }
+    const probed = await probePromise;
+    const activeMs = performance.eventLoopUtilization(before).active;
+    expect(probed.kind).toBe("permission");
+    if (probed.kind === "permission") expect(probed.detail).toContain("Operation not permitted");
+    expect(activeMs).toBeLessThanOrEqual(100);
 
     // 2. Real child process probe on an actual readable git checkout AND on a real chmod-000 unreadable directory.
     const okRes = await lookSavedRepo(repo, { deadlineMs: 10_000 });
@@ -197,14 +195,12 @@ test("slow EPERM deferred-project probe runs off the control loop with zero even
     if (typeof process.getuid === "function" && process.getuid() !== 0) {
       mkdirSync(locked, { recursive: true });
       chmodSync(locked, 0o000);
-      const deniedBlocks: string[] = [];
-      const deniedLag = startLoopLag({ thresholdMs: 100, everyMs: 25, say: line => deniedBlocks.push(line) });
+      const deniedStart = performance.eventLoopUtilization();
       try {
         const deniedRes = await lookSavedRepo(locked, { deadlineMs: 10_000 });
         expect(deniedRes.kind).toBe("permission");
-        expect(deniedBlocks).toEqual([]);
+        expect(performance.eventLoopUtilization(deniedStart).active).toBeLessThanOrEqual(100);
       } finally {
-        deniedLag.stop();
         chmodSync(locked, 0o700);
       }
     }
