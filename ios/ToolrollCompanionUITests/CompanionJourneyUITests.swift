@@ -2479,9 +2479,10 @@ final class CompanionJourneyUITests: JourneyCase {
         let held = app.cells.containing(.any, identifier: "for-you-listing-page").firstMatch
         let other = app.cells.containing(.any, identifier: "for-you-card-payments").firstMatch
         XCTAssertTrue(held.isSelected, "the held task isn't checked")
-        for _ in 0 ..< 4 where !other.exists || !other.isHittable { app.swipeUp(velocity: .slow) }
+        // A plan's card is taller than the screen: its top has to be clear of the bar at the bottom.
+        for _ in 0 ..< 4 where !other.exists || other.frame.minY > app.frame.midY { app.swipeUp(velocity: .slow) }
         XCTAssertFalse(other.isSelected, "one hold checked two groups")
-        other.tap()
+        other.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: 24)).tap()
         XCTAssertTrue(app.navigationBars["2 selected"].waitForExistence(timeout: 5))
         XCTAssertTrue(other.isSelected)
         shot("66-linked-selected")
