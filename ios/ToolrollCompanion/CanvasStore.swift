@@ -173,7 +173,10 @@ final class CanvasStore {
             let value = try await listing
             if lands(ticket) { listings[project] = Loadable(value: value, phase: .loaded) }
         } catch {
-            if lands(ticket) { listings[project]?.phase = Self.failure(error, keeping: listings[project]?.value != nil) }
+            if lands(ticket) {
+                let kept = listings[project]?.value != nil
+                listings[project]?.phase = Self.failure(error, keeping: kept)
+            }
         }
         do {
             let value = try await pinRead
