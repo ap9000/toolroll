@@ -3,7 +3,8 @@ import { advancedOnForEveryone } from '../test/advanced-on.js';
 import { mkdtempSync, mkdirSync, renameSync, cpSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import childProcess, { execFileSync } from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
 import { openStore, type Store } from './store.js';
 import { addApprover, propose, approve } from './scope.js';
 import { register } from './runner.js';
@@ -68,6 +69,22 @@ describe('quiet learning', () => {
     const v=view(); changeLearning(store,evidence,{repo,actor:'alex',identity:v.identity,revision:v.revision,action,...(lesson?{lesson:lesson.id,version:lesson.version,sha:lesson.sha}:{})},now);
   }
   const snapshot=(run:number,phase:'plan'|'build'|'review'='build')=>JSON.parse(learningContext(store,evidence,run,phase,now).trim().split('\n').at(-1)! || '{"lessons":[]}');
+  test('no program starts while a review or a learning change is being saved', () => {
+    capture(0);
+    const started: string[] = [], transact = store.transact.bind(store);
+    let held = 0;
+    vi.spyOn(store, 'transact').mockImplementation(body => transact(() => { held++; try { return body(); } finally { held--; } }));
+    for (const name of ['spawnSync', 'execFileSync'] as const) {
+      const real = childProcess[name] as (...args: unknown[]) => unknown;
+      vi.spyOn(childProcess, name).mockImplementation(((...args: unknown[]) => {
+        if (held > 0) started.push(String(args[0]));
+        return real(...args);
+      }) as never);
+    }
+    syncBuiltinESMExports();
+    try { capture(1); change('adopt'); change('pause'); } finally { vi.restoreAllMocks(); syncBuiltinESMExports(); }
+    expect(started).toEqual([]);
+  });
   test('project identity survives a renumbered volume; a replaced repository does not', () => {
     const common = realpathSync(join(repo, '.git')), st = statSync(common);
     const facts = { dev: st.dev, ino: st.ino, birthtimeMs: st.birthtimeMs };
