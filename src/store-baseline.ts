@@ -17,7 +17,7 @@ import { V219_CREDENTIAL_KIND_CHECK } from "./grok-credential-schema.js";
 import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
 import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
 import { V229_TABLES } from "./terminal-schema.js";
-import { V231_LEDGER_RUN_INDEX_DDL } from "./query-index-schema.js";
+import { V231_LEDGER_RUN_INDEX_DDL, V241_DDL } from "./query-index-schema.js";
 import { V232_ALL_ADDED_DDL, V232_LEAD_THREAD_COLUMNS } from "./lead-thread-summary-schema.js";
 import { V240_DDL } from "./crew/schema.js";
 import { V238_DDL } from "./lead-pages-schema.js";
@@ -43,10 +43,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 240;
+export const BASELINE_SCHEMA_VERSION = 241;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "6bb03b5772c67a1b73eab981843be0dd6647c093fbb40d66a5f57f1a6622f31a";
+export const BASELINE_SHAPE_SHA256 = "cf55d9e434c0a63ce38ffbff303e29627faa54301bae17b4e4c227ea7b0a7054";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4935,6 +4935,7 @@ ${V228_LIST_DDL};
 ${Object.values(V229_TABLES).join(";\n")};
 ${Object.values({ ...V225_TABLES, ...V225_INDEXES }).join(";\n")};
 ${V226_ALL_ADDED_DDL.join(";\n")};
+${V241_DDL.map(ddl => `${ddl};`).join("\n")}
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);
