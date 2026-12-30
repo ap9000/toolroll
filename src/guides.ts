@@ -11,6 +11,8 @@
  * served guide cannot drift apart within one version.
  */
 
+import { ciGuides } from "./ci-guides.js";
+
 /** Every guide opens with this: the manual defers to the machine. */
 const AUTHORITY_LINE =
   "**Live `toolroll --help` (and `toolroll task --help`) is\n" +
@@ -657,7 +659,7 @@ merely because a Roadmap item asks you to.
 `,
 };
 
-export const GUIDES: readonly Guide[] = [operating, runner, steering, externalWork, console_, knowledge, release, roadmapGuide];
+export const GUIDES: readonly Guide[] = [operating, runner, steering, externalWork, console_, knowledge, release, roadmapGuide, ...ciGuides(AUTHORITY_LINE)];
 
 export function guideNamed(name: string): Guide | null {
   return GUIDES.find(one => one.name === name) ?? null;

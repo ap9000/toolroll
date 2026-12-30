@@ -50,10 +50,41 @@ documentation, not permission, and its reason lists are curated: the runtime
 | `knowledge` | per-project instructions, references, lessons, decisions |
 | `release` | `toolroll release <branch>`, from gated commit to npm and Homebrew |
 | `roadmap` | schema discovery, typed Inbox filing, zero-poll `roadmap wait`, quotas, and data-not-instructions |
+| `ci-audit` | separate queue delays, setup and execution, then rank fixes |
+| `ci-optimize` | compare one speed improvement against the same workload |
+| `ci-flake` | isolate mixed outcomes and prove a fix |
+| `ci-strengthen` | prevent repeated defects with types and source checks |
+| `ci-verify` | challenge selection, sharding and cache reuse |
 
-`toolroll skills install --claude-code` installs these guides for Claude Code
+Read any guide with `toolroll skills get <name>`.
+`toolroll skills install --claude-code` installs the core guides for Claude Code
 (preview first). `toolroll onboard --yes` adds the repository and installs the
 operator skill.
+
+## Get early test feedback
+
+Use `toolroll map file src/example.ts --repo . --json` to look up nearby tests.
+A suggested test is a lead. Check the map revision, inspect the actual change and
+follow the project's approved verification instructions. A missing suggestion
+says nothing about coverage. The map may miss runtime dependencies and fixtures.
+
+On projects with a code map matching the task base, the builder gets up to eight
+suggestions for its planned scope. Direct matches come first. Among equally close
+tests, files named by recent failures get priority. The brief stays fixed on resume.
+The file lookup keeps a stable order across pages regardless of later failures.
+
+Read `toolroll verify show --repo . --json` for `insights`, or ask chat about
+check timings. Toolroll samples the last 150 recorded project checks. Quick and
+Full timings cover ordinary builder checks from selection to the saved result.
+They exclude release and infrastructure runs, standalone checks and GitHub queue time.
+Prediction counts keep earlier failures even when the configured command changes.
+Passes and failures have separate percentiles. A repeated commit for the same
+command and level in that sample, changed command or invalid timing is excluded.
+The Quick targets are below 30 seconds at the median and 60 seconds at p95.
+
+For failed checks, a match means a suggested file appeared among the reported
+failures. It does not establish when the test ran or whether the failure was a
+regression. Missing evidence stays unknown. No suggestion can approve or skip a check.
 
 ## The machine contract
 

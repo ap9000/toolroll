@@ -13,7 +13,7 @@ import { addApprover } from "./scope.js";
 import { openStore, type Store } from "./store.js";
 
 const NOW = new Date("2026-11-06T12:00:00.000Z");
-let root: string, repo: string, store: Store, who: Extract<ReturnType<typeof verifyApproverByPassword>, { ok: true }>["who"];
+let password: string, root: string, repo: string, store: Store, who: Extract<ReturnType<typeof verifyApproverByPassword>, { ok: true }>["who"];
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), "so-map-lead-")));
   repo = join(root, "repo"); mkdirSync(repo);
@@ -22,6 +22,7 @@ beforeEach(() => {
   const alex = addApprover(store, "alex", NOW); if (!alex.ok) throw new Error("fixture");
   store.upsertProject(repo, "repo", NOW, { remoteUrl: "https://git.example/repo.git" });
   const proved = verifyApproverByPassword(store, "alex", alex.token, [repo]); if (!proved.ok) throw new Error(proved.reason);
+  password = alex.token;
   who = proved.who;
   seedMap(store, repo, { "src/a/quokkaHandler.ts": { names: ["quokkaHandler"] } }, NOW);
 });
@@ -32,6 +33,11 @@ const tool = (name: string, args: Record<string, unknown>) => LEAD_TOOLS.find(on
 describe("get_code_map", () => {
   test("a labelled answer, and paging by version", () => {
     const answer = tool("get_code_map", { repo: "r1", view: "overview" });
+    expect(tool("get_flaky_tests", { repo: "r1", timingsOnly: true })).toMatchObject({ ok: true, body: { insights: { sampled: 0, quick: { budget: "unknown" } } } });
+    seedMap(store, repo, { "src/value.ts": {}, "src/feature.test.ts": { imports: ["src/value.ts"] } }, NOW, "b".repeat(40));
+    expect(tool("get_code_map", { repo: "r1", view: "file", id: "src/value.ts" })).toMatchObject({
+      ok: true, body: { items: expect.arrayContaining([{ suggestedTest: "src/feature.test.ts", distance: 1 }]) },
+    });
     expect(answer).toMatchObject({ ok: true, body: { v: 1, ok: true, view: "overview", label: expect.stringContaining("untrusted data") } });
   });
   test("the off state is enforced: no map at all", () => {
@@ -40,6 +46,14 @@ describe("get_code_map", () => {
   });
   test("a project outside the lead's access is refused", () => {
     expect(tool("get_code_map", { repo: "r2", view: "overview" }).ok).toBe(false);
+    const other = addApprover(store, "other", NOW, { name: "alex", token: password });
+    if (!other.ok) throw new Error(other.reason);
+    const proved = verifyApproverByPassword(store, "other", other.token, [repo]);
+    if (!proved.ok) throw new Error(proved.reason);
+    who = proved.who;
+    expect(tool("get_flaky_tests", { repo: "r1", timingsOnly: true }).ok).toBe(true);
+    expect(store.setAccountProjects("other", ["/elsewhere"], "alex", NOW).ok).toBe(true);
+    expect(tool("get_flaky_tests", { repo: "r1", timingsOnly: true }).ok).toBe(false);
   });
 });
 
