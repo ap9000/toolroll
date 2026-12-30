@@ -19,6 +19,7 @@ import type { EngineChannel } from "./engine-launch.js";
 import { fakePid } from "../test/fake-pid.js";
 import { watchBegins } from "../test/sqlite-lock.js";
 import { bareLegacy } from "../test/route-fixture.js";
+import { writeOrWait } from "./busy-retry.js";
 import { acquire } from "./claim.js";
 import { adoptStartupRunsForRepo, runOperate, EXIT } from "./operate.js";
 import { run as exec, runClaudeStreamJsonl } from "./exec.js";
@@ -33,6 +34,7 @@ import { initRepo } from "../test/git-identity.js";
 
 const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
 const AGENT_SAID = JSON.stringify({ result: "Added the guard." });
+const systemNow = performance.now.bind(performance);
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 /** The agent's half of the terminal handoff protocol. */
@@ -420,9 +422,11 @@ describe("parallel builds from the service's builder", () => {
     let launched: hosts.RunHostRecord | undefined;
     let saveError: unknown;
     const handbackWaits: unknown[] = [];
+    // Every limit on a wait is read from this clock. It runs at a tenth of the real one, so a slow machine never uses a
+    // limit up; a case that needs one to pass moves the clock itself.
     let elapsed = 0;
-    const realNow = performance.now.bind(performance);
-    vi.spyOn(performance, "now").mockImplementation(() => realNow() + elapsed);
+    const opened = systemNow();
+    vi.spyOn(performance, "now").mockImplementation(() => opened + (systemNow() - opened) / 10 + elapsed);
     // The worker's lease proofs, which every other save lets go first.
     let proofs = 0;
     const prove = loopYield.withPriorityWriter;
@@ -451,16 +455,19 @@ describe("parallel builds from the service's builder", () => {
         branch: run.branch, worktree: run.worktree, phase: invocation.phase,
       };
       launched = record;
-      store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
-        .run(`run_launch:${runId}`, JSON.stringify({ ...record, phase: "host-launch-started" }), run.startedAt);
-      store.stampProviderStart(runId, observedAt);
-      store.recordRunProcess(runId, record.pid, observedAt);
+      // Toolroll's engine writes to this database too, so these wait for their turn like any save of the app.
+      await writeOrWait(store, () => {
+        store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+          .run(`run_launch:${runId}`, JSON.stringify({ ...record, phase: "host-launch-started" }), run.startedAt);
+        store.stampProviderStart(runId, observedAt);
+        store.recordRunProcess(runId, record.pid, observedAt);
+      });
       const draft = join(run.worktree!, "half.ts");
       if (finish) {
         expect(readFileSync(draft, "utf8")).toBe("export const half = true;\n");
         await concludeDone(run.worktree!, ["-p", invocation.brief]);
       } else await writeFile(draft, "export const half = true;\n");
-      if (mode === "person") store.requestRunStop({ runId, taskRef: run.taskRef, by: "alex", via: "cli" }, new Date());
+      if (mode === "person") await writeOrWait(store, () => store.requestRunStop({ runId, taskRef: run.taskRef, by: "alex", via: "cli" }, new Date()));
       fakeClock();
       try {
         return await invoke(store, runId, spec, invocation, { ...options, adoptHost: { record, context: null } });
@@ -547,7 +554,7 @@ describe("parallel builds from the service's builder", () => {
       vi.useRealTimers();
       elapsed += Math.max(0, faked - performance.now());
       if (mode === "interrupted") throw Error(`Timed out supervising run host #${runId}\nprivate agent output`);
-      if (result.kind === "exited") store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, new Date(record.createdAt));
+      if (result.kind === "exited") await writeOrWait(store, () => store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, new Date(record.createdAt)));
       if (locked && !finish) {
         const restore = watchBegins(store.raw(), () => {
           refused++;
@@ -566,6 +573,7 @@ describe("parallel builds from the service's builder", () => {
     });
     const store = openStore(db);
     const other = new DatabaseSync(db);
+    other.exec("PRAGMA busy_timeout = 5000");
     let refused = 0;
     vi.spyOn(store, "close").mockImplementation(() => {});
     const start = () => runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo,
