@@ -17,7 +17,7 @@ final class TerminalDesignShots: JourneyCase {
     }
 
     private func setAppearance(_ appearance: XCUIDevice.Appearance) {
-        XCUIDevice.shared.appearance = appearance
+        XCUIDevice.shared.look(appearance)
     }
 
     private func waitForSurfaceText(_ text: String, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) {
@@ -60,7 +60,7 @@ final class TerminalDesignShots: JourneyCase {
         let savedAppearance = device.appearance
         let savedOrientation = device.orientation
         defer {
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             device.orientation = savedOrientation
         }
         device.orientation = .portrait
@@ -96,12 +96,9 @@ final class TerminalDesignShots: JourneyCase {
 
         // Back to Work → Task → Terminal row entry
         setAppearance(.light)
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 10))
-        let taskRow = app.descendants(matching: .any)["work.task.t-frame-limits"].firstMatch
-        if !taskRow.isHittable { app.swipeUp() }
-        XCTAssertTrue(taskRow.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        taskRow.tap()
+        front("Cap message size and pace large replies").tap()
         let terminalRow = app.descendants(matching: .any)["task.terminal.row"].firstMatch
         XCTAssertTrue(scrollToExist(terminalRow, swipes: 6))
         clearOfDock(terminalRow)
@@ -131,7 +128,7 @@ final class TerminalDesignShots: JourneyCase {
         let savedAppearance = device.appearance
         let savedOrientation = device.orientation
         defer {
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             device.orientation = savedOrientation
         }
         device.orientation = .portrait
@@ -183,7 +180,7 @@ final class TerminalDesignShots: JourneyCase {
         let savedOrientation = device.orientation
         defer {
             device.orientation = .portrait
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             if savedOrientation != .unknown { device.orientation = savedOrientation }
         }
         device.orientation = .portrait
@@ -246,7 +243,7 @@ final class TerminalDesignShots: JourneyCase {
         let savedAppearance = device.appearance
         let savedOrientation = device.orientation
         defer {
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             device.orientation = savedOrientation
         }
         device.orientation = .portrait
@@ -350,7 +347,7 @@ final class TerminalDesignShots: JourneyCase {
         let savedAppearance = device.appearance
         let savedOrientation = device.orientation
         defer {
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             device.orientation = savedOrientation
         }
         device.orientation = .portrait

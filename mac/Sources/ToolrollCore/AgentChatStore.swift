@@ -206,6 +206,7 @@ public struct DirectChatModelOption: Codable, Equatable, Identifiable, Sendable 
     }
 
     public var menuTitle: String {
+        let label = LeadModel.shortName(label)
         guard let ctx = contextWindow, ctx > 0 else { return label }
         return "\(label)  ·  \(DirectChatEffortDisplay.formatTokens(ctx))"
     }

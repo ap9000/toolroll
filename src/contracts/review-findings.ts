@@ -117,3 +117,37 @@ export function readBuildFindings(input: unknown): ContractResult<BuildFindings>
   }
   return readVersioned(buildFindingsSchema, input);
 }
+
+/** How many lessons one review may leave, and how long a rule may be. */
+export const LESSONS_MAX = 2;
+const LESSON_RULE_MAX = 200;
+
+/** A lesson a review left: the finding it came from, and either a new rule or the number of an observation it was shown. */
+export type ReviewLesson = Pick<BuildFinding, "file" | "line" | "scenario"> & ({ rule: string } | { same: number });
+
+/** Characters a person can't see: controls, direction marks, joiners, private use. A rule with one is dropped, never cleaned. */
+const UNSEEN = /[\p{Cc}\p{Cf}\p{Co}\p{Cs}\u2028\u2029\ufffd]/u;
+
+/**
+ * The optional `lessons` of a review's reply. Read apart from the review: whatever is malformed, too long or without its
+ * finding is left out, so a lesson never changes the findings, the verdict or whether the review is complete.
+ */
+export function readReviewLessons(reply: unknown, findings: readonly BuildFinding[]): ReviewLesson[] {
+  const given = typeof reply === "object" && reply !== null ? (reply as Record<string, unknown>)["lessons"] : undefined;
+  if (!Array.isArray(given)) return [];
+  const read: ReviewLesson[] = [];
+  for (const one of given.slice(0, FINDINGS_MAX)) {
+    if (typeof one !== "object" || one === null) continue;
+    const { finding: at, rule, same } = one as Record<string, unknown>;
+    const finding = typeof at === "number" ? findings[at] : undefined;
+    if (finding === undefined || read.some(other => other.file === finding.file && other.line === finding.line && other.scenario === finding.scenario)) continue;
+    const from = { file: finding.file, line: finding.line, scenario: finding.scenario };
+    if (typeof same === "number" && Number.isSafeInteger(same) && same > 0 && rule === undefined) read.push({ ...from, same });
+    else if (typeof rule === "string" && same === undefined) {
+      const words = rule.replace(/[ \t\r\n]+/g, " ").trim();
+      if (words !== "" && words.length <= LESSON_RULE_MAX && !UNSEEN.test(words)) read.push({ ...from, rule: words });
+    }
+    if (read.length === LESSONS_MAX) break;
+  }
+  return read;
+}

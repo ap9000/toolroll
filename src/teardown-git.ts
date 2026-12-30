@@ -581,6 +581,17 @@ export function recordedCommonDir(repo: string): string {
   return boundDirs(repo, { repo }).common;
 }
 
+/** The branch a repository's folder stands on, read from its HEAD file, so a save may ask (no program runs): null when it
+ * stands on none or isn't a repository Toolroll's git would run in, undefined when only git can say (refs kept another way). */
+export function standingBranch(repo: string): string | null | undefined {
+  let gitdir: string;
+  try { gitdir = boundDirs(repo).gitdir; } catch { return null; }
+  const head = regularFile(join(gitdir, "HEAD"))?.replace(/\r?\n$/, "") ?? "";
+  if (/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(head)) return null;
+  const branch = /^ref: refs\/heads\/([^\s]+)$/.exec(head)?.[1];
+  return branch === ".invalid" ? undefined : branch;
+}
+
 /**
  * A private view of a checkout's repository for one git command on a checkout an agent writes (security review of
  * 0.9.75, its follow-up for the plane's writes, and the Codex review of e48e9d8d): git reads the repository's config
@@ -817,9 +828,9 @@ async function gitViewAsync(checkout: string, kind: "read" | "write", binding: G
 
 /** A worktree's own state files git may write (git's per-worktree names: HEAD and the pseudo-refs and messages of a
  * merge, cherry-pick, revert, rebase or bisect), and its state folders. */
-const WORKTREE_STATE = ["HEAD", "ORIG_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_LABELS", "MERGE_RR", "AUTO_MERGE", "FETCH_HEAD", "COMMIT_EDITMSG",
+const WORKTREE_STATE = ["HEAD", "ORIG_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_LABELS", "MERGE_AUTOSTASH", "MERGE_RR", "AUTO_MERGE", "FETCH_HEAD", "COMMIT_EDITMSG",
   "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "SQUASH_MSG", "TAG_EDITMSG", "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_EXPECTED_REV",
-  "BISECT_ANCESTORS_OK", "BISECT_NAMES", "BISECT_RUN", "BISECT_HEAD"];
+  "BISECT_ANCESTORS_OK", "BISECT_NAMES", "BISECT_RUN", "BISECT_HEAD", "BISECT_FIRST_PARENT"];
 const WORKTREE_STATE_DIRS = ["sequencer", "rebase-merge", "rebase-apply"];
 
 /**

@@ -2,7 +2,7 @@
  * Native React JSX views for TaskView's typed plan, approval, lead blocks,
  * sections, manage panels, and cancel form (replacing all remaining <Html> slots).
  */
-import { Fragment, type ReactElement } from "react";
+import { Fragment, Suspense, lazy, type ReactElement } from "react";
 import type {
   BrowserPlanEditor,
   BrowserScopeFormData,
@@ -145,6 +145,8 @@ export function TaskCancelForm({
   </div>;
 }
 
+const LeadAnswerCard = lazy(() => import("../lead-answer-card.js").then(module => ({ default: module.LeadAnswerCard })));
+
 export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
   const wrapClass = `so-task-lead so-task-lead--${block.key}`;
   switch (block.key) {
@@ -158,6 +160,8 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
       return <div className={wrapClass} id="task-questions">
         {block.cards.map(card => <DecisionCard key={card.id} card={card} />)}
       </div>;
+    case "lead-answers":
+      return <div className={wrapClass}><Suspense>{block.cards.map(one => <LeadAnswerCard key={one.card} id={one.card} sent={one.sent} csrf={block.csrf} readOnly={block.csrf === ""} onChanged={() => { window.location.reload(); }} />)}</Suspense></div>;
     case "plan-revisions":
       return <div className={wrapClass}><PlanRevisionLedgerCard ledger={block.ledger} /></div>;
     case "route-change":

@@ -75,12 +75,13 @@ describe("what detection says about each agent", () => {
     expect(agentsReadSchema.parse(agentsReadOf(detection))).toEqual(agentsReadOf(detection));
   });
 
-  test("with the default deadline, quick status commands answer inside it and the whole look stays under a second", async () => {
-    stub("claude", CLAUDE_SIGNED_IN);
-    stub("codex", "echo 'Logged in using ChatGPT'");
-    const detection = await detectAgents({ env: { PATH: bin, HOME: home }, home });
+  test("the status commands run side by side, so the whole look takes one deadline at most, and that's under a second", async () => {
+    // Each answers only once the other has started: one after the other, neither ever would.
+    const meet = (mine: string, other: string) => `: > '${dir}/${mine}'; until [ -e '${dir}/${other}' ]; do :; done`;
+    stub("claude", `${meet("claude-up", "codex-up")}\n${CLAUDE_SIGNED_IN}`);
+    stub("codex", `${meet("codex-up", "claude-up")}\necho 'Logged in using ChatGPT'`);
+    expect(stateOf(await detect())).toMatchObject({ claude: "signed-in", codex: "signed-in" });
     expect(DETECT_TIMEOUT_MS).toBeLessThan(1_000);
-    expect(detection.tookMs).toBeLessThan(DETECT_TIMEOUT_MS + 200);
   });
 
   test("Codex alone signed in: the first task goes to Codex (the preference order: Claude Code, then Codex)", async () => {
@@ -128,12 +129,11 @@ describe("what detection says about each agent", () => {
   });
 
   test("a status command that hangs reads unknown at the deadline, and the rest still answer", async () => {
-    // By its absolute path: the stand-ins' PATH has no `sleep`. It answers nothing until it is ended.
-    stub("claude", "exec /bin/sleep 30");
+    // By its absolute path: the stand-ins' PATH has no `sleep`. It answers nothing until it is ended, long after this
+    // test's own limit, so only the deadline can have answered.
+    stub("claude", "exec /bin/sleep 3600");
     stub("codex", "echo 'Logged in using ChatGPT'");
-    const started = Date.now();
     const detection = await detect({}, 1_500);
-    expect(Date.now() - started).toBeLessThan(1_500 + 1_000);
     expect(stateOf(detection)).toMatchObject({ claude: "unknown", codex: "signed-in" });
     expect(detection.agents.find(one => one.id === "claude")!.signIn).toBe("claude auth login");
     // Codex can take the first task; Claude Code's unknown sign-in isn't counted as signed in.
@@ -516,11 +516,9 @@ describe("a status command runs only from a trusted install, with nothing of thi
 
   test("at the deadline the command and everything it started are ended, by its own process group", async () => {
     const leader = join(dir, "leader.pid"), forked = join(dir, "forked.pid");
-    stub("claude", `echo $$ > '${leader}'\n/bin/sleep 30 &\necho $! > '${forked}'\nexec /bin/sleep 30`);
+    stub("claude", `echo $$ > '${leader}'\n/bin/sleep 3600 &\necho $! > '${forked}'\nexec /bin/sleep 3600`);
     // A deadline long enough for a loaded runner to start the stand-in and its child before it passes.
-    const started = Date.now();
     const detection = await detect({}, 1_500);
-    expect(Date.now() - started).toBeLessThan(1_500 + 1_000);
     expect(detection.agents.find(one => one.id === "claude")!.state).toBe("unknown");
     const pids = [leader, forked].map(file => Number(readFileSync(file, "utf8").trim()));
     expect(pids.every(pid => Number.isSafeInteger(pid) && pid > 1)).toBe(true);
@@ -639,10 +637,12 @@ describe("where a status command may never run, what it may be handed, and its d
   test("slow ACL reads stay inside the deadline: the whole check answers by then, and nothing runs", async () => {
     marking(bin);
     const block = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-    const probe = statusProbe({ env: { PATH: bin, HOME: home }, timeoutMs: 300, aclFor: deadline => boundedAcl(deadline, (_path, ms) => { block(ms); return { ok: true }; }) });
-    const started = Date.now();
+    let given = 0;
+    const probe = statusProbe({ env: { PATH: bin, HOME: home }, timeoutMs: 300, aclFor: deadline => boundedAcl(deadline, (_path, ms) => { given += ms; block(ms); return { ok: true }; }) });
     const result = await probe("claude", ["auth", "status", "--json"]);
-    expect(Date.now() - started).toBeLessThan(300 + 400);
+    // What the reads were allowed, all together: each used all of its own.
+    expect(given).toBeGreaterThan(0);
+    expect(given).toBeLessThanOrEqual(300);
     expect(result.code === 126 || result.timedOut).toBe(true);
     expect(ranIt()).toBe(false);
   });

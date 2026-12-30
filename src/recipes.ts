@@ -295,6 +295,8 @@ export function launchWorkflow(store: Store, actor: string, repo: string, token:
       const made = fileTaskProposal(store, { id: `workflow-${token}`, title: d.name, repo, goal: d.goal, outOfScope: d.outOfScope, touches: d.touches, acceptance: d.acceptance, planning: d.planning, deliverable: d.deliverable, filedVia: provenance, filedBy: { name: actor, kind: "person" as const }, admittedRepos: [repo] }, now);
       if (!made.ok) throw new RecipeError(made.message, made.reason === "backlog-full" ? 429 : 400);
       taskId = made.id;
+      const parent = store.serviceCursor(`lesson-copy:${token}`);
+      if (parent && store.refForId(parent)?.repo === repo) store.setServiceCursor(`lesson-parent:${store.lookupRef(taskId)!.id}`, parent, now);
       const outside = outsideRecipe(store, repo, keptSource(store, token));
       if (outside !== null) store.recordTaskSource(taskId, outside, outside.sourceJson, now);
       else if (operatorFiling) applyModeToNewFiling(store, taskId, actor, now);

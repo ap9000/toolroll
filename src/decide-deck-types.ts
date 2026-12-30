@@ -19,6 +19,8 @@ export const DECIDE_CARD_KINDS = [
   "roadmap-change",
   "batch",
   "gate-review",
+  "step",
+  "merge",
 ] as const;
 type DecideCardKind = (typeof DECIDE_CARD_KINDS)[number];
 
@@ -64,6 +66,9 @@ export const DECIDE_ACT_KINDS = [
   "roadmap-batch",
   "gate-approve",
   "dismiss-harness-problem",
+  "allow-step",
+  "deny-step",
+  "merge",
   "open",
 ] as const;
 type DecideActKind = (typeof DECIDE_ACT_KINDS)[number];
@@ -132,6 +137,26 @@ export type DecideCard = {
   hasUnansweredRequiredQuestion: boolean;
   /** Untrusted agent-reported text isolated in an attributed quote block (never title or summary). */
   agentQuote?: { attribution: string; text: string; count?: number } | null;
+  /** This person has opened it since it asked, so it is off the badge. On a phone's cards only, as is all below. */
+  seen?: boolean;
+  /** The task its row is listed under, when a revision of it asks. */
+  rootId?: string;
+  /** On a ready merge: every version of the task as it stands, for Archive to check (companion/list-actions.ts). */
+  familyStamp?: string;
+  /** Which of its words an agent wrote. The rest are Toolroll's own. */
+  quoted?: ("title" | "summary" | "risk")[];
+  /** The agent behind the card, by its id ("claude"). */
+  provider?: string;
+  /** What could go wrong, in the plan's own words. A card without one shows its first caveat. */
+  risk?: string;
+  /** How big it is: "6 files, about 20 min" for a plan, "6 files, +84 −31" for a result. */
+  size?: string;
+  /** Who builds a plan and the most it may cost. Always shown whole. */
+  terms?: string;
+  /** What makes it ask for the passkey even on an unlocked phone: "protected project". */
+  passkeyFor?: string;
+  /** A `step` card's exact request. Absent when it is too long to read on a card. */
+  request?: { id: number; digest: string; title: string; reason: string; detail: string; hidden: boolean; askedAt: string };
 };
 
 export type DecideDeckRead = {

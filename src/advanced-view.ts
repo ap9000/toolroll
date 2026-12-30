@@ -18,7 +18,6 @@ export const ADVANCED_PAGES: readonly AdvancedPage[] = Object.freeze([
   { title: "Workflows", href: "/flows", words: "Work that starts on a schedule, a webhook or a form" },
   { title: "Spend", href: "/spend", words: "What agent work cost, and monthly limits", operator: true },
   { title: "Subagents", href: "/settings/lead/subagents", words: "Helpers the lead looks after" },
-  { title: "Learning", href: "/settings/learning", words: "Lessons kept from finished work" },
   { title: "Operating mode", href: "/mode", words: "Let a project run for a while without asking" },
   { title: "Policy", href: "/settings/policy", words: "Limits no task can go past" },
   { title: "Release approval", href: "/settings/approval#release-approval", words: "Approve releases automatically when checks pass" },

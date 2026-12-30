@@ -94,14 +94,19 @@ public enum HomeSample: String, Sendable {
     case decision, plan, failure, merge, running, quiet, three, workflow, workflowMerge = "workflow-merge"
     /// Two results of one workflow wait to be merged. Its first step says how often it was read.
     case workflowTwo = "workflow-two"
-    /// A plan that changes, with its ask, once the first one has been read.
+    /// A question the agent recommends no answer to.
+    case noPick = "no-pick"
+    /// A plan that changes, with its ask, on the cue.
     case replanned
     /// A project whose default sends a task to the Lead.
     case leadTask = "lead-task"
-    /// A plan saved by an earlier launch: `unread` misses its first read, `saved` starts without the Mac.
+    /// A plan whose terms can't be read until the cue, and one saved by an earlier launch that starts without the Mac.
     case unread, saved
-    /// A result whose pull request becomes ready to merge while its ask stays the same.
+    /// A result whose pull request becomes ready to merge on the cue, while its ask stays the same.
     case landing
+
+    /// A UI test's cue: from here on, the samples that change show what they changed to.
+    public static let changed = OSAllocatedUnfairLock(initialState: false)
 
     /// How often the sample's changing step was read in this process.
     private static let reads = OSAllocatedUnfairLock(initialState: 0)
@@ -128,12 +133,11 @@ public enum HomeSample: String, Sendable {
         typealias Fixture = SharedDemoFixtures
         typealias Object = [String: Any]
         if name == "steps-" + Fixture.decideTask, self == .replanned {
-            guard Self.reads.withLock({ $0 += 1; return $0 }) > 1 else { return data }
+            guard Self.changed.withLock({ $0 }) else { return data }
             return Data(String(decoding: data, as: UTF8.self).replacingOccurrences(of: "after a day may need", with: "after two days may need")
                 .replacingOccurrences(of: "7a4e91c0b2f38411aa02c9d1e4f50b77", with: "8b5f02d1c3a49522bb13dae2f5a61c88").utf8)
         }
-        // The first read is the saved copy.
-        if name == "steps-" + Fixture.decideTask, self == .unread, Self.reads.withLock({ $0 += 1; return $0 }) == 2 {
+        if name == "steps-" + Fixture.decideTask, self == .unread, !Self.changed.withLock({ $0 }) {
             throw URLError(.timedOut)
         }
         guard var object = try JSONSerialization.jsonObject(with: data) as? Object else { return data }
@@ -148,7 +152,7 @@ public enum HomeSample: String, Sendable {
             object["headline"] = "Read \(Self.reads.withLock { $0 += 1; return $0 })"
             object["finish"] = ["step": "merge", "canAct": true, "canMerge": true, "run": 33, "pr": 43,
                                 "method": "squash", "base": "main", "label": "Merge", "state": "ready"]
-        } else if name == "steps-" + Fixture.reviewTask, self != .landing || Self.reads.withLock({ $0 += 1; return $0 }) > 1 {
+        } else if name == "steps-" + Fixture.reviewTask, self != .landing || Self.changed.withLock({ $0 }) {
             object["finish"] = ["step": "merge", "canAct": true, "canMerge": true, "run": 38, "pr": 42,
                                 "method": "squash", "base": "main", "label": "Merge", "state": "ready"]
         } else if name == "work-rows", let rows = object["rows"] as? [Object], var extra = rows.first {
@@ -160,7 +164,7 @@ public enum HomeSample: String, Sendable {
                 default: true
                 }
             }
-            if self == .decision || self == .three || self == .failure {
+            if self == .decision || self == .noPick || self == .three || self == .failure {
                 let failed = self == .failure
                 let id = failed ? "t-check-failed" : Fixture.questionTask
                 let title = failed ? "Fix the checkout total" : Fixture.questionTitle
@@ -183,7 +187,7 @@ public enum HomeSample: String, Sendable {
                 selected.insert(extra, at: 0)
             }
             if self == .replanned, let i = selected.firstIndex(where: { $0["id"] as? String == Fixture.decideTask }), var need = selected[i]["need"] as? Object {
-                need["at"] = Self.reads.withLock { $0 } == 0 ? "2026-11-27T09:12:00.000Z" : "2026-11-27T10:30:00.000Z"
+                need["at"] = Self.changed.withLock { $0 } ? "2026-11-27T10:30:00.000Z" : "2026-11-27T09:12:00.000Z"
                 selected[i]["need"] = need
             }
             object["rows"] = selected

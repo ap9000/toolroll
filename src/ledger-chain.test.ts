@@ -8,7 +8,8 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { briefly, openStore, type Store } from "./store.js";
+import { BRIEF_WRITER_WAIT_MS, briefly, openStore, type Store } from "./store.js";
+import { lockWaits } from "../test/lock-waits.js";
 import { addApprover } from "./scope.js";
 import { entryHash, LEDGER_GENESIS, matchesOutsideCheckpoint, sealLedger, verifyLedgerChain } from "./ledger-chain.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -345,9 +346,9 @@ test("a seal looked at under a short wait gives up at once while another connect
   const other = openStore(file);
   other.handle.exec("BEGIN IMMEDIATE");
   try {
-    const started = performance.now();
+    const waits = lockWaits(store.raw());
     expect(() => briefly(store, () => store.sealLedger())).toThrow(/locked|busy/i);
-    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(waits.asked()).toBe(BRIEF_WRITER_WAIT_MS);
   } finally { other.handle.exec("ROLLBACK"); other.close(); }
   expect(store.sealLedger()).toBeGreaterThan(0);
   // Nothing left to seal: no write transaction at all.

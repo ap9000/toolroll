@@ -235,6 +235,17 @@ describe("what blocks a retry", () => {
     expect(diagnoseTaskDispatch(store, "rewritten", at(4))).toMatchObject({ code: "needs-approval" }); // …the dispatch road does
   });
 
+  test("recovery and the next sweep both hold a retry while the old process is still alive", () => {
+    const ref = approved("active", BUDGET);
+    const { run } = attempt(ref, at(1));
+    store.recordRunProcess(run, process.pid, new Date(), false);
+    vanish(at(2));
+    expect(retryVanishedWhenStopped(store, at(3))).toBe(0);
+    expect(taskReadinessBlocker(store, ref, at(3))).toMatchObject({ code: "hold", ownerKind: "backoff", until: null });
+    expect(strikes(ref)).toBe(1);
+    expect(episode(ref)).toBeUndefined();
+  });
+
   test("a process not proven stopped holds the decision until it is, and the retry never starts beside it", () => {
     const ref = approved("alive", BUDGET);
     const { run } = attempt(ref, at(1));

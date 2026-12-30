@@ -512,6 +512,10 @@ export function listProposals(store: Store, repo: string, status: 'pending' | 'a
   return store.handle.prepare(`SELECT * FROM memory_proposal WHERE repo=? AND (?='all' OR status=?) ORDER BY id DESC LIMIT 100`).all(repo, status, status).map(row => proposalOf(row as Record<string, unknown>));
 }
 
+/** The reason saved with an accepted lesson note: build numbers only. Test names, files and output stay in the note itself. */
+export const lessonNoteWhy = (note: { failedRun: number; passingRun: number }): string =>
+  `A check failed in build #${note.failedRun} and passed in build #${note.passingRun}, a revision of that work.`;
+
 /** The one writer: accept applies the edit through the knowledge or decision store as the person; reject remembers the fingerprint and its corroboration. */
 export function decideProposal(store: Store, args: { repo: string; actor: string; id: number; decision: 'accept' | 'reject'; claim?: string }, now = new Date()): MemoryProposal {
   refuseLeadMemoryWrite();
@@ -536,7 +540,7 @@ export function decideProposal(store: Store, args: { repo: string; actor: string
       // A person's words, not the draft: "failed then passed" is what Toolroll recorded; what it means is theirs to say.
       const claim = (args.claim ?? '').trim();
       if (claim === '' || claim === proposal.afterText.trim()) throw Error('Write the note in your own words before accepting it.');
-      recordDecision(store, { repo: args.repo, actor: args.actor, draft: { claim, why: clip(proposal.rationale, 1500), sourceKind: 'result', sourceRef: lessonNoteSourceRef(proposal.id) } }, now);
+      recordDecision(store, { repo: args.repo, actor: args.actor, draft: { claim, why: lessonNoteWhy(note), sourceKind: 'result', sourceRef: lessonNoteSourceRef(proposal.id) } }, now);
       watchNote(store, { repo: args.repo, proposal: proposal.id, identities: note.identities, now });
     } else {
       const view = knowledgeView(store, args.repo, args.actor);

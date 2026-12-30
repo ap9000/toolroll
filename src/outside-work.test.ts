@@ -1,4 +1,6 @@
 /** Tasks from GitHub, Linear, webhooks and other outside events always ask before they start (task-source.ts). */
+import { executeLeadTool } from "./lead-tools.js";
+import { verifyApproverStanding } from "./principal.js";
 import { copySource } from "./recipe-origin.js";
 import { verifiedAuthor } from "./store.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -25,7 +27,7 @@ import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import { addApprover, approve } from "./scope.js";
 import { openStore, type Store } from "./store.js";
-import { carryTaskSource, issueImported, markWorkflowTask, originNote, originOf, outsideWorkOf } from "./task-source.js";
+import { asksAPerson, carryTaskSource, issueImported, markWorkflowTask, NEWEST_CARDS, originNote, originOf, outsideWorkOf } from "./task-source.js";
 
 const T0 = new Date("2026-12-05T10:00:00Z"), LATER = new Date("2026-12-05T10:10:00Z");
 const REPO = "/repo/outside";
@@ -310,6 +312,16 @@ describe("a revision filed from a note sent back to a build", () => {
     handsOff();
     const card = built(decision), diff = store.artifactsFor(1).find(one => one.kind === "terminal-diff")!;
     const note = by(() => store.addDiffComment({ artifactId: diff.id, runId: 1, path: "a.ts", line: 1, note: "Change everything.", author: "alex", ...(words === undefined ? {} : { words }) }, T0))!;
+    if (by === asTokenRequest) {
+      expect.soft(store.liveDiffComments(1).find(one => one.id === note)?.author).toBe("program for alex");
+      by(() => store.addFlowComment({ card, author: "alex", body: "Review the changes", mentions: [] }, T0));
+      expect.soft(store.flowComments(card).at(-1)?.author).toBe("program for alex");
+      const actor = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [REPO]);
+      if (!actor.ok) throw Error("fixture");
+      const view = executeLeadTool({ store, who: actor.who, now: T0, step: 1, readDecisions: new Map(), draft: () => null },
+        "get_flows", { flow: store.getFlowCard(card)!.flow, card });
+      expect(view).toMatchObject({ ok: true, body: { cards: [{ discussion: [{ by: "a program" }] }] } });
+    }
     const task = sendBack(card, { origin: "person", batch: String(note) });
     expect([approvedNow(task), issueImported(store, task)]).toEqual([theirs, !theirs]);
   });
@@ -364,6 +376,33 @@ describe("a revision filed from a note sent back to a build", () => {
     const again = sendBack(card, { origin: "person" }), next = own("next");
     carryTaskSource(store, "settings", next, T0);
     for (const task of [again, next]) expect([startsWithoutAsking(task), copySource(store, task)]).toEqual(asks ? [[], "task-copy"] : [EVERY, "own-copy"]);
+  });
+
+  test("a task stays its person's however many cards came after it, and one filed before that was kept asks when its card is too far back", () => {
+    const flow = flowOf("Busy"), card = store.addFlowCard({ flow, title: "Tidy up", description: null, stage: store.getFlow(flow)!.definitionJson.match(/"start":"([^"]+)"/)![1]!, by: "alex", byKind: "person" }, T0);
+    advanceFlows(store, REPO, LATER);
+    const task = store.getFlowCard(card)!.task!, before = () => store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`own-task:${store.refFor("built-in", task).id}`);
+    const more = (count: number) => { for (let n = 0; n < count; n++) store.addFlowCard({ flow, title: `Later ${n}`, description: null, stage: "build", by: "alex", byKind: "person" }, T0); };
+    more(200);
+    expect(asksAPerson(store, task)).toBe(false);
+    before();
+    expect(asksAPerson(store, task)).toBe(true);
+  });
+
+  test("tracing a task to its card reads only the newest cards of a workflow, however many it has, finished ones too", () => {
+    const flow = flowOf("Long lived"), title = { flow, description: null, stage: "build", by: "alex", byKind: "person" } as const;
+    const add = store.handle.prepare("INSERT INTO flow_card (flow, title, stage, state, task, created_by, created_at, updated_at) SELECT flow, title, stage, ?, ?, created_by, created_at, updated_at FROM flow_card WHERE id = ?");
+    const first = store.addFlowCard({ ...title, title: "First" }, T0), states = ["active", "done", "cancelled"];
+    store.transact(() => { for (let n = 0; n < 6_000; n++) add.run(states[n % 3]!, `t-${n}`, first); });
+    const read = (task: string) => store.handle.prepare(NEWEST_CARDS).all({ flow, task, most: 200 });
+    const newest = store.handle.prepare("SELECT id FROM flow_card WHERE flow = ? ORDER BY id DESC LIMIT 200").all(flow).map(row => row["id"]);
+    expect(read("t-5900").map(row => row["id"])).toEqual(newest);
+    expect([read("t-5900"), read("t-5000")].map(rows => rows.filter(row => row["held"] === 1).length)).toEqual([1, 0]);
+    // No step reads or sorts the flow's cards: each state's newest numbers come from the index alone, then rows by number.
+    const plan = store.handle.prepare(`EXPLAIN QUERY PLAN ${NEWEST_CARDS}`).all({ flow, task: "t-1", most: 200 }).map(row => String(row["detail"]));
+    expect(plan.filter(step => /flow_card/.test(step) && /flow=/.test(step))).toEqual(states.map(() => "SEARCH flow_card USING COVERING INDEX flow_card_live (flow=? AND state=?)"));
+    expect(plan.some(step => step.startsWith("SEARCH c USING INTEGER PRIMARY KEY")), plan.join("\n")).toBe(true);
+    expect(plan.some(step => /^SCAN (?:flow_card|c)\b/.test(step))).toBe(false);
   });
 
   test("one from the person themselves starts as their own", () => {

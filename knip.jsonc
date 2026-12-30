@@ -53,6 +53,7 @@
     "scripts/gen-client-models.mjs",
     "scripts/lead-answer-eval.mjs",
     "scripts/lead-compare-eval.mjs",
+    "scripts/ready-worker.mjs", // ready.mjs sends its text to each machine
     "scripts/scope-replay.ts",
     "scripts/tamper-measure.mjs",
     // Manual tools documented in DESIGN.md and docs/.

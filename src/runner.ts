@@ -24,16 +24,19 @@ import { mintSecret } from "./secret-mint.js";
 import { isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { piSignIns } from "./pi-build.js";
 import { verifyLaunch } from "./acp-attest.js";
+import { lstatSync } from "node:fs";
+import { runnerProcessFile } from "./runner-process.js";
+import { endingLeases } from "./host-custody.js";
 import type { AcpAttestation } from "./store.js";
 import { inspectionWords, resolveAcpAgentForRunner } from "./acp-inspect.js";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { canonicalProject } from "./project.js";
 import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Run, type Store, type Mutation } from "./store.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS, inspectionOf, type ProviderId } from "./provider.js";
 import { attestationOf, unattestedWords, versionInRange } from "./attest.js";
 import { IDENTITY_FAILED_PROBE, LOGIN_PROBE, PATH_PROBE, type ReadinessObservation } from "./phase-routing.js";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { readAuthMode, type AuthMode } from "./keys.js";
 import { signInFacts } from "./provider-connection.js";
 import { updateAdmissionPaused } from "./update-gate.js";
@@ -323,7 +326,7 @@ export function registerRunnerIfIdle(
     deferredRepos?: readonly string[];
     /**
      * Whether the name's current holder is proved gone (runner-process.ts): every process it handed its credential to
-     * has exited, verified by identity. Asked only while the holder still blocks the name, inside this transaction;
+     * has exited, verified by identity. Asked only while the holder still blocks the name and checked at takeover,
      * a proof retires that holder and lapses its watch leases here, so a stale heartbeat never outlives its processes.
      */
     previousGone?: (holder: { runner: Runner; credentialHash: string }) => { gone: true; detail: string } | { gone: false; why: string };
@@ -332,17 +335,43 @@ export function registerRunnerIfIdle(
   | (Registration & { ok: true; recoveredRuns: number; signedOff: string | null })
   | { ok: false; reason: "runner-alive" | "watch-live"; detail: string }
   | { ok: false; reason: "runner-draining"; detail: string; until: string } {
-  const { name, now, previousGone, deferredRepos = [], ...registration } = options;
-  return store.transact(() => {
+  const { name, now, previousGone: proveGone, deferredRepos = [], ...registration } = options;
+  type Holder = NonNullable<ReturnType<Store["getRunner"]>>;
+  // A watch can change without a new heartbeat. Refuse to retire it on the strength of an earlier process check.
+  const custody = (holder: Holder): string => {
+    const database = store.databaseFile();
+    const file = database && runnerProcessFile(database, name);
+    const record = file && [dirname(file), file].map(path => {
+      const s = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      return s && [s.dev, s.ino, s.mode, s.uid, s.size, s.mtimeNs, s.ctimeNs].join(":");
+    });
+    const watches = store.handle.prepare("SELECT * FROM watch_lease WHERE runner = ? ORDER BY repo").all(name);
+    return JSON.stringify([database, hostname(), file, record, watches, drainOf(store, holder.runner, now)]);
+  };
+  let checked: { holder: string; custody: string; proof: ReturnType<NonNullable<typeof proveGone>> } | undefined;
+  const blocks = (one: Holder): boolean => (one.runner.retiredAt === null && isAlive(one.runner, now)) || store.liveWatchLeaseOf(name, now) !== null;
+  let recovering = false;
+  const ask = (): string[] => {
+    const holder = store.getRunner(name);
+    if (!holder) return [];
+    if (blocks(holder)) {
+      if (!proveGone) return [];
+      checked = { holder: JSON.stringify(holder), custody: custody(holder), proof: proveGone(holder) };
+      if (!checked.proof.gone) return [];
+    }
+    recovering = true;
+    return store.leasesHeld(name);
+  };
+  return endingLeases(store, ask, now, () => store.settling(now, () => {
     let existing = store.getRunner(name);
     // The protection against two live holders stands: only a holder whose every process is proved gone, or whose own
     // drain has ended (its stop bound passed, or it reported stopped), is signed off.
     let signedOff: string | null = null;
-    const blocked = existing !== null && ((existing.runner.retiredAt === null && isAlive(existing.runner, now)) || store.liveWatchLeaseOf(name, now) !== null);
+    const blocked = existing !== null && blocks(existing);
     const drain = existing === null ? null : drainOf(store, existing.runner, now);
     // A scheduled drain deadline is not proof that its timer ran or its children exited.
-    if (blocked && existing !== null && previousGone !== undefined) {
-      const proof = previousGone(existing);
+    if (blocked && existing !== null && proveGone && (!checked || checked.custody === custody(existing))) {
+      const proof = checked?.holder === JSON.stringify(existing) ? checked.proof : proveGone(existing);
       if (proof.gone) {
         store.retireRunner(name, now);
         store.expireWatchLeasesOf(name, now);
@@ -378,7 +407,7 @@ export function registerRunnerIfIdle(
     // A restart keeps the capacity an operator set; only an explicit one changes it.
     const registered = registerWithDeferredRepos(store, { ...registration, name, now, capacity: options.capacity ?? existing?.runner.capacity ?? 1 }, deferredRepos);
     return { ok: true as const, ...registered, recoveredRuns, signedOff };
-  });
+  }, { allStops: recovering, retries: () => recovering ? store.recoveryTasks(name, "both") : [] }));
 }
 
 /**
@@ -396,7 +425,9 @@ export function acquireWatchLeaseAuthed(
 ):
   | { ok: true; generation: number; superseded: string | null; recovered: number }
   | { ok: false; reason: "unknown" | "bad-token" | "retired" | "expired" | "watch-busy" | "unauthorized-repo"; holder?: string; until?: string } {
-  return store.transact(() => {
+  const prior = watchLeaseRow(store, args.runner, args.repo);
+  const takeover = prior !== null && prior.owner !== args.owner && prior.expiresAt <= now.toISOString();
+  return endingLeases(store, () => takeover ? store.leasesHeld(args.runner) : [], now, () => store.settling(now, () => {
     const auth = authenticate(store, args.runner, args.token);
     if (!auth.ok) return { ok: false as const, reason: auth.reason };
     // Watching a repo is a runner road like any other (MCP spec v6,
@@ -411,9 +442,10 @@ export function acquireWatchLeaseAuthed(
     }
     const got = store.acquireWatchLease(args.runner, args.repo, args.owner, args.ttlMs, now);
     if (!got.ok) return { ok: false as const, reason: "watch-busy" as const, holder: got.holder, until: got.until };
+    store.touchRunner(args.runner, now);
     const recovered = got.superseded === null ? 0 : store.recoverIncarnation(args.runner, got.superseded, now);
     return { ok: true as const, generation: got.generation, superseded: got.superseded, recovered };
-  });
+  }, { allStops: takeover, retries: () => takeover ? store.recoveryTasks(args.runner, { incarnation: prior.owner }) : [] }));
 }
 
 /** The renewal, equally authenticated: a false answer is FATAL to the
@@ -526,14 +558,19 @@ export function recoveredAnything(one: Recovery): boolean {
  * the past rather than a description of the present, and something has to look
  * before it is reused.
  */
-export function recoverDead(
-  store: Store,
-  now: Date,
-  livenessMs = DEFAULT_LIVENESS_MS,
-): Recovery[] {
+function recoverDeadRunners(store: Store, now: Date, livenessMs = DEFAULT_LIVENESS_MS): Recovery[] {
+  const candidates = deadRunners(store, now, livenessMs);
+  if (!candidates.length) return [];
+  const leases = () => candidates.flatMap(one => store.leasesHeld(one.name));
+  return endingLeases(store, leases, now, () => store.askedBefore(now,
+    () => recoverDead(store, now, livenessMs, candidates), { allStops: true, retries: () => candidates.flatMap(one => store.recoveryTasks(one.name, "both")) }));
+}
+export { recoverDeadRunners as recoverDead };
+
+function recoverDead(store: Store, now: Date, livenessMs: number, candidates: readonly Runner[]): Recovery[] {
   const recovered: Recovery[] = [];
 
-  for (const candidate of deadRunners(store, now, livenessMs)) {
+  for (const candidate of candidates) {
     // Death is re-proved inside the transaction that acts on it. The snapshot
     // above is a survey of a moving world: a runner whose pulse lands between
     // the survey and the release is alive, and releasing its claims anyway

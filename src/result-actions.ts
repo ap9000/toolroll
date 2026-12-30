@@ -39,7 +39,7 @@ export function feedbackImageProblem(store: Store, root: string, runId: number, 
 /** One user action: add the typed change and seal exactly the displayed
  * saved notes. A refusal rolls back the note; a replay returns the same task. */
 export function requestResultChanges(store: Store, evidenceRoot: string, input: RevisionInput & {
-  note: string; path: string; line: string; request: string | null; image?: FeedbackImage | null;
+  note: string; noteBy?: string; path: string; line: string; request: string | null; image?: FeedbackImage | null;
   /** One-workspace S5: the words a signed-in browser session typed into its own note field (the result form's own road,
    * never the CLI, chat or a token), without anything the page filled in: only these may later be quoted as that
    * person's. Absent or empty: nothing is. */
@@ -76,7 +76,7 @@ export function requestResultChanges(store: Store, evidenceRoot: string, input: 
         const problem = feedbackImageProblem(store, evidenceRoot, run.id, input.image);
         if (problem !== null) return fail(409, problem);
       }
-      const noteId = earlier?.id ?? store.addDiffComment({ artifactId: artifact.id, runId: run.id, path, line, note: valid.note, author: input.actor, sourceKey, image: input.image ?? null, ...ownWords(input.words === "own" || input.origin === "person") }, now);
+      const noteId = earlier?.id ?? store.addDiffComment({ artifactId: artifact.id, runId: run.id, path, line, note: valid.note, author: input.noteBy ?? input.actor, sourceKey, image: input.image ?? null, ...ownWords(input.words === "own" || input.origin === "person") }, now);
       if (noteId === null) return fail(409, "This feedback changed while saving. Your draft is unchanged; reopen the result.");
       if (earlier === null) markTypedByPerson(store, { comment: noteId }, input.actor, input.typedWords, now);
       const result = createResultRevision(store, evidenceRoot, { ...input, batch: [...new Set([...batch, noteId])].sort((a, b) => a - b).join(",") }, now);

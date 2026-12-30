@@ -4,16 +4,21 @@
  * token; the refreshed conversation carries the card's new state. */
 import { WorkflowButton } from "./workflow-button.js";
 import { PostForm } from "./ui/index.js";
-import { createContext, useContext, useId, useState, type ReactNode } from "react";
+import { createContext, lazy, Suspense, useContext, useId, useState, type ReactNode } from "react";
 import type { BrowserActionCard } from "../browser-workspace.js";
 import { CardBody } from "./ui/chat-card-view.js";
 import { Button, cn } from "./ui/index.js";
 import { toast } from "./toast.js";
 import { KButton, KChip, KIcon, KLinkButton } from "./ui/kit/index.js";
 import type { ChipTone, KitIcon } from "../design/kit.js";
+import { crewAct } from "./crew-act.js";
 import { keyed } from "./mutation-key.js";
 import { usePagePath } from "./render-env.js";
 import { ReplyLabel } from "./reply-label.js";
+
+// The marks it draws stay out of the page's first load.
+const Said = ({ cards }: { cards: BrowserActionCard[] }) => <>{cards.map(card => <p key={card.id} className="so-crew-line">{card.said}</p>)}</>;
+const SentCards = lazy(() => import("./lead-sent-cards.js").then(module => ({ default: module.SentCards }), () => ({ default: Said as typeof import("./lead-sent-cards.js").SentCards })));
 
 const PresentReview = createContext<((sheet: ReactNode) => void) | null>(null);
 
@@ -192,8 +197,32 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
   </li>;
 }
 
-export function ActionCards({ cards, csrf, onChanged, readOnly = false, look = "card" }: { cards: BrowserActionCard[]; csrf: string; onChanged: () => void; readOnly?: boolean; look?: "card" | "row" }) {
+/** What the Lead changed in a job's crew by itself: a line of the chat, with its undo beside it. */
+function CrewLine({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: string; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+  const { board, on, stopped } = card.crew!, link = card.links[0];
+  const turn = async () => {
+    setBusy(true);
+    setProblem(null);
+    setProblem(await crewAct(csrf, "crew.board.configure", { board, enabled: !on }));
+    setBusy(false);
+    onChanged();
+  };
+  return <div data-view="crew-line" data-action-card={card.id} className="so-crew-line">
+    <span>{card.said}</span>
+    {on !== undefined && <button type="button" disabled={busy} onClick={() => { void turn(); }} aria-label={on ? "Turn off crew chat" : "Turn on crew chat"}>{on ? "Turn off" : "Turn on"}</button>}
+    {link && <a href={link.href}>{stopped ? "Start again" : "Open"}</a>}
+    {problem && <span role="alert">{problem}</span>}
+  </div>;
+}
+
+export function ActionCards({ cards: given, csrf, onChanged, readOnly = false, look = "card" }: { cards: BrowserActionCard[]; csrf: string; onChanged: () => void; readOnly?: boolean; look?: "card" | "row" }) {
+  const told = given.filter(card => card.sent), cards = given.filter(card => !card.sent);
+  const sentCards = told.length > 0 && <Suspense fallback={<Said cards={told} />}><SentCards cards={told} csrf={csrf} onChanged={onChanged} readOnly={readOnly} /></Suspense>;
   const shown = (card: BrowserActionCard) => readOnly ? { ...card, primary: null, dismissable: false } : card;
+  const line = (card: BrowserActionCard) => card.crew && card.said !== null
+    ? <CrewLine key={`${card.id}:${card.crew.on}`} card={readOnly && card.crew.on !== undefined ? { ...card, crew: { board: card.crew.board } } : card} csrf={csrf} onChanged={onChanged} /> : null;
   const present = useContext(PresentReview);
   const workflow = (card: BrowserActionCard) => {
     if (!card.workflow || !card.primary || readOnly) return null;
@@ -201,8 +230,8 @@ export function ActionCards({ cards, csrf, onChanged, readOnly = false, look = "
       trigger={open => <ReplyLabel data-workflow={card.id} onClick={event => open(event.currentTarget)}><strong>{card.label}</strong><small>Review · Lead</small></ReplyLabel>} />;
     return card.body.length ? <div key={card.id} className="lc-draft">{open}<CardBody blocks={card.body} className="lc-draft-said" /></div> : open;
   };
-  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{cards.map(card => workflow(card) ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
-  return <div className="so-action-cards">{cards.map(card => workflow(card) ?? <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
+  if (look === "row") return <ul className="lc-cards so-action-cards" aria-label="What the lead proposed">{sentCards && <li>{sentCards}</li>}{cards.map(card => line(card) ? <li key={card.id}>{line(card)}</li> : workflow(card) ? <li key={card.id}>{workflow(card)}</li> : <ActionRow key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</ul>;
+  return <div className="so-action-cards">{sentCards}{cards.map(card => line(card) ?? workflow(card) ?? <ActionCard key={`${card.id}:${card.state}`} card={shown(card)} csrf={csrf} onChanged={onChanged} />)}</div>;
 }
 
 /** Quick starts for the composer: type "/" to pick one. A trailing space

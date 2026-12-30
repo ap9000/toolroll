@@ -9,6 +9,7 @@ import type { CdpTransport } from "../../src/browser-control.js";
 import type { PairingQrPayload } from "../../src/companion/daemon.js";
 import { FrameType } from "../../src/companion/framing.js";
 import { generateEd25519KeyPair } from "../../src/companion/relay-auth.js";
+import { tailscaleStandIn } from "../../scripts/isolated-env.mjs";
 import { PairingPhone, PhoneSession, PhoneSocket, hostedUrlOf, type PairedPhone } from "../companion-phone.js";
 import { testPort } from "../free-port.js";
 
@@ -162,7 +163,8 @@ export class HttpSession {
   }
 }
 
-export function createE2EWorld() {
+/** A throwaway computer. `tailnetName`: the name its Tailscale gives it (none: Tailscale isn't running). */
+export function createE2EWorld({ tailnetName = null }: { tailnetName?: string | null } = {}) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "tr-w-")));
   const home = join(root, "home");
   const xdgConfig = join(root, "xdg-config");
@@ -179,12 +181,12 @@ export function createE2EWorld() {
   const gitconfig = join(root, ".gitconfig");
   writeFileSync(gitconfig, "[user]\n\tname = E2E Tester\n\temail = e2e@example.com\n[init]\n\tdefaultBranch = main\n");
   const fakeTailscale = join(binDir, "tailscale");
-  writeFileSync(fakeTailscale, "#!/bin/sh\necho '{\"BackendState\":\"Stopped\"}'\n");
+  writeFileSync(fakeTailscale, tailscaleStandIn(tailnetName));
   chmodSync(fakeTailscale, 0o755);
 
   const baseEnv: Record<string, string> = {};
   for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined && !AGENT_VARS.includes(k) && k !== "NODE_OPTIONS") baseEnv[k] = v;
+    if (v !== undefined && !AGENT_VARS.includes(k) && k !== "NODE_OPTIONS" && k !== "TOOLROLL_TAILNET") baseEnv[k] = v;
   }
   const env: Record<string, string> = {
     ...baseEnv,
@@ -205,6 +207,9 @@ export function createE2EWorld() {
     TOOLROLL_STORAGE_SWEEP: "off",
     TOOLROLL_NO_UPDATE_CHECK: "1",
     TOOLROLL_NO_PLAN_PROBE: "1",
+    // Only a test with its own tailnet name needs to ask the world's stand-in.
+    TOOLROLL_PATH_AS_GIVEN: "1",
+    ...(tailnetName === null ? { TOOLROLL_TAILNET: "off" } : {}),
     GIT_CONFIG_GLOBAL: gitconfig,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",

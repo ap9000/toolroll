@@ -16,6 +16,7 @@ import * as custody from "./host-custody.js";
 import * as loopYield from "./loop-yield.js";
 import * as updates from "./update-primitives.js";
 import type { EngineChannel } from "./engine-launch.js";
+import { playsAnotherProcess } from "../test/no-programs-in-saves.js";
 import { fakePid } from "../test/fake-pid.js";
 import { watchBegins } from "../test/sqlite-lock.js";
 import { bareLegacy } from "../test/route-fixture.js";
@@ -572,7 +573,7 @@ describe("parallel builds from the service's builder", () => {
       return result;
     });
     const store = openStore(db);
-    const other = new DatabaseSync(db);
+    const other = playsAnotherProcess(new DatabaseSync(db));
     other.exec("PRAGMA busy_timeout = 5000");
     let refused = 0;
     vi.spyOn(store, "close").mockImplementation(() => {});

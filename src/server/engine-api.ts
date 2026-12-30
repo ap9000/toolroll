@@ -1,3 +1,6 @@
+import { detachedWork } from "../remote-run.js";
+import { phoneFinishOf } from "../companion/finish.js";
+import { recentGitReads } from "../task-base.js";
 import { placementOffer } from "../native-recovery.js";
 import { phoneHold, taskQuestion } from "../companion/task-question.js";
 import { planReadingFor } from "../plan-reading.js";
@@ -141,6 +144,7 @@ function liveQueryOf(url: URL): { file: "main" | "sub"; cursor: string | null } 
 
 export function createEngineHandlers(runtime: ServerRuntime) {
   const { store, clock, evidenceRoot } = runtime;
+  const finishGit = recentGitReads();
   /** This console's key for LiveSession cursors: random, in memory only (a restart makes old cursors start over). */
   const cursorKey = randomBytes(32);
 
@@ -289,7 +293,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
   /** This console's launcher for a thread's network and storage (flexible-launcher.ts), made with the host. Its proxies
    * close with their launches, and all of them when the console stops (`close`, below). */
   let launcher: FlexibleLauncher | null = null;
-  const openHost = (): FlexibleSessions | null => {
+  const openHost = (): FlexibleSessions | null => detachedWork(() => {
     // A rehearsal never opens the copy's threads: opening recovers their holders and stops their launches.
     if (inRehearsal()) return null;
     if (flexible !== null) return flexible;
@@ -300,7 +304,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const made = createFlexibleLauncher(store);
     launcher = "prepare" in made ? made : null;
     return flexible;
-  };
+  });
   if (flexibleAvailable(store) || flexibleWorkOpen(store)) openHost();
   /** The host for a road that starts or answers: null (the road refuses, before anything is looked up) while interactive
    * agent threads are off, read now. */
@@ -502,7 +506,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const keys = [...url.searchParams.keys()];
     const withChoices = url.searchParams.get("choices") === "1";
     if (keys.some(key => key !== "choices") || keys.length > 1 || (keys.length === 1 && !withChoices)) return refusal(response, 400, "request");
-    const taskRecovery = ctx.request.headers["x-toolroll-features"]?.toString().split(",").some(value => value.trim() === "task.recovery.v1") === true;
+    const features = ctx.request.headers["x-toolroll-features"]?.toString().split(",").map(value => value.trim()) ?? [];
+    const taskRecovery = features.includes("task.recovery.v1");
     const family = familyAt(url, "steps");
     if (family === null || (!taskRecovery && family.problem !== null)) return refusal(response, 404, "task");
     const includeQuestion = who.via === "cookie" && who.role === "approver";
@@ -527,6 +532,12 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       }
     }
     if (family.problem === null) Object.assign(payload, openingFor(store, who.name, "task:" + family.current.id, ctx.now, null, payload.latestRun));
+    if (who.via === "cookie" && family.problem === null && !payload.movedToRoadmap &&
+        features.includes("task.finish.v1") &&
+        family.versions.every(one => runtime.visible(one.repo) && store.accountCanAccess(who.name, one.repo))) {
+      const finish = phoneFinishOf(store, family, who.name, { now: ctx.now, access: runtime.workAccess(), evidenceRoot, git: finishGit });
+      if (finish) payload.finish = finish;
+    }
     if (payload.review !== null) payload.review.buildNow = who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true));
     return remoteStillSees(ctx, "steps") ? sendChecked(response, 200, "stepCards", payload) : undefined;
   }

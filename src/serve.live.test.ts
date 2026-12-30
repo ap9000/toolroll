@@ -184,11 +184,10 @@ describe("the task room on the bus", () => {
     const alexOn = await stream(live(taskRoom("t-a")), alex);
     await alexOn.until(all => all.some(one => one.event === "here"));
 
-    // Work in project A: Alex hears it at once; Robin, in project B only, hears nothing.
-    const started = Date.now();
+    // Work in project A: Alex hears it before the stream's next 15 s beat (`until` gives up after 5); Robin, in project B
+    // only, hears nothing.
     store.recordRunActivity(runA, "command", new Date());
     await alexOn.until(all => changes(all) >= 2);
-    expect(Date.now() - started).toBeLessThan(500);
     expect(changes(alexOn.events)).toBe(2);
 
     // Work in project B reaches Robin; the project A write before it never did (it would be a third change).

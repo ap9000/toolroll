@@ -11,6 +11,7 @@ import { prepareDynamic, startDynamic } from "./workflow-draft.js";
 import { createLiveHandlers } from "./server/live.js";
 import { createLiveBus } from "./live-bus.js";
 import { createDecisionServer } from "./serve.js";
+import { anchorRelease, crewPhone } from "../test/crew.js";
 import { serverRequest } from "../test/server-request.js";
 import { liveSteps, stepMatches, stepSignal } from "./workflow-steps-live.js";
 import { queueWorkflow } from "./workflow-submission.js";
@@ -41,6 +42,7 @@ import { issueImported, originOf } from "./task-source.js";
 import { projectStates } from "./agent-state.js";
 import { connectChannel } from "./chat-inbox.js";
 import { chatDestinations } from "./companion/chat-destinations.js";
+import { createCompanionWork } from "./companion/work.js";
 import { phoneFlowCard } from "./companion/flow-card.js";
 import { notifyPeople } from "./flow-people.js";
 import { planChanges } from "./workflow-card-data.js";
@@ -357,6 +359,22 @@ describe("the lead builds and runs a flow", () => {
       store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at) VALUES('run',?,1,'test',?,?,?)")
         .run(store.lookupRef(task!)!.id, at, at, ends);
       expect(crewChat.post(1, lane, { kind: "finding", body: "Checked", files: [], replyTo: null, toLane: null }, "reply", now).ok).toBe(joins);
+    });
+
+    test("turning the crew on from an iPhone asks for the passkey when the step's own release work would join, and changes nothing without it", async () => {
+      review(offer([shared, { ...shared, id: "later", title: "Later" }]))();
+      const phone = crewPhone(store, who.name, now), work = createCompanionWork({ nowMs: () => now.getTime(), runtime: { store, clock: () => now, evidenceRoot: root,
+        managedRepos: () => [repo], visible: one => one === repo, familyOf: task => store.taskFamilyOf(task, [repo], false), runVisible: () => true } });
+      const turn = (enabled: boolean, n: number) => work.call(phone, "crew.board.configure", { board: 1, enabled, idempotencyKey: `00000000-0000-4000-8000-00000000000${n}` });
+      await turn(false, 1);
+      const [task] = pass().filed;
+      anchorRelease(store, repo, task!, now);
+      const before = [boards(), crewOf(), store.getFlowCard(1)];
+      await expect(turn(true, 2)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+      expect([boards(), crewOf(), store.getFlowCard(1)]).toEqual(before);
+      store.handle.prepare("DELETE FROM release_authority").run();
+      await turn(true, 3);
+      expect([boards()[0]!["enabled"], crewOf()]).toEqual([1, [task]]);
     });
 
     test("a draft for one agent goes ahead without the project's default crew chat, and two agents get it", () => {

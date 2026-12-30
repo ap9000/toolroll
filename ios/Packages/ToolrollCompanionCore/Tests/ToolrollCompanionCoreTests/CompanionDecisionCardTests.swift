@@ -144,8 +144,19 @@ func stepCardsWaitingTermsCarriesDecision() throws {
     cards[approveIndex]["terms"] = terms
     raw["cards"] = cards
 
+    let sent: [String: Any] = [
+        "act": "told", "by": "Lead", "name": "Codex", "provider": "codex", "task": "list", "status": "Read",
+        "text": "Use shared heights.", "answer": ["asked": "Which heights?", "from": "The approved plan", "change": true] as [String: Any]
+    ]
+    raw["leadAnswers"] = [["card": 164, "sent": sent] as [String: Any]]
     let data = try JSONSerialization.data(withJSONObject: raw)
     let decoded = try JSONDecoder().decode(StepCards.self, from: data)
+    let answer = try #require(decoded.leadAnswers?.first)
+    #expect(answer.card == 164 && answer.sent.answer?.change == true && answer.sent.text == "Use shared heights.")
+    let handoff = try #require(AnswerToSendBack(scope: "first", task: decoded.task.id, note: answer.sent.text))
+    #expect(handoff.matches(scope: "first", task: decoded.task.id))
+    #expect(!handoff.matches(scope: "second", task: decoded.task.id))
+    #expect(!handoff.matches(scope: "first", task: "different"))
     let decision = try #require(decoded.waitingTerms?.decision)
     #expect(decision.question == "Build “Sent back task”?")
     #expect(decision.executionLine == "Codex reviews · ~10 min")

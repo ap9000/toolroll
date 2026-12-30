@@ -701,6 +701,15 @@ describe("direct Anthropic deferred tools and mid-conversation tool_addition", (
     });
   });
 
+  test.each(["anthropic-api", "openrouter-api"] as const)("a single request without a budget on %s", provider => {
+    const model = provider === "anthropic-api" ? "claude-opus-5-5" : "anthropic/claude-opus-5.5";
+    const input = { provider, model, key: "k", system: "sys", dataDocument: "{}", tools: [], cache: { coreTools: 0 } };
+    const message = { role: "operator" as const, text: "Look at this task now." };
+    const body = composeLeadRequest({ ...input, history: [message] }).body;
+    expect(composeLeadRequest({ ...input, history: [{ ...message, stepBudget: "" }] }).body).toBe(body);
+    expect(composeLeadRequest({ ...input, history: [message], stepBudget: "" }).body).toBe(body);
+  });
+
   test("composeLeadRequest keeps earlier step stamps byte-identical across steps 1–3 on Anthropic and OpenRouter while preserving caching", () => {
     const tools = [
       { name: "find_tools", description: "find", inputSchema: { type: "object" } },

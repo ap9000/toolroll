@@ -308,6 +308,7 @@ struct LeadMessageRow: View {
     var answer: String = ""
     var account: String = ""
     var leadName: String = "Lead"
+    var senderInk: Color? = nil
     var wide: Bool = false
     var delivery: LeadDeliveryStatus? = nil
     var canTakeBack: Bool = false
@@ -362,7 +363,14 @@ struct LeadMessageRow: View {
     }
 
     @ViewBuilder private var cardsAndQuestion: some View {
-        ForEach(message.cards.filter { $0.taskMention == nil }) { card in
+        let told = message.cards.compactMap { card in card.sent.map { LeadSentCard(id: card.id, sent: $0, stopped: card.crew?.stopped == true) } }
+        if !told.isEmpty {
+            LeadSentList(told, open: onOpenLink.map { open in
+                { task in if let link = message.cards.first(where: { $0.sent?.task == task })?.links.first { open(link) } }
+            })
+            .buttonStyle(KitButtonStyle(compact: true))
+        }
+        ForEach(message.cards.filter { $0.taskMention == nil && $0.sent == nil }) { card in
             if let view = card.card {
                 LeadInformationView(card: view) { button in
                     let link = card.links.first { $0.href == button.path }
@@ -372,11 +380,13 @@ struct LeadMessageRow: View {
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else if card.workflow == true, card.state == "pending", let workflowLabel {
                 workflowLabel(card)
+            } else if let change = card.crew, let said = card.said {
+                CrewChangeLine(said, change: change, open: onOpenLink.map { open in { _ in if let link = card.links.first { open(link) } } })
             } else {
                 leadCardView(card)
             }
         }
-        let mentions = message.cards.compactMap(\.taskMention)
+        let mentions = message.cards.filter { $0.sent == nil }.compactMap(\.taskMention)
         if !mentions.isEmpty {
             LeadTaskRows(mentions, open: { item, prominent in
                 if let onOpenTask {
@@ -402,7 +412,7 @@ struct LeadMessageRow: View {
             Text(message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName))
                 .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
                 .tracking(-0.1)
-                .foregroundStyle(ToolrollPalette.ink)
+                .foregroundStyle(senderInk ?? ToolrollPalette.ink)
             if let sentAt {
                 Text(Self.clock.string(from: sentAt))
                     .font(.system(size: 11))
@@ -416,7 +426,7 @@ struct LeadMessageRow: View {
         if message.isOperator {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
             VStack(alignment: .trailing, spacing: 4) {
-                if let receipt = message.setup?.receipt {
+                if let receipt = message.crew?.receipt ?? message.setup?.receipt {
                     Text(receipt).font(.footnote).foregroundStyle(ToolrollPalette.muted)
                 }
                 LeadOperatorBubble(

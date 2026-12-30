@@ -13,7 +13,8 @@
  */
 import type { Store } from "./store.js";
 import { programEnv } from "./program-folders.js";
-import { hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
+import { answerTo, askingFirst } from "./asked-first.js";
+import { askAboutLeases, hostedLeaseHeld, hostIdentityKey, runOccupancyProblem } from "./host-custody.js";
 import { spawn, type SpawnOptions } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -246,6 +247,7 @@ export type RunAdoptionContext = {
     evidenceRoot?: string;
     partIndex?: number;
     partTotal?: number;
+    shownLessons?: number[];
     checkout?: string;
     repo?: string;
     sourceHead?: string;
@@ -502,6 +504,12 @@ export async function pruneStartupRunHosts(stateDir: string, store: Store, clock
   if (!gated()) pruneCensus(stateDir, store, clock(), census);
 }
 
+/** Pruning and runtime switches can record exits only after they recheck the run under the lock. */
+export function askAboutRunOccupancy(store: Store, runId: number, now: Date): void {
+  store.goneRunProcesses(runId, now);
+  runOccupancyProblem(store, runId, now, 0);
+}
+
 function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostCensus): number {
   if (census.status !== "ok") return 0;
   const livePidSet = new Set(census.livePids);
@@ -509,16 +517,24 @@ function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostC
   for (const rec of census.records) {
     // Never unlink a pointer whose host PID is still live in the census or not positively proven gone.
     if (livePidSet.has(rec.pid) || !verifyHostProcessGone(rec.pid, rec.started)) continue;
-    store.transact(() => {
+    // Asked with the database free: a host or a process that has ended stays ended, and the record is compared again below.
+    const inspect = () => answerTo(() => ["run host", stateDir, rec.runId, hostIdentityKey(rec)], () => inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined));
+    const launched = () => store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`) !== undefined
+      || store.serviceCursor(`host-reserved:${rec.runId}`) !== 0;
+    const ask = (): void => {
+      const run = store.getRun(rec.runId);
+      if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
+      if (launched()) askAboutLeases(store, [rec.leaseId], now);
+      else { inspect(); askAboutRunOccupancy(store, rec.runId, now); }
+    };
+    askingFirst(store.handle, ask, () => store.transact(() => {
       const run = store.getRun(rec.runId);
       if (!run || run.outcome === null || run.leaseId !== rec.leaseId) return;
       const key = hostIdentityKey(rec);
-      const hasLaunch = store.handle.prepare("SELECT 1 FROM housekeeping_cursor WHERE key=?").get(`run_launch:${rec.runId}`) !== undefined
-        || store.serviceCursor(`host-reserved:${rec.runId}`) !== 0;
-      if (hasLaunch) {
+      if (launched()) {
         if (!store.serviceCursor(`host-sealed:${rec.runId}:${key}`) || hostedLeaseHeld(store, rec.leaseId, now)) return;
       } else {
-        const inspected = inspectRunHost(stateDir, rec.runId, undefined, store.databaseFile() ?? undefined);
+        const inspected = inspect();
         if (inspected.status === "alive" || inspected.status === "storage-error") return;
         if (inspected.status === "unsupported-version" && inspected.hostGone !== true) return;
         if (runOccupancyProblem(store, rec.runId, now) !== null) return;
@@ -530,7 +546,7 @@ function pruneCensus(stateDir: string, store: Store, now: Date, census: RunHostC
       if (current.hostDir !== rec.hostDir || current.leaseId !== rec.leaseId || hostIdentityKey(current) !== key) return;
       rmSync(path);
       removed++;
-    });
+    }));
   }
   return removed;
 }

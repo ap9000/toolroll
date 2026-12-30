@@ -11,6 +11,22 @@ typealias StatusGlyph = ToolrollSharedUI.StatusGlyph
 @Observable
 final class ToolrollAppearance: @unchecked Sendable {
     static let shared = ToolrollAppearance()
+    #if DEBUG
+    private static let launchScheme: String? = {
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--scheme"), i + 1 < args.count, ["auto", "light", "dark"].contains(args[i + 1]) else { return nil }
+        return args[i + 1]
+    }()
+    #endif
+
+    @MainActor var preferredScheme: ColorScheme? {
+        #if DEBUG
+        // A paired Mac replaces the preview on connection. Keep the requested lighting local to this launch.
+        if let scheme = Self.launchScheme { return scheme == "auto" ? nil : scheme == "dark" ? .dark : .light }
+        #endif
+        return model.value.colorScheme
+    }
+
     @MainActor static let current: AppearanceModel = {
         let model = AppearanceModel()
         #if DEBUG
@@ -21,8 +37,8 @@ final class ToolrollAppearance: @unchecked Sendable {
             pref.select(choice)
             overridden = true
         }
-        if let i = args.firstIndex(of: "--scheme"), i + 1 < args.count, ["auto", "light", "dark"].contains(args[i + 1]) {
-            pref.scheme = args[i + 1]
+        if let launchScheme {
+            pref.scheme = launchScheme
             overridden = true
         }
         if overridden { model.preview(pref) }
@@ -30,10 +46,6 @@ final class ToolrollAppearance: @unchecked Sendable {
         return model
     }()
     @MainActor var model: AppearanceModel { Self.current }
-    static let swipeToDecideStorageKey = "appearance.swipeToDecide.v1"
-    var swipeToDecide = UserDefaults.standard.bool(forKey: swipeToDecideStorageKey) {
-        didSet { UserDefaults.standard.set(swipeToDecide, forKey: Self.swipeToDecideStorageKey) }
-    }
 
     @MainActor func synchronize(_ app: CompanionAppState) async {
         guard !app.usesDemoData, app.activeMacID != nil else { return }
@@ -150,7 +162,7 @@ struct StaleDataBanner: View {
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
                     .accessibilityHidden(true)
-                Text(lastUpdated.map { "Cached · last updated \(RelativeTime.ago($0, now: context.date))" } ?? "Showing cached data from last visit")
+                Text(lastUpdated.map { "May be out of date · last updated \(RelativeTime.ago($0, now: context.date))" } ?? "May be out of date")
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.ink)
             }

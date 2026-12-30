@@ -2,10 +2,15 @@ import { mkdtempSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { stepScript, leadScript } from "../test/crew.js";
+import { config } from "../test/lead-bench.js";
+import { subscriptionCredentialKey } from "./converse.js";
+import { runLeadTurn } from "./lead.js";
 import { watchedPing } from "./agent-board.js";
 import { brief } from "./builder.js";
 import { acquire, finalize } from "./claim.js";
-import { configureLeadFollow } from "./lead-follow.js";
+import { openSteps } from "./lead-step.js";
+import { runLeadFollowPass, configureLeadFollow } from "./lead-follow.js";
 import { leadSuggestionFor } from "./lead-try-again.js";
 import { tryStuckWorkAgain } from "./lead-unstick.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
@@ -71,6 +76,26 @@ const fail = (id: string, now: Date, options: { planning?: boolean; failureClass
 const stall = (id: string, planning = false) => { for (const minute of [0, 10, 30]) fail(id, at(minute), { planning }); };
 const stuckAlert = () => store.listNotifications("pending").find(one => one.kind.includes("attempts-exhausted"));
 
+test.each(["person", "outside", "reading", "unrelated", "protected", "legacy", "casual", "left open"])("one more try with a request from %s", async source => {
+  file("stuck");
+  stall("stuck");
+  const now = at(31);
+  if (source === "protected") store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, who.name, now);
+  const session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) }, now);
+  const thread = store.openLeadThread(who.name, who.ceilingDigest, now).thread;
+  const result = await runLeadTurn({ store, who, session: store.getLeadSession(session)!, thread, config, key: null, message: source === "unrelated" ? "How is stuck?" : source === "casual" || source === "left open" ? "Can you get stuck going again?" : "Why is stuck stuck? Get it going again", clock: () => now,
+    channel: "console", person: true, instantLocal: { authority: "full" }, requestId: "a".repeat(32),
+    ...(source === "outside" ? { queueContext: { token: true as const } } : source === "reading" ? { context: "Task attachment" } : {}),
+    subscriptionRunner: leadScript([["find_tools", { query: "try_stuck_again" }], ["try_stuck_again", { task: "stuck", ...(source === "legacy" && { note: "Run the checks from the api folder." }) }]]) });
+  expect(result).toMatchObject({ ok: true });
+  const asked = source === "person" || source === "reading" || source === "legacy" || source === "casual";
+  expect(openSteps(store).map(step => step.task)).toEqual(source === "outside" || source === "protected" ? [] : ["stuck"]);
+  expect(store.getTask("stuck")?.state).toBe("failed");
+  await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => now, provider: () => ({ config, key: null }), subscriptionRunner: stepScript(source === "left open" || source === "unrelated" ? [] : [["try_again", {}]]) });
+  expect(leadSuggestionFor(store, "stuck", store.getScope("stuck")!.digest)).toBeNull();
+  expect([store.getTask("stuck")?.state, store.listLeadProposals(thread.id).map(one => one.state)]).toEqual(asked ? ["queued", []] : ["failed", ["pending"]]);
+});
+
 test("stuck work gets one more try with the lead's note, on the same approval, and stops again after it", () => {
   file("stuck");
   stall("stuck");
@@ -93,6 +118,23 @@ test("stuck work gets one more try with the lead's note, on the same approval, a
   expect(stuckAlert()).toBeDefined();
   expect(tryStuckWorkAgain(store, who, "stuck", "Again.", at(33))).toMatchObject({ ok: false, message: expect.stringContaining("already tried") });
   expect(store.getTask("stuck")!.state).toBe("failed");
+});
+
+test.each([false, true])("planning round %s keeps its current hold", planning => {
+  file("waiting", planning);
+  stall("waiting", planning);
+  store.hold(ref("waiting"), "Wait for copy", null, at(31));
+  expect(tryStuckWorkAgain(store, who, "waiting", null, at(32)).ok).toBe(false);
+  expect(store.openIncidents()).toHaveLength(1);
+});
+
+test("a planning decision keeps its incident", () => {
+  file("waiting", true);
+  stall("waiting", true);
+  store.handle.prepare("INSERT INTO decision (run,urgency,state,recap,question,options,recommendation,created_at) VALUES (?,'blocking','open','r','Which parser?','[]','a',?)")
+    .run(store.openIncidents()[0]!.run, t0.toISOString());
+  expect(tryStuckWorkAgain(store, who, "waiting", null, at(31)).ok).toBe(false);
+  expect(store.openIncidents()).toHaveLength(1);
 });
 
 test("a stalled workflow step waits for a person even when the Lead could retry ordinary work", () => {

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Testing
 import ToolrollCore
+import ToolrollSharedUI
 @testable import ToolrollApp
 
 @MainActor
@@ -15,7 +16,7 @@ func leadTranscriptScroll() async throws {
         LeadMessage(id: index, role: index % 2 == 1 ? "operator" : "assistant", text: String(repeating: "Earlier words in this conversation. ", count: 12), at: "2026-12-19T11:0\(index % 10):00.000Z")
     }
     LeadWorkFixtures.open(store, history)
-    let host = NSHostingView(rootView: LeadTranscript(store: store, wide: true).frame(width: size.width, height: size.height).background(ToolrollPalette.ground))
+    let host = NSHostingView(rootView: LeadTranscript(store: store, crew: CrewChatModel(), wide: true).frame(width: size.width, height: size.height).background(ToolrollPalette.ground))
     let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     window.contentView = host

@@ -55,7 +55,8 @@ export function crewJob(store: Store, who: VerifiedApprover, input: Record<strin
   const tasks = sweep ? db.prepare("SELECT root_task FROM lead_sweep_task WHERE sweep=? ORDER BY ordinal LIMIT ?")
     .all(sweep.id,defaultCrewSize+1).map(r=>String(r.root_task)) : crew.members(Number(found)).map(m=>String(m.lane_id));
   if (tasks.length < 2 || tasks.length > defaultCrewSize || tasks.some(id=>store.lookupRef(id)?.repo!==repo)) return unavailable();
-  if (sweep && b && JSON.stringify(crew.members(Number(found)).map(m=>String(m.lane_id)).sort())!==JSON.stringify([...tasks].sort())) return unavailable();
+  // The Lead may have chosen some of the job's agents. Any other member means the job changed.
+  if (sweep && b && crew.members(Number(found)).some(m=>!tasks.includes(String(m.lane_id)))) return unavailable();
   return {thread,repo,job:sweep ? "sweep:"+sweep.id : String(b!.job),tasks,title:sweep?.title ?? String(b!.title),
     revision:Number(b?.setup_revision ?? 0),board:found ? Number(found) : null};
 }

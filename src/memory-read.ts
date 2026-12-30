@@ -7,6 +7,7 @@ import { currentKnowledge } from "./project-knowledge.js";
 import { acceptedIdentities, lessonOf } from "./project-learning.js";
 import { ftsQuery, verifiedMemoryDecision, type Decision, type MemoryHit } from "./project-memory.js";
 import { asReadOnlyRequest } from "./read-only-request.js";
+import { learningOn } from "./review-lessons.js";
 import type { Store } from "./store.js";
 
 function identities(store: Store, repo: string): Set<string> {
@@ -52,13 +53,13 @@ export function readSnapshotState(store: Store, repo: string, includeKnowledge =
   const decisions = window.decisions.reverse();
   let truncated = window.truncated;
   const lessons: { id: number; observation: string; action: string }[] = [];
-  const policy = category !== "all" && category !== "lesson" ? null : store.handle.prepare("SELECT identity, enabled FROM learning_policy WHERE repo=?").get(repo);
-  if (policy?.["enabled"] === 1 && accepted.has(String(policy["identity"]))) {
+  const policy = category !== "all" && category !== "lesson" ? false : learningOn(store, repo, accepted);
+  if (policy) {
     // Read standing with the lesson in one SQLite snapshot. Use the same
     // grant decoder and folder gate as Store.accountCanAccess.
     const rows = store.handle.prepare(`SELECT l.*, a.projects_json FROM project_lesson l
       JOIN approver a ON a.name=l.adopted_by AND a.revoked_at IS NULL AND a.role='approver'
-      WHERE l.repo=? AND l.status='adopted' AND l.identity IN (SELECT value FROM json_each(?))
+      WHERE l.repo=? AND l.status='adopted' AND json_extract(l.payload,'$.form') IS NULL AND l.identity IN (SELECT value FROM json_each(?))
       AND ${accountReachesSql("a", "l.repo")}
       AND (l.id, l.adopted_by) IN (SELECT lesson, actor FROM learning_event WHERE repo=? AND action IN ('adopt','readopt'))
       ORDER BY l.id DESC LIMIT ?`).all(repo, JSON.stringify([...accepted]), repo, SNAPSHOT_LIMIT + 1);

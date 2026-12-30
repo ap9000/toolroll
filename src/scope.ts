@@ -19,7 +19,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { currentLocalOwner, LOCAL_PASSWORD_ACTS, localModeOn, localOwnerInFlight, localOwnerRefusal, localOwnerStandsNow, type LocalOwnerAct, type LocalTransport } from "./local-owner.js";
 import { projectAuthority } from "./project-access.js";
 import { activeRemote, remoteWords } from "./remote-run.js";
-import { claimActor, currentActor } from "./actor.js";
+import { claimActor, currentActor, validAccountName } from "./actor.js";
 import { parseGrokToken, parseLeadToken } from "./api-tokens.js";
 import { isAcpProfile, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
 import { levelOfProfile } from "./policy.js";
@@ -1139,7 +1139,7 @@ export function proposeGuarded(
  */
 export type AddApproverResult =
   | { ok: true; name: string; token: string; bootstrap: boolean; chosen: boolean }
-  | { ok: false; reason: "not-an-approver" | "weak-password" };
+  | { ok: false; reason: "not-an-approver" | "weak-password" | "invalid-name" };
 
 export function addApprover(
   store: Store,
@@ -1184,6 +1184,7 @@ export function addApprover(
     }
   }
 
+  if (!validAccountName(name) && store.accountOf(name) === null) return { ok: false, reason: "invalid-name" };
   if (password !== undefined) {
     store.saveApprover(name, hashPassword(password), now, mutation);
     return { ok: true, name, token: password, bootstrap, chosen: true };

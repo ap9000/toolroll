@@ -5,6 +5,7 @@
  * stale form writes nothing; a Passwordless session passes with no password; a switch applies exactly the diff it
  * showed. An identity-provider re-check is proved the same way, through the shared prover, and reaches the same write.
  */
+import { recordCatalog } from "./model-catalog.js";
 import { astra, leadModels } from "../test/lead-effort.js";
 import { leadConfigFor, saveSubscriptionLead } from "./project-lead.js";
 import { serverRequest } from "../test/server-request.js";
@@ -76,11 +77,26 @@ test("Lead effort belongs to one model and scope, with a fresh operator proof an
   const read = async (scope: string) => JSON.parse((await serverRequest(server, "/engine/models?lead=1&scope=" + encodeURIComponent(scope), { host, cookie })).body).lead;
   const provider = "codex-subscription", lead = provider + "|" + astra;
   const now = new Date("2026-12-27T12:00:00Z");
+  recordCatalog(store, [{ source: "codex", id: astra, name: "Astra", inputUsd: 1, outputUsd: 4,
+    context: null, tools: true, releasedAt: null }], now);
+  const label = astra + " · $1 / $4 per 1M tokens";
+  const roles = async (suffix: string) => {
+    const reply = await serverRequest(server, "/engine/models" + suffix, { host, cookie });
+    return (JSON.parse(reply.body) as { roles: { choices: { models: { value: string; label: string; name?: string }[] }[] }[] })
+      .roles.flatMap(role => role.choices.flatMap(choice => choice.models));
+  };
+  const original = await roles("");
+  expect(original).toContainEqual({ value: astra, label });
+  const named = await roles("?names=1");
+  expect(named).toContainEqual({ value: astra, label, name: astra });
+  expect(named.map(({ value, label }) => ({ value, label }))).toEqual(original);
   for (const scope of [INSTALLATION_SCOPE, repo]) {
     const project = scope === repo ? repo : null;
     const initial = await read(scope);
     expect(initial.catalog.find((one: { provider: string }) => one.provider === provider).options).toContainEqual(
-      expect.objectContaining({ value: astra, efforts: ["low", "high", "persistent"] }));
+      { value: astra, label, name: astra, efforts: ["low", "high", "persistent"] });
+    expect(initial.catalog.find((one: { provider: string }) => one.provider === provider).options).toContainEqual(
+      expect.objectContaining({ value: "gpt-6.2-astra", earlier: true, efforts: ["high"] }));
     const save = (digest: string, effort: string, proof = password, pair = lead) => post({ cookie }, "/settings/models/agent",
       new URLSearchParams({ csrf, scope, digest, lead: pair, "lead-effort": effort, password: proof }));
     expect((await save(initial.digest, "persistent", "")).location).toContain("problem=");

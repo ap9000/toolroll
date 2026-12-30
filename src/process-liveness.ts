@@ -1,4 +1,5 @@
 import { execEngineLivenessSync } from "./engine-launch.js";
+import { answerTo } from "./asked-first.js";
 
 type HistoricalWitness = { observedAt: unknown; finishedAt: unknown; exitedAt?: unknown };
 
@@ -6,6 +7,9 @@ type HistoricalWitness = { observedAt: unknown; finishedAt: unknown; exitedAt?: 
 function darwinProvenReused(pid: number, group: boolean, witness: HistoricalWitness | undefined): boolean {
   if (process.platform !== "darwin" || witness === undefined) return false;
   if (typeof witness.observedAt !== "string" || typeof witness.finishedAt !== "string") return false;
+  // A process counts as newer only when it was born in a whole second after the finish (liveness.rs proven_newer_birth_at).
+  // For a run ending right now there is none yet, so there is nothing to ask.
+  if (Math.floor(Date.now() / 1000) * 1000 <= Date.parse(witness.finishedAt)) return false; // wall-clock: compared with the birth times the OS keeps
   const args = [
     "darwin-reused",
     "--pid", String(pid),
@@ -14,7 +18,8 @@ function darwinProvenReused(pid: number, group: boolean, witness: HistoricalWitn
     "--finished", witness.finishedAt,
     ...(typeof witness.exitedAt === "string" ? ["--exited", witness.exitedAt] : []),
   ];
-  return execEngineLivenessSync<{ reused?: boolean }>(args)?.reused === true;
+  // "Gone" never becomes false for one saved process; "may still run" only makes a save wait for the next look.
+  return answerTo(() => args, () => execEngineLivenessSync<{ reused?: boolean }>(args)?.reused === true);
 }
 
 /** Read-only checks of retained process witnesses. Saved PIDs authorize no

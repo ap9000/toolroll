@@ -418,20 +418,30 @@ export function safeReturn(raw: string | null | undefined): string {
   return raw;
 }
 
-/**
- * The destination a sign-in returns to (a phone's deep link to an exact
- * task or result): `safeReturn`, then narrower still — never the sign-in,
- * sign-up, join or sign-out roads themselves (a loop, or a token in a
- * path), never an encoded second scheme or host once the browser decodes
- * it, never a query key that could carry a secret, and never a region
- * fetch (`?fragment=`), which is a piece of a page and not a place to
- * land. Only the app's own pages qualify: the task lens, the chat, the
- * work and board views, and the fixed control destinations a phone
- * button can name, and a Settings change document (`/settings/change/<section>`, the page an
- * identity-provider re-check returns to). Nothing here is a second redirect framework: one
- * same-site path, or "/". A Page's copied link (`/canvas/<slug>?project=&option=`) lands on it after sign-in.
- */
+// Keep existing deep links, including aliases and the provider's authorization page.
 const LOGIN_RETURN_PAGES = /^\/(oauth\/authorize|t\/[^/]+|r\/[1-9]\d*|canvas\/[a-zA-Z0-9_-]{1,100}|code(?:\/[a-f0-9]{32}(?:\/ship)?)?|review|chat|tasks|work|board|projects|routines|recipes|fleet|settings(\/[a-z-]+|\/change\/[a-z-]+)?|mode)$/;
+
+// Reuse the router's exact bounds and precedence. A browser GET alone can also be a download,
+// a live read or an approval ceremony, so new destinations must be chosen explicitly.
+const WORKSPACE_RETURN_ROUTES = new Set([
+  "flows.page", "flow.page", "flows.new", "flows.gallery", "kits", "kit.page", "subagents", "subagent.page",
+  "recipes.run", "recipes.start", "recipes.new", "recipes.edit", "recipes.from-task", "recipes.preview",
+  "projects.browse", "projects.pick", "projects.github", "projects.project", "projects.map", "projects.flaky",
+  "roadmap.page", "roadmap.item", "library.page", "search", "archive.page", "tasks.archive", "tasks.new",
+  "direct-chat.page-list", "direct-chat.page", "decision.page", "sweep.page", "agents", "people.page",
+  "spend", "ledger", "welcome", "menu", "caps", "control", "control.connection", "settings.whats-new",
+]);
+
+function workspaceReturn(url: URL, decodedPath: string): boolean {
+  if (url.searchParams.has("format")) return false;
+  const route = matchRoute("GET", url.pathname, "console");
+  if (!route?.callers.includes("cookie")) return false;
+  if (decodedPath !== url.pathname && matchRoute("GET", decodedPath, "console")?.id !== route.id) return false;
+  if (route.id === "task.evidence") return url.searchParams.get("print") === "1";
+  return WORKSPACE_RETURN_ROUTES.has(route.id);
+}
+
+/** A same-site document only. Never return through a sign-in loop, a fragment fetch or a secret query. */
 export function loginReturn(raw: string | null | undefined): string {
   const safe = safeReturn(raw);
   if (safe === "/" || /^\/\?alert=[1-9]\d{0,14}$/.test(safe)) return safe;
@@ -449,7 +459,7 @@ export function loginReturn(raw: string | null | undefined): string {
     return "/";
   }
   if (/^\/\/|\\|[\r\n\t\u0000-\u001f]/.test(decodedPath) || /^\/(login|logout|signup|join)(\/|$)/.test(decodedPath)) return "/";
-  if (!LOGIN_RETURN_PAGES.test(decodedPath) || parsed.searchParams.has("fragment")) return "/";
+  if (parsed.searchParams.has("fragment") || (!LOGIN_RETURN_PAGES.test(decodedPath) && !workspaceReturn(parsed, decodedPath))) return "/";
   for (const key of [...parsed.searchParams.keys()]) {
     if (/token|password|secret|csrf|code|key|auth/i.test(key)) parsed.searchParams.delete(key);
   }

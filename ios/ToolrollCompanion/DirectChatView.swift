@@ -315,7 +315,7 @@ struct DirectChatView: View {
                             if unlocked {
                                 Text(info.title).font(.headline).lineLimit(1)
                             } else {
-                                ThreadBreadcrumbView(project: info.project, title: info.title, subtitle: rails.line, compact: true)
+                                ThreadBarTitle(mark: info.agent.lowercased(), title: info.title, details: [info.project, rails.line])
                                     .frame(minHeight: 44)
                                     .contentShape(Rectangle())
                             }
@@ -327,7 +327,7 @@ struct DirectChatView: View {
                     } else if unlocked {
                         Text(info.title).font(.headline).lineLimit(1)
                     } else {
-                        ThreadBreadcrumbView(project: info.project, title: info.title, subtitle: subtitleAgent(for: info), compact: true)
+                        ThreadBarTitle(mark: info.agent.lowercased(), title: info.title, details: [info.project, subtitleAgent(for: info)])
                     }
                 }
             }
@@ -730,7 +730,7 @@ struct DirectChatView: View {
                         Color.clear.frame(height: 9).id("end")
                     }
                 }
-                .padding(.horizontal, 16)
+                .pageGutter()
                 .padding(.top, 18)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))

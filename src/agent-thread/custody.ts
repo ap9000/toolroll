@@ -355,6 +355,8 @@ export const defaultCustodyIO = (): CustodyIO => realCustodyIO(currentBootId);
 export type FlexibleLaunchMeta = { provider: FlexibleAgentProvider; level: FlexibleLevel; turn: string | null; holder: string };
 export function recordSpawning(store: Store, input: { thread: string; meta: FlexibleLaunchMeta; fenceDigest: string; bootId: string | null; clock?: FlexibleClock }): { id: string; marker: string } {
   const id = randomBytes(16).toString("hex"), marker = randomBytes(16).toString("hex");
+  // The first lookup probes the OS. The process keeps that identity, including an unknown result.
+  currentMachineId();
   store.transact(() => {
     store.handle.prepare("INSERT INTO flexible_thread_launch (id, thread, turn, provider, level, fence_digest, holder, host, machine_id, boot_id, marker, state, started_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'spawning', ?)").run(id, input.thread, input.meta.turn, input.meta.provider, input.meta.level, input.fenceDigest, input.meta.holder, hostname(), currentMachineId(), input.bootId, marker, (input.clock ?? (() => new Date()))().toISOString());
   });

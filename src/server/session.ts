@@ -168,6 +168,27 @@ export class PersistentSessions extends Map<string, Session> {
     this.savedAt.set(session, Date.now());
     if (!this.db.updateWebSession({ idHash: PersistentSessions.hash(id), lastSeen: session.lastSeen, project: session.project, projectRevision: session.projectRevision, ssoAt: session.sso?.at ?? null })) super.delete(id);
   }
+  // Ordinary saves must never rebind a session. Only the password-proved reconnect may
+  // replace the exact pair it started with, and readers must keep the same session object.
+  replaceBrowserKey(session: Session, next: Pick<Session, "keyEpoch" | "keyHash">, now: number): boolean {
+    const hash = this.hashOf(session);
+    if (hash === null || !this.holds(session) || session.authority !== "full" || session.localGeneration !== null
+      || !sessionWithinLifetime(session, now) || next.keyEpoch === null || next.keyHash === null) return false;
+    const result = this.db.handle.prepare(`
+      UPDATE web_session SET key_epoch = ?, key_hash = ?, last_seen = MAX(last_seen, ?)
+      WHERE id_hash = ? AND account = ? AND csrf = ? AND role = ? AND generation = ?
+        AND authority = 'full' AND local_generation IS NULL AND created_at = ?
+        AND last_seen >= ? AND created_at >= ? AND key_epoch IS ? AND key_hash IS ?
+        AND EXISTS (SELECT 1 FROM approver WHERE name = web_session.account AND revoked_at IS NULL
+                    AND generation = web_session.generation AND role = web_session.role AND password_set = 1)
+    `).run(next.keyEpoch, next.keyHash, now, hash, session.name, session.csrf, session.role, session.generation,
+      session.createdAt, now - SESSION_IDLE_MS, now - SESSION_ABSOLUTE_MS, session.keyEpoch, session.keyHash);
+    if (Number(result.changes) !== 1) return false;
+    session.keyEpoch = next.keyEpoch;
+    session.keyHash = next.keyHash;
+    session.lastSeen = Math.max(session.lastSeen, now);
+    return true;
+  }
   /** Whether this exact session is still saved in the database (ended from another process, it isn't): read at the act. */
   savedNow(session: Session): boolean { const hash = this.hashOf(session); return hash !== null && resultReaderOf(this.db).webSession(hash) !== null; }
   /** Whether this cookie's session is still saved (one ended in another process is not). */

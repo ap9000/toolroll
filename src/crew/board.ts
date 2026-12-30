@@ -1,8 +1,10 @@
+import { handedOut, SHOWN_AS_MESSAGE, standsInChat } from "./copy.js";
 import { createHash } from "node:crypto";
 import { CREW_LIMITS as L, CREW_KINDS, CrewPostInputSchema, type CrewAuthor, type CrewOverlap, type CrewPort, type CrewPost, type CrewPostInput, type CrewPosted, type CrewRead, type CrewRefusal } from "../contracts/crew.js";
 import { hasDisguisedText, hasForbiddenControls } from "../decision.js";
 import { historyIncludesProject } from "../principal.js";
 import { carriesKey } from "../secret-shapes.js";
+import { publicChatText } from "../chat-display.js";
 import type { Store } from "../store.js";
 import { notifyWaiters } from "./wait.js";
 
@@ -36,7 +38,7 @@ export class Crew implements CrewPort {
       const lead = this.db.prepare("SELECT lead FROM team_conversation WHERE thread=?").get(thread)?.lead ?? `lead:${thread}`;
       const title = "sweep" in job ? this.store.getSweep(job.sweep)?.title : job.title;
       this.db.prepare("INSERT OR IGNORE INTO crew_board(lead_thread_id,repo,job,card,created_at,lead_key,title) VALUES(?,?,?,?,?,?,?)")
-        .run(thread, repo, name, "card" in job ? job.card : null, now.toISOString(), feedKey(owner,String(lead)), title?.slice(0,200) || ("card" in job ? `Workflow ${job.card}` : `Job ${job.sweep}`));
+        .run(thread, repo, name, "card" in job ? job.card : null, now.toISOString(), feedKey(owner,String(lead)), publicChatText(title ?? "", 200) || ("card" in job ? `Workflow ${job.card}` : `Job ${job.sweep}`));
       const row = this.db.prepare("SELECT id,seq FROM crew_board WHERE lead_thread_id=? AND job=? AND repo=?").get(thread, name, repo);
       if (!row) throw Error("This job belongs to another conversation.");
       const members = this.members(Number(row.id)).map(m=>String(m.lane_id));
@@ -55,6 +57,21 @@ export class Crew implements CrewPort {
         SELECT id FROM lead_proposal WHERE state='pending' AND kind='action' AND json_extract(payload_json,'$.operation')='crew_enable'
           AND thread=? AND json_extract(payload_json,'$.state.job')=? LIMIT 1)`).run(now.toISOString(),job.lead_thread_id,job.job);
     });
+  }
+
+  /** Takes these agents out of the chat. What they posted stays; their reserved files are free again. */
+  leave(board: number, tasks: readonly string[]) {
+    this.store.transact(() => {
+      for (const task of tasks) this.db.prepare("DELETE FROM crew_member WHERE board_id=? AND lane_id=?").run(board, task);
+    });
+  }
+
+  /** The agents' tasks that a message with these fields reaches: everyone in the chat, or the two sides of a private thread. */
+  reached(board: number, message: { toLane?: string | null | undefined; replyTo?: number | null | undefined }): string[] {
+    const root = message.replyTo ? this.db.prepare(`SELECT r.to_lane,r.author,r.claim_state FROM crew_post p JOIN crew_post r ON r.id=COALESCE(p.thread_root_id,p.id)
+      WHERE p.board_id=? AND p.id=?`).get(board, message.replyTo) : undefined;
+    const only = root?.to_lane && !standsInChat(root.claim_state) ? [String(root.to_lane), laneOf(parseAuthor(root))] : message.toLane ? [message.toLane] : null;
+    return this.members(board).map(member => String(member.lane_id)).filter(task => !only || only.includes(task));
   }
 
   members(board: number) {
@@ -122,7 +139,19 @@ export class Crew implements CrewPort {
       WHERE post_id=? AND released_at IS NULL AND expires_at>? AND lease_generation=? LIMIT 20`)
       .all(post.id, now.toISOString(), this.lease(post.board,post.author.lane,now)?.lease_generation ?? -1).map(r => String(r.path)) : [];
     const replies = post.threadRoot ? 0 : this.db.prepare("SELECT seq FROM crew_post WHERE board_id=? AND thread_root_id=? LIMIT 51").all(post.board,post.id).length;
-    return { ...post, activeFiles, replies };
+    const request = post.author.kind === "lane" && (post.kind === "failure" || (post.kind === "question" && post.toLane === null));
+    return { ...post, activeFiles, replies, ...(request && { settled: this.settled(post) }) };
+  }
+
+  private settled(post: CrewPost): boolean {
+    // The feed and the reply count are both capped. Seek the thread and the author separately, from this post on.
+    const answer = this.db.prepare(`SELECT 1 FROM crew_post p INDEXED BY crew_thread
+      WHERE p.board_id=? AND p.thread_root_id=? AND p.seq>? AND json_extract(p.author,'$.kind') IN ('person','lead')
+      AND NOT ${SHOWN_AS_MESSAGE} LIMIT 1`).get(post.board, post.threadRoot ?? post.id, post.seq);
+    if (answer) return true;
+    return !!this.db.prepare(`SELECT 1 FROM crew_post p INDEXED BY crew_rate
+      WHERE p.board_id=? AND p.author=? AND p.created_at>=? AND p.seq>? AND p.kind NOT IN ('status','control')
+      AND NOT ${SHOWN_AS_MESSAGE} LIMIT 1`).get(post.board, JSON.stringify(post.author), post.at, post.seq);
   }
 
   view(r: Row): CrewPost {
@@ -131,7 +160,17 @@ export class Crew implements CrewPort {
       threadRoot: r.thread_root_id as number | null, toLane: r.to_lane as string | null, files: JSON.parse(String(r.files_json)), body: String(r.body), at: String(r.created_at), overlaps };
   }
 
+  /** Whoever isn't a person has what it reads here, so a message to everyone among it can't be taken back any more. */
   read(board: number, reader: CrewAuthor, after: number, limit: number, filter?: Parameters<CrewPort["read"]>[4]): CrewRead {
+    if (reader.kind === "person") return this.page(board, reader, after, limit, filter);
+    return this.store.transact(() => {
+      const page = this.page(board, reader, after, limit, filter);
+      handedOut(this.store, board, page.posts.map(post => post.seq));
+      return page;
+    });
+  }
+
+  private page(board: number, reader: CrewAuthor, after: number, limit: number, filter?: Parameters<CrewPort["read"]>[4]): CrewRead {
     const empty = { posts: [], next: after, skipped: 0 };
     if (!Number.isSafeInteger(after) || !Number.isSafeInteger(limit) || limit <= 0 || !this.access(board, reader)?.enabled) return empty;
     const size = Math.min(limit, reader.kind==="person" ? L.page : L.wakePosts), lane = laneOf(reader);
@@ -168,8 +207,9 @@ export class Crew implements CrewPort {
     return { posts, next: posts.at(-1)?.seq ?? after, skipped: rows.length-posts.length };
   }
 
-  /** `everyone`: a message that names nobody is handed to each agent, whatever it subscribed to. Never for an agent's own. */
-  post(board: number, author: CrewAuthor, input: CrewPostInput, key: string, now: Date, release?: { post: number; path: string }, everyone = author.kind === "person"): CrewPosted {
+  /** `everyone`: a message that names nobody is handed to each agent, whatever it subscribed to. Never for an agent's own.
+   * `all`: the person chose everyone, so naming one of them leaves nobody out. */
+  post(board: number, author: CrewAuthor, input: CrewPostInput, key: string, now: Date, release?: { post: number; path: string }, everyone: boolean | "all" = author.kind === "person"): CrewPosted {
     const parsed = CrewPostInputSchema.safeParse(input);
     if (!parsed.success || !key.trim() || key.length > 200) return deny("invalid");
     const { kind, files, body, replyTo } = parsed.data;
@@ -195,8 +235,10 @@ export class Crew implements CrewPort {
       if (lane && this.db.prepare("SELECT 1 FROM crew_post WHERE board_id=? AND author=? AND created_at>? LIMIT 1 OFFSET ?")
         .get(board, by, new Date(now.getTime() - 60_000).toISOString(), L.postsPerMinute - 1)) return deny("rate-limited", "Wait a minute before sending more messages.");
       const get = (id: unknown) => this.db.prepare("SELECT * FROM crew_post WHERE board_id=? AND id=?").get(board, id);
-      const parent = replyTo ? get(replyTo) : undefined, root = parent?.thread_root_id ? get(parent.thread_root_id) : parent;
-      if (replyTo && (!root || !parent)) return deny("unknown-post");
+      const parent = replyTo ? get(replyTo) : undefined, first = parent?.thread_root_id ? get(parent.thread_root_id) : parent;
+      // A post that shows as a message or a card has no thread in the chat, so an answer to it stands by itself (everyone.ts).
+      const root = standsInChat(first?.claim_state) ? undefined : first;
+      if (replyTo && !first) return deny("unknown-post");
       let audience: (string | null)[] = [];
       if (root?.to_lane) {
         if (lane && publicOnly(parseAuthor(root))) return deny("invalid", "A private reply can’t reach the sender. Send it to the whole crew.");
@@ -223,7 +265,7 @@ export class Crew implements CrewPort {
       const conflicts = paths && lane ? this.overlaps(board, lane, files, now) : [];
       this.db.prepare("UPDATE crew_board SET seq=? WHERE id=?").run(seq, board);
       const id = Number(this.db.prepare(`INSERT INTO crew_post(board_id,lead_key,seq,author,kind,thread_root_id,to_lane,body,files_json,claim_state,created_at,retry,digest)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(board, b.lead_key, seq, by, kind, root?.id ?? null, toLane, body, JSON.stringify(files), release ? JSON.stringify(release) : null, at, sha(key), digest).lastInsertRowid);
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(board, b.lead_key, seq, by, kind, root?.id ?? null, toLane, body, JSON.stringify(files), release ? JSON.stringify(release) : first && !root ? JSON.stringify({ answers: first.id }) : null, at, sha(key), digest).lastInsertRowid);
       if (claiming && lease) for (const path of files) this.db.prepare(`INSERT INTO crew_claim VALUES(?,?,?,?,?,?,NULL)
         ON CONFLICT(board_id,path,lane_id) DO UPDATE SET post_id=excluded.post_id,lease_generation=excluded.lease_generation,expires_at=excluded.expires_at,released_at=NULL`)
         .run(board, lane, path, id, lease.lease_generation, new Date(now.getTime() + 900_000).toISOString());
@@ -234,7 +276,7 @@ export class Crew implements CrewPort {
       }
       const mentions = new Set(body.match(/@[\w.:-]+/g)?.map(m => m.slice(1).replace(/[.:]$/, "")));
       const quiet = kind === "status" || /^nothing to add[.!]?$/i.test(body);
-      const all = everyone && privileged(author) && !quiet && !toLane && !members.some(m => mentions.has(String(m.lane_id)));
+      const all = privileged(author) && !toLane && (everyone === "all" || everyone && !quiet && !members.some(m => mentions.has(String(m.lane_id))));
       for (const m of members) {
         const target = String(m.lane_id);
         if (toLane && target !== toLane && target !== lane && !audience.includes(target)) continue;

@@ -1461,7 +1461,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(calls).toBe(2);
 
     // Run 4: change standing directions -> policy changed -> MUST NOT reuse!
-    addStandingDirection(store, { text: "Always verify edge cases.", scope: repoPatch.dir }, at(8));
+    addStandingDirection(store, { text: "Always verify edge cases.", scope: repoPatch.dir, by: "person" }, at(8));
     queueSameHeadRun("lease-fu-4", 9);
     const rep4 = await buildReviewPass(store, {
       runner: "worker-fu12",

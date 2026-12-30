@@ -1,3 +1,4 @@
+import { detachedWork } from "../remote-run.js";
 import { secretScrubber } from "./secret-request.js";
 import { programEnv } from "../program-folders.js";
 import { continueSaved } from "./secret-answer.js";
@@ -447,7 +448,7 @@ export class DirectChatHost {
     this.store = store; this.stateRoot = seams.stateRoot; this.now = seams.now ?? (() => new Date());
     this.custody = seams.custody ?? defaultCustodyIO(); this.bootId = seams.bootId ?? (() => currentBootId());
     this.stopGraceMs = seams.stopGraceMs ?? DEFAULT_STOP_GRACE_MS; this.custodyWaitMs = seams.custodyWaitMs ?? DEFAULT_CUSTODY_WAIT_MS; this.locateBinary = seams.locateBinary ?? (p => locateDirectChatBinary(p));
-    this.spawnTurnFn = seams.spawnTurn ?? (i => defaultSpawnTurn(this.custody, i));
+    this.spawnTurnFn = input => detachedWork(() => seams.spawnTurn ? seams.spawnTurn(input) : defaultSpawnTurn(this.custody, input));
     this.fenceTurnFn = seams.fenceTurn ?? (seams.spawnTurn === undefined ? directChatFence(store, seams.evidenceRoot ?? null) : null);
     this.acpFenceFn = seams.acpFence ?? directChatAcpFence(store, seams.evidenceRoot ?? null); this.acpTurnCommand = seams.acpTurnCommand ?? defaultAcpTurnCommand;
     this.cliFenceFn = seams.cliFence ?? directChatCliFence(store, seams.evidenceRoot ?? null);
@@ -544,14 +545,14 @@ export class DirectChatHost {
     const close = this.turnFences.get(turnId); if (close === undefined) return;
     this.turnFences.delete(turnId);
     const privateTurn = this.secretScrubbers.has(turnId);
-    this.trackCleanup(close().catch((e: unknown) => {
+    this.trackCleanup(() => close().catch((e: unknown) => {
       const said = privateTurn ? "Toolroll couldn’t finish closing this turn’s sandbox." : `Toolroll couldn't finish closing this turn's sandbox: ${e instanceof Error ? e.message : String(e)}.`;
       console.warn(`direct chat turn ${turnId}: ${said}`);
       try { this.store.handle.prepare("UPDATE direct_chat_turn SET error_text = CASE WHEN error_text IS NULL OR error_text = '' THEN ? ELSE error_text || char(10) || ? END WHERE id = ?").run(said, said, turnId); } catch {}
     }));
   }
   async drainPendingCleanups() { while (this.pendingCleanups.size > 0) await Promise.allSettled(this.pendingCleanups); }
-  private trackCleanup(task: Promise<void>) { const w = task.catch(() => {}).finally(() => { this.pendingCleanups.delete(w); }); this.pendingCleanups.add(w); }
+  private trackCleanup(task: () => Promise<void>) { const w = detachedWork(task).catch(() => {}).finally(() => { this.pendingCleanups.delete(w); }); this.pendingCleanups.add(w); }
   private async removeTrash(path: string): Promise<void> {
     if (path.endsWith(HANDOFF_HOLD) || quarantined(path)) return;
     await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
@@ -560,13 +561,13 @@ export class DirectChatHost {
     if (!existsSync(targetPath) || quarantined(targetPath)) return;
     const trashRoot = join(this.stateRoot, "direct-chat", "trash"); let toRemove = targetPath;
     try { mkdirSync(trashRoot, { recursive: true, mode: 0o700 }); const staged = join(trashRoot, `${randomBytes(8).toString("hex")}-${basename(targetPath)}`); renameSync(targetPath, staged); toRemove = staged; } catch {}
-    this.trackCleanup(this.removeTrash(toRemove));
+    this.trackCleanup(() => this.removeTrash(toRemove));
   }
   private sweepTrash() {
     const trashRoot = join(this.stateRoot, "direct-chat", "trash"); if (!existsSync(trashRoot)) return;
-    this.trackCleanup((async () => {
+    this.trackCleanup(async () => {
       await Promise.allSettled((await readdir(trashRoot)).map(name => this.removeTrash(join(trashRoot, name))));
-    })());
+    });
   }
   private copyStateForDeletion(thread: DirectChatThreadRow): "missing" | "unreadable" | "changed" | "clean" {
     try {
@@ -1460,6 +1461,7 @@ export class DirectChatHost {
     const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, ...(piPin === null ? {} : { pi: piPin }),
       ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
     const resumedSession = !replay && directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
+    const bootId = this.bootId(); // The first lookup starts a program. The boot ID lasts until restart.
     const tAdmit = performance.now();
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession,
       stillAllowed: () => (!input.carry || this.queue.standing(thread.id, input.carry)) && input.stillAllowed?.() !== false && current()
@@ -1467,7 +1469,7 @@ export class DirectChatHost {
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
       input.secretReply?.onAdmit?.();
       if (input.secretReply?.grant) this.setSecretsLeft(thread.id, this.secretsLeft(thread.id) + 1);
-      this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, input.displayPrompt ?? trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
+      this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, input.displayPrompt ?? trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, bootId, stamp);
       if (input.secretReply) this.qRun("UPDATE direct_chat_thread SET provider_session_id=NULL WHERE id=?", thread.id);
       if (cli !== null || acp !== null) this.qRun("INSERT INTO direct_chat_custody (turn_id) VALUES (?)", turnId);
       if (input.carry) {
@@ -2047,7 +2049,7 @@ export class DirectChatHost {
     const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
     if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.errorText, diff, this.now());
     this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ? AND settled_at IS NULL", this.now().toISOString(), turn.id);
-    this.trackCleanup(this.settleSecret(thread, turn.id));
+    this.trackCleanup(() => this.settleSecret(thread, turn.id));
     this.cleanupTurnState(turn.id);
     const queuedSwitch = this.queue.switchFor(thread.id);
     let heldSwitchReason: string | null = null;
@@ -2083,7 +2085,7 @@ export class DirectChatHost {
           if (!this.queue.messages(thread.id)?.held) this.queue.hold(thread.id, why);
           this.touchAndNotify(thread.id, turn.id);
         };
-        if (carry) this.trackCleanup(
+        if (carry) this.trackCleanup(() =>
           // Its own request id: each queued message's id stays free until a turn really carries it (ChatQueue.sent).
           this.sendMessage({
             owner: carry.owner, threadId: thread.id, requestId: randomBytes(16).toString("hex"), prompt: carry.prompt, carry,
@@ -2115,7 +2117,7 @@ export class DirectChatHost {
     const admission = this.secretAdmissions.get(turn.id);
     this.secretAdmissions.delete(turn.id);
     if (admission && !queuedSwitch && !queuedFollowUp && !switchingToTerminal && settled.status === "completed") {
-      this.trackCleanup(continueSaved({ store: this.store, host: this, thread, turn: turn.id, clock: this.now, allowed: () => admission("queued") }));
+      this.trackCleanup(() => continueSaved({ store: this.store, host: this, thread, turn: turn.id, clock: this.now, allowed: () => admission("queued") }));
     }
     this.sessionViewHook?.onTurnSettled?.(thread.id, turn.id);
     // The error may already have reached the thread while the process was exiting.

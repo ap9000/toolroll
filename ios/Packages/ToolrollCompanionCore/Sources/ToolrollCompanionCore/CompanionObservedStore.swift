@@ -391,6 +391,8 @@ public final class TaskItemBox {
     public private(set) var row: WorkRow?
     public private(set) var canArchive = false
     public private(set) var steps: Loadable<StepCards> = Loadable()
+    /// `steps` are what this phone saved last time. The Mac hasn't said yet what is true now.
+    public private(set) var stepsAreSaved = false
     /// What the task asked for when `steps` were read (NeedRow.asked).
     public private(set) var stepsAsked: String?
     public private(set) var diff: Loadable<ResultDiff> = Loadable()
@@ -399,6 +401,9 @@ public final class TaskItemBox {
     public private(set) var listState: ListState = .normal
     public private(set) var cachedEvidence: CachedTaskEvidence?
     public private(set) var liveTick: Int = 0
+    /// The task's chat as it was read last, to show at once when it is opened again. A snapshot never holds it, as it never
+    /// holds the words of any other chat (CompanionThreadSnapshot) or a written result.
+    @ObservationIgnored public var chat: SavedTaskChat?
 
     public init(id: String) {
         self.id = id
@@ -420,9 +425,15 @@ public final class TaskItemBox {
     @discardableResult
     public func setSteps(_ next: Loadable<StepCards>, asked: String? = nil) -> Bool {
         if stepsAsked != asked { stepsAsked = asked }
+        if stepsAreSaved { stepsAreSaved = false }
         guard steps != next else { return false }
         steps = next
         return true
+    }
+
+    fileprivate func restore(_ saved: StepCards) {
+        _ = setSteps(Loadable(value: saved, phase: .loaded))
+        stepsAreSaved = true
     }
 
     @discardableResult
@@ -482,6 +493,7 @@ public final class TaskItemBox {
         _ = setLiveTile(nil)
         _ = setListState(.normal)
         _ = setCachedEvidence(nil)
+        chat = nil
         if liveTick != 0 { liveTick = 0 }
     }
 }
@@ -685,6 +697,17 @@ public final class CompanionObservedStore {
     public let decideDeck = LoadableBox<DecideDeckResponse>()
     public let roadmapBoard = LoadableBox<RoadmapBoardResponse>()
 
+    /// The decisions put off or answered on this phone. They are in no figure until they come back.
+    public private(set) var away: [DecideCard] = []
+
+    /// Whether a figure changed.
+    @discardableResult
+    public func setAway(_ cards: [DecideCard], demo: Bool) -> Bool {
+        guard away != cards else { return false }
+        away = cards
+        return recomputeCounts(total: counts.needsCount, badge: counts.alertBadge, demo: demo)
+    }
+
     public private(set) var listRevision = 0
 
     public func invalidateListReads() { listRevision &+= 1 }
@@ -700,6 +723,7 @@ public final class CompanionObservedStore {
         if opened.updateValue(time, forKey: task) != nil { return }
         if opened.count > CompanionSnapshot.maxTasks, let oldest = opened.min(by: { $0.value < $1.value }) {
             opened[oldest.key] = nil
+            tasks.boxes[oldest.key]?.chat = nil
         }
         pinLoadedTasks()
     }
@@ -905,7 +929,7 @@ public final class CompanionObservedStore {
         let page = inboxBox(.needsYou).latestPage ?? inboxBox(.all).latestPage
         let visible: (needs: Int, unread: Int)
         if let page {
-            visible = page.visibleCounts(total: total, badge: badge, lists: lists.preferences, demo: demo)
+            visible = page.visibleCounts(total: total, badge: badge, lists: lists.preferences, demo: demo, away: away)
         } else {
             visible = (total, min(total, badge ?? total))
         }
@@ -935,6 +959,7 @@ public final class CompanionObservedStore {
         lists.clear()
         fleet.clear()
         decideDeck.clear()
+        away = []
         roadmapBoard.clear()
         for box in inboxes.values { box.clear() }
         for box in tasks.boxes.values { box.clear() }
@@ -1019,7 +1044,7 @@ public final class CompanionObservedStore {
         for (taskId, saved) in snapshot.tasks {
             let box = taskBox(taskId)
             if let row = saved.row { _ = box.setRow(row) }
-            if let steps = saved.steps { _ = box.setSteps(Loadable(value: steps, phase: .loaded)) }
+            if let steps = saved.steps { box.restore(steps) }
             if let diff = saved.diff { _ = box.setDiff(Loadable(value: diff, phase: .loaded)) }
             _ = box.setListState(savedLists["task:" + taskId])
         }

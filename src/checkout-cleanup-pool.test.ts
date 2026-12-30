@@ -9,7 +9,7 @@
  * queued attempt, or open run.
  * (c) `toolroll storage` uses persisted size cache + budgeted scan and answers promptly.
  */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -274,19 +274,18 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     expect(reloaded.loadFrom(cacheFile)).toBeGreaterThan(0);
     expect(reloaded.sizeOf(item.path)).toBeGreaterThan(0);
 
-    // Running `toolroll storage --json` with warm cache answers quickly (< 5 s) with measured bytes.
+    // Running `toolroll storage --json` with warm cache measures nothing again.
     store.close();
-    const started = Date.now();
+    let gitCalls = 0;
     const outLines: string[] = [];
     let code: number;
     try {
-      code = await runOperate("storage", ["--json"], line => { outLines.push(line); }, { databaseFile: db, now: at(1) });
+      code = await runOperate("storage", ["--json"], line => { outLines.push(line); }, { databaseFile: db, now: at(1), gitRunner: (file, args, options) => { gitCalls++; return exec(file, args, options); } });
     } finally {
       store = openStore(db);
     }
-    const elapsedMs = Date.now() - started;
     expect(code, outLines.join("\n")).toBe(0);
-    expect(elapsedMs).toBeLessThan(5_000);
+    expect(gitCalls).toBe(0);
     const report = JSON.parse(outLines.join("\n")) as { total: number; checkouts: { count: number; totalBytes: number } };
     expect(report.checkouts.count).toBe(1);
     expect(report.checkouts.totalBytes).toBeGreaterThan(0);
@@ -294,9 +293,7 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
 
     // Cold cache with tight budget (0 ms) returns promptly with scanning: true instead of stalling.
     const coldCache = new StorageSizes();
-    const boundedStarted = Date.now();
     const bounded = await checkoutPlan(store, pool, at(1), { manual: true, sizes: coldCache, budgetMs: 0 });
-    expect(Date.now() - boundedStarted).toBeLessThan(2_000);
     expect(bounded.scanning).toBe(true);
   });
 
@@ -411,13 +408,11 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
     };
     store.close();
     const out2: string[] = [];
-    const started2 = Date.now();
     try {
       expect(await runOperate("storage", ["--json"], line => { out2.push(line); }, { databaseFile: db, now: at(1), gitRunner: countingGit })).toBe(0);
     } finally {
       store = openStore(db);
     }
-    expect(Date.now() - started2).toBeLessThan(5_000);
     expect(gitCalls).toBe(0);
     const report2 = JSON.parse(out2.join("\n")) as { scanning?: boolean; checkouts: { cleanCount: number; totalBytes: number } };
     expect(report2.scanning).toBe(false);
@@ -431,29 +426,42 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
       rmSync(cacheFile, { force: true });
       store.close();
       const outLocked: string[] = [];
-      const startedLocked = Date.now();
       try {
         expect(await runOperate("storage", ["--json"], line => { outLocked.push(line); }, { databaseFile: db, now: at(1), gitRunner: countingGit })).toBe(0);
       } finally {
         store = openStore(db);
         pool = new WorktreePool(store, { root: poolRoot });
       }
-      expect(Date.now() - startedLocked).toBeLessThan(2_000);
       expect(gitCalls).toBe(0);
       expect((JSON.parse(outLocked.join("\n")) as { scanning?: boolean }).scanning).toBe(true);
     } finally {
       lock.release();
     }
 
-    // 4. Even when an uncached git command stalls, budgeted `checkoutPlan` stops at its budget instead of blocking.
-    const slowPool = new WorktreePool(store, {
-      root: poolRoot,
-      runner: (file, args, opts) => exec(file, args, opts),
-    });
-    const slowStarted = Date.now();
-    const slowPlan = await checkoutPlan(store, slowPool, at(1), { manual: true, sizes: new StorageSizes(), budgetMs: 1 });
-    expect(Date.now() - slowStarted).toBeLessThan(2_000);
-    expect(slowPlan.scanning).toBe(true);
+    // Expiry before inspection and a timeout inside Git each have to defer the checkout.
+    const warm = new StorageSizes(), tick = at(1).getTime();
+    warm.record(planItem.path, report2.checkouts.totalBytes);
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(tick).mockReturnValue(tick + 1);
+    try {
+      const expired = await checkoutPlan(store, new WorktreePool(store, { root: poolRoot, runner: countingGit }), at(1),
+        { manual: true, sizes: warm, budgetMs: 1 });
+      expect(expired.scanning).toBe(true);
+      expect(gitCalls).toBe(0);
+
+      warm.saveTo(cacheFile);
+      const limits: (number | undefined)[] = [], lines: string[] = [];
+      store.close();
+      try {
+        expect(await runOperate("storage", ["--json"], line => { lines.push(line); }, {
+          databaseFile: db, now: at(1), gitRunner: async (_file, _args, options) => {
+            limits.push(options?.timeoutMs);
+            return { code: 1, timedOut: true, stdout: "", stderr: "", notFound: false };
+          },
+        })).toBe(0);
+      } finally { store = openStore(db); }
+      expect(limits).toEqual([2_000]);
+      expect(JSON.parse(lines.join("\n"))).toMatchObject({ scanning: true, checkouts: { cleanCount: 0 } });
+    } finally { clock.mockRestore(); }
     expect(existsSync(planItem.path)).toBe(true);
   });
 

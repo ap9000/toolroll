@@ -1,4 +1,8 @@
+import UIKit
 import XCTest
+
+// Accessibility frames can report a 44-point target as 43.99999999999983 after scrolling.
+let minimumTouchTarget: CGFloat = 44 - 0.1
 
 @MainActor
 struct CountedTaps {
@@ -10,13 +14,8 @@ struct CountedTaps {
     }
 
     mutating func typeTitle(_ title: String, in field: XCUIElement) {
-        // `hasFocus` stays false for a text field on iOS 27, with the keyboard open in it.
-        func typing() -> Bool {
-            let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
-            return XCTWaiter.wait(for: [focus], timeout: 5) == .completed
-        }
-        if !typing() { tap(field) }
-        XCTAssertTrue(typing())
+        if !field.waitForKeyboardFocus() { tap(field) }
+        XCTAssertTrue(field.waitForKeyboardFocus())
         app.typeText(title)
         XCTAssertEqual(field.value as? String, title)
     }
@@ -42,14 +41,20 @@ class JourneyCase: XCTestCase {
     }
 
     /// Launch with the software passkey (DEBUG only: the Simulator has no passkey sheet for toolroll.dev).
-    func launch(_ extra: [String] = []) {
+    func launch(_ extra: [String] = [], on tab: String? = "For you", taskAlert: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
         app.terminate()
         app.launchArguments = ["--soft-passkey"] + extra
-        app.launch()
+        if let taskAlert { app.launchArguments += ["--task-alert", taskAlert] }
+        app.launch(on: taskAlert == nil ? tab : nil, file: file, line: line)
     }
 
     func shot(_ name: String) {
         let screenshot = app.screenshot()
+        if name == "76-chat-log-end-largest" {
+            checkLighting(screenshot, scheme: "dark")
+        } else if name.hasPrefix("p-"), let scheme = name.split(separator: "-").last, scheme == "light" || scheme == "dark" {
+            checkLighting(screenshot, scheme: String(scheme))
+        }
         let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
@@ -58,6 +63,26 @@ class JourneyCase: XCTestCase {
             try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
             try? screenshot.pngRepresentation.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name).png"))
         }
+    }
+
+    private func checkLighting(_ shot: XCUIScreenshot, scheme: String) {
+        let args = app.launchArguments
+        guard let index = args.firstIndex(of: "--scheme"), args.indices.contains(index + 1) else {
+            XCTFail("The picture needs an explicit appearance at launch")
+            return
+        }
+        XCTAssertEqual(args[index + 1], scheme)
+        // The margin next to the status bar is the page background, even with the keyboard open.
+        guard let image = shot.image.cgImage,
+              let sample = image.cropping(to: CGRect(x: image.width / 25, y: image.height / 40, width: 1, height: 1)),
+              let pixel = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 1,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),
+              let data = pixel.data else {
+            XCTFail("Couldn’t read the picture’s background")
+            return
+        }
+        pixel.draw(sample, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        XCTAssertEqual(data.load(as: UInt8.self) < 128, scheme == "dark", "The picture doesn’t match the requested appearance")
     }
 
     func dump(_ name: String) {
@@ -156,12 +181,15 @@ class JourneyCase: XCTestCase {
         return element.exists
     }
 
-    /// Settles `element` between the navigation bar and the bottom dock (the composer and tab bar float over the
-    /// list's last rows; the bar covers its first), with short drags, so a tap lands on it and not on either.
+    /// Settles `element` between the navigation bar and the bottom dock (the running agents, a message box and the tab bar
+    /// float over the list's last rows; the bar covers its first), with short drags, so a tap lands on it and not on
+    /// either. Under them it counts as hittable all the same, and a tap at the top sends the list back to its start.
     func clearOfDock(_ element: XCUIElement) {
         let window = app.windows.firstMatch.frame
         let top = max(app.navigationBars.firstMatch.frame.maxY, window.minY + 120) + 12
-        let bottom = window.maxY - 220
+        let agents = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'agent.'")).firstMatch
+        let dock = [app.tabBars.firstMatch, app.textFields["work.prompt"], app.textViews["work.prompt"], app.textFields["workflow.adjust"], app.textViews["workflow.adjust"], agents].filter(\.exists).map(\.frame.minY)
+        let bottom = min(window.maxY - 220, (dock.min() ?? window.maxY) - 12)
         let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         var tries = 0
         while element.exists && tries < 10 && (element.frame.maxY > bottom || element.frame.minY < top) {
@@ -183,35 +211,27 @@ class JourneyCase: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1", "the switch didn't turn on", file: file, line: line)
     }
 
-    /// Opens a finished thread from Threads, whose Settled section starts closed.
+    /// Opens a finished thread from Threads, whose Recent section starts closed.
     func openSettledThread(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
         let row = element(containing: title)
-        let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Settled'")).firstMatch
-        XCTAssertTrue(settled.waitForExistence(timeout: 20), "no Settled section", file: file, line: line)
+        let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Recent'")).firstMatch
+        XCTAssertTrue(settled.waitForExistence(timeout: 20), "no Recent section", file: file, line: line)
         if !row.exists { settled.tap() }
         XCTAssertTrue(row.waitForExistence(timeout: 10), title, file: file, line: line)
         row.tap()
     }
 
-    /// Opens the title's menu: Work's (projects, and the Macs when there are several) or Lead's (conversations and the
-    /// lead's settings). The title is the bar's one button that isn't a toolbar control.
+    /// Opens the menu of the Lead's title. The title's button carries the bar's own name, whatever conversation that is.
     /// `expect`: an item the open menu shows (iOS 26 lists some menu items as buttons, not menu items).
-    func openTitleMenu(expect: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
-        if app.navigationBars["For you"].exists {
-            tap("More", file: file, line: line)
-            if let expect { scrollMenu(to: app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", expect)).firstMatch) }
-            return
-        }
-        let toolbar = ["Activity", "Conversations", "Workflows", "Pages", "More", "Settings", "Back", "Done", "Cancel"]
-        let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
+    func openTitleMenu(expect name: String, file: StaticString = #filePath, line: UInt = #line) {
+        let bar = app.navigationBars.firstMatch
+        XCTAssertTrue(bar.waitForExistence(timeout: 10), file: file, line: line)
+        let title = bar.buttons[bar.identifier].firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
-        // A title menu opened through accessibility sometimes needs a press rather than a tap.
         title.tap()
-        let opened = expect.map { name in
-            let begins = NSPredicate(format: "label BEGINSWITH %@", name)
-            return app.buttons.matching(begins).firstMatch.waitForExistence(timeout: 2) || app.menuItems.matching(begins).firstMatch.exists
-        }
-            ?? app.menuItems.firstMatch.waitForExistence(timeout: 2)
+        let begins = NSPredicate(format: "label BEGINSWITH %@", name)
+        let opened = app.buttons.matching(begins).firstMatch.waitForExistence(timeout: 2) || app.menuItems.matching(begins).firstMatch.exists
+        // A title menu opened through accessibility sometimes needs a press rather than a tap.
         if !opened { title.press(forDuration: 0.8) }
     }
 
@@ -236,6 +256,60 @@ class JourneyCase: XCTestCase {
         target.tap()
     }
 
+    // MARK: The decisions on For you
+
+    /// The first card's words. Its two buttons are `decision.aside` and `decision.main`.
+    var decision: XCUIElement { app.buttons["decision.card"].firstMatch }
+
+    /// The line over the cards: a button once there are several to list.
+    var decisionCount: XCUIElement { app.descendants(matching: .any)["decisions.count"].firstMatch }
+
+    /// Brings a decision to the front from the list behind the count. Nothing is answered or put off.
+    @discardableResult
+    func front(_ title: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let back = app.buttons["decisions.later"].firstMatch
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in self.decision.exists || back.exists }, object: nil)
+        _ = XCTWaiter.wait(for: [ready], timeout: 30)
+        let onTop = { self.decision.exists && self.decision.label.localizedCaseInsensitiveContains(title) }
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'decisions.row.'"))
+        let named = rows.matching(NSPredicate(format: "label CONTAINS[c] %@", title)).firstMatch
+        for round in 0..<2 {
+            if round == 1 { if back.exists { back.tap() } else { break } }
+            if onTop() { return decision }
+            guard decisionCount.elementType == .button else { break }
+            decisionCount.tap()
+            XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5), "the count didn't open the list", file: file, line: line)
+            // The half sheet creates only the visible rows. Closing it resets the scroll position.
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.84))
+            for _ in 0..<40 {
+                if named.exists, named.isHittable {
+                    named.tap()
+                    XCTAssertTrue(rows.firstMatch.waitForNonExistence(timeout: 5), "the list stayed open", file: file, line: line)
+                    XCTAssertTrue(onTop(), "Picking “\(title)” brought up a different card", file: file, line: line)
+                    return decision
+                }
+                let last = rows.allElementsBoundByIndex.last
+                let previous = last?.identifier
+                let bottom = last?.frame.maxY
+                start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -app.frame.height * 0.32)),
+                            withVelocity: .slow, thenHoldForDuration: 0)
+                if !named.exists, let end = rows.allElementsBoundByIndex.last,
+                   end.identifier == previous, end.frame.maxY == bottom { break }
+            }
+            app.swipeDown(velocity: .fast)
+        }
+        dump("no-decision-\(title.prefix(24))")
+        XCTFail("“\(title)” isn't among the decisions", file: file, line: line)
+        return decision
+    }
+
+    /// Drags the first card sideways, far and fast enough to count unless told otherwise.
+    func swipeDecision(right: Bool, by distance: CGFloat = 260, slow: Bool = false) {
+        let start = decision.coordinate(withNormalizedOffset: CGVector(dx: right ? 0.15 : 0.85, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: start.withOffset(CGVector(dx: right ? distance : -distance, dy: 0)),
+                    withVelocity: slow ? .slow : .default, thenHoldForDuration: slow ? 0.2 : 0)
+    }
+
     /// Runs async work (the Mac's console) from a synchronous step.
     func onMac<T: Sendable>(_ work: @escaping @Sendable () async throws -> T, file: StaticString = #filePath, line: UInt = #line) throws -> T {
         let box = ResultBox<T>()
@@ -252,7 +326,45 @@ func captured<T>(_ body: () async throws -> T) async -> Result<T, Error> {
     do { return .success(try await body()) } catch { return .failure(error) }
 }
 
+extension XCUIApplication {
+    func editableField(_ identifier: String) -> XCUIElement {
+        let types = [XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue]
+        let editable = NSPredicate(format: "identifier == %@ AND elementType IN %@", identifier, types as NSArray)
+        return descendants(matching: .any).matching(editable).firstMatch
+    }
+
+    /// Launch options that open a screen themselves.
+    private static let opening = ["--screen", "--lead-tab", "--pair-payload", "--siri-draft", "--roadmap-draft", "--demo-alert", "--bench-terminal"]
+
+    /// The app opens on the tab it was last on, which is whatever the test before left. So a test starts on `tab`, unless
+    /// one of its launch options opens a screen. nil: the test looks at how the app opens. The iPad has no tabs.
+    func launch(on tab: String?, file: StaticString = #filePath, line: UInt = #line) {
+        launch()
+        guard let tab, UIDevice.current.userInterfaceIdiom == .phone, !launchArguments.contains(where: Self.opening.contains) else { return }
+        let button = tabBars.buttons[tab]
+        XCTAssertTrue(button.waitForExistence(timeout: 30), "no \(tab) tab to start on", file: file, line: line)
+        if !button.isSelected { button.tap() }
+        XCTAssertTrue(button.wait(for: \.isSelected, toEqual: true, timeout: 5), "\(tab) didn't open", file: file, line: line)
+    }
+}
+
+extension XCUIDevice {
+    /// Switches between light and dark, and comes back once the Simulator has. It answers before it's done.
+    func look(_ wanted: Appearance, file: StaticString = #filePath, line: UInt = #line) {
+        appearance = wanted
+        let deadline = Date().addingTimeInterval(10)
+        while appearance != wanted, Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.05)) }
+        XCTAssertEqual(appearance, wanted, "the Simulator didn't switch its appearance", file: file, line: line)
+    }
+}
+
 extension XCUIElement {
+    // `hasFocus` stays false for a text field on iOS 27, with the keyboard open in it.
+    func waitForKeyboardFocus() -> Bool {
+        let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: self)
+        return XCTWaiter.wait(for: [focus], timeout: 5) == .completed
+    }
+
     func scrollIntoViewIfNeeded(in app: XCUIApplication) {
         var tries = 0
         while !isHittable && tries < 8 {

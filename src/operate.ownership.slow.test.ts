@@ -20,7 +20,7 @@ import * as hosts from "./run-host.js";
 import * as updates from "./update-primitives.js";
 import * as housekeeping from "./housekeeper.js";
 import { adoptStartupRunsForRepo } from "./operate.js";
-import { WorktreePool } from "./worktree.js";
+import { MARKER, WorktreePool } from "./worktree.js";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -158,6 +158,15 @@ test.each(["busy", "ignored", "successor"])("release precedes requeue and wake (
     expect(atWake).toContain(T0.toISOString());
     expect(retries).toBe(kind === "successor" ? 0 : 1);
     expect(store.getWorktree(wt)?.releasedAt).toBe(kind === "successor" ? null : T0.toISOString());
+  } finally { store.close(); }
+});
+
+test("startup settles a stopped repair after checking its checkout", async () => {
+  const { store, runId, evidence, wt } = makeFixture("turn");
+  try {
+    writeFileSync(join(wt, MARKER), `${fakePid()} worker process\n`);
+    const child = insertRepair(store, runId);
+    await childHosts(store, runId, evidence, T0).restart(child, "stop");
   } finally { store.close(); }
 });
 

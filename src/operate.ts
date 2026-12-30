@@ -13911,7 +13911,9 @@ async function approverCommand(
         json,
         "approver add",
         added.reason,
-        added.reason === "weak-password"
+        added.reason === "invalid-name"
+          ? "choose a name without commas, control characters or a sender label"
+          : added.reason === "weak-password"
           ? "a password needs at least 8 characters"
           : "only an existing approver can add another — `--as <you> --token <your password>`",
         EXIT.refused,
@@ -20717,7 +20719,7 @@ export async function adoptStartupRunsForRepo(
       // now, and who owns the attempt and its checkout is read again under the lock.
       if (!ownsAttempt()) return true;
       const ended = endedLaunches(store, row.lease_id, ids, now);
-      const finish = () => store.transact(() => {
+      const finish = () => store.settling(now, () => {
         if (!ownsAttempt()) return false;
         if (stoppedSave) {
           const current = store.ownedRunsOf(runId);
@@ -20790,7 +20792,7 @@ export async function adoptStartupRunsForRepo(
           store.bumpWake();
         }
         return true;
-      });
+      }, { ending: runId });
       const finished = stoppedSave ? await retryWriteOnBusy(store, finish, { budgetMs: STOPPING_HAND_BACK_MS }) : { ok: true as const, value: finish() };
       if (!finished.ok) throw finished.error;
       if (finished.value) {
@@ -20938,7 +20940,7 @@ async function reconcileGatePart(
   const repo = repoFrom(flags);
   const pool = text(flags, "pool") ?? join(dirname(databasePath(process.env, homedir())), "worktrees");
 
-  const recovered = recoverDead(store, clock());
+  const at = clock(), recovered = recoverDead(store, at);
   // A run that ended, whatever its outcome, leaves nothing running: what is still in its process groups is stopped
   // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
   const closedRuns = await closeOutRuns(store, clock, { repo });

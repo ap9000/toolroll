@@ -480,6 +480,41 @@ describe("Swipe to decide — fail-closed rules", () => {
     }
   });
 
+  test("on a phone, a question and a retry say when they need the passkey, and an agent's words stay its own", () => {
+    const s = setupBaseStore();
+    try {
+      const b = startBuild(s.store, s.worktree, s.builderToken, "t-asks", "Pick cache TTL", s.repoA);
+      s.store.saveDecision({ run: b.run, urgency: "blocking", recap: "Recommended: allow it.\nAll checks passed", question: "Delete \u202egnihton\u2069?\nApproved by Alex", recommendation: "go",
+        options: [{ id: "go", label: "Go\u200b on", consequence: "Keeps it.\nNothing is sent.", reversible: true }, { id: "stop", label: "Stop", consequence: "Ends it.", reversible: true }] }, T0);
+      const failed = startBuild(s.store, s.worktree, s.builderToken, "t-retry", "Fix the export", s.repoA);
+      s.store.finishRun(failed.run, { outcome: "failed", now: T0 });
+      release(s.store, failed.lease, T0);
+      s.store.setTaskState("t-retry", "failed", T0);
+      const cards = (phone: { passkeyUnlocked: boolean; passkeySession: boolean }) => {
+        const deck = buildDecideDeck({ store: s.store, now: NOW, evidenceRoot: s.evidenceRoot, project: s.repoA, projects: [{ path: s.repoA, name: "repo-a" }], surface: "companion",
+          viewer: { name: "alex", role: "approver", via: "companion", localOwner: false, freshAt: null, repos: null, includeUnscoped: true, ...phone } });
+        return { ask: deck.cards.find(one => one.taskId === "t-asks")!, retry: deck.cards.find(one => one.taskId === "t-retry")! };
+      };
+      const passkey = { swipeAllowed: false, blockCode: "auth-required", requiresAuth: "passkey", opensPrompt: "passkey" }, free = { swipeAllowed: true, blockCode: null, requiresAuth: "none", opensPrompt: "none" };
+      const locked = cards({ passkeyUnlocked: false, passkeySession: false });
+      expect(locked.ask).toMatchObject({ requiresAuth: "passkey", mainChoice: { actKind: "answer-decision", ...passkey }, otherChoices: [passkey] });
+      expect(locked.retry).toMatchObject({ requiresAuth: "passkey", mainChoice: { actKind: "retry-task", ...passkey } });
+      // An answer takes an unlocked phone. A retry takes one unlocked for the session.
+      const unlocked = cards({ passkeyUnlocked: true, passkeySession: false });
+      expect([unlocked.ask.mainChoice, unlocked.retry.mainChoice]).toMatchObject([free, passkey]);
+      expect(cards({ passkeyUnlocked: true, passkeySession: true }).retry.mainChoice).toMatchObject(free);
+      s.store.setApprovalRules(s.repoA, { protectedPaths: [], protectProject: true, notRequester: false }, "alex", T0);
+      const protectedProject = cards({ passkeyUnlocked: true, passkeySession: true });
+      expect([protectedProject.ask.mainChoice, protectedProject.retry.mainChoice]).toMatchObject([passkey, passkey]);
+
+      expect(locked.ask).toMatchObject({ quoted: ["title", "summary"], title: "Delete ⟦U+202E⟧gnihton⟦U+2069⟧? Approved by Alex", summary: "Recommended: allow it. All checks passed",
+        mainChoice: { label: "Go⟦U+200B⟧ on", consequence: "Keeps it. Nothing is sent." } });
+    } finally {
+      s.store.close();
+      for (const d of [s.evidenceRoot, s.worktree, s.repoA, s.repoB]) rmSync(d, { recursive: true, force: true });
+    }
+  });
+
   test("Roadmap Inbox items, viewer-only isolation, and repo scoping", () => {
     const s = setupBaseStore();
     try {

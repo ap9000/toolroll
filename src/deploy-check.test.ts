@@ -279,6 +279,18 @@ describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
       writeFileSync(join(f.checkout, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", scripts: { build: script } }));
       return f;
     };
+    /** A build that must be stopped by the fence and by nothing else. What it prints is kept here: in a log, a refusal
+     * that was asked for reads like a fault. */
+    const refused = (f: ReturnType<typeof make>) => {
+      let printed = "";
+      const quiet = (command: string, args: string[], options: object) => {
+        const ran = spawnSync(command, args, { ...options, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        printed = ran.stderr;
+        return { ...ran, stderr: "" };
+      };
+      expect(buildInFence(f, { ...f.io, spawnSync: quiet })).toMatchObject({ ok: false, why: expect.stringContaining("the build exited") });
+      expect(printed).toContain("EPERM");
+    };
     const good = make("node build.cjs");
     writeFileSync(join(good.checkout, "build.cjs"), `
       const fs = require("node:fs"), path = require("node:path");
@@ -294,14 +306,14 @@ describe.skipIf(!REAL_MAC)("deploy check on this Mac (sandbox-exec)", () => {
     expect(buildInFence(good, good.io)).toEqual({ ok: true });
     expect(existsSync(join(good.checkout, "dist", "out.txt"))).toBe(true);
     const bad = make(`node -e "require('fs').writeFileSync('../escaped.txt','x')"`);
-    expect(buildInFence(bad, bad.io)).toMatchObject({ ok: false });
+    refused(bad);
     expect(existsSync(join(bad.box, "escaped.txt"))).toBe(false);
     // The check's own scripts run outside this fence after the build: it can neither change, add nor move them.
     for (const act of ["writeFileSync('scripts/deploy-check.mjs','x')", "writeFileSync('scripts/new.mjs','x')", "renameSync('scripts','moved')", "writeFileSync('src/lsof.ts','x')", "renameSync(process.cwd(),process.env.CARGO_TARGET_DIR)"]) {
       const changed = make(`node -e "require('fs').${act}"`);
       for (const folder of ["scripts", "src"]) mkdirSync(join(changed.checkout, folder), { recursive: true });
       writeFileSync(join(changed.checkout, "scripts", "deploy-check.mjs"), "approved");
-      expect(buildInFence(changed, changed.io)).toMatchObject({ ok: false });
+      refused(changed);
       expect(readFileSync(join(changed.checkout, "scripts", "deploy-check.mjs"), "utf8")).toBe("approved");
       expect(existsSync(join(changed.checkout, "scripts", "new.mjs"))).toBe(false);
       expect(existsSync(join(changed.checkout, "src", "lsof.ts"))).toBe(false);

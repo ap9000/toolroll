@@ -60,11 +60,21 @@ public struct InboxPage: Equatable, Sendable, Codable {
         return heads + otherRows.filter(\.isWaiting)
     }
 
-    public func visibleCounts(total: Int, badge: Int?, lists: ListPreferences, demo: Bool) -> (needs: Int, unread: Int) {
-        let hidden = otherNeeds.filter { lists[$0.listKey].hidden }.count
-        let demoHidden = demo ? rows.filter { $0.kind.isNeedsYou && lists["task:" + $0.id].hidden }.count : 0
-        let needs = max(0, total - hidden - demoHidden)
-        return (needs, min(needs, badge ?? needs))
+    /// The two figures, both from what the Mac counted. `needs`, on the line over the cards, is everything that asks. `unread`,
+    /// on the tab and the app icon, is what of it no one opened yet. `away`: the cards put off or answered on this phone,
+    /// which are in neither until they come back.
+    public func visibleCounts(total: Int, badge: Int?, lists: ListPreferences, demo: Bool, away: [DecideCard] = []) -> (needs: Int, unread: Int) {
+        let hidden = otherNeeds.filter { lists[$0.listKey].hidden }
+        let demoHidden = demo ? rows.filter { $0.kind.isNeedsYou && lists["task:" + $0.id].hidden } : []
+        // A card this list says is over has left the Mac's figures already. A longer list, or a merge, can't say.
+        let gone = Set(hidden.map(\.id) + demoHidden.map { "task:" + $0.id })
+        let asking = Set(waitingRows.map { "task:" + $0.id } + otherNeeds.map(\.id)).subtracting(gone)
+        let off = away.filter { card in
+            guard gone.isDisjoint(with: card.listIds) else { return false }
+            return next != nil || card.kind == "merge" || !asking.isDisjoint(with: card.listIds)
+        }
+        let needs = max(0, total - hidden.count - demoHidden.count - off.count)
+        return (needs, min(needs, max(0, (badge ?? total) - off.filter { $0.seen != true }.count)))
     }
 
     /// More than page 1 is on screen.
@@ -287,8 +297,8 @@ public enum RowKind: Equatable, Sendable {
 }
 
 public extension WorkRows {
-    /// What needs the person, linked tasks counted once: the figure every badge shows.
-    var askingCount: Int { forYou?.count ?? needsCount }
+    /// What needs the person, linked tasks counted once and ready merges with them.
+    var askingCount: Int { (forYou?.count ?? needsCount) + (readyMerges ?? 0) }
 }
 
 extension WorkRow {
@@ -335,25 +345,6 @@ public extension WorkRow {
         if word.tone == .failed || status.tone == .problem { return .failed }
         if kind == .review, steps?.passedChecks != nil { return .done }
         return kind.tone
-    }
-
-    /// Suppress a previous result while the selected card loads its own steps.
-    func homeSteps(_ cached: StepCards?) -> StepCards? {
-        guard let cached, cached.task.id == id, cached.task.title == title else { return nil }
-        if kind == .review, let run = need?.action?.homeRun, cached.review?.run != run { return nil }
-        return cached
-    }
-
-    func homeChanges(steps: StepCards?, diff: ResultDiff?, tile: LiveFleetTile?) -> HomeChanges? {
-        guard steps == nil || steps?.task.id == id else { return nil }
-        if kind == .running, let tile, tile.isActive {
-            return HomeChanges(task: id, expectedRun: steps?.liveRun, sourceTask: tile.taskId, run: tile.runId,
-                               added: tile.insertions, removed: tile.deletions)
-        }
-        guard kind == .review || kind == .done, let diff, diff.problem == nil, diff.current != false,
-              let run = steps?.review?.run ?? steps?.latestRun else { return nil }
-        return HomeChanges(task: id, expectedRun: run, sourceTask: diff.task, run: diff.run,
-                           added: diff.totals?.additions, removed: diff.totals?.deletions)
     }
 
     /// The status and the most useful fact. The full scope stays on the task.

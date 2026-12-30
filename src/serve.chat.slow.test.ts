@@ -100,7 +100,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     fetcherResult = async () =>
       anthropicWrapper(
         envelope("One draft ready.", [
-          { kind: "task", repoId: "r1", title: "Deflake the webhook test", goal: "Pin the clock in the retry test.", outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: "The retry test's clock is pinned.", how: null, evidence: ["check"] }] },
+          { kind: "task", repoId: "r1", title: "Deflake the webhook test", goal: "Pin the clock in the retry test.", outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: "The retry test's clock is pinned.", how: "Run it with the clock moved", evidence: ["check"] }] },
         ]),
       );
     await boot();
@@ -123,6 +123,8 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     const html = await (await fetch(url("/chat"), { headers: { cookie } })).text();
     expect(html).toContain("One draft ready.");
     expect(html).toContain("Deflake the webhook test");
+    // Everything filing saves is on the card, the lines that say when it's done included.
+    expect(html).toContain("The retry test's clock is pinned. (Run it with the clock moved)".replace("'", "&#x27;"));
     const fileAction = /action="(\/chat\/file\/[0-9a-f]{32})"/.exec(html)?.[1];
     if (fileAction === undefined) throw new Error("no file form");
 

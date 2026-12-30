@@ -313,7 +313,7 @@ struct IPadRootView: View {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .alert, .threads, .direct, .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
+            case .alert, .taskAlert, .threads, .direct, .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -423,34 +423,32 @@ private struct IPadSidebar: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("ipad.sidebar.roadmap")
-                    if appearance.swipeToDecide {
-                        Button {
-                            selection = .deck
-                        } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "rectangle.stack")
-                                    .font(.subheadline.weight(.medium))
-                                Text("Swipe to decide")
-                                    .font(.subheadline.weight(.semibold))
-                                Spacer()
-                            }
-                            .foregroundStyle(selection == .deck ? appearance.onTint : ToolrollTheme.ink)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .background(
-                                selection == .deck ? appearance.tint : ToolrollTheme.surface,
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                            .overlay {
-                                if selection != .deck {
-                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                        .strokeBorder(ToolrollTheme.border, lineWidth: 1)
-                                }
+                    Button {
+                        selection = .deck
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "rectangle.stack")
+                                .font(.subheadline.weight(.medium))
+                            Text("Decisions")
+                                .font(.subheadline.weight(.semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(selection == .deck ? appearance.onTint : ToolrollTheme.ink)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            selection == .deck ? appearance.tint : ToolrollTheme.surface,
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        )
+                        .overlay {
+                            if selection != .deck {
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .strokeBorder(ToolrollTheme.border, lineWidth: 1)
                             }
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityIdentifier("work.openDeck")
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("work.openDeck")
                     if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
                     if !appState.isOffline {
                         // Newest / Oldest first and Project filter beside the filters (never a row of its own).
@@ -473,7 +471,7 @@ private struct IPadSidebar: View {
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .scrollPauseGate(appState.scrollGate, surface: "ipad-sidebar")
-        .environment(\.showsStaleData, appState.isOffline)
+        .environment(\.showsStaleData, appState.isOffline || appState.connection == .connecting)
         .onChange(of: appState.chatScope) { _, _ in folds = ForYouFolds() }
         .onChange(of: page.value?.groups?.groups ?? [], initial: true) { _, groups in folds.keep(groups) }
         .refreshable {

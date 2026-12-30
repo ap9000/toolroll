@@ -292,8 +292,11 @@ export function ingestStatus(store: Store, run: number, attemptKey: string, read
         if (known.get(run, line.key) !== undefined) continue;
         const count = counts.get(run, attemptKey)!;
         if (Number(count["open"]) >= QUESTIONS_OPEN_MAX || Number(count["total"]) >= QUESTIONS_PER_ATTEMPT) { overflow = true; continue; }
-        store.handle.prepare(`INSERT INTO agent_question (run, task_ref, attempt_key, key, question, asked_at)
+        const saved = store.handle.prepare(`INSERT INTO agent_question (run, task_ref, attempt_key, key, question, asked_at)
           VALUES (?, ?, ?, ?, ?, ?)`).run(run, now.taskRef, attemptKey, line.key, safeProgress(line.question, false, QUESTION_MAX) || "The agent needs a decision", iso);
+        // The Lead only needs to look for replies after this question.
+        const after = Number(store.handle.prepare("SELECT max(id) AS id FROM action_ledger").get()!["id"]);
+        store.setServiceCursor(`lead-question:${saved.lastInsertRowid}`, after, at);
         asked.push(line.key);
       } else {
         said = line;

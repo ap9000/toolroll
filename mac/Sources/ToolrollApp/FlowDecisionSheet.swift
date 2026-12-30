@@ -9,6 +9,7 @@ struct FlowDecisionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
     @State private var reads = WorkflowStepReads()
+    @State private var snapshots: [String: MergeConfirmation] = [:]
     @State private var draft = ""
     @State private var sending = false
     @State private var submitProblem: String?
@@ -73,10 +74,10 @@ struct FlowDecisionSheet: View {
                     VStack(alignment: .leading) {
                         if store.isLocalSession, let client = store.client {
                             ForEach(merges) { job in
-                                if let finish = job.finish {
+                                if let snapshot = snapshots[job.id], snapshot.finish == job.finish {
                                     let inline = merges.count == 1 && card.ask == .none
                                     if !inline { Text(verbatim: job.title).font(DesignTokens.typeHeadline) }
-                                    HomeMerge(store: store, client: client, task: job.id, title: job.title, finish: finish, embedded: inline,
+                                    HomeMerge(store: store, client: client, title: job.title, snapshot: snapshot, embedded: inline,
                                               merged: { reads.reload(job.id) })
                                         .id(job.id)
                                 }
@@ -101,9 +102,11 @@ struct FlowDecisionSheet: View {
         guard let client = store.client, isCurrent(client) else { throw CancellationError() }
         let steps = try await client.fetchSteps(taskId: id)
         guard isCurrent(client), steps.task.id == id else { throw CancellationError() }
+        let snapshot = MergeConfirmation(steps: steps, session: store.terminalStore.sessionGeneration)
+        snapshots[id] = snapshot
         return .init(id: id, title: steps.task.title, state: steps.headline ?? steps.task.state ?? "Unknown",
                      output: steps.cards.filter { $0.state == "done" || $0.state == "stuck" || $0.state == "current" }.map(\.sentence), done: steps.task.state == "done",
-                     run: steps.liveRun, retry: steps.retry, finish: steps.movedToRoadmap == nil ? steps.finish : nil)
+                     run: steps.liveRun, retry: steps.retry, finish: snapshot?.finish ?? (steps.finish?.step == "merge" || steps.movedToRoadmap != nil ? nil : steps.finish))
     }
 
     private func act(_ job: WorkflowSteps.Job) async throws -> String {

@@ -1248,7 +1248,7 @@ public final class DebugScrollBenchSource: CompanionDataSource, @unchecked Senda
     public func flowCard(flow: Int, card: Int) async throws -> FlowCardRead { try await fallback.flowCard(flow: flow, card: card) }
     public func flowChallenge(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async throws -> ApprovalChallengeResponse { try await fallback.flowChallenge(read, choice: choice, note: note) }
     public func flowAct(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> FlowActResponse { try await fallback.flowAct(read, choice: choice, note: note, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion) }
-    public func decideDeck() async throws -> DecideDeckResponse { try await fallback.decideDeck() }
+    public func decideDeck(_ asked: DecideDeckQuery) async throws -> DecideDeckResponse { try await fallback.decideDeck(asked) }
     public func roadmapMove(_ request: CompanionRoadmapMoveRequest) async throws -> CompanionRoadmapMutationResult { try await fallback.roadmapMove(request) }
     public func roadmapArchive(_ request: CompanionRoadmapArchiveRequest) async throws -> CompanionRoadmapMutationResult { try await fallback.roadmapArchive(request) }
     public func roadmapPromotePreview(itemId: String, repo: String?) async throws -> RoadmapPromotePreviewResponse { try await fallback.roadmapPromotePreview(itemId: itemId, repo: repo) }

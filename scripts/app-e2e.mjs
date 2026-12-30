@@ -30,7 +30,7 @@ import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { createHash, generateKeyPairSync, randomBytes, sign as signWith } from "node:crypto";
-import { checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence, watchHydration, untilHydrated, gotoSettled } from "./e2e-kit.mjs";
+import { clickForId, taskIdAt, createGalleryFlow, sendBackRevision, checkedEnv, ownRoot, flag, keyedHeaders, kitSave, freePort, GiveUp, groupAlive, groupList, option, own, REAL_MODEL, REAL_TURN_MS, SCRIPTED, signInLinkFrom, signInOpenerStandIn, Skip, SKIPPED_FADE, spawnOwned, stopGroups, waitFor, world, insideFence, watchHydration, untilHydrated, gotoSettled } from "./e2e-kit.mjs";
 import { makeTempRoot } from "./suite-lifecycle.mjs";
 import { isolatedEnvironment } from "./isolated-env.mjs";
 import { chromiumLaunchOptions } from "./chrome-launch.mjs";
@@ -293,8 +293,7 @@ async function newFlow(name, stages, start) {
   // Flows → New → a template's page: name it, then create what it previews.
   await page.goto(`${base}/flows/new/blank`);
   await page.fill('form[data-gallery-use] input[name="name"]', name);
-  await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-  const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+  const id = await createGalleryFlow(page);
   const view = await flowView(id);
   const saved = await post(`/flows/${id}/save`, { name, owner: "alex", revision: String(view.flow.revision), definition: JSON.stringify({ version: 1, start, stages }) });
   if (saved.status !== 200) throw new Error(`the drawing wasn't saved: ${saved.body}`);
@@ -916,7 +915,7 @@ await journey("console", SCRIPTED, "Spend: API dollars, plan usage and unknown c
   const usage = page.locator("[data-usage-summary]");
   await usage.waitFor({ timeout: 15_000 });
   if (!/\d+%/.test(await usage.innerText())) throw new Error(`the usage line: ${await usage.innerText()}`);
-  await Promise.all([page.waitForNavigation(), usage.locator("a").click()]);
+  await Promise.all([page.waitForURL(url => url.pathname === "/spend"), usage.locator("a").click()]);
   if (new URL(page.url()).pathname !== "/spend") throw new Error(`the usage line opened ${page.url()}`);
   await page.locator('.spend-lim[data-budget] [role="meter"]').first().waitFor({ timeout: 15_000 });
   const providerRan = rows(`SELECT 1 FROM run WHERE provider = '${w.agentProvider}' AND tokens_in IS NOT NULL LIMIT 1`).length > 0;
@@ -979,7 +978,7 @@ await journey("console", SCRIPTED, "Archive old tasks: Needs you → Archive old
   await preview.locator('input[name="task"][value="tidy-old-banner"]').uncheck();
   const password = preview.locator('input[name="password"]');
   if (await password.count() > 0) await password.fill(w.passwords.alex);
-  await Promise.all([page.waitForNavigation(), preview.locator("button.kit-save").click()]);
+  await Promise.all([page.waitForURL(url => url.pathname === "/" && url.searchParams.get("view") === "archived"), preview.locator("button.kit-save").click()]);
   if (!page.url().endsWith("/?view=archived")) throw new Error(`after putting away: ${page.url()} — ${(await page.locator("body").innerText()).slice(0, 300)}`);
   if (JSON.stringify(archivedNow()) !== JSON.stringify(["tidy-old-copy"])) throw new Error(`put away: ${JSON.stringify(archivedNow())}`);
   await taskRow("tidy-old-copy").first().waitFor({ timeout: 15_000 });
@@ -1063,8 +1062,8 @@ const refOf = id => rows(`SELECT id, plan FROM task_ref WHERE external_id = '${i
 const latestBuild = id => rows(`SELECT r.id, r.outcome, r.finished_at FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id DESC LIMIT 1`)[0];
 const taskState = id => rows(`SELECT state FROM task WHERE id = '${id}'`)[0]?.state;
 /** The planner's attempts on a task so far, in words: "run 3 failed (repair agent exit 1), run 4 …". */
-const plannerRuns = id => rows(`SELECT r.id, r.outcome, r.reason FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'planner' ORDER BY r.id`)
-  .map(one => `run ${one.id} ${one.outcome ?? "running"}${one.reason ? ` (${one.reason})` : ""}`).join(", ") || "none yet";
+const plannerRuns = id => rows(`SELECT r.id, r.outcome, r.reason, r.handoff FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'planner' ORDER BY r.id`)
+  .map(one => `run ${one.id} ${one.outcome ?? "running"}${one.reason ? ` (${[one.reason, one.handoff].filter(Boolean).join(": ")})` : ""}`).join(", ") || "none yet";
 // The worker gives a failed planning attempt two more tries, 1 then 2 minutes apart (claim.ts PLAN_BACKOFF_MS), and one
 // attempt can take a few minutes with its structured repair: the wait fits all three, and ends early once planning is held
 // for a person (every attempt failed, or an answer failed validation), since nothing more comes then.
@@ -1105,7 +1104,7 @@ async function reviewFromHome(id) {
   const heard = request => { if (request.resourceType() === "eventsource" || new URL(request.url()).pathname === "/live") streams.push(request.url()); };
   page.on("request", heard);
   try {
-    await Promise.all([page.waitForNavigation({ timeout: 30_000 }), review.click()]);
+    await Promise.all([page.waitForURL(url => url.pathname === `/t/${id}`, { timeout: 30_000 }), review.click()]);
     if (new URL(page.url()).pathname !== `/t/${id}`) throw new Error(`Review the plan opened ${page.url()}`);
     if (await page.evaluate(() => window.__sameDocument === true).catch(() => false)) throw new Error("the password approval opened in place, not as a document");
     await page.locator("form[data-task-approval]").waitFor({ timeout: 15_000 });
@@ -1215,8 +1214,7 @@ await journey("task", SCRIPTED, "File a task in the console; the planner (Claude
   // on by default only where a planner was chosen for the project).
   await page.fill('form[action="/tasks/add"] textarea[name="title"]', "Add a subtract function to src/math.js, with a test");
   if (await page.locator('#nt-plan').count() > 0 && !(await page.locator('#nt-plan').isChecked())) await page.locator('#nt-plan').check();
-  await Promise.all([page.waitForNavigation(), page.click('form[action="/tasks/add"] button.k-send')]);
-  firstTask = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
+  firstTask = await clickForId(page, "task", page.locator('form[action="/tasks/add"] button.k-send'));
   if (!firstTask) throw new Error(`filing didn't open the task: ${page.url()}`);
   const planned = await plannerDrafted(firstTask, "the planner's scope", ref => ref?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${firstTask}'`).length > 0);
   const scope = rows(`SELECT goal FROM task_scope WHERE task_id = '${firstTask}'`)[0];
@@ -1320,7 +1318,8 @@ await journey("task", SCRIPTED, "Claude builds it, the project's checks pass, an
   const posts = [];
   const counted = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
   page.on("request", counted);
-  await Promise.all([page.waitForNavigation(), completion.button.click()]);
+  await completion.button.click();
+  await page.waitForURL(url => url.pathname === `/t/${firstTask}` && url.searchParams.get("tab") === "result");
   page.off("request", counted);
   if (posts.length !== 1 || posts[0] !== `/t/${firstTask}/complete`) throw new Error(`accepting took ${posts.length} requests: ${posts.join(", ")}`);
   // Back on the task's own Result tab, which now reads complete.
@@ -1342,8 +1341,7 @@ async function sendBack(id, note) {
   const box = page.locator('#comment-form textarea[name="note"]');
   await box.waitFor({ timeout: 10_000 });
   await box.fill(note);
-  await Promise.all([page.waitForNavigation(), page.locator("button[data-request-changes]").click()]);
-  const child = new URL(page.url()).searchParams.get("version") ?? rows(`SELECT t.external_id AS id FROM task_ref t WHERE t.revision_of IS NOT NULL ORDER BY t.id DESC LIMIT 1`)[0]?.id;
+  const child = await sendBackRevision(page, id);
   if (!child || child === id) throw new Error(`no revision was made: ${page.url()}`);
   if (refOf(child)?.plan !== "requested" && refOf(child)?.plan !== "drafted") throw new Error(`the revision wasn't sent to the planner: plan ${refOf(child)?.plan}`);
   // The page the request lands on: its steps are back at Plan, and (while the planner is still at it) the Plan row
@@ -1449,8 +1447,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
   });
   if (nothing.length > 0) throw new Error(`a key with no button posted: ${nothing.join(", ")}`);
   await page.fill('form[action="/tasks/add"] textarea[name="title"]', "Add a greet function to src/greet.js, with a test");
-  await Promise.all([page.waitForNavigation(), page.click('form[action="/tasks/add"] button.k-send')]);
-  const id = /\/t\/([^/?#]+)/.exec(page.url())?.[1];
+  const id = await clickForId(page, "task", page.locator('form[action="/tasks/add"] button.k-send'));
   if (!id) throw new Error(`filing didn't open the task: ${page.url()}`);
   await plannerDrafted(id, "the planner's plan", ref => ref?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0);
   await watchHydration(page);
@@ -4105,7 +4102,7 @@ await journey("mail", SCRIPTED, "Email inbox: a real email becomes a card, Claud
     // Saving the mail account is a credential act: alex's password, typed in the save's popover.
     if (!(await kitSave(page, page.locator("#email-form"), { password: w.passwords.alex }))) throw new Error("Save email had nothing to save");
     await page.locator("#email details.k-disclose:has(#email-form)").evaluate(el => { el.open = true; });
-    await Promise.all([page.waitForNavigation(), page.click('#email button:has-text("Check the inbox")')]);
+    await Promise.all([page.waitForURL(url => url.pathname === "/settings/alerts" && url.searchParams.get("said")?.startsWith("Reading works:")), page.click('#email button:has-text("Check the inbox")')]);
     // What it said comes back on the page's address (and as a toast).
     const told = new URL(page.url()).searchParams.get("said") ?? "";
     if (told !== "Reading works: signed in to the inbox of support@shop.example.") throw new Error(`Check the inbox said: ${told}`);
@@ -4113,8 +4110,7 @@ await journey("mail", SCRIPTED, "Email inbox: a real email becomes a card, Claud
     // Flows → New → a template's page: name it, then create what it previews.
     await page.goto(`${base}/flows/new/email-replies`);
     await page.fill('form[data-gallery-use] input[name="name"]', "Support inbox");
-    await Promise.all([page.waitForNavigation(), page.click('form[data-gallery-use] button[value="create"]')]);
-    const id = Number(/\/flows\/(\d+)/.exec(page.url())[1]);
+    const id = await createGalleryFlow(page);
     await page.waitForSelector("[data-zone]");
     await page.click("[data-open-triggers]");
     if (!(await page.locator("[data-add-trigger] select").first().isVisible())) await page.getByText("Add a trigger", { exact: true }).click();
@@ -4284,15 +4280,14 @@ await journey("maya", SCRIPTED, "Subagents: Maya (a support rep) answers a quest
   // A subagent from the Support rep template, on the Subagents page; its soul file saves as a new version.
   await watchHydration(page); await page.goto(`${base}/settings/lead/subagents`); await untilHydrated(page);
   await page.selectOption('form[data-new-subagent] select[name="template"]', "support");
-  await Promise.all([page.waitForNavigation(), page.click('form[data-new-subagent] button')]);
+  const subagentId = Number(await clickForId(page, "subagent", page.locator('form[data-new-subagent] button')));
   await untilHydrated(page);
-  const subagentId = Number(/\/settings\/lead\/subagents\/(\d+)/.exec(page.url())?.[1]);
   if (!subagentId) throw new Error(`no subagent page: ${page.url()}`);
   await enableSubagentBackup(subagentId, true);
   const soul = await page.inputValue("#subagent-soul");
   if (!/name: Maya/.test(soul) || !/Refunds and replacements up to \$50/.test(soul)) throw new Error(`the template's soul file: ${soul.slice(0, 200)}`);
   await page.fill("#subagent-soul", soul.replace("## What you know\n", "## What you know\n- Order numbers look like #1234.\n"));
-  await Promise.all([page.waitForNavigation(), page.click('form[data-soul-form] button')]);
+  await Promise.all([page.waitForURL(url => url.pathname === `/settings/lead/subagents/${subagentId}` && /version 2/.test(url.searchParams.get("said") ?? "")), page.click('form[data-soul-form] button')]);
   if (!/version 2/.test(new URL(page.url()).searchParams.get("said") ?? "")) throw new Error(`saving the soul file said: ${page.url()}`);
   // A flow Maya works: she reads each message and picks where it goes, then decides the refunds.
   const at = (id, title, kind, x, y, rest) => ({ id, title, kind, zone: zone(x, y), ...none, next: null, onFail: null, ...rest });
@@ -4680,8 +4675,7 @@ createInterface({ input: process.stdin }).on("line", line => {
   await page.evaluate(() => { for (const one of document.querySelectorAll("details")) one.open = true; });
   await page.selectOption('form[data-new-subagent] select[name="template"]', "support");
   await page.fill('form[data-new-subagent] input[name="name"]', "Rosa");
-  await Promise.all([page.waitForNavigation(), page.click('form[data-new-subagent] button')]);
-  const subagentId = Number(/\/settings\/lead\/subagents\/(\d+)/.exec(page.url())?.[1]);
+  const subagentId = Number(await clickForId(page, "subagent", page.locator('form[data-new-subagent] button')));
   await enableSubagentBackup(subagentId);
   await page.selectOption('form.tool-add select[name="tool"]', "store");
   await page.fill('form.tool-add input[name="password"]', w.passwords.alex);
@@ -4933,9 +4927,9 @@ await journey("flows", SCRIPTED, "Starter kits: the Support desk kit sets up May
   await putPhoneDown();
   if (wide) throw new Error("the kits gallery scrolls sideways on a phone");
   // Set it up opens the kit's page; one press there sets it up, and the page becomes the checklist.
-  await Promise.all([page.waitForNavigation(), page.locator('[data-kit="support-desk"] a:has-text("Set it up")').click()]);
+  await Promise.all([page.waitForURL(url => url.pathname === "/kits/support-desk"), page.locator('[data-kit="support-desk"] a:has-text("Set it up")').click()]);
   if (!/\/kits\/support-desk/.test(page.url())) throw new Error(`Set it up went to ${page.url()}`);
-  await Promise.all([page.waitForNavigation(), page.locator('#fl-kit-setup button[type="submit"]').click()]);
+  await Promise.all([page.waitForURL(url => url.pathname === "/kits/support-desk" && url.searchParams.has("said")), page.locator('#fl-kit-setup button[type="submit"]').click()]);
   if (!/\/kits\/support-desk/.test(page.url())) throw new Error(`setting it up went to ${page.url()}`);
   const done = async id => (await page.locator(`[data-step="${id}"]`).getAttribute("data-done")) === "true";
   if (!(await done("subagent")) || !(await done("flow")) || await done("sample")) throw new Error("the checklist doesn't read subagent and flow done, sample to try");
@@ -4944,7 +4938,7 @@ await journey("flows", SCRIPTED, "Starter kits: the Support desk kit sets up May
   const flow = rows("SELECT id FROM flow WHERE name = 'Support desk' AND state = 'active'")[0]?.id;
   if (!flow || rows("SELECT 1 FROM subagent WHERE handle = 'maya' AND state = 'active'").length !== 1) throw new Error("the kit didn't make Maya and the Support desk flow");
   // Try it: a sample customer email, and Maya drafts the reply you check.
-  await Promise.all([page.waitForNavigation(), page.locator('[data-step="sample"] button:has-text("Try it")').click()]);
+  await Promise.all([page.waitForURL(url => url.pathname === `/flows/${flow}`), page.locator('[data-step="sample"] button:has-text("Try it")').click()]);
   if (!new RegExp(`/flows/${flow}`).test(page.url())) throw new Error(`Try it went to ${page.url()}`);
   const worked = await until("Maya to draft a reply to the sample", async () => {
     const card = (await flowView(flow)).cards.find(one => one.title.startsWith("Where's my order"));
@@ -4970,7 +4964,7 @@ await journey("flows", SCRIPTED, "One-click connections: Connect Stripe on the k
   const secrets = join(dirname(w.db), "tool-secrets", createHash("sha256").update(repo).digest("hex").slice(0, 16), "stripe.json");
   try {
     await watchHydration(page); await page.goto(`${base}/kits/support-desk?repo=${encodeURIComponent(repo)}`); await untilHydrated(page);
-    await Promise.all([page.waitForNavigation(), page.locator('[data-step="tool-stripe"] a:has-text("Connect")').click()]);
+    await Promise.all([page.waitForURL(url => url.pathname === "/settings/tools" && url.searchParams.get("connect") === "stripe" && url.hash === "#connect"), page.locator('[data-step="tool-stripe"] a:has-text("Connect")').click()]);
     if (!/\/settings\/tools\?.*kit=support-desk&connect=stripe#connect$/.test(page.url())) throw new Error(`Connect went to ${page.url()}`);
     if ((await page.locator('#connect-stripe[data-state="open"]').count()) !== 1 || (await page.locator("#connect .k-srec").count()) < 15) throw new Error("the one-click services aren't offered");
     // The service the link asked for comes first, and its Connect is the page's one primary, confirming for this project.
@@ -5294,8 +5288,8 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     const asked = await guest.goto(`${base}/t/${id}/release`);
     if (!guest.url().includes("/login")) problems.push(`a signed-out visit to the sheet answered ${asked?.status()} at ${guest.url()}`);
     await guest.fill('input[name="name"]', "alex"); await guest.fill('input[name="token"]', w.passwords.alex);
-    await Promise.all([guest.waitForNavigation(), guest.press('input[name="token"]', "Enter")]);
-    if (!guest.url().includes(`/t/${id}/release`)) await guest.goto(`${base}/t/${id}/release`);
+    await Promise.all([guest.waitForURL(url => url.origin === base && !url.pathname.startsWith("/login")), guest.press('input[name="token"]', "Enter")]);
+    if (new URL(guest.url()).pathname !== `/t/${id}/release`) await guest.goto(`${base}/t/${id}/release`);
     if (!(await guest.locator("body").innerText()).includes("Ready for your approval")) problems.push("signing in again didn't come back to the sheet");
     await later.close();
     // A phone: no sideways scroll with the long subjects, no password field, and the iPhone button in view.
@@ -5401,7 +5395,7 @@ await journey("pages", SCRIPTED, "Signing out ends the session: pages ask to sig
   await untilHydrated(sam);
   // The rail's account menu → Sign out.
   await sam.locator('.so-rail .so-acct button[aria-label="Account"]').click();
-  await Promise.all([sam.waitForNavigation(), sam.locator(".k-pop-menu .k-menu button", { hasText: "Sign out" }).click()]);
+  await Promise.all([sam.waitForURL(url => url.pathname === "/login"), sam.locator(".k-pop-menu .k-menu button", { hasText: "Sign out" }).click()]);
   if (!sam.url().includes("/login")) throw new Error(`signing out went to ${sam.url()}`);
   const answer = await sam.request.get(`${base}/flows`, { maxRedirects: 0 });
   w.openPages.splice(w.openPages.indexOf(sam), 1);
@@ -5446,13 +5440,6 @@ async function freshInstall(name, { claude, crewModels = false, laptop = false, 
   signInOpenerStandIn(bin, opened);
   writeFileSync(join(bin, "open-browser"), `#!/bin/sh\nprintf '%s\\n' "$1" >> ${JSON.stringify(join(root, "plain-opened.txt"))}\n`);
   chmodSync(join(bin, "open-browser"), 0o755);
-  // A laptop install's console is a PROTECTED loopback install only with no tailnet names (mutation-key.ts): this
-  // computer's own Tailscale would name some, so this install's PATH answers "Tailscale isn't running" (tailnet.ts reads
-  // the PATH's `tailscale` first). Only this install's console sees it; nothing in Toolroll changes.
-  if (laptop) {
-    writeFileSync(join(bin, "tailscale"), `#!/bin/sh\necho '{"BackendState":"Stopped"}'\n`);
-    chmodSync(join(bin, "tailscale"), 0o755);
-  }
   // A small project with a test and one note to fix.
   writeFileSync(join(shop, "package.json"), JSON.stringify({ name: "shop", version: "1.0.0", type: "module", scripts: { test: "node --test" } }, null, 2) + "\n");
   mkdirSync(join(shop, "src")); mkdirSync(join(shop, "test"));
@@ -5534,7 +5521,7 @@ const scriptCommand = inner => process.platform === "darwin" || process.platform
  */
 async function startUp(install, { name, env, log, opened, upPid, go }) {
   for (const one of [opened, upPid, go, log]) rmSync(one, { force: true });
-  const up = [process.execPath, w.bin, "up", ...(install.laptop ? ["--laptop"] : []), "--port", String(install.port), "--for", String(40 * 60_000)].map(shellWord).join(" ");
+  const up = [process.execPath, ...w.signedIn, w.bin, "up", ...(install.laptop ? ["--laptop"] : []), "--port", String(install.port), "--for", String(40 * 60_000)].map(shellWord).join(" ");
   const inner = `echo $$ > ${shellWord(upPid)}; while [ ! -e ${shellWord(go)} ]; do sleep 0.05; done; exec ${up}`;
   const shell = spawnOwned(`script for toolroll up (${name})`, "/bin/sh", ["-c", `cd ${shellWord(install.cwd ?? install.shop)} && exec ${scriptCommand(inner)} < /dev/null > ${shellWord(log)} 2>&1 &`], { stdio: "ignore", env });
   install.groups.push(shell.pid);
@@ -5882,8 +5869,7 @@ await journey("onboarding", SCRIPTED, "Another address shows what it is, where T
 
 /**
  * A new laptop install, as bare `toolroll` makes one: `up --laptop` at a real terminal in an empty home folder, its
- * console a PROTECTED loopback install (freshInstall's `tailscale` stand-in hides this computer's tailnet names from it,
- * and from nothing else), so every change the browser makes also presents the browser's key. One owner, no password.
+ * console a PROTECTED loopback install (isolated-env.mjs's `tailscale` stand-in hides this computer's tailnet names from it), so every change the browser makes also presents the browser's key. One owner, no password.
  */
 const laptopRows = query => freshRows(fresh.laptop.db, query);
 const laptopTask = id => laptopRows(`SELECT t.state, s.approved_by, s.goal FROM task t LEFT JOIN task_scope s ON s.task_id = t.id WHERE t.id = '${id}'`)[0] ?? null;
@@ -5918,7 +5904,7 @@ async function atLaptopTerminal(install, argv, name, whileRunning = async () => 
   const dir = join(install.root, `terminal-${name}`);
   mkdirSync(dir, { recursive: true });
   const pid = join(dir, "pid"), go = join(dir, "go"), log = join(dir, "out.log");
-  const command = [process.execPath, w.bin, ...argv, "--db", install.db].map(shellWord).join(" ");
+  const command = [process.execPath, ...w.signedIn, w.bin, ...argv, "--db", install.db].map(shellWord).join(" ");
   const inner = `echo $$ > ${shellWord(pid)}; while [ ! -e ${shellWord(go)} ]; do sleep 0.05; done; exec ${command}`;
   const shell = spawnOwned(`script for toolroll ${argv.join(" ")} (${name})`, "/bin/sh", ["-c", `cd ${shellWord(install.home)} && exec ${scriptCommand(inner)} < /dev/null > ${shellWord(log)} 2>&1 &`], { stdio: "ignore", env: install.env });
   install.groups.push(shell.pid);
@@ -5960,10 +5946,13 @@ async function waitForSampleProject(on) {
   }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
 }
 
+/** Where a laptop task's plan is: what was asked for, and how each planner attempt ended. */
+const laptopPlanning = id => `plan ${laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan ?? "missing"}; planner attempts: ${
+  JSON.stringify(laptopRows(`SELECT r.outcome, r.reason, r.handoff FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'planner' ORDER BY r.id`))}`;
 /** Approve a laptop task's plan on its page as the local owner: no password field, no password dialog. */
 async function approveLocally(on, base, id) {
   await until(`${id}'s plan`, async () => laptopRows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0 && laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan === "drafted",
-    { timeoutMs: 120_000, everyMs: 500, seen: () => JSON.stringify(laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)) });
+    { timeoutMs: 120_000, everyMs: 500, seen: () => laptopPlanning(id) });
   await watchHydration(on);
   await on.goto(`${base}/t/${encodeURIComponent(id)}`);
   await untilHydrated(on);
@@ -5982,7 +5971,7 @@ async function approveLocally(on, base, id) {
  * sends the approval in place, and no password is asked anywhere. */
 async function approveFromHome(on, base, id) {
   await until(`${id}'s plan`, async () => laptopRows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0 && laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan === "drafted",
-    { timeoutMs: 120_000, everyMs: 500, seen: () => JSON.stringify(laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)) });
+    { timeoutMs: 120_000, everyMs: 500, seen: () => laptopPlanning(id) });
   await watchHydration(on);
   await on.goto(`${base}/`);
   await untilHydrated(on);
@@ -6030,12 +6019,11 @@ async function fileLocally(on, base, words) {
   await on.fill('form[action="/tasks/add"] textarea[name="title"]', words);
   // New task answers in place: either the exact terms (Build / Plan it first) or, once filed, the task page.
   await on.click('form[action="/tasks/add"] button.k-send');
-  await until("New task to answer", async () => /\/t\//.test(on.url()) || await on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" }).count() > 0,
+  await until("New task to answer", async () => taskIdAt(new URL(on.url())) !== null || await on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" }).count() > 0,
     { timeoutMs: 20_000, everyMs: 150 });
   // Small work shows its exact terms first; these journeys take the plan road.
   const plan = on.locator('form[action="/tasks/add"] button', { hasText: "Plan it first" });
-  if (await plan.count() > 0) await Promise.all([on.waitForNavigation(), plan.click()]);
-  const id = /\/t\/([^/?#]+)/.exec(on.url())?.[1];
+  const id = await plan.count() > 0 ? await clickForId(on, "task", plan) : taskIdAt(new URL(on.url()));
   if (!id) throw new Error(`filing didn't open the task: ${on.url()} — ${await saysNow(on)}`);
   return decodeURIComponent(id);
 }
@@ -6106,8 +6094,7 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   const buildForm = on.locator("form#fast-build");
   await waitFor(buildForm, "the exact terms and Build", { timeoutMs: 15_000, seen: () => saysNow(on) });
   await bothSizes(on, "2b-fast-terms", "easy-start");
-  await Promise.all([on.waitForNavigation(), buildForm.locator("button").click()]);
-  const id = decodeURIComponent(/\/t\/([^/?#]+)/.exec(on.url())?.[1] ?? "");
+  const id = decodeURIComponent(await clickForId(on, "task", buildForm.locator("button")));
   if (id === "") throw new Error(`Build didn't open the task: ${on.url()} — ${await saysNow(on)}`);
   install.task = id;
   await until(`${id} to be approved`, async () => laptopTask(id)?.approved_by != null, { timeoutMs: 15_000, everyMs: 300, seen: () => saysNow(on) });
@@ -6200,8 +6187,7 @@ await journey("easy-start", SCRIPTED, "A revision with long words, then a build 
   const box = on.locator('#comment-form textarea[name="note"]');
   await waitFor(box, "the revision note", { timeoutMs: 15_000, seen: () => saysNow(on) });
   await box.fill(note);
-  await Promise.all([on.waitForNavigation(), on.locator("button[data-request-changes]").click()]);
-  const revision = new URL(on.url()).searchParams.get("version") ?? laptopRows(`SELECT external_id AS id FROM task_ref WHERE revision_of IS NOT NULL ORDER BY id DESC LIMIT 1`)[0]?.id;
+  const revision = await sendBackRevision(on, id);
   if (!revision || revision === id) throw new Error(`no revision was made: ${on.url()} — ${await saysNow(on)}`);
   await approveLocally(on, install.base, revision);
   await on.goto(`${install.base}/t/${encodeURIComponent(revision)}`);
@@ -6278,8 +6264,10 @@ await journey("easy-start", SCRIPTED, "A refused act offers Set a password; sett
     await bothSizes(on, "10-set-password-mismatch", "easy-start");
     await on.fill('form[action="/password/set"] input[name="password"]', password);
     await on.fill('form[action="/password/set"] input[name="again"]', password);
-    await Promise.all([on.waitForNavigation(), on.locator('form[action="/password/set"] button[type="submit"]').click()]);
-    await until("signed in again, back on Flows", async () => new URL(on.url()).pathname === "/flows", { timeoutMs: 15_000, everyMs: 200, seen: () => on.url() });
+    await Promise.all([
+      on.waitForURL(url => url.origin === install.base && url.pathname === "/flows", { timeout: 15_000 }),
+      on.locator('form[action="/password/set"] button[type="submit"]').click(),
+    ]);
     const sessions = laptopRows("SELECT authority FROM web_session");
     if (sessions.length !== 1 || sessions[0].authority !== "full") throw new Error(`after setting it, sessions are ${JSON.stringify(sessions)}`);
     if (laptopRows("SELECT password_set FROM approver")[0]?.password_set !== 1) throw new Error("the password wasn't recorded as set");
@@ -7204,8 +7192,10 @@ await journey("direct-chat", SCRIPTED, "Canvas: a page attached to a thread and 
     await Promise.all([on.waitForNavigation(), pane.getByRole("link", { name: "Set a password to apply" }).click()]);
     await on.fill('form[action="/password/set"] input[name="password"]', password);
     await on.fill('form[action="/password/set"] input[name="again"]', password);
-    await Promise.all([on.waitForNavigation(), on.locator('form[action="/password/set"] button[type="submit"]').click()]);
-    await until("back on the thread", async () => on.url() === chat, { timeoutMs: 15_000, seen: () => on.url() });
+    await Promise.all([
+      on.waitForURL(url => url.href === chat, { timeout: 15_000 }),
+      on.locator('form[action="/password/set"] button[type="submit"]').click(),
+    ]);
     for (const [width, height] of [[1440, 900], [390, 844]]) for (const colorScheme of ["light", "dark"]) {
       const reducedMotion = width === 1440 && colorScheme === "light" ? "no-preference" : "reduce";
       const viewport = { width, height };
@@ -7742,7 +7732,8 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
     if (afterBackState?.sessionView?.open !== true) {
       throw new Error(`Switching back to Chat ended the terminal: ${JSON.stringify(afterBackState?.sessionView)}`);
     }
-    await until("Both turns rendered in Chat", async () => (await on.locator("[data-turn]").count()) === 2, { timeoutMs: 15_000, everyMs: 200, seen: () => saysNow(on) });
+    await until("Both turns and the terminal's answer rendered in Chat", async () => (await on.locator("[data-turn]").count()) === 2 &&
+      (await on.locator("[data-turn]").last().innerText()).includes(`Echo(1): ${msg2}`), { timeoutMs: 15_000, everyMs: 200, seen: () => saysNow(on) });
     const renderedPrompts = await on.locator("[data-turn]").evaluateAll(nodes => nodes.map(n => n.textContent ?? ""));
     const msg1Matches = renderedPrompts.filter(t => t.includes(msg1)).length;
     const msg2Matches = renderedPrompts.filter(t => t.includes(msg2)).length;

@@ -15,6 +15,7 @@ import { reconcileLanded, type Git } from "./landed-cleanup.js";
 import { awaitWriter, loopSlicer, markWriterBusy, projectTurn, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy } from "./loop-yield.js";
 import type { RemoteMains } from "./remote-main.js";
 import { openStore, type Store } from "./store.js";
+import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { WorktreePool } from "./worktree.js";
 
 /** The longest the event loop went without running a 5 ms timer while `work` ran. */
@@ -100,9 +101,11 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     holder.exec("BEGIN IMMEDIATE");
     try {
       const pool = new WorktreePool(store, { root: join(base, "pool") });
-      const { result, stallMs } = await longestStall(() => pool.adopt(repo, new Date()));
-      expect(result).toEqual({ ok: true, adopted: [], forgotten: [] });
-      expect(stallMs).toBeLessThan(STALL_LIMIT_MS);
+      await allowProgramsInSaves("another connection holds the database for the whole test, to show that adopting doesn't need it", async () => {
+        const { result, stallMs } = await longestStall(() => pool.adopt(repo, new Date()));
+        expect(result).toEqual({ ok: true, adopted: [], forgotten: [] });
+        expect(stallMs).toBeLessThan(STALL_LIMIT_MS);
+      });
     } finally { holder.exec("ROLLBACK"); holder.close(); }
   }, 60_000);
 

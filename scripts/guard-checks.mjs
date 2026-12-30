@@ -7,7 +7,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { readGit } from "./deploy-git.mjs";
+import { objectsOf, readGit } from "./deploy-git.mjs";
 import { parseChanges, parseTrailers, globMatches, TRAILERS_MAX } from "./gate-changes.mjs";
 
 export const LINE_MAX = 4096;
@@ -942,48 +942,78 @@ export function checkFiles({ files, messages = [], all = false, mainSchemaVersio
   return { ok: !findings.some(one => one.severity === "error"), findings };
 }
 
-/** Injectable read boundary lets the contract prove the head never supplies executable rules. */
-export function readGuardInput(root, base, head, all = false, git = args => readGit(["-C", root], args, { PATH: process.env.PATH ?? "/usr/bin:/bin" })) {
+/** The files of a commit by path, each with its blob's id and text. One read lists them; `load` reads any number at once. */
+function filesAt(git, objects, rev) {
+  const ids = new Map(git(["ls-tree", "-r", "-z", rev]).split("\0").filter(Boolean).map(entry => {
+    const tab = entry.indexOf("\t");
+    return [entry.slice(tab + 1), entry.slice(0, tab).split(" ")[2]];
+  }));
+  const texts = new Map();
+  const load = paths => {
+    const wanted = [...new Set(paths.map(path => ids.get(path)).filter(Boolean))].filter(id => !texts.has(id));
+    if (wanted.length > 0) for (const [id, { bytes }] of objects(wanted)) texts.set(id, bytes.toString("utf8"));
+  };
+  return {
+    paths: () => [...ids.keys()],
+    id: path => ids.get(path),
+    load,
+    /** null when the commit has no such file. */
+    text(path) { load([path]); return ids.has(path) ? texts.get(ids.get(path)) : null; },
+  };
+}
+
+/** Each changed file's own part of one diff, by the ids of its two blobs: a name can be quoted, an id can't. Every line
+ * inside a hunk starts with a mark, so no file's text can pass for the start of the next part. */
+function diffsByBlobs(diff) {
+  const parts = new Map();
+  for (const part of `\n${diff}`.split("\ndiff --git ").slice(1)) {
+    const ids = /\nindex ([0-9a-f]+)\.\.([0-9a-f]+)/.exec(part);
+    if (ids) parts.set(`${ids[1]}..${ids[2]}`, part);
+  }
+  return parts;
+}
+
+/** Injectable read boundary lets the contract prove the head never supplies executable rules. A release changes hundreds
+ * of files and each read starts several programs, so files are read together, never one by one. */
+export function readGuardInput(root, base, head, all = false, {
+  git = args => readGit(["-C", root], args, { PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+  objects = ids => objectsOf(["-C", root], ids, { PATH: process.env.PATH ?? "/usr/bin:/bin" }),
+} = {}) {
   if (![base, head].every(sha => /^[0-9a-f]{40}$/.test(sha ?? ""))) throw Error("provide --base and --head as full commit ids");
   const from = git(["merge-base", base, head]).trim();
   if (!/^[0-9a-f]{40}$/.test(from)) throw Error("fetch the base and head history so their merge base can be read");
-  const changes = parseChanges(git(["diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "--name-status", "-z", from, head, "--"]));
+  const compared = ["--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames"];
+  const changes = parseChanges(git(["diff", ...compared, "--name-status", "-z", from, head, "--"]));
   if (!changes) throw Error("fetch the complete diff so guard checks can inspect every changed file");
-  const paths = all ? git(["ls-tree", "-r", "-z", "--name-only", head]).split("\0").filter(Boolean) : changes.filter(one => one.status !== "D").map(one => one.path);
+  const commits = new Map();
+  const at = rev => commits.get(rev) ?? commits.set(rev, filesAt(git, objects, rev)).get(rev);
+  const paths = all ? at(head).paths() : changes.filter(one => one.status !== "D").map(one => one.path);
   // Rule 13 looks at paths only, so it also sees added images, which the source-file filter below skips.
   const addedPaths = all ? paths : changes.filter(one => one.status === "A").map(one => one.path);
-  const exists = (rev, path) => git(["--literal-pathspecs", "ls-tree", "-z", "--name-only", rev, "--", path]) === path + "\0";
   // A stale branch can still carry a higher allowance even when it never edited that file.
-  if (!all && from !== base && !paths.includes(reviewBaselinePath)
-    && exists(head, reviewBaselinePath)) {
-    paths.push(reviewBaselinePath);
-  }
-  const files = [];
-  for (const path of paths) {
-    if (!(sourcePath(path) || shellPath(path) || ceilingPath(path) || path === "vitest.config.ts")) continue;
-    const previous = path === reviewBaselinePath ? base : from;
-    const before = exists(previous, path) ? git(["show", "--no-textconv", `${previous}:${path}`]) : "";
-    const after = git(["show", "--no-textconv", `${head}:${path}`]);
-    const diff = all ? "" : git(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv", "--ignore-submodules=all", "--no-renames", "--unified=0", from, head, "--", path]);
-    files.push({ path, before, after, added: addedLines(diff) });
-  }
-  const storeFile = files.find(one => one.path === "src/store.ts");
+  if (!all && from !== base && !paths.includes(reviewBaselinePath) && at(head).id(reviewBaselinePath) !== undefined) paths.push(reviewBaselinePath);
+  const read = paths.filter(path => sourcePath(path) || shellPath(path) || ceilingPath(path) || path === "vitest.config.ts");
+  const previous = path => path === reviewBaselinePath ? base : from;
+  if (read.length > 0) at(head).load(read);
+  for (const rev of new Set(read.map(previous))) at(rev).load(read.filter(path => previous(path) === rev));
+  const diffs = all || read.length === 0 ? new Map() : diffsByBlobs(git(["diff", ...compared, "--full-index", "--unified=0", from, head, "--"]));
+  const none = "0".repeat(40), retyped = new Set(changes.filter(one => one.status === "T").map(one => one.path));
+  const files = read.map(path => {
+    const after = at(head).text(path);
+    if (after === null) throw Error(`fetch the complete history so ${path} can be read`);
+    // A file that became a link is shown as removed, then added.
+    const old = retyped.has(path) ? none : at(from).id(path) ?? none;
+    return { path, before: at(previous(path)).text(path) ?? "", after, added: addedLines(diffs.get(`${old}..${at(head).id(path)}`) ?? "") };
+  });
   const stepFiles = files.filter(one => one.path.startsWith("src/") && jsPath(one.path) && !testPath(one.path) && one.after.includes("_STEPS"));
-  const needsMainStore = Boolean(storeFile || stepFiles.length > 0);
-  const mainStore = needsMainStore && exists(base, "src/store.ts")
-    ? (from === base && storeFile ? storeFile.before : git(["show", "--no-textconv", `${base}:src/store.ts`]))
-    : null;
+  const mainStore = stepFiles.length > 0 || files.some(one => one.path === "src/store.ts") ? at(base).text("src/store.ts") : null;
   const mainSchemaVersion = mainStore === null ? null : schemaVersionOf(mainStore);
   const mainFiles = {};
   if (mainStore !== null) {
-    for (const one of stepFiles) {
-      if (one.path === "src/store.ts") {
-        mainFiles[one.path] = mainStore;
-      } else if (from === base) {
-        mainFiles[one.path] = one.before;
-      } else if (exists(base, one.path)) {
-        mainFiles[one.path] = git(["show", "--no-textconv", `${base}:${one.path}`]);
-      }
+    at(base).load(stepFiles.map(one => one.path));
+    for (const { path } of stepFiles) {
+      const text = at(base).text(path);
+      if (text !== null || from === base) mainFiles[path] = text ?? "";
     }
   }
   const log = git(["log", "-z", "--no-merges", "--no-notes", "--no-show-signature", "--format=%B", `${base}..${head}`]);

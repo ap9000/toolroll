@@ -16,8 +16,8 @@
  * connection's next pass and tried again in between. A crash before then is covered by the claim's own end.
  */
 import { attemptStopping, retryWriteOnBusy, STOPPING_HAND_BACK_MS } from "./busy-retry.js";
-import { acquireIfReady, finalize, release, type AcquireResult, type NotReady } from "./claim.js";
-import { endedLaunches, hostedLeaseHeld, isEngineOwnedHost } from "./host-custody.js";
+import { acquireIfReady, finalize, release, taking, type AcquireResult, type NotReady } from "./claim.js";
+import { endedLaunches, endingLeases, hostedLeaseHeld, isEngineOwnedHost } from "./host-custody.js";
 import { failLaunch } from "./launch-failures.js";
 import type { SignInGate } from "./provider-auth.js";
 import { isDatabaseBusy, type Store } from "./store.js";
@@ -52,7 +52,7 @@ export function takeTask(
   const day = options.now.toISOString().slice(0, 10);
   const quotaKey = [task.runner, options.provider ?? "claude", options.model ?? "", options.authMode ?? "subscription"] as const;
   const startsToday = () => Number(store.handle.prepare("SELECT reserved_starts AS n FROM mode_rail WHERE repo = ? AND utc_day = ?").get(task.repo, day)?.["n"] ?? 0);
-  return store.transact(() => {
+  return taking(store, task.taskRef, options.now, () => {
     const before = startsToday();
     const railed = store.reserveModeRail(task.repo, 1, options.now);
     if (!railed.ok) return { railed };
@@ -116,9 +116,8 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
         try { await checkout.pool.discard(checkout.path, clock()); } catch { /* storage cleanup removes it later */ }
       }
     }
-    const finish = () => store.transact(() => {
+    const save = (now: Date) => {
       if (!ours()) return;
-      const now = clock();
       if (taken.run !== null) {
         const current = store.ownedRunsOf(taken.run);
         if (!hostsQuiet(store, current) || current.some(id => !ended.has(id))) return;
@@ -150,7 +149,11 @@ async function giveBack(store: Store, taken: Taken, error: unknown, clock: () =>
         taken.refund(now);
         taken.settleTrial?.(taken.run, now);
       }
-    });
+    };
+    const finish = () => {
+      const now = clock();
+      return endingLeases(store, () => [taken.lease], now, () => store.settling(now, () => save(now), { ending: taken.run ?? undefined }));
+    };
     // The save already used its stop allowance: only a short one is left.
     const budget = attemptStopping(store, taken.run) ? STOPPING_HAND_BACK_MS : budgetMs;
     const given = await retryWriteOnBusy(store, finish, budget === undefined ? {} : { budgetMs: budget });

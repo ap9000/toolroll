@@ -466,7 +466,8 @@ export function undoableMerges(store: Store, repo: string): { merge: number; suc
 }
 /** Lessons that were disabled and can be used again, for the page. */
 export function disabledLessons(store: Store, repo: string): { id: number; observation: string }[] {
-  return store.handle.prepare("SELECT id, payload FROM project_lesson WHERE repo = ? AND status = 'disabled' ORDER BY id DESC LIMIT 50").all(repo).flatMap(row => {
+  return store.handle.prepare(`SELECT l.id,l.payload FROM learning_event e CROSS JOIN project_lesson l ON l.id=e.lesson AND l.repo=e.repo
+    WHERE e.repo=? AND e.action='proposal' AND l.status='disabled' AND json_extract(l.payload,'$.form') IS NULL ORDER BY e.id DESC LIMIT 50`).all(repo).flatMap(row => {
     try { return [{ id: Number(row["id"]), observation: String((JSON.parse(String(row["payload"])) as { observation?: unknown }).observation ?? "") }]; } catch { return []; }
   });
 }

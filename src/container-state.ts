@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readFileSync, readlinkSync, realpathSync, statfsSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { answerTo } from "./asked-first.js";
 import { withoutLeadTokenEnv } from "./names.js";
 
 export type ContainerEmptiness = "empty" | "populated" | "unknown";
@@ -52,9 +53,12 @@ export function containerEmptiness(backend: string, container: string, platform:
   if (backend === "job-object" && platform === "win32" && process.platform === "win32" && identity === "job-object-v1" && /^Global\\so-[A-Za-z0-9._-]+-[a-f0-9]{64}$/.test(container)) {
     const systemRoot = process.env["SystemRoot"] ?? "C:\\Windows";
     const shell = join(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const result = spawnSync(shell, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fileURLToPath(new URL("./job-object-helper.ps1", import.meta.url)), "-QueryName", container], { encoding: "utf8", timeout: 5000, maxBuffer: 4096, windowsHide: true, env: withoutLeadTokenEnv(process.env) });
-    const evidence = result.stdout?.trim();
-    if (result.status === 0 && (evidence === "empty" || evidence === "populated")) return evidence;
+    const args = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", fileURLToPath(new URL("./job-object-helper.ps1", import.meta.url)), "-QueryName", container];
+    return answerTo(() => [backend, identity, platform, shell, ...args], () => {
+      const result = spawnSync(shell, args, { encoding: "utf8", timeout: 5000, maxBuffer: 4096, windowsHide: true, env: withoutLeadTokenEnv(process.env) });
+      const evidence = result.stdout?.trim();
+      return result.status === 0 && (evidence === "empty" || evidence === "populated") ? evidence : "unknown";
+    });
   }
   return "unknown";
 }

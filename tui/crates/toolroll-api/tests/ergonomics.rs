@@ -23,8 +23,8 @@ async fn chat_take_back_and_standing_directions_round_trip() {
     let listed = client.list_directions().await.unwrap();
     assert!(matches!(
         listed,
-        DirectionsListOutcome::Listed(ref list)
-        if list.len() == 1 && list[0].id == "dir_1" && list[0].scope == "global"
+        DirectionsListOutcome::Listed { directions: ref list, scopes: Some(ref scopes) }
+        if scopes == &["/a/shop", "/b/shop"] && list.len() == 1 && list[0].id == "dir_1" && list[0].scope == "global"
     ));
 
     let added = client

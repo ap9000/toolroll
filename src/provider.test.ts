@@ -333,7 +333,7 @@ describe("argv dialects", () => {
     expect(schema["required"]).toEqual(["version"]);
     for (const combinator of ["anyOf", "oneOf", "allOf", "if", "not", "$ref", "$defs"]) expect(schema).not.toHaveProperty(combinator);
     const properties = schema["properties"] as Record<string, unknown>;
-    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "harnessProblems", "invariants", "learning", "learningAssessment", "readEvidence", "resolutions", "version"]);
+    expect(Object.keys(properties).sort()).toEqual(["comments", "criteria", "findings", "harnessProblems", "invariants", "learning", "learningAssessment", "lessons", "readEvidence", "resolutions", "version"]);
     // The build review's findings, invariants, and resolutions come from src/contracts/review-findings.ts.
     expect(properties["findings"]).toEqual(FINDINGS_MODEL_SCHEMA);
     expect(properties["invariants"]).toEqual(INVARIANTS_MODEL_SCHEMA);
@@ -354,6 +354,7 @@ describe("argv dialects", () => {
     expect(properties).toHaveProperty("criteria");
     expect(properties["learning"]).toEqual({});
     expect(properties["learningAssessment"]).toEqual({});
+    expect(properties["lessons"]).toEqual({});
     for (const field of ["comments", "criteria"] as const) {
       const shape = properties[field] as { maxItems: number; items: { properties: { note: { type: string } } } };
       expect(shape.maxItems).toBe(REVIEW_OUTPUT_LIMITS[field]);

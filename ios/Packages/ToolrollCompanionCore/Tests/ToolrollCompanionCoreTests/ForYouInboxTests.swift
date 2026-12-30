@@ -86,6 +86,37 @@ func surfacesFollowTheGroups() throws {
     #expect(CompanionGlance(snapshot: plain, showTitles: true).needsCount == 3)
 }
 
+private func card(_ id: String, kind: String = "plan", task: String? = nil, root: String? = nil, seen: Bool? = nil) -> DecideCard {
+    DecideCard(id: id, kind: kind, source: "needs-you", title: id, age: "2m", href: task.map { "/t/" + $0 } ?? "/flow", chip: "Plan", chipTone: "ask", swipeAllowed: true,
+               requiresAuth: "none", taskId: task, isPaid: false, hasSecurityFinding: false, alreadyAnswered: false, hasUnansweredRequiredQuestion: false, seen: seen, rootId: root)
+}
+
+@MainActor
+@Test("A ready merge is in the line and the badge, the badge drops what was opened, and what is put off leaves both until it's back")
+func oneCount() {
+    let rows = WorkRows(alertBadge: 3, projectName: "All projects", needsCount: 3, readyMerges: 1,
+                        rows: [row("one", rank: 0), row("two", rank: 0), row("three", rank: 0)], room: "workspace")
+    #expect(rows.askingCount == 4)
+    let store = CompanionObservedStore()
+    func read(_ rows: WorkRows) {
+        store.applyInbox(.needsYou, page: InboxPage(firstPage: rows), updatedAt: nil, needsCount: rows.askingCount, alertBadge: rows.alertBadge, updateCounts: true, demo: false)
+    }
+    func figures() -> [Int?] { [store.counts.visibleNeeds, store.counts.visibleUnread] }
+    read(rows)
+    // The merge was opened: it stays in the line.
+    #expect(figures() == [4, 3])
+    let merge = card("merge:7", kind: "merge", task: "ship", seen: true), plan = card("decision:1", task: "two-again", root: "two")
+    store.setAway([merge], demo: false)
+    #expect(figures() == [3, 3])
+    store.setAway([merge, plan], demo: false)
+    #expect(figures() == [2, 2])
+    // The Mac says the put-off one is over before its cards are read again: it isn't taken off twice.
+    read(WorkRows(alertBadge: 2, projectName: "All projects", needsCount: 2, readyMerges: 1, rows: [row("one", rank: 0), row("three", rank: 0)], room: "workspace"))
+    #expect(figures() == [2, 2])
+    store.setAway([], demo: false)
+    #expect(figures() == [3, 2])
+}
+
 @Test("With only All loaded every surface still counts and lists linked tasks once, and never a task that waits on nothing")
 func onlyAllLoaded() throws {
     let record = PairedWorkspaceRecord(workspaceId: "w", workspaceLabel: "Studio Mac", machineId: "m", paths: [], macStaticPubBase64Url: "", deviceId: "d",

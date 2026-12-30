@@ -3,6 +3,8 @@ import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.LeadSelection
+import struct ToolrollShared.LeadPickerState
+import struct ToolrollShared.LeadModel
 
 public struct SetupWorkbenchView: View {
     @Bindable var store: WorkbenchStore
@@ -215,81 +217,157 @@ extension AgentRow {
 struct LeadComposerControls: View {
     let store: WorkbenchStore
     var draft: ReferenceWritableKeyPath<AccountChats, ComposerDraft> = \.home
+    var short = false
+    var lead = true
 
     var body: some View {
-        HStack(alignment: .top, spacing: DesignTokens.spaceMd) {
-            if store.modelsRead.canChange {
+        HStack(alignment: .top, spacing: short ? DesignTokens.spaceSm : DesignTokens.spaceMd) {
+            if lead, store.modelsRead.canChange {
                 let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
-                MacLeadModel(store: store, scope: scope)
+                MacLeadModel(store: store, scope: scope, short: short)
                     .equatable().id(scope).id(store.accountMark)
             }
-            Spacer(minLength: 0)
-            Button {
-                store.chats.newTask.prefill = draft
-                store.isNewTaskSheetOpen = true
-            } label: {
-                Label("New task", systemImage: "square.and.pencil")
-                    .font(DesignTokens.typeCallout.weight(.medium))
-                    .fixedSize().frame(minHeight: DesignTokens.targetTouch)
+            if !short {
+                Spacer(minLength: 0)
+                NewLeadTaskButton(store: store, draft: draft)
             }
-            .buttonStyle(.plain)
+        }
+    }
+}
+
+struct NewLeadTaskButton: View {
+    let store: WorkbenchStore
+    let draft: ReferenceWritableKeyPath<AccountChats, ComposerDraft>
+
+    var body: some View {
+        Button {
+            store.chats.newTask.prefill = draft
+            store.isNewTaskSheetOpen = true
+        } label: {
+            Label("New task", systemImage: "square.and.pencil")
+                .font(DesignTokens.typeCallout.weight(.medium))
+                .fixedSize()
+                .frame(minWidth: DesignTokens.targetDesktop, minHeight: DesignTokens.targetDesktop)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("New task")
+    }
+}
+
+@MainActor @Observable
+final class MacLeadPicker {
+    private(set) var state = LeadPickerState<LeadSettings>()
+
+    func refresh(_ store: WorkbenchStore, scope: String) {
+        guard state.pending == nil else { return }
+        state.refreshing()
+        store.leadSettings.invalidate(store.accountMark.uuidString + scope)
+    }
+
+    func load(_ store: WorkbenchStore, scope: String, failure: String? = nil) async {
+        let client = store.client
+        let key = store.accountMark.uuidString + scope
+        let revision = store.leadSettingsRevision
+        state.refreshing()
+        do {
+            let result = try await store.leadSettings.read(key) { [store, scope] in
+                if store.activeProfile.isDemo { return .sample(store.sampleLeadEffort) }
+                guard let client else { throw ToolrollClientError.refused("Connect to a workspace.") }
+                return try await client.fetchLead(scope: scope)
+            }
+            guard !Task.isCancelled, store.client === client, result.scope == scope else { return }
+            let empty = result.catalog.isEmpty && result.model == nil
+            state.loaded(result, revision: revision, failure: failure ?? (empty ? "No Lead models available." : nil))
+        } catch {
+            if !Task.isCancelled && store.client === client { state.failed(failure ?? error.localizedDescription) }
+        }
+    }
+
+    @discardableResult
+    func pick(_ selection: LeadSelection, store: WorkbenchStore, scope: String) -> Task<Void, Never>? {
+        guard let read = state.read, read.scope == scope, store.modelsRead.canChange,
+              store.modelPasswordPrompt == nil, store.busyLabel == nil,
+              state.beginSave(selection, revision: store.leadSettingsRevision) else { return nil }
+        let revision = store.leadSettingsRevision
+        return Task { [sender = store.sender] in
+            guard store.still(sender) != nil, store.client === sender.client else { return }
+            guard revision == store.leadSettingsRevision else {
+                await load(store, scope: scope, failure: "The Lead changed. Choose again.")
+                return
+            }
+            let saved = await store.saveLead(read, selection: selection, from: sender)
+            guard store.still(sender) != nil, store.client === sender.client else { return }
+            if store.modelPasswordPrompt != nil {
+                state.loaded(read, revision: revision)
+                return
+            }
+            let failure = saved ? nil : store.modelChangeError ?? "Couldn’t save the model. Try again."
+            if !saved { store.leadSettings.invalidate(store.accountMark.uuidString + scope) }
+            await load(store, scope: scope, failure: failure)
         }
     }
 }
 
 struct MacLeadModel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.store === rhs.store && lhs.scope == rhs.scope && lhs.onDemand == rhs.onDemand
+        lhs.store === rhs.store && lhs.scope == rhs.scope && lhs.onDemand == rhs.onDemand && lhs.short == rhs.short
     }
 
     let store: WorkbenchStore
     let scope: String
     var onDemand = false
-    @State private var read: LeadSettings?
-    @State private var problem: String?
+    var short = false
+    @State private var picker = MacLeadPicker()
     @State private var visible = false
     @State private var open = false
     @State private var reload = 0
-    private var wanted: Bool { onDemand ? open || read != nil || store.activeProfile.isDemo || reload > 0 : visible }
+    private var wanted: Bool {
+        onDemand ? open || picker.state.read != nil || store.activeProfile.isDemo || reload > 0 : short || visible
+    }
 
     var body: some View {
+        let state = picker.state
+        let read = state.read
+        let groups = read?.catalog ?? []
+        let busy = store.busyLabel != nil || store.modelPasswordPrompt != nil
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            let groups = read?.catalog ?? []
             LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) }, digest: read?.digest, current: read?.selection,
                           unavailable: read?.effortUnavailable == true, working: store.leadIsWorking,
-                          presented: onDemand ? $open : nil, failure: problem) { selection in
-                guard let read else { return }
-                Task { [sender = store.sender] in
-                    await store.saveLead(read, selection: selection, from: sender)
-                    if store.modelChangeError != nil { reload += 1 }
+                          presented: $open, failure: state.problem, short: short, pending: state.pending,
+                          ready: !busy && store.modelsRead.canChange && state.ready(store.leadSettingsRevision),
+                          needsReload: state.needsReload, reload: refresh, pick: pick)
+                .equatable()
+                .environment(\.providerMark) { id, size in
+                    guard ProviderBrandGlyph.image(for: id) != nil else { return nil }
+                    return AnyView(ProviderBrandGlyph(provider: id, size: size))
                 }
-            }
-            .equatable()
-            .disabled(store.busyLabel != nil || store.modelPasswordPrompt != nil)
-            if let problem {
+                .disabled((busy && state.pending == nil) || (!onDemand && !short && read == nil && state.problem == nil && !open))
+            if !short, !open, let problem = state.problem {
                 Text(problem).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                Button("Reload") { reload += 1 }
             }
-            if store.changingLead { ModelChangeFeedback(store: store) }
+            if !short, store.changingLead, store.modelPasswordPrompt != nil { ModelChangeFeedback(store: store) }
         }
-        .afterLeadFrame($visible)
+        .afterLeadFrame(short ? .constant(true) : $visible)
         .task(id: [String(wanted), String(store.leadSettingsRevision), String(reload)]) {
-            guard wanted else { return }
-            let client = store.client
-            do {
-                if reload > 0 { store.leadSettings.clear() }
-                let key = store.accountMark.uuidString + scope
-                let result = try await store.leadSettings.read(key) { [store, scope] in
-                    if store.activeProfile.isDemo { return .sample(store.sampleLeadEffort) }
-                    guard let client else { throw ToolrollClientError.refused("Connect to a workspace.") }
-                    return try await client.fetchLead(scope: scope)
-                }
-                guard !Task.isCancelled, store.client === client, result.scope == scope else { return }
-                read = result
-                problem = result.catalog.isEmpty ? "No Lead models available." : nil
-            } catch {
-                if !Task.isCancelled, store.client === client { problem = error.localizedDescription }
-            }
+            guard wanted, picker.state.pending == nil else { return }
+            await picker.load(store, scope: scope)
+        }
+    }
+
+    private func refresh() {
+        picker.refresh(store, scope: scope)
+        reload += 1
+    }
+
+    private func pick(_ selection: LeadSelection) {
+        guard let operation = picker.pick(selection, store: store, scope: scope) else { return }
+        let closedOnPick = !open
+        let closeAfterSave = short && selection.notice(previous: picker.state.read?.selection) == nil
+        Task {
+            await operation.value
+            if store.modelPasswordPrompt != nil || (closeAfterSave && picker.state.problem == nil) { open = false }
+            else if closedOnPick && picker.state.problem != nil { open = true }
         }
     }
 }
@@ -382,7 +460,10 @@ struct LeadSettingsEditor: View {
                 if let next = agent.options.first(where: { $0.value == id }) { selection.select(agent.provider, next) }
             })) {
                 if model == nil { Text(selection.model).tag(selection.model) }
-                ForEach(agent.options) { Text($0.label).tag($0.value) }
+                let titles = LeadModel.titles(agent.options, showPrices: true)
+                ForEach(Array(agent.options.enumerated()), id: \.element.value) { index, option in
+                    Text(titles[index]).tag(option.value)
+                }
             }
             LeadEffortPicker(model: model, effort: $selection.effort,
                              unavailable: read.effortUnavailable == true && selection == read.selection)
@@ -478,12 +559,12 @@ struct AgentsSection: View {
     }
 
     private func roleMenu(_ role: ModelRoleSummary) -> some View {
-        ModelRoleMenu(store: store, role: role, taskId: nil) { searchRole = role.key }
+        ModelRoleMenu(store: store, role: role, taskId: nil, showPrices: true) { searchRole = role.key }
             .popover(isPresented: Binding(
                 get: { searchRole == role.key },
                 set: { if !$0 { searchRole = nil } }
             )) {
-                ModelPickerPopover(store: store, initialRoleKey: role.key) { searchRole = nil }
+                ModelPickerPopover(store: store, initialRoleKey: role.key, showPrices: true) { searchRole = nil }
             }
     }
 

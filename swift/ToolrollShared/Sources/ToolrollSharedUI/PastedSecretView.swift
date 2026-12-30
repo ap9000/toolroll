@@ -110,7 +110,7 @@ private final class KeyMarker: UIView {
     }
 }
 #else
-/// Selected, as Find selects what it found: Return takes the safe choice and typing replaces the key.
+/// Selecting the key lets typing replace it. A deferred Find animation can outlive the field editor's text.
 private struct KeyMark: NSViewRepresentable {
     let mark: NSRange?
 
@@ -135,7 +135,6 @@ private final class KeyMarker: NSView {
         guard let editor = words.currentEditor() as? NSTextView, mark.upperBound <= (editor.string as NSString).length else { return }
         editor.setSelectedRange(mark)
         editor.scrollRangeToVisible(mark)
-        editor.showFindIndicator(for: mark)
     }
 
     private func nearest() -> NSTextField? {

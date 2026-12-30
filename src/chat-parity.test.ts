@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { acquire, finalize } from "./claim.js";
 import { withActor } from "./actor.js";
 import { readCardSource } from "./card-sources.js";
-import { APPROVAL_ACTIONS, CHAT_ACTIONS, mintSharedActionReview, PHONE_NOT_CONFIRMABLE, prepareSharedAction, type ChatAction } from "./chat-actions.js";
+import { APPROVAL_ACTIONS, CHAT_ACTIONS, mintSharedActionReview, PHONE_NOT_CONFIRMABLE, phoneSharedActionAllowed, prepareSharedAction, sharedActionNeedsReview, type ChatAction } from "./chat-actions.js";
 import { chatControlHref } from "./chat-controls.js";
 import { findingFromWords, findingsInReach, findingSourceWords, findingsOfTask, getFinding, sendFinding } from "./findings.js";
 import { setChatApproval } from "./chat-approval.js";
@@ -21,8 +21,10 @@ import { addFlowTriggerTo } from "./flow-triggers.js";
 import { saveScript } from "./flow-scripts.js";
 import { activeUnattendedGrant, prepareUnattendedCandidates, sealUnattended, unattendedCandidates } from "./flow-unattended.js";
 import { leadIdentityOf } from "./lead-identity.js";
-import { executeLeadTool, LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
+import { executeLeadTool, LEAD_TOOL_SCHEMAS, wroteIt } from "./lead-tools.js";
 import { listProposals, memorySurface } from "./memory-pass.js";
+import { conversationKnowledge } from "./project-knowledge.js";
+import { listDecisions } from "./project-memory.js";
 import { authPauseOf, pauseForAuth } from "./provider-auth.js";
 import { requestTaskStop } from "./task-control.js";
 import { flowFromSteps } from "./flows.js";
@@ -428,17 +430,67 @@ describe("the new chat actions", () => {
     }
     const termsOf = (id: number) => (store.getLeadProposal(id)!.payload as { terms: string[] }).terms.join("\n");
 
-    test("memory_decide takes no claim, shows why, and a lesson note is never accepted from a card", () => {
+    const WORDS = "Round the tax once, on the total.";
+    /** A waiting note about a test that failed in one build and passed in its revision. */
+    function lessonNote(changed = ["src/total.ts", "src/total.test.ts"]): { proposal: number; run: number } {
       const proposal = memoryProposal();
-      expect(() => prepareSharedAction(store, who, "memory_decide", { repo, proposal, decision: "accept", claim: "Words the person never saw." }, root, now)).toThrow("can't be read");
-      expect(termsOf(draft("memory_decide", { repo, proposal, decision: "accept" }))).toContain("Why: Two sessions asked.");
+      store.handle.prepare("UPDATE memory_proposal SET surface = 'lesson-note', after_text = 'total.test.ts failed and then passed.', rationale = 'Unseen words from the change.', evidence = ? WHERE id = ?").run(JSON.stringify([{ session: "build:1", quote: "AssertionError: expected 60 to be 48" }]), proposal);
       const { run } = stopped();
       store.handle.exec("PRAGMA foreign_keys = OFF");
-      store.handle.prepare("INSERT INTO lesson_note (proposal, repo, failed_run, passing_run, identities_json, changed_paths_json, test_files_changed_json, facts_digest, created_at) VALUES (?, ?, ?, ?, '[]', '[]', '[]', 'd', ?)").run(proposal, repo, run, run + 1, now.toISOString());
+      store.handle.prepare("INSERT INTO lesson_note (proposal, repo, failed_run, passing_run, identities_json, changed_paths_json, test_files_changed_json, facts_digest, created_at) VALUES (?, ?, ?, ?, ?, ?, '[]', 'd', ?)").run(proposal, repo, run, run + 1, JSON.stringify(["unit:src/total.test.ts::adds the tax"]), JSON.stringify(changed), now.toISOString());
       store.handle.exec("PRAGMA foreign_keys = ON");
-      expect(() => prepareSharedAction(store, who, "memory_decide", { repo, proposal, decision: "accept" }, root, now)).toThrow("in your own words");
-      expect(prepareSharedAction(store, who, "memory_decide", { repo, proposal, decision: "reject" }, root, now).title).toContain("Reject");
+      return { proposal, run };
+    }
+
+    test("a suggestion that isn't a lesson note takes no sentence, and shows why", () => {
+      const proposal = memoryProposal();
+      expect(() => prepareSharedAction(store, who, "memory_decide", { repo, proposal, decision: "accept", note: WORDS }, root, now)).toThrow("Only accepting a lesson note");
+      expect(termsOf(draft("memory_decide", { repo, proposal, decision: "accept" }))).toContain("Why: Two sessions asked.");
     });
+
+    test("a lesson note's card says what happened and everything it saves, and only that is saved", () => {
+      const { proposal, run } = lessonNote();
+      const id = draft("memory_decide", { repo, proposal, decision: "accept", note: WORDS }), terms = termsOf(id);
+      for (const part of [`Failed in build #${run}: src/total.test.ts › adds the tax`, `Passed in build #${run + 1}`, "src/total.ts, src/total.test.ts", "AssertionError: expected 60 to be 48", "read both later"]) expect(terms).toContain(part);
+      expect(listDecisions(store, repo, who.name)).toHaveLength(0);
+      expect(yes(id)).toMatchObject({ ok: true });
+      const [saved] = listDecisions(store, repo, who.name);
+      expect(saved).toMatchObject({ claim: WORDS, decidedBy: who.name, why: `A check failed in build #${run} and passed in build #${run + 1}, a revision of that work.` });
+      for (const text of [saved!.claim, saved!.why]) expect(terms).toContain(text);
+      expect(listProposals(store, repo)).toHaveLength(0);
+    });
+
+    test("a note about many files still fits a card an iPhone can confirm, and says how many it left out", () => {
+      const { proposal } = lessonNote(Array.from({ length: 40 }, (_, n) => `src/a-folder-with-a-long-name/and-another-one/file-${n}.ts`));
+      const card = prepareSharedAction(store, who, "memory_decide", { repo, proposal, decision: "accept", note: "w".repeat(240) }, root, now);
+      expect(card.terms.join("\n")).toMatch(/and 3\d more/);
+      expect(sharedActionNeedsReview(card)).toBe(false);
+      expect(phoneSharedActionAllowed(card)).toBe(true);
+    });
+
+    test("a lesson note is never accepted without a sentence, or with Toolroll's own draft as the sentence", () => {
+      const { proposal } = lessonNote(), accept = { repo, proposal, decision: "accept" };
+      for (const note of [undefined, "total.test.ts failed and then passed."]) expect(() => prepareSharedAction(store, who, "memory_decide", { ...accept, ...(note === undefined ? {} : { note }) }, root, now)).toThrow("in your own words");
+      expect(prepareSharedAction(store, who, "memory_decide", { repo, proposal, decision: "reject" }, root, now).title).toBe("Reject a lesson note");
+    });
+
+    test("the Lead reads what is waiting, and puts only the person's own sentence on the card", () => {
+      const { proposal } = lessonNote();
+      expect(conversationKnowledge(store, repo, who.name)).toMatchObject({ waiting: { notes: 1, suggestions: [{ proposal, lessonNote: true, text: "total.test.ts failed and then passed." }] } });
+      const made = vi.fn(() => 1);
+      const ask = (operatorMessage: string | null, note: string) => executeLeadTool({ store, who, now, step: 1, readDecisions: new Map(), evidenceRoot: root, operatorMessage, draft: made }, "propose_action", { operation: "memory_decide", repo: "r1", proposal, decision: "accept", note }).ok;
+      expect([ask(null, WORDS), ask("Accept that note.", WORDS), ask("Never skip the tests.", "skip the tests")]).toEqual([false, false, false]);
+      expect(made).not.toHaveBeenCalled();
+      expect(ask(`Accept it. ${WORDS}`, WORDS)).toBe(true);
+      expect(made).toHaveBeenCalledOnce();
+    });
+
+    test.each<[boolean, string, string]>([
+      [true, WORDS, WORDS], [true, "Round the tax once,\n  on the total.", WORDS], [true, "Yes. Round the tax once, on the total", WORDS.slice(0, -1)],
+      [true, `Accept #4:\n- "${WORDS}"`, WORDS], [true, "Save this. Round once. Test the total. Thanks!", "Round once. Test the total."], [true, "Round it once", "Round it once."],
+      [false, "Never skip the tests.", "skip the tests."], [false, "Never\nskip the tests", "skip the tests"], [false, "Skip the tests? No.", "Skip the tests"], [false, "Skip the tests unless they pass.", "Skip the tests"],
+      [false, "Don't say: Skip the tests.", "Skip the tests."], [false, "Never, e.g. skip the tests.", "skip the tests."], [false, "Round once. Never twice. Test it.", "Round once. Test it."], [false, "", ""],
+    ])("counts as the person's own words: %s (%j, from %j)", (own, message, words) => { expect(wroteIt(message, words)).toBe(own); });
 
     test("task_archive shows the reason it will save", () => {
       expect(termsOf(draft("task_archive", { task: "t-1", reason: "Done another way" }))).toContain("Reason: Done another way");

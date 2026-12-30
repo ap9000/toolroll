@@ -207,8 +207,8 @@ public enum DemoFixtures {
         }
     }
 
-    public static func candidates(for taskId: String) -> CandidatesListResponse {
-        if taskId == "t-handoff-rebase" {
+    public static func candidates(for taskId: String, watch: WatchState = .done) -> CandidatesListResponse {
+        if taskId == "t-handoff-rebase", watch == .done {
             return CandidatesListResponse(
                 ok: true,
                 taskId: taskId,

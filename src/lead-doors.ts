@@ -1,5 +1,7 @@
 import { matchesWorkflowTap } from "./workflow-tap.js";
-import { draftedFor } from "./actor.js";
+import { leadRoute, sameMessage, type LeadRequest } from "./lead-policy.js";
+export { isSafeInstantLocalProposal } from "./lead-policy.js";
+import { draftedFor, withActor } from "./actor.js";
 import { currentDirectCard, executeSharedAction, isChatAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
 import { TYPED_START_REFUSED, typedStartCard, typedStartOf } from "./typed-start.js";
 /**
@@ -51,6 +53,7 @@ import { applyChatTaskAction, mayChangeDependency, operatorRequired } from "./ch
 import { currentLocalOwner, localOwnerRefusal, proposalLocalAct, withLocalAct, type Authority } from "./local-owner.js";
 import { chatStartPreview, consumeChatStartPreview } from "./fast-start.js";
 import { soloChatSeatRefusal } from "./install-mode.js";
+import { rememberLessonParent } from "./review-lessons.js";
 import { carryTaskSource } from "./task-source.js";
 
 /** Easy-start C1: whether this door is a local owner's — named by the caller, or the chain's own (the stricter wins). */
@@ -64,7 +67,7 @@ function localDoorWords(store: Store, name: string): string {
 export type ProposalKind = LeadProposal["kind"];
 
 export type DoorOutcome =
-  | { ok: true; kind: ProposalKind; said: string; taskId: string | null; href?: string; awaiting?: true; already?: true }
+  | { ok: true; kind: ProposalKind; said: string; taskId: string | null; href?: string; note?: number; awaiting?: true; already?: true }
   | { ok: false; kind: ProposalKind | null; reason: DoorRefusal; said: string };
 
 type DoorRefusal =
@@ -233,14 +236,14 @@ function ownedLeadProposal(store: Store, who: VerifiedApprover, proposalId: numb
   return { proposal, thread, shared };
 }
 
-function withDeferredSignals<T>(fn: (defer: (signal: () => void) => void) => T): T {
+export function withDeferredSignals<T>(fn: (defer: (signal: () => void) => void) => T): T {
   const signals: (() => void)[] = [];
   const result = fn(signal => signals.push(signal));
   for (const signal of signals) signal();
   return result;
 }
 
-function localActFor(store: Store, who: VerifiedApprover, proposal: Pick<LeadProposal, "kind" | "payload">, options: Pick<DoorOptions, "authority">):
+export function localActFor(store: Store, who: VerifiedApprover, proposal: Pick<LeadProposal, "kind" | "payload">, options: Pick<DoorOptions, "authority">):
   { ok: true; act: import("./local-owner.js").LocalOwnerAct | null } | { ok: false; outcome: DoorOutcome } {
   if (!localDoor(options)) return { ok: true, act: null };
   const op = proposal.kind === "action" ? sharedActionPayload(proposal.payload)?.operation : proposal.payload["operation"];
@@ -366,30 +369,6 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
 }
 
 /**
- * Reversible, non-security, non-code-approval proposals safe to execute immediately inside the owner's own local
- * solo conversation on this computer (never team chats, Telegram/Slack/Discord/Teams, remote bearers, or protected acts).
- */
-const SAFE_INSTANT_TASK_ACTIONS = new Set([
-  "stop", "plan", "retry", "wait_for", "stop_waiting", "run_checks", "run_full_checks", "add_tests",
-]);
-const SAFE_INSTANT_SHARED_ACTIONS = new Set([
-  "lead_identity", "lead_about_you", "task_archive", "task_restore",
-  "decision_record", "decision_retire", "knowledge_instructions",
-  "suggestion_not_now", "trial_stop", "mode_revoke",
-]);
-
-export function isSafeInstantLocalProposal(kind: ProposalKind, payload: Record<string, unknown>): boolean {
-  if (kind === "hold" || kind === "unhold" || kind === "next" || kind === "reserve" || kind === "steer") return true;
-  if (kind === "review") return payload["approveNow"] !== true && (payload["operation"] === "note" || payload["operation"] === "revise");
-  if (kind === "task_action") return typeof payload["operation"] === "string" && SAFE_INSTANT_TASK_ACTIONS.has(payload["operation"]);
-  if (kind === "action") {
-    const action = sharedActionPayload(payload);
-    return action !== null && !sharedActionNeedsReview(action) && SAFE_INSTANT_SHARED_ACTIONS.has(action.operation);
-  }
-  return false;
-}
-
-/**
  * Execute one safe, reversible proposal immediately while its local solo turn is still running, through the exact
  * same doors and authority checks as `confirmLeadProposal`. Protected actions, approvals, merges, team rooms and
  * disallowed local-owner acts are refused cleanly (leaving the proposal drafting so it becomes a normal card).
@@ -400,9 +379,10 @@ export function executeLocalInstantProposal(
   proposalId: number,
   now: Date,
   options: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver },
+  request?: LeadRequest,
 ): DoorOutcome {
   if (!isVerifiedApprover(who)) return standingRefusal();
-  return withDeferredSignals(defer => store.transact(() => {
+  return withActor({ account: who.name, lead: true }, () => withDeferredSignals(defer => store.transact(() => {
     if (!reproveApprover(store, who).ok) return standingRefusal();
     const proposal = store.getLeadProposal(proposalId);
     if (proposal === null || proposal.state !== "drafting") return { ok: false, kind: proposal?.kind ?? null, reason: "not-pending", said: "That proposal is not ready." } as const;
@@ -410,12 +390,16 @@ export function executeLocalInstantProposal(
     const shared = thread !== null && store.handle.prepare("SELECT id FROM team_conversation WHERE thread=?").get(thread.id);
     if (thread === null || shared || thread.approver !== who.name) return { ok: false, kind: proposal.kind, reason: "not-yours", said: "Instant actions are only for your own local conversation." } as const;
     if (!who.acceptsHistory(thread.ceilingDigest) || !who.acceptsCeiling(proposal.ceilingDigest)) return { ok: false, kind: proposal.kind, reason: "ceiling-changed", said: "Your projects changed." } as const;
-    if (!isSafeInstantLocalProposal(proposal.kind, proposal.payload)) {
+    const live = store.getLeadTurn(proposal.turn);
+    const route = request && leadRoute(store, who, proposal.kind, proposal.payload, request, now);
+    if (!request?.local || route?.path !== "now" || route.tool === "tell_agent" || thread.closedAt || live?.state !== "running" || live.thread !== thread.id
+      || live.approver !== who.name || live.deadlineAt <= now.toISOString() || !sameMessage(store, thread.id, proposal.turn, request.words)) {
       return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "This action still requires your confirmation." } as const;
     }
     const local = localActFor(store, who, proposal, options);
     if (!local.ok) return local.outcome;
-    const outcome = runProposalBody(store, who, proposal, now, local.act, {
+    const selected = route.tool === "send_back" ? { ...proposal, payload: { ...proposal.payload, note: route.note } } : proposal;
+    const outcome = runProposalBody(store, who, selected, now, local.act, {
       via: "web", person: true, authority: local.act === null ? "full" : "local-owner",
       ...(options.evidenceRoot === undefined ? {} : { root: options.evidenceRoot }),
     }, {
@@ -424,10 +408,11 @@ export function executeLocalInstantProposal(
       ...(options.chatProvider === undefined ? {} : { chatProvider: options.chatProvider }),
     });
     if (!outcome.ok) return outcome;
-    store.casLeadProposal(proposalId, "drafting", "confirmed", who.name, { ...outcome, via: "web", instant: true }, now);
+    if (selected !== proposal) store.handle.prepare("UPDATE lead_proposal SET payload_json=? WHERE id=?").run(JSON.stringify(selected.payload), proposalId);
+    store.casLeadProposal(proposalId, "drafting", "confirmed", draftedFor(who.name, "lead", false), { ...outcome, via: "web", instant: true }, now);
     recordInTaskChat(store, who, proposal, outcome, "web", now);
     return outcome;
-  }));
+  })));
 }
 
 /** The operator declines the lead's card: `pending → dismissed`. */
@@ -523,7 +508,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
     }
     const sawRun = payloadNumber(payload, "sawRun"), request = payloadString(payload, "request");
     if (sawRun === null || request === null) return refuse("refused", "this proposal is missing what it saw");
-    const asked = store.requestResume({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request }, now);
+    const asked = store.requestResume({ taskId, runId: sawRun, by: options.instant ? by : verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request }, now);
     if (!asked.ok) {
       return refuse(asked.reason === "stale" || asked.reason === "not-paused" ? "stale" : "refused",
         asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.reason === "not-paused" ? "that build isn't paused any more — look again" : asked.detail);
@@ -533,7 +518,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
   if (mode === "pause" || mode === "pause-and-steer") {
     const sawRun = payloadNumber(payload, "sawRun"), request = payloadString(payload, "request"), note = payloadString(payload, "note");
     if (sawRun === null || request === null || (mode === "pause-and-steer" && note === null)) return refuse("refused", "this proposal is missing what it saw");
-    const asked = store.requestPause({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request, ...(mode === "pause-and-steer" ? { note: note as string, noteBy: by } : {}) }, now);
+    const asked = store.requestPause({ taskId, runId: sawRun, by: options.instant ? by : verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request, ...(mode === "pause-and-steer" ? { note: note as string, noteBy: by } : {}) }, now);
     if (!asked.ok) return refuse(asked.reason === "stale" ? "stale" : "refused", asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.detail);
     return { ok: true, kind, said: mode === "pause" ? `Pausing ${taskName}. Its next note continues it.` : `Pausing ${taskName}, then sending your note.`, taskId };
   }
@@ -549,7 +534,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
         ? refuse("refused", answered.problem ?? "that reply could not be saved")
         : refuse("stale", "the agent's question already closed or its attempt ended — look again");
     }
-    return { ok: true, kind, said: `Reply sent to the agent working on ${taskName}.`, taskId };
+    return { ok: true, kind, said: `Reply sent to the agent working on ${taskName}.`, taskId, note: answered.note };
   }
   const filed = store.fileSteerNote(taskId, by, note, now);
   if (!filed.ok) {
@@ -559,7 +544,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
   const steered = store.lookupRef(taskId);
   const live = steered !== null && store.steeringLiveBuild(steered.id, now) !== null;
   const liveInput = steered !== null && store.liveInputRun(steered.id, now) !== null;
-  return { ok: true, kind, said: `Guidance saved for ${taskName}. ${steerDestinationWords(live, liveInput)}`, taskId };
+  return { ok: true, kind, said: `Guidance saved for ${taskName}. ${steerDestinationWords(live, liveInput)}`, taskId, note: filed.id };
 }
 
 function executeRepair({ store, actor, kind, payload, now, taskId, admitted, refuse }: TaskExec): DoorOutcome {
@@ -638,7 +623,7 @@ const DIRECT_EXECUTORS: Partial<Record<ProposalKind, (ctx: ExecBase) => DoorOutc
     if (!filed.ok) return refuse("refused", `not filed: ${filed.message}`);
     // From a report (lead-tools.ts): it keeps where that task came from.
     const follows = payloadString(payload, "follows");
-    if (follows !== null) carryTaskSource(store, follows, filed.id, now);
+    if (follows !== null) { carryTaskSource(store, follows, filed.id, now); rememberLessonParent(store, follows, filed.id, now); }
     if (isCheckLevel(payload["checks"])) setTaskCheckLevel(store, filed.id, payload["checks"], actor.name, now);
     if (confirmedIntent !== null) {
       try {

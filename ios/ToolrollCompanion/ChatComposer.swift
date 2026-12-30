@@ -70,16 +70,7 @@ struct ChatComposer: View {
                     if canAttach {
                         ComposerAttachMenu(photosLeft: photosLeft, filesLeft: filesLeft, onAttach: onAttach)
                     }
-                    TextField(placeholder, text: $text, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .lineLimit(1...6)
-                        .font(.body)
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .focused($focused)
-                        .markingKey(question?.mark)
-                        .padding(.leading, canAttach ? 0 : 16)
-                        .padding(.vertical, 11)
-                        .accessibilityLabel("Message")
+                    messageField
                     VoiceInputButton(controller: voice, text: $text)
                     if let onStop, stopBesideSend || (count == 0 && attachments.isEmpty) { stopButton(onStop) }
                     if stopBesideSend || onStop == nil || count > 0 || !attachments.isEmpty {
@@ -118,6 +109,7 @@ struct ChatComposer: View {
                 }
             }
             .composerFill()
+            .accessibilityElement(children: .contain).accessibilityIdentifier("composer.box")
             #if DEBUG
             .background {
                 if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe(composer: true) }
@@ -139,6 +131,23 @@ struct ChatComposer: View {
         .onDisappear {
             if voice.isListening { voice.stop() }
         }
+    }
+
+    private var messageField: some View {
+        TextField(placeholder, text: $text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .lineLimit(1...6)
+            .font(DesignTokens.typeBody)
+            .foregroundStyle(ToolrollTheme.ink)
+            .focused($focused)
+            .accessibilityLabel(placeholder.hasPrefix("Message") ? placeholder : "Message")
+            .accessibilityIdentifier("Message")
+            .markingKey(question?.mark)
+            .padding(.leading, canAttach ? 0 : DesignTokens.spaceLg)
+            .padding(.vertical, 11)
+            .frame(minHeight: DesignTokens.targetTouch)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { focused = true })
     }
 
     private func stopButton(_ onStop: @escaping () -> Void) -> some View {
@@ -236,10 +245,16 @@ extension View {
         modifier(SoftTopScrollEdge(toolbarBackdrop: toolbarBackdrop))
     }
 
-    func composerDock() -> some View {
+    /// The one side margin of a page: its text, cards, live panel and dock all start and end here.
+    func pageGutter() -> some View { padding(.horizontal, DesignTokens.phoneGutter) }
+
+    /// The same margin for a list, whose own changes with the phone's width.
+    func listGutter() -> some View { modifier(ListGutter()) }
+
+    func composerDock(compact: Bool = false) -> some View {
         frame(maxWidth: 680)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .pageGutter()
+            .padding(.vertical, compact ? DesignTokens.spaceXs : DesignTokens.spaceSm)
             .frame(maxWidth: .infinity)
     }
 }
@@ -271,10 +286,13 @@ struct InlineComposer: View {
                 .textFieldStyle(.plain)
                 .lineLimit(1...(liveWatch ? watchLines : size == .compact || stacked ? 2 : 5))
                 .focused($focused)
-                .padding(.vertical, 11)
-                .padding(.leading, stacked || cancel == nil ? 16 : 0)
                 .accessibilityLabel(label ?? prompt)
                 .accessibilityIdentifier(fieldIdentifier ?? identifier.map { "\($0).input" } ?? (label ?? prompt))
+                .padding(.vertical, 11)
+                .padding(.leading, stacked || cancel == nil ? 16 : 0)
+                .frame(minHeight: DesignTokens.targetTouch)
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { focused = true })
             HStack(spacing: 0) {
                 if stacked, let cancel {
                     cancelButton(cancel)
@@ -331,7 +349,14 @@ private struct ComposerFill: ViewModifier {
         // The system fill is translucent. Composite it on a cell, never on scrolling text.
         content.background(liveWatch ? colors.surfaceField : colors.composerFill(scheme), in: shape)
             .background(colors.surfaceCell, in: shape)
-            .overlay { if !liveWatch { shape.strokeBorder(DesignTokens.separator.opacity(0.45), lineWidth: 0.5) } }
+    }
+}
+
+private struct ListGutter: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    func body(content: Content) -> some View {
+        content.contentMargins(.horizontal, sizeClass == .regular ? nil : DesignTokens.phoneGutter, for: .scrollContent)
     }
 }
 

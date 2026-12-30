@@ -33,7 +33,7 @@ import { fastOwnerMay, type FastOwnerPrincipal } from "./owner-mode.js";
 import { currentLocalOwner } from "./local-owner.js";
 import { BRANCH_PREFIX, headWithin } from "./names.js";
 import type { VerifiedApprover } from "./principal.js";
-import type { Publication, Store } from "./store.js";
+import type { Publication, Store, TaskFamily } from "./store.js";
 import { NIGHTLY_CHECK_ONLY, RELEASE_MERGES_ONLY, nightlyTaskRef, refArchived, releaseTaskRef } from "./store.js";
 import { belongsToRelease } from "./release-authority.js";
 import { autoReleaseSealed } from "./release-auto.js";
@@ -602,6 +602,9 @@ export async function mergePullRequest(
   if (publication === null || follow === null || publication.prNumber === null) return refuse("no-pr", "This result has no open pull request to merge.");
   // A Flexible merge always asks GitHub where it landed: a merge recorded earlier is never taken on trust.
   if (input.flexibleShip !== undefined && input.destination === undefined) return refuse("flexible", "A Flexible merge must say where it may land.");
+  const current = () => mergedTask !== null && currentResultRunId(store, store.taskFamilyOf(mergedTask, null, true)) === input.runId;
+  const stale = () => refuse("changed", "The task has changed. Review its current result.");
+  if (!current()) return stale();
   if (follow.mergeCommit !== null && input.destination === undefined) return { ok: true, commit: follow.mergeCommit || null };
   const ref = store.refById(publication.taskRef);
   const grant = ref?.repo == null ? null : store.publicationGrantFor(ref.repo);
@@ -652,8 +655,11 @@ export async function mergePullRequest(
     if (landed !== null) return refuse("elsewhere", landed);
     // Merged at another head (commits pushed on top of the result): not this result's merge, so nothing records it.
     if (before.head !== publication.headSha) return refuse("moved", "The pull request merged with commits that weren't part of the completed result, so it isn't recorded as this result's merge.");
-    if (follow.mergeCommit === null) record(before.commit, input.by);
-    return { ok: true, commit: before.commit, ...(input.destination === undefined ? {} : { seen: { base: before.base, url: before.url, head: before.head } }) };
+    return store.transact(() => {
+      if (!current()) return stale();
+      if (follow.mergeCommit === null) record(before.commit, input.by);
+      return { ok: true as const, commit: before.commit, ...(input.destination === undefined ? {} : { seen: { base: before.base, url: before.url, head: before.head } }) };
+    });
   }
   if (before.state !== "OPEN") return fail("closed", "This pull request is closed on GitHub.");
   if (before.draft) return fail("draft", "This pull request is a draft. Mark it ready on GitHub first.");
@@ -667,11 +673,12 @@ export async function mergePullRequest(
   // one that comes after waits for GitHub's answer (the reservation counts as work going on).
   // One merge at a time, each owning its reservation by its token: a second caller is refused, and each releases only its own.
   const token = randomUUID();
-  let reserved: "changed" | "ok" | "archived" | "merging" | "deleting" | "halted" | "recovery-held" | "passkey-refused";
+  let reserved: "stale" | "changed" | "ok" | "archived" | "merging" | "deleting" | "halted" | "recovery-held" | "passkey-refused";
   let passkeyRefusedMsg = "Passkey verification failed.";
   let passkeyRefusedReason = "password";
   try { reserved = store.transact((): typeof reserved => {
     if (fullCheckGate(store, publication.run, clock()).state === "recovery-held") return "recovery-held";
+    if (!current()) return "stale";
     if (input.stepCurrent?.() === false) return "changed";
     if (input.proceed?.({ base: before.base, url: before.url, head: before.head }) === false) return "halted";
     // A Flexible result: its Ship reserved (merging) under exactly this token, in this same transaction (the armed
@@ -694,6 +701,7 @@ export async function mergePullRequest(
   }
   if (reserved === "passkey-refused") return refuse(passkeyRefusedReason, passkeyRefusedMsg);
   if (reserved === "recovery-held") return refuse("recovery-held", "Checks are on hold after recovery. Earlier execution is unverified.");
+  if (reserved === "stale") return stale();
   if (reserved === "changed") return refuse("changed", "The step changed. Refresh the workflow.");
   if (reserved === "halted") return refuse("halted", "The worker is stopping or paused, so this merge waits for its next pass.");
   if (reserved === "archived") return refuse("archived", "This task is put away. Restore it before merging.");
@@ -776,6 +784,18 @@ export function pullRequestViewOf(store: Store, runId: number): PullRequestView 
   }
 }
 
+
+export function currentResultRunId(store: Store, family: TaskFamily | null): number | null {
+  if (!family || family.problem !== null) return null;
+  const row = store.handle.prepare(`SELECT id FROM run WHERE task_ref = ? AND finished_at IS NOT NULL
+    AND role IN ('builder','scout') ORDER BY id DESC LIMIT 1`).get(family.current.refId);
+  return row ? Number(row["id"]) : null;
+}
+
+export function currentPullRequestOf(store: Store, family: TaskFamily | null): PullRequestView | null {
+  const run = currentResultRunId(store, family);
+  return run === null ? null : pullRequestViewOf(store, run);
+}
 
 /** The newest pull request any version of a task opened through Complete (versions oldest first), or null. */
 export function newestPullRequestOf(store: Store, versions: readonly string[]): PullRequestView | null {

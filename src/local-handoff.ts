@@ -10,13 +10,15 @@
  *     applied in an isolated temporary worktree on the server, and recorded with explicit `unverified` provenance
  *     (never replacing an accepted result or forging check status).
  */
+import { fence } from "./brief-fence.js";
 import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
-import type { Store } from "./store.js";
+import { draftedFor } from "./actor.js";
+import { verifiedAuthor, type Store } from "./store.js";
 import { remoteAllows, reproveRemote, type Principal } from "./operate-remote.js";
 import { adapterPolicy } from "./server/route-policy.js";
 import { resultRunsOf, takeOverRevisionOf } from "./engine-reads.js";
@@ -354,11 +356,13 @@ export async function handleHandoffPush(
   const outDir = join(evidenceRoot, "handoff-candidates", family.root.id);
   mkdirSync(outDir, { recursive: true, mode: 0o700 });
   writeFileSync(join(outDir, `${candidateId}.patch`), patch, { mode: 0o600 });
+  const noteAuthor = draftedFor(auth.principal.account, "program", false);
   writeFileSync(join(outDir, `${candidateId}.json`), JSON.stringify({
     id: candidateId,
     taskId: family.current.id,
     rootId: family.root.id,
     author: auth.principal.account,
+    noteAuthor,
     createdAt: now.toISOString(),
     baseCommit: baseCommit ?? null,
     files: checked.files,
@@ -368,7 +372,7 @@ export async function handleHandoffPush(
     promotedAt: null,
     promotedBy: null,
   }, null, 2), { mode: 0o600 });
-  const provenance = `Local code handoff candidate ${candidateId} uploaded by ${auth.principal.account} (${checked.files.length} file${checked.files.length === 1 ? "" : "s"}, sha256:${sha256.slice(0, 12)}, unverified — requires central checks/review).${note ? ` Note: ${note}` : ""}`;
+  const provenance = `Local code handoff candidate ${candidateId} uploaded by ${fence(noteAuthor).slice(2)} (${checked.files.length} file${checked.files.length === 1 ? "" : "s"}, sha256:${sha256.slice(0, 12)}, unverified — requires central checks/review).${note ? ` Note: ${note}` : ""}`;
   store.recordAction({
     at: now.toISOString(),
     actor: auth.principal.account,
@@ -382,7 +386,7 @@ export async function handleHandoffPush(
   });
   const standing = verifyApproverStanding(store, auth.principal.account, auth.principal.generation, [repo]);
   if (standing.ok) {
-    store.fileSteerNote(family.current.id, standing.who.name as unknown as Parameters<Store["fileSteerNote"]>[1], provenance, now);
+    store.fileSteerNote(family.current.id, verifiedAuthor(standing.who.name), provenance.replace(/\r\n/g, "\n"), now);
   }
   store.bumpWake();
   return sendJson(response, 201, {

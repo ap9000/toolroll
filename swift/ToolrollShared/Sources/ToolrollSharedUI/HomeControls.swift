@@ -154,6 +154,42 @@ public struct HomeCalm: View {
     }
 }
 
+enum NoteFocusRequest {
+    case idle, pending, finished
+
+    mutating func begin(alreadyFocused: Bool) -> Bool {
+        guard self == .idle else { return false }
+        self = alreadyFocused ? .finished : .pending
+        return self == .pending
+    }
+
+    mutating func shouldRetry(focused: Bool) -> Bool {
+        guard focused || self == .pending else { return false }
+        self = .finished
+        return !focused
+    }
+}
+
+struct NoteFocus: ViewModifier {
+    @FocusState.Binding var focus: Bool
+    var id: String? = nil
+    @State private var request = NoteFocusRequest.idle
+
+    func body(content: Content) -> some View {
+        content.focused($focus)
+            .task(id: id) {
+                request = .idle
+                await Task.yield()
+                guard !Task.isCancelled, request.begin(alreadyFocused: focus) else { return }
+                focus = true
+            }
+            .onChange(of: focus) { _, focused in
+                if request.shouldRetry(focused: focused) { focus = true }
+            }
+            .onDisappear { request = .finished }
+    }
+}
+
 public struct HomeAgents: View {
     public typealias Lane = LiveShelfModel.Lane
     let lanes: [Lane]
@@ -204,7 +240,8 @@ public struct HomeAgents: View {
                         Button("Stop", role: .destructive) { act(lane, nil) }.foregroundStyle(DesignTokens.statusFailed)
                             .fixedSize().frame(minHeight: homeTarget).accessibilityIdentifier("agent.stop")
                         TextField("Steer agent", text: Binding(get: { drafts[lane.id] ?? "" }, set: { drafts[lane.id] = $0 }))
-                            .textFieldStyle(.plain).focused($editing).task(id: lane.id) { await Task.yield(); editing = true }.accessibilityIdentifier("agent.note")
+                            .textFieldStyle(.plain).modifier(NoteFocus(focus: $editing, id: lane.id))
+                            .accessibilityIdentifier("agent.note")
                             .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: homeTarget)
                             .homeSolid(DesignTokens.Radius.field)
                         Button("Send") { if let note = drafts[lane.id] { act(lane, note) } }

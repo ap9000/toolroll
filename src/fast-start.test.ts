@@ -4,12 +4,15 @@
  * refuses; a first dispatch past the window refuses; and completion, publication and merge all read one verified measure.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 import { sizingOn } from "../test/sizing-on.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { acceptAndCompleteAsOperator, assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
+import { verifyApproverByPassword } from "./principal.js";
 import { addApprover, approve, approvalOf, propose } from "./scope.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { withActor } from "./actor.js";
@@ -304,6 +307,26 @@ describe("the Accept backstop", () => {
     expect(fastCompletionProblem(store, taskId, run, "owner")).toBeNull();
   });
 
+  test.each(["check", "accept"])("a person reviews an expanded change before the save (%s)", async action => {
+    const { taskId, ref } = await started();
+    built(taskId, ref, () => writeFileSync(join(REPO, "big.txt"), lines(FAST_MAX_LINES + 1)));
+    const result = assignmentOf(store, taskId, NOW, { principal: "operator", repos: [REPO] }, root)!;
+    const auth = verifyApproverByPassword(store, "owner", password, [REPO]);
+    if (!auth.ok) throw new Error("sign in");
+    const { digest, runId } = result.receipt!;
+    const checked = action === "check" ? checkAssignmentAsOperator(store, taskId, digest, auth.who, NOW, root)
+      : acceptAndCompleteAsOperator(store, taskId, { runId, receiptDigest: digest, note: null }, auth.who, NOW, root);
+    expect(checked).toMatchObject({ ok: false, message: GREW_WORDS });
+  });
+
+  test("an unreadable commit is refused without retrying Git during the save", async () => {
+    const { taskId, ref } = await started();
+    const run = built(taskId, ref, () => writeFileSync(join(REPO, "footer.txt"), "hullo\n"));
+    store.handle.prepare("UPDATE run SET head_revision = ? WHERE id = ?").run("9".repeat(40), run);
+    expect(fastChangeProblem(store, taskId, run)).toBe(GREW_WORDS);
+    keepGrownChange(store, taskId, later(1));
+  });
+
   test("a machine completion refuses, whatever the change", async () => {
     const { taskId, ref } = await started();
     const run = built(taskId, ref, () => writeFileSync(join(REPO, "footer.txt"), "hullo\n"));
@@ -395,6 +418,23 @@ describe("the Accept backstop", () => {
     const { taskId, ref } = await started();
     built(taskId, ref, () => writeFileSync(join(REPO, "footer.txt"), "hullo\n"));
     expect(keepGrownChange(store, taskId, later(1))).toMatchObject({ ok: false });
+  });
+
+  test("the result moved to a smaller commit after the first was measured: that measure doesn't count", async () => {
+    // Measured again inside the save: slower, for a result that changes in that moment.
+    const { taskId, ref } = await started();
+    const run = built(taskId, ref, () => writeFileSync(join(REPO, "big.txt"), lines(FAST_MAX_LINES + 1)));
+    const before = store.getScope(taskId)!.digest, exec = store.handle.exec.bind(store.handle);
+    let moved = false;
+    const spy = vi.spyOn(store.handle, "exec").mockImplementation(sql => {
+      if (!moved && sql.startsWith("BEGIN IMMEDIATE")) { moved = true; store.handle.prepare("UPDATE run SET head_revision = ? WHERE id = ?").run(BASE, run); }
+      exec(sql);
+    });
+    allowProgramsInSaves("the result changes after it was measured, so the save has to measure the new one itself", () => {
+      expect(keepGrownChange(store, taskId, later(1))).toEqual({ ok: false, message: "This change doesn't need a new approval." });
+    });
+    spy.mockRestore();
+    expect([moved, store.getScope(taskId)!.digest]).toEqual([true, before]);
   });
 });
 

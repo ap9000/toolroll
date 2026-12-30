@@ -156,6 +156,18 @@ function decisionLines(title: string, goal: string, plan: ExecutionPlanDocument 
   return lines;
 }
 
+/** The middle of at least three finished times, in whole minutes; null when that is too little history to say. */
+export function typicalMinutes(finished: readonly number[]): number | null {
+  const durations = finished.filter(one => Number.isFinite(one) && one > 0).sort((a, b) => a - b);
+  const middle = Math.floor(durations.length / 2);
+  return durations.length < 3 ? null : Math.round(durations.length % 2 === 1 ? durations[middle]! : (durations[middle - 1]! + durations[middle]!) / 2);
+}
+
+/** Whether a scope names single files, so their count is the change's size. A folder, a glob or an unrestricted scope
+ * does not establish a small file count. */
+export const namesExactFiles = (touches: readonly string[]): boolean =>
+  touches.length > 0 && touches.every(path => !/[*?[{]/.test(path) && /\.[^/]+$/.test(path));
+
 /** One deterministic reading of the scope and verified plan, shared by phone and web. */
 export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms: SummaryContext = NO_CONTEXT): ApprovalDecision {
   const parsed = context.planDocument === null ? null : parseExecutionPlanDocument(context.planDocument);
@@ -166,9 +178,7 @@ export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms
     return leg === undefined ? null : agentModelName(leg.provider, leg.model);
   };
   const protectedWork = terms.rules !== null && isProtectedWork(terms.rules, [...scope.touches]);
-  // A folder/glob or unrestricted scope does not establish a small file count.
-  const exactFiles = scope.touches.length > 0 && scope.touches.every(path => !/[*?[{]/.test(path) && /\.[^/]+$/.test(path));
-  const reach = protectedWork || scope.touches.length > 25 ? "high" : exactFiles && scope.touches.length <= 5 ? "low" : "medium";
+  const reach = protectedWork || scope.touches.length > 25 ? "high" : namesExactFiles(scope.touches) && scope.touches.length <= 5 ? "low" : "medium";
   const migration = scope.touches.some(path => /(?:^|[/_.-])migrations?(?:[/_.-]|$)/i.test(path));
   const noEvidence = scope.acceptance.length === 0 || scope.acceptance.some(one => one.evidence.length === 0);
   const automatic = scope.acceptance.every(one => one.evidence.includes("check") || one.evidence.includes("changed-path"));
@@ -176,9 +186,6 @@ export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms
   const escalated = profiles.some(one => scopeFullAccess(one) || one.writes === "anywhere");
   const extraAccess = profiles.some(one => one.network?.mode === "open" || one.network?.loopback === "any" ||
     one.checkAccess !== undefined || (one.machLookup ?? []).length > 0);
-  const durations = context.finishedSimilarMinutes.filter(one => Number.isFinite(one) && one > 0).sort((a, b) => a - b);
-  const middle = Math.floor(durations.length / 2);
-  const estimate = durations.length < 3 ? null : Math.round(durations.length % 2 === 1 ? durations[middle]! : (durations[middle - 1]! + durations[middle]!) / 2);
   // Build unusual items from task facts, never by copying the standing-setting warnings.
   const unusual: string[] = [];
   if (protectedWork) unusual.push("This project protects this work: two people must approve it.");
@@ -202,7 +209,7 @@ export function approvalDecisionOf(scope: Scope, context: DecisionContext, terms
     planSteps: plan?.milestones.length ?? null,
     planFiles: plan === null ? null : scope.touches.length,
     agents: { plan: name("plan"), build: name("build") ?? (scope.profile == null ? null : agentModelName(scope.profile.provider, scope.profile.model)), review: context.reviewOn ? name("review") : null },
-    estimateMinutes: estimate,
+    estimateMinutes: typicalMinutes(context.finishedSimilarMinutes),
     risk: { reach, undo: migration || scope.releaseTerms != null || scope.releaseCheck != null ? "high" : context.changesDefaultBranch === true ? "medium" : "low",
       proof: noEvidence ? "high" : automatic ? "low" : "medium", secrets: escalated ? "high" : extraAccess ? "medium" : "low" },
     unusual,
@@ -386,6 +393,14 @@ function revisionParts(facts: RevisionFacts): { lead: string; notes: string[] } 
       : "Each extra attempt asks you first.");
   }
   return { lead: facts.sourceRun === null ? `This revises ${facts.sourceTask}.` : `This revises build #${facts.sourceRun}.`, notes };
+}
+
+/** Who builds and the most each attempt may cost, in one line. Without a limit it says so. */
+export function buildAndLimitWords(scope: Scope): string {
+  if (scope.candidate) return "Checks only, no agent runs";
+  const leg = routeFromJson(scope.proposedRouteJson ?? null)?.legs.find(one => one.phase === "build") ?? scope.profile ?? null;
+  const limit = scope.budgetMicrousd === null ? "No spending limit" : `Up to ${money(scope.budgetMicrousd)} per attempt`;
+  return leg === null ? limit : `${agentModelName(leg.provider, leg.model)} builds · ${limit}`;
 }
 
 /** The revision in one sentence run (the text surfaces). */

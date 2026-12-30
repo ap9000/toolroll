@@ -176,7 +176,7 @@ function renderView(
     case "new-flow":
       return <NewFlowView view={view} />;
     case "gallery-use":
-      return <GalleryUseView view={view} />;
+      return <GalleryUseView view={view} workspace={workspace} />;
     case "kit-gallery":
       return <KitGallery theme={view.theme} />;
     case "kit":

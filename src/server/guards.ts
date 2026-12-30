@@ -6,6 +6,7 @@ import { accountAccessOf, type TaskFamily } from "../store.js";
 
 import { timingSafeEqual } from "node:crypto";
 import { type IncomingMessage,type ServerResponse } from "node:http";
+import { markBearer } from "../remote-run.js";
 import { tokenLive,tokenProjects } from "../api-tokens.js";
 import { oauthProjects,oauthTokenAllowed } from "../oauth-grant.js";
 import { REMOTE_MESSAGES,reproveRemote,type Principal } from "../operate-remote.js";
@@ -137,7 +138,7 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     // A read token never mutates, whatever its person's role (operate-remote.ts says the same to the remote CLI).
     if (who.via === "bearer") {
       if (who.principal !== undefined) {
-        const live = reproveRemote(runtime.store, who.principal, new Date());
+        const live = reproveRemote(runtime.store, who.principal, runtime.clock());
         if (!live.ok) return { status: 403, message: REMOTE_MESSAGES.stale };
         if (live.scope !== "act") return { status: 403, message: REMOTE_MESSAGES.read };
       }
@@ -458,5 +459,11 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     const ceiling = runtime.liveCeiling(), reaches = actor === undefined ? null : accountAccessOf(runtime.store, actor);
     return repo => rowVisible(ceiling, repo) && (reaches === null || reaches(repo));
   };
-  return { authenticateApprover, authenticateCredential, authorizeMutation, projectOf, resolveRouteProject, projectRequestAllowed, identify, lookupSession, restricted, visible, visibleNow, admissionList, codingActorAllowed, codingProjectAllowed, workAccess, familyOf, taskRepoOf, runVisible };
+  function identifyRequest(...args: Parameters<typeof identify>): Who | null {
+    const who = identify(...args);
+    if (who?.via === "bearer") markBearer(who.name);
+    return who;
+  }
+
+  return { authenticateApprover, authenticateCredential, authorizeMutation, projectOf, resolveRouteProject, projectRequestAllowed, identify: identifyRequest, lookupSession, restricted, visible, visibleNow, admissionList, codingActorAllowed, codingProjectAllowed, workAccess, familyOf, taskRepoOf, runVisible };
 }

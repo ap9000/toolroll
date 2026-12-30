@@ -611,6 +611,7 @@ impl Loop {
                 None => {
                     let path = match page {
                         "lead-providers" => "/settings/lead#lead-config",
+                        "standing-directions" => "/settings/agents#standing-directions",
                         "projects" => "/projects",
                         _ => "",
                     };

@@ -12,6 +12,7 @@ import { liveDir, liveLogPath, liveSubLogPath } from "../live.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
+import { phoneNeedsCount } from "./counts.js";
 import { taskChangeBinding } from "./task-change.js";
 import { acquire } from "../claim.js";
 import { register } from "../runner.js";
@@ -185,6 +186,35 @@ describe("the phone's reads, as its account", () => {
     }
   });
 
+  test("task and run steering refuse secrets before saving a note or quote", async () => {
+    const run = visibleRun;
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    const sessionId = "b".repeat(64), csrf = "c".repeat(64), host = "127.0.0.1:49321";
+    store.saveWebSession({ idHash: PersistentSessions.hash(sessionId), account: "bea", csrf, role: "approver",
+      generation: store.approverGeneration("bea")!, createdAt: T0.getTime(), lastSeen: T0.getTime(), project: repo, projectRevision: 0,
+      ssoAt: null, agent: null, address: null, authority: "full", localGeneration: null, keyEpoch: null, keyHash: null });
+    for (const fields of [
+      { note: "ghp_" + "fixture42".repeat(4) },
+      { note: "-----BEGIN PRIVATE KEY-----", return: "task", run: String(run), key: "draft-secret" },
+      { note: "/secret TEST_KEY example", after: String(run), key: "draft-secret" },
+    ]) {
+      const blocked = await serverRequest(server, "/t/t-mine/steer",
+        { host, origin: "http://" + host, cookie: SESSION_COOKIE + "=" + sessionId, "content-type": "application/x-www-form-urlencoded",
+          accept: fields.run ? "application/json" : "text/html" },
+        { method: "POST", body: new URLSearchParams({ csrf, ...fields }).toString() });
+      expect(blocked.status).toBe(400);
+      expect(blocked.body).toContain("That looks like it contains a password or key");
+      if (fields.run) expect(JSON.parse(blocked.body)).toMatchObject({ outcome: "refused" });
+      const bearer = await serverRequest(server, "/t/t-mine/steer",
+        { host, authorization: "Bearer alex:" + operatorToken, "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams(fields).toString() });
+      expect(bearer.status).toBe(403);
+      expect(bearer.body).toContain("That looks like it contains a password or key");
+      expect(store.listSteerNotes(store.getRun(run)!.taskRef)).toEqual([]);
+      expect(store.handle.prepare("SELECT 1 FROM typed_by_person LIMIT 1").get()).toBeUndefined();
+    }
+  });
+
   test("live questions and holds take one signature for the exact task, words and attempt shown", async () => {
     const actions = phoneActionsOf(server)!;
     const key = simulatedPasskey(), handle = derivePasskeyUserHandle(principal.workspaceId, "bea");
@@ -203,6 +233,10 @@ describe("the phone's reads, as its account", () => {
     const read = async () => await reads.taskSteps(principal, { task }, true) as { agentQuestion: { id: number; digest: string } };
     const ask = (await read()).agentQuestion;
     expect(ask).toMatchObject({ text: question, run, closed: null });
+    const id = store.listNotifications("all").find(n => n.dedupeKey === `agent-question:${run}:lock`)!.id;
+    const tap = () => reads.workRows(principal, { alert: String(id) });
+    const target = { id, task, about: "note", target: ask.id, settled: null };
+    expect(await tap()).toEqual(target);
     const params = { action: "task-reply", task, run, target: ask.id, digest: ask.digest, note: "Keep the lock." };
     expect(await refusal(() => sign({ ...params, task: "t-hidden" }))).toMatchObject({ code: "not_found" });
     expect(await refusal(() => sign({ ...params, run: hiddenRun }))).toMatchObject({ code: "changed" });
@@ -221,8 +255,20 @@ describe("the phone's reads, as its account", () => {
       { status: "needs-decision", key: "scope", question: "Include archives?" },
     ] }, T0);
     const next = (await read()).agentQuestion;
+    expect(next.id).not.toBe(ask.id);
+    expect(store.notificationById(id)?.resolvedAt).not.toBeNull();
+    expect(await tap()).toEqual({ ...target, settled: "Already answered by bea." });
+    store.handle.prepare("UPDATE agent_question SET answered_by='alex' WHERE id=?").run(ask.id);
+    expect(await tap()).toEqual({ ...target, settled: "Already answered." });
+    const batch = `agent-question:${run}:~${next.id}`;
+    store.enqueueNotification({ kind: "agent-question", dedupeKey: batch, source: { run }, pushClass: "attention", subject: "", body: "" }, T0);
+    const batchId = store.listNotifications("all").find(n => n.dedupeKey === batch)!.id;
+    const tapBatch = () => reads.workRows(principal, { alert: String(batchId) });
+    const waiting = { ...target, id: batchId, target: next.id };
+    expect(await tapBatch()).toEqual(waiting);
     const late = await sign({ ...params, target: next.id, digest: next.digest });
     closeRunQuestions(store, run, T0);
+    expect(await tapBatch()).toEqual({ ...waiting, settled: "Closed without an answer." });
     expect(await refusal(() => act(late))).toMatchObject({ code: "changed" });
     expect((await read()).agentQuestion).toMatchObject({ id: next.id, closed: expect.any(String) });
     place("waiting", repo);
@@ -361,6 +407,23 @@ describe("the phone's reads, as its account", () => {
       expect(JSON.parse((await serverRequest(server, "/work/rows?alert=" + alert, headers)).body)).toEqual(allowed ? { ...target, project } : {});
       expect((await serverRequest(server, "/?alert=" + alert, headers)).headers.get("location")).toBe(allowed ? href : "/");
     }
+    for (const [run, recipient, allowed] of [[visibleRun, "bea", true], [visibleRun, "alex", false], [hiddenRun, "bea", false]] as const) {
+      const target = Number(store.handle.prepare(`INSERT INTO decision(run,urgency,state,recap,question,options,recommendation,created_at)
+        VALUES (?,'blocking','open','','Which?','[]','a',?)`).run(run, T0.toISOString()).lastInsertRowid);
+      const dedupeKey = `decision:${target}`;
+      store.enqueueNotification({ kind: "decision", dedupeKey, recipient, pushClass: "decision", source: { run }, subject: "", body: "" }, T0);
+      const id = store.listNotifications("all").find(n => n.dedupeKey === dedupeKey)!.id;
+      const tap = () => reads.workRows(principal, { alert: String(id) });
+      const expected = { id, target, task: "t-mine", about: "question", settled: null };
+      expect(await tap()).toEqual(allowed ? expected : {});
+      expect(JSON.parse((await serverRequest(server, "/work/rows?alert=" + id, headers)).body)).toEqual({});
+      expect((await serverRequest(server, "/?alert=" + id, headers)).headers.get("location")).toBe("/");
+      store.resolveEpisode(dedupeKey, T0);
+      store.handle.prepare("UPDATE decision SET state='answered',answered_at=?,answered_by='alex',choice='a' WHERE id=?").run(T0.toISOString(), target);
+      expect(await tap()).toEqual(allowed ? { ...expected, settled: "Already answered." } : {});
+      store.handle.prepare("UPDATE decision SET choice=NULL,superseded_reason='scope-changed' WHERE id=?").run(target);
+      expect(await tap()).toEqual(allowed ? { ...expected, settled: "Closed without an answer." } : {});
+    }
     const alex = store.listNotifications("all").find(n => n.recipient === "alex" && n.link === href)!;
     const destination = "/?alert=" + alex.id;
     const login = (await serverRequest(server, destination, { host })).headers.get("location");
@@ -415,12 +478,14 @@ describe("the phone's reads, as its account", () => {
   });
 
   test("work rows are the account's own view, with spend and provider limits never sent", async () => {
+    store.saveDecision({ run: visibleRun, urgency: "blocking", recap: "Receipts", question: "Send when?",
+      options: [{ id: "paid", label: "After payment", consequence: "Send the receipt", reversible: true }], recommendation: "paid" }, T0);
     const rows = await reads.workRows(principal, {}) as { spend: unknown; limits: unknown; next: unknown } & Record<string, unknown>;
     expect(rows.spend).toBeNull();
     expect(rows.limits).toBeNull();
     const text = JSON.stringify(rows);
     expect(text).toContain("t-mine");
-    expect(rows).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: "t-mine", threadAgent: "Claude", threadRun: visibleRun })]) });
+    expect(rows).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: "t-mine", threadAgent: "Claude", threadRun: visibleRun, familyStamp: null })]) });
     expect(text).not.toContain("t-hidden");
     expect(text).not.toContain(hidden);
   });
@@ -446,6 +511,66 @@ describe("the phone's reads, as its account", () => {
     expect(await reads.taskSteps(principal, { task: "t-behind-hidden" })).toMatchObject({ waitsFor: [{ text: "Waits for ", href: null }, { text: "a task in another project", href: null }] });
     expect((await reads.taskSteps(principal, { task: "t-plan" }) as StepCards).waitsFor).toBeUndefined();
     expect(JSON.stringify([page, await reads.taskSteps(principal, { task: "t-behind-hidden" })])).not.toContain("t-hidden");
+  });
+
+  test("the line, the cards and the badge count one set: linked tasks once, a ready merge until it's merged, and the badge only what's unopened", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: T0 });
+    register(store, { name: "r", host: "test", capacity: 1, repos: [repo], now: T0, newToken: () => "tok" });
+    const results = outcomeFixture(store, repo, T0, { name: "alex", token: operatorToken });
+    const plan = (id: string) => propose(store, { taskId: id, goal: "Build it", touches: ["src/a.ts"], outOfScope: null, acceptance: [], now: T0 });
+    // One task builds and the next one's plan can be approved already; another failed and holds up a plan of its own.
+    const first = place("t-first", repo);
+    for (const id of ["t-next", "t-failed", "t-held-up"]) place(id, repo);
+    for (const id of ["t-first", "t-next", "t-failed", "t-held-up"]) plan(id);
+    expect(approve(store, "t-first", "alex", T0, store.getScope("t-first")!.digest, operatorToken).ok).toBe(true);
+    const taken = acquire(store, first, "r", { now: T0, token: "tok" });
+    if (!taken.ok) throw Error(taken.reason);
+    const route = store.routeAuthorityFor(first, "builder");
+    if (!route?.ok) throw Error("No route");
+    store.startRun({ taskRef: first, leaseId: taken.claim.leaseId, runner: "r", branch: "x", worktree: "/w", now: T0, role: "builder", route: route.stamp });
+    store.setTaskState("t-failed", "failed", T0);
+    for (const [task, on] of [["t-next", "t-first"], ["t-held-up", "t-failed"]] as const) expect(store.addEdge(task, on)).toEqual({ ok: true });
+    const read = async () => {
+      const page = await reads.workRows(principal, {}) as WorkRows, deck = decideDeckSchema.parse(await reads.decideDeck!(principal, {}));
+      const cards = deck.cards.filter(card => card.source === "needs-you");
+      const line = (page.forYou?.count ?? page.needsCount) + (page.readyMerges ?? 0);
+      expect({ deck: deck.needsYouCount, cards: cards.length }).toEqual({ deck: line, cards: line });
+      expect(page.alertBadge).toBe(phoneNeedsCount(store, "bea", T0));
+      expect(page.alertBadge).toBe(cards.filter(card => !card.seen).length);
+      return { line, badge: page.alertBadge!, cards };
+    };
+    const before = await read();
+    expect(before.cards.map(card => card.taskId)).toEqual(expect.arrayContaining(["t-next", "t-failed"]));
+    expect(before.cards.find(card => card.taskId === "t-next")).toMatchObject({ kind: "plan", mainChoice: { actKind: "approve-plan" } });
+    expect(before.cards.map(card => card.taskId)).not.toContain("t-held-up");
+
+    const web = phoneNeedsCount(store, "bea", T0, undefined, false), built = results.built("t-ship"), run = built.run, head = store.getRun(run)!.headRevision!;
+    results.complete(built);
+    const ref = store.lookupRef("t-ship")!.id, quiet = await read();
+    store.savePublicationGrant({ repo, githubRepo: "ap9000/shop", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"],
+      selector: "ours", draft: false, grantedBy: "alex", merge: true, mergeMethod: "squash", mergeDeleteBranch: false }, T0);
+    const pull = store.createPublicationIntent({ run, taskRef: ref, githubRepo: "ap9000/shop", remote: "origin", base: "main", head: "toolroll/t-ship", headSha: head, bodyHash: "b", draft: false }, T0);
+    store.markPublicationPushed(pull, T0);
+    store.markPublicationOpened(pull, 42, "https://github.com/ap9000/shop/pull/42", T0);
+    store.handle.prepare("INSERT INTO pull_request_follow (publication, flow_card, revisions, created_at, updated_at) VALUES (?, NULL, 0, ?, ?)").run(pull, T0.toISOString(), T0.toISOString());
+    store.recordPublicationCheckState(pull, "passing", T0);
+    const ready = await read();
+    expect(ready).toMatchObject({ line: quiet.line + 1, badge: quiet.badge + 1 });
+    expect(ready.cards.at(-1)).toMatchObject({ kind: "merge", taskId: "t-ship", mainChoice: { digest: head, source: "main", optionId: "squash" } });
+    expect(phoneNeedsCount(store, "bea", T0, undefined, false), "a browser has no card for it").toBe(web);
+
+    // Opened on any device: off the badge, still in the line. A later check of the same commit doesn't bring it back.
+    const { opening } = await reads.taskSteps(principal, { task: "t-ship" }) as StepCards;
+    await reads.threadOpened!(principal, { opening });
+    const opened = await read();
+    expect(opened).toMatchObject({ line: ready.line, badge: quiet.badge });
+    // The mark on the card is the same one: there before, gone after.
+    expect(ready.cards.at(-1)).not.toHaveProperty("seen");
+    expect(opened.cards.at(-1)).toMatchObject({ taskId: "t-ship", seen: true });
+    store.recordPublicationCheckState(pull, "passing", new Date(T0.getTime() + 60_000));
+    expect(await read()).toMatchObject({ line: ready.line, badge: quiet.badge });
+    store.handle.prepare("UPDATE pull_request_follow SET merge_commit = ? WHERE publication = ?").run("c".repeat(40), pull);
+    expect(await read()).toMatchObject({ line: quiet.line, badge: quiet.badge });
   });
 
   test("an accepted result with a failed check loses its unread mark and stays out of For you", async () => {

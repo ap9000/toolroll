@@ -2,12 +2,44 @@ import Foundation
 import Testing
 @testable import ToolrollApp
 import ToolrollCore
+import struct ToolrollShared.TaskChat
+import struct ToolrollShared.TaskChatSteps
+import struct ToolrollShared.LiveRecord
+import enum ToolrollShared.ConversationItem
 
 @MainActor
 struct DemoWorkspaceTests {
     @Test("The demo task and fleet describe the same attempt")
     func watchOverview() async throws {
         let store = WorkbenchStore(demoMode: true)
+        #expect(!TaskCockpitView.stopTakesEscape(liveOutput: true, inMenu: false, ownsEscape: true))
+        #expect(TaskCockpitView.stopTakesEscape(liveOutput: false, inMenu: false, ownsEscape: true))
+        let own = ChatAttribution(from: "sent", by: "Alex", mine: true, request: false)
+        let request = ChatAttribution(from: "sent", by: "Alex", mine: true, request: true)
+        #expect(request.line == nil && request.spoken == "Request, sent with your sign-in")
+        #expect(own.line == "Sent with your sign-in" && own.spoken == own.line)
+        #expect(own.label("Hello", cut: true) == "Sent with your sign-in, Hello, Shortened")
+        let other = ChatAttribution(from: "sent", by: "Sam", mine: false, request: false)
+        #expect(other.line == other.spoken && other.line != nil)
+        for receipt in ["sent", "received", "used"] {
+            let message = ChatAttribution(from: "sent", by: "Alex", mine: true, request: false, receipt: receipt)
+            #expect(message.line == own.line && message.delivery == receipt.capitalized && message.spoken == own.spoken)
+        }
+        #expect(ChatAttribution(from: "person", by: "Alex", mine: true, request: false).spoken == "You")
+        #expect(ChatAttribution(from: "sent", by: "Alex", mine: true, request: false, receipt: "failed").delivery == "Failed")
+        #expect(ChatAttribution(from: "sent", by: "Sam", mine: false, request: false, receipt: "used").delivery == "Used")
+        #expect(ChatAttribution.expansion(true) == "Expanded" && ChatAttribution.expansion(false) == "Collapsed")
+        let place = ChatPositions()
+        place.height = 100
+        place.record("b", top: 3, height: 20)
+        place.capture()
+        #expect(place.anchor?.id == "b")
+        place.finish(prepended: false)
+        #expect(place.anchor == nil)
+        place.record("b", top: -100, height: 20)
+        place.record("d", top: 7, height: 20)
+        place.capture()
+        #expect(place.anchor?.id == "d")
         await store.selectTask("t-handoff-rebase")
         await store.refreshLiveFleet()
         let overview = try #require(store.taskOverview)
@@ -15,13 +47,86 @@ struct DemoWorkspaceTests {
         #expect(tile.now == overview.now?.text)
         #expect(tile.runId == overview.runId)
         #expect(store.stepCards?.liveRun == tile.runId)
-        store.demoWatch = .done
+        #expect(store.candidatesResponse?.candidates.isEmpty != false)
+        let steps = try #require(store.stepCards)
+        let now = Date(timeIntervalSince1970: 1_900_000_000)
+        store.showDemoChat(steps, now: now)
+        func runningStep(_ chat: TaskChat) throws -> TaskChatSteps {
+            let running = chat.rows().compactMap { row -> TaskChatSteps? in
+                if case .steps(let group) = row, group.working { return group }
+                return nil
+            }
+            return try #require(running.first)
+        }
+        let group = try runningStep(store.taskChat.chat)
+        #expect(group.chatDuration(now: now) == "18s")
+        #expect(group.chatDuration(now: now.addingTimeInterval(-60)) == nil)
+        #expect(group.chatDuration(now: now.addingTimeInterval(695 * 3600)) == nil)
+        let previous = now.addingTimeInterval(-695 * 3600).ISO8601Format()
+        let chat = TaskChat(.init(task: tile.taskId, root: tile.taskId, items: [
+            .step(key: "previous", at: previous, run: 15, tool: "read", endedAt: previous, ok: true),
+            .step(key: "current", at: now.ISO8601Format(), run: 15, tool: "command", endedAt: nil, ok: nil, live: "current")
+        ], live: .init(run: 15)))
+        let grouped = try runningStep(chat)
+        #expect(grouped.chatDuration(now: now.addingTimeInterval(5)) == "5s")
+        store.demoWatch = .waiting
         await store.loadSelectedTaskDetails(taskId: tile.taskId)
+        #expect(store.candidatesResponse?.candidates.isEmpty != false)
+        store.demoWatch = .done
+        store.demoReview = true
+        await store.loadSelectedTaskDetails(taskId: tile.taskId)
+        let row = try #require(store.selectedRow)
+        #expect(store.candidatesResponse?.candidates.isEmpty == false)
+        #expect(store.resultDecision(for: row) == .preview)
+        #expect(store.shownResult(for: row.id) == nil)
+        await store.acceptDemoResult(row)
+        #expect(store.stepCards?.review == nil && store.selectedRow?.status == .finished)
         #expect(store.stepCards?.liveRun == nil)
         #expect(overview.checklist?.items.contains { $0.status == "active" } == true)
         await store.selectTask("t-auth-refresh")
         await store.loadSelectedTaskDetails(taskId: tile.taskId)
         #expect(store.stepCards?.task.id == "t-auth-refresh")
+    }
+
+    @Test("Older pages add no row builds to typing, scrolling or live windows")
+    func chatWork() throws {
+        func cost(_ count: Int) throws -> Int {
+            let session = TaskChatSession()
+            var items = (0..<count).map { ConversationItem.agent(key: "a\($0)", at: "", run: 8, text: "Line") }
+            items.insert(.step(key: "read", at: "", run: 8, tool: "read", endedAt: nil, ok: nil, live: "s"), at: 0)
+            session.take(TaskChat(.init(task: "x", root: "x", items: items, live: .init(run: 8, cursor: "begin"))))
+            let rows = session.timeline(.init())
+            let built = rows.built
+            #expect(built == count + 1)
+            let positions = ChatPositions()
+            positions.height = 100
+            for offset in 0..<count {
+                positions.record("a\(offset)", top: Double(-offset * 25), height: 25)
+            }
+            #expect(positions.rows.count == 1)
+            for _ in 0..<10 { #expect(session.timeline(.init()) === rows) }
+            #expect(rows.built == built)
+            session.append([LiveRecord(kind: .done, stepId: "s", ok: true), LiveRecord(kind: .say, text: ["Ready"])])
+            #expect(session.timeline(.init()) === rows)
+            #expect(rows.all == session.chat.rows())
+            return rows.built - built
+        }
+        let short = try cost(200), long = try cost(1000)
+        #expect(short == long && long == 2)
+        for size in [200, 1000] {
+            let steps = (0..<size).map { ConversationItem.step(key: "s\($0)", at: "", run: 8, tool: "read", endedAt: nil, ok: nil, live: "step\($0)") }
+            let chat = TaskChat(.init(task: "x", root: "x", items: steps, live: .init(run: 8)))
+            let timeline = TaskChatTimeline(chat, elsewhere: .init())
+            let before = timeline.built
+            timeline.append([LiveRecord(kind: .done, stepId: "step0", ok: true)])
+            #expect(timeline.built - before <= 2)
+            let groups = timeline.all.compactMap { row -> TaskChatSteps? in
+                if case .steps(let group) = row { return group }
+                return nil
+            }
+            #expect(groups.allSatisfy { $0.steps.count <= TaskChat.tailLimit })
+            #expect(groups.flatMap(\.steps).count == size && groups.first?.steps.first?.ok == true)
+        }
     }
 
     @Test("Demo ignores even late local results, including a folder that matches a sample project")

@@ -96,8 +96,17 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
     @MainActor static weak var activeStore: WorkbenchStore?
     @MainActor private var agentsShortcut: Any?
 
+    @MainActor static func startCompanion(_ store: WorkbenchStore, panel: LeadMenuBarController) {
+        panel.bind(store: store)
+        guard !store.activeProfile.isDemo, !panel.offscreen else { return }
+        VoiceDictationController.shared.bind(store: store)
+        CardOverlayController.shared.bind(store: store)
+        store.startAtLaunch()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         MainActor.assumeIsolated {
+            if let store = Self.activeStore { Self.startCompanion(store, panel: .shared) }
             DesktopNotifier.shared.configure()
             NSApp.setActivationPolicy(.regular)
             #if !UPDATE_TRIAL
@@ -110,8 +119,13 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
                 if !event.isARepeat { store.toggleAgents() }
                 return nil
             }
+            #if DEBUG
+            if Self.activeStore?.demoScreen != nil { return }
+            #endif
             Task { @MainActor in
-                AutoUpdater.shared.start(await SparkleDriver.forThisCopy())
+                let driver = await SparkleDriver.forThisCopy()
+                guard !Task.isCancelled, Self.activeStore != nil else { return }
+                AutoUpdater.shared.start(driver)
                 #if UPDATE_TRIAL
                 UpdateTrial.begin()
                 #endif
@@ -132,6 +146,13 @@ final class ToolrollAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         if let agentsShortcut { NSEvent.removeMonitor(agentsShortcut) }
+        let live = LeadMenuBarController.shared.usesLiveServices
+        LeadMenuBarController.shared.teardown()
+        Self.activeStore = nil
+        if live {
+            VoiceDictationController.shared.teardown()
+            CardOverlayController.shared.teardown()
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -197,20 +218,6 @@ private extension WorkbenchStore {
     }
 }
 
-private struct WindowOpenerRegistrar: ViewModifier {
-    @Environment(\.openSettings) private var openSettings
-    @Environment(\.openWindow) private var openWindow
-
-    func body(content: Content) -> some View {
-        content.onAppear {
-            ToolrollWindowCoordinator.shared.openSettingsWindow = { [openSettings] in openSettings() }
-            ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in
-                openWindow(id: ToolrollMacApp.mainWindowId)
-            }
-        }
-    }
-}
-
 @main
 struct ToolrollMacApp: App {
     #if CU_SIGNED_VERIFICATION
@@ -229,7 +236,19 @@ struct ToolrollMacApp: App {
 
     static let mainWindowId = "main"
     @NSApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
-    @State private var store = WorkbenchStore()
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
+    private let store = WorkbenchStore()
+
+    init() {
+        ToolrollAppDelegate.activeStore = store
+    }
+
+    private func registerWindowActions() {
+        ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in openWindow(id: Self.mainWindowId) }
+        ToolrollWindowCoordinator.shared.openSettingsWindow = { [openSettings] in openSettings() }
+    }
+
     @StateObject private var terminalFocus = TerminalMenuFocus.shared
 
     private func archiveSelectedTask() {
@@ -243,10 +262,10 @@ struct ToolrollMacApp: App {
     }
 
     var body: some Scene {
+        let _ = registerWindowActions()
         Window("Toolroll", id: ToolrollMacApp.mainWindowId) {
             MainWorkbenchView(store: store)
                 .frame(minWidth: 740, minHeight: 580)
-                .modifier(WindowOpenerRegistrar())
                 .task(id: "\(store.sessionConnection) \(store.sseConnected)") {
                     let connection = store.sessionConnection
                     let hello = try? await store.client?.engineHello()
@@ -258,18 +277,6 @@ struct ToolrollMacApp: App {
                     if store.takePermissionsIntroduction() {
                         PermissionPanel.shared.show(store: store, introduction: true)
                     }
-                }
-                .onAppear {
-                    ToolrollAppDelegate.activeStore = store
-                    #if DEBUG
-                    if store.demoScreen != nil { return }
-                    #endif
-                    CardOverlayController.shared.bind(store: store)
-                    VoiceDictationController.shared.bind(store: store)
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
-                    VoiceDictationController.shared.teardown()
-                    CardOverlayController.shared.teardown()
                 }
         }
         .windowToolbarStyle(.unified)
@@ -624,86 +631,6 @@ struct ToolrollMacApp: App {
 
         Settings {
             WorkbenchSettings(store: store)
-        }
-
-        MenuBarExtra {
-            ToolrollMenuBarContent(store: store)
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: store.needsCount > 0 ? "square.fill" : "square")
-                if store.needsCount > 0 {
-                    Text("\(store.needsCount)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                }
-            }
-        }
-    }
-}
-
-private struct ToolrollMenuBarContent: View {
-    let store: WorkbenchStore
-    @Environment(\.openWindow) private var openWindow
-
-    private func showMain() {
-        ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in
-            openWindow(id: ToolrollMacApp.mainWindowId)
-        }
-        ToolrollWindowCoordinator.shared.showMainWindow()
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(store.activeProfile.displayTitle)
-                .font(.system(size: 12, weight: .semibold))
-            Text(!store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil && store.needsCount > 0 ? "Needs you (\(store.needsCount))" : store.needsCount > 0 ? "\(store.needsCount) task(s) need your approval" : "Inbox clear")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            if AutoUpdater.shared.hasUpdate || AutoUpdater.shared.newerService != nil {
-                Button(AutoUpdater.shared.menuTitle) { store.showUpdates() }
-            }
-            Divider()
-            ForEach(store.turboNeeds.prefix(5), id: \.id) { need in
-                if let id = need.turboThreadId {
-                    Button("Allow this step? · \(store.turboTitle(need))") {
-                        showMain()
-                        store.openTurboChat(id)
-                    }
-                }
-            }
-            ForEach(store.waitingEverywhere.prefix(5)) { row in
-                Button(store.workRowsResponse.forYou == nil ? "Needs you: \(row.title)" : row.title) {
-                    showMain()
-                    Task { await store.selectTask(row.id) }
-                }
-            }
-            if store.workRowsResponse.forYou != nil {
-                ForEach(store.otherAsks.prefix(5), id: \.id) { ask in
-                    Button(ask.words) {
-                        showMain()
-                        store.openAsk(ask)
-                    }
-                }
-            }
-            if !store.waitingEverywhere.isEmpty || !store.turboNeeds.isEmpty || store.workRowsResponse.forYou != nil && !store.otherAsks.isEmpty {
-                Divider()
-            }
-            Button("Toggle Floating Overlay (\(CardOverlayController.shared.settings.shortcut.displayLabel))") {
-                CardOverlayController.shared.toggle()
-            }
-            Button("Open Toolroll") { showMain() }
-            Button("Refresh") {
-                Task { await store.refreshAll() }
-            }
-            Divider()
-            Button("Quit Toolroll") {
-                NSApp.terminate(nil)
-            }
-        }
-        .padding(6)
-        .onAppear {
-            ToolrollWindowCoordinator.shared.openMainWindow = { [openWindow] in
-                openWindow(id: ToolrollMacApp.mainWindowId)
-            }
         }
     }
 }

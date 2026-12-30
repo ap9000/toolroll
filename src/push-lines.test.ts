@@ -10,8 +10,8 @@ import { openStore, type Notification } from "./store.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addApprover } from "./scope.js";
-import { ALERT_PLACES, resolveAlert } from "./alert-place.js";
+import { addApprover, propose } from "./scope.js";
+import { ALERT_PLACES, recentAlerts, resolveAlert, resolveTaskAlert } from "./alert-place.js";
 import { decisionsFlow, FLOW_NOW, FLOW_REPO } from "../test/flow-decisions.js";
 
 const HOSTILE = "Secret pricing change <script>alert(1)</script> https://evil.example";
@@ -44,6 +44,29 @@ describe("the payload rule table", () => {
       expect(addApprover(store, "alex", FLOW_NOW).ok).toBe(true);
       const { flow, cards } = decisionsFlow(store);
       const runtime = { store, visible: () => true, blockedProjectVisible: () => true, managedRepos: () => [FLOW_REPO], options: { configDir: dir } };
+      const task = "t-plan";
+      store.createTask({ id: task, title: "Plan" }, FLOW_NOW);
+      const ref = store.refFor("built-in", task, "ours").id;
+      store.placeTask(ref, FLOW_REPO);
+      const run = store.startRun({ taskRef: ref, leaseId: "plan", runner: "r", role: "planner", branch: "p", worktree: "/w",
+        route: { routeDigest: "legacy", phase: "plan", provider: "claude", model: null, chosen: "legacy" }, now: FLOW_NOW });
+      propose(store, { taskId: task, goal: "Fix totals", touches: ["a.ts"], outOfScope: null, acceptance: [], now: FLOW_NOW });
+      store.setPlanState(ref, "drafted");
+      store.finishRun(run, { outcome: "built", reason: "plan-drafted", now: FLOW_NOW });
+      const dedupeKey = `plan:${ref}:${run}`;
+      store.enqueueNotification({ kind: "plan-ready", dedupeKey, source: { run }, subject: HOSTILE, body: HOSTILE, pushClass: "decision" }, FLOW_NOW);
+      const id = store.listNotifications("all").find(n => n.dedupeKey === dedupeKey)!.id;
+      const tap = () => resolveTaskAlert(runtime, "alex", String(id));
+      expect(resolveAlert(runtime, "alex", String(id))).toBeNull();
+      expect(recentAlerts(runtime, "alex", FLOW_NOW)).not.toContain(id);
+      expect(resolveTaskAlert({ ...runtime, visible: () => false }, "alex", String(id))).toBeNull();
+      expect(tap()).toEqual({ id, task, about: "plan", target: run, settled: null });
+      store.setPlanState(ref, "requested");
+      expect(tap()?.settled).toBe("This plan is no longer current.");
+      store.enqueueNotification({ kind: "task-ask", dedupeKey: "ask", source: { taskRef: ref }, subject: HOSTILE, body: HOSTILE, pushClass: "attention" }, FLOW_NOW);
+      const ask = store.listNotifications("all").find(n => n.dedupeKey === "ask")!.id;
+      expect(resolveTaskAlert(runtime, "alex", String(ask))).toEqual({ id: ask, task });
+      expect(resolveTaskAlert({ ...runtime, visible: () => false }, "alex", String(ask))).toBeNull();
       for (const kind of Object.keys(ALERT_PLACES) as (keyof typeof ALERT_PLACES)[]) {
         const [place, href] = places[kind]!;
         const project = ["workflow", "projects", "project", "sync", "board", "models", "integrations"].includes(place) || kind === "lead-ask";

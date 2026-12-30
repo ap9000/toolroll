@@ -334,6 +334,16 @@ describe("every answer is its contract's shape", () => {
     // A task that didn't fail has neither.
     const done = stepCardsSchema.parse((await read("operator", "/t/t-done/steps")).body);
     expect([done.failure, done.retry]).toEqual([null, null]);
+    const publication = store.createPublicationIntent({ run: resultRun, taskRef: store.lookupRef("t-done")!.id,
+      githubRepo: "sample/project", remote: "origin", base: "main", head: "toolroll/t-done", headSha: "a".repeat(40), bodyHash: "body", draft: false }, T0);
+    store.markPublicationPushed(publication, T0);
+    store.markPublicationOpened(publication, 42, "https://github.com/sample/project/pull/42", T0);
+    store.handle.prepare("INSERT INTO pull_request_follow (publication, flow_card, revisions, created_at, updated_at) VALUES (?, NULL, 0, ?, ?)").run(publication, T0.toISOString(), T0.toISOString());
+    for (const persona of ["operator", "viewer"]) {
+      const response = await fetch(base + paths().steps, { headers: { cookie: cookies[persona]!, "x-toolroll-features": "task.finish.v1", accept: "application/json" } });
+      expect(stepCardsSchema.strict().parse(await response.json()).finish).toMatchObject({ step: "merge", pr: 42, run: resultRun, canAct: persona === "operator", canMerge: false });
+    }
+    expect((await read("operator", paths().steps)).body).not.toHaveProperty("finish");
     expect(done.approval).toEqual({ by: "alex", you: true, automatic: false });
     // Every Work row the console sends is a closed group and tone (the client lists each one).
     const rows = workRowsSchema.parse((await read("operator", "/work/rows")).body);

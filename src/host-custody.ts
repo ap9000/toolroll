@@ -3,6 +3,7 @@ import { updateActivationGated } from "./update-primitives.js";
 import { createHash } from "node:crypto";
 import { ownedProcessCount, runOwnerTag } from "./exec.js";
 import { worktreeProcessOccupancy } from "./worktree.js";
+import { askingFirst } from "./asked-first.js";
 import type { Store } from "./store.js";
 
 export type HostIdentity = { runId: number; pid: number; started: string; specDigest: string };
@@ -92,6 +93,22 @@ export function endedLaunches(store: Store, lease: string, ids: readonly number[
     if (problem !== null) throw Error(`Run #${id}: ${problem}`);
     return [id, { mark, gone }];
   }));
+}
+
+/** What `hostedLeaseHeld` will ask the engine about these leases, asked before the save it is called in (asked-first.ts).
+ * It writes nothing. */
+export function askAboutLeases(store: Store, leases: readonly string[], now: Date): void {
+  for (const launch of leases.flatMap(lease => unsettledLaunches(store, lease)).filter(one => launchSealed(store, one))) {
+    store.knowThisMachine();
+    store.goneRunProcesses(launch.id, now);
+    runOccupancyProblem(store, launch.id, now, 0);
+  }
+}
+
+/** A save that takes, ends or hands over `leases`: whether their hosts and folders are done with is asked before it. What
+ * has been launched, sealed or witnessed is still read under the lock, so a launch in between keeps its lease held. */
+export function endingLeases<T>(store: Store, leases: () => readonly string[], now: Date, save: () => T): T {
+  return askingFirst(store.handle, () => askAboutLeases(store, leases(), now), save);
 }
 
 /** Call under the same write lock as the admission, release or transfer. It asks the engine what still runs, unless the

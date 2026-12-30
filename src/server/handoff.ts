@@ -3,6 +3,7 @@
  *   GET  /api/tasks/:id/handoff-preview     &  GET  /engine/tasks/:id/handoff-preview
  *   POST /api/tasks/:id/handoff             &  POST /engine/tasks/:id/handoff
  */
+import { reproveRemote } from "../operate-remote.js";
 import { executeTaskHandoff, previewTaskHandoff } from "../agent-handoff.js";
 import type { LiveBus } from "../live-bus.js";
 import type { HandlerContext } from "./handler-context.js";
@@ -79,6 +80,14 @@ export function createHandoffHandlers(runtime: ServerRuntime, deps: { bus?: Live
       ...(toModelRaw !== null ? { toModel: toModelRaw } : {}),
       note,
       by: ctx.who.name,
+      revalidate: () => {
+        const { who } = ctx;
+        if (!canAccessTask(who.name, taskId)) return false;
+        if (store.accountOf(who.name)?.generation !== (who.via === "cookie" ? who.session.generation : who.generation)) return false;
+        if (who.via !== "bearer" || !who.principal) return true;
+        const live = reproveRemote(store, who.principal, clock());
+        return live.ok && live.scope === "act";
+      },
       ...(evidenceRoot !== undefined ? { evidenceRoot } : {}),
       now: clock(),
     });

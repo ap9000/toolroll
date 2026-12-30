@@ -17,6 +17,7 @@ import { subagentNames } from "../spend.js";
 import type { Store, TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { consentDoorOf, TASK_STATES } from "../task-projection.js";
+import { readyMerges, unreadMerges } from "../ready-merges.js";
 import { seenTasks, unreadNeeds } from "../thread-alerts.js";
 import { openedWorkNeeds, groupedCounts, workCountsByProject, workForYou, workIndexPage, workOrderOf, type WorkIndexPage } from "../work-index.js";
 import { limitWorkReuse, pageKey, providePages, readerOf, WORK_READ_REUSE_MS } from "../work-reads.js";
@@ -42,7 +43,7 @@ export type ListRead = Common & {
   crew: string[] | null; rows: boolean; account?: string; operator: boolean; localOwner: boolean; showLimits: boolean;
 };
 type Preview = ReturnType<NonNullable<BuildDecideDeckInput["planAuthPreview"]>>;
-type DeckRead = Common & Pick<BuildDecideDeckInput, "viewer" | "surface" | "projects" | "cursor" | "withEvidence"> & {
+type DeckRead = Common & Pick<BuildDecideDeckInput, "viewer" | "surface" | "projects" | "cursor" | "order" | "withEvidence"> & {
   kind: "deck"; previews?: Map<string, Preview>;
 };
 type OrderRead = Common & Pick<ListRead, "projects" | "crew"> & { kind: "order"; revision: number; fragment: boolean };
@@ -73,10 +74,12 @@ export function otherAsks(store: Store, now: Date, job: Pick<Common, "access" | 
     flows: flowAsks(store, asks.flows, { name, approver: true }, project),
     setup: steps === null ? [] : setupAsks(withBuilderStep(steps, builderReadyFor(store, firstRunBuilderRepo(store, project, visible, managed), now)), true),
     projects: blocked ?? [],
+    // A chat takes one answer at a time. A phone shows and counts its first waiting step.
     turbo: store.handle.prepare(`SELECT s.id,s.repo,s.thread_id,s.created_at FROM turbo_step s
       JOIN direct_chat_thread t ON t.id=s.thread_id AND t.repo=s.repo AND t.archived_at IS NULL
       WHERE s.state='pending' AND t.owner=? AND (? IS NULL OR s.repo=?) AND s.repo IN (SELECT value FROM json_each(?))
-      ORDER BY s.id LIMIT 50`).all(name,project,project,JSON.stringify(asks.flows)).flatMap(r => {
+        AND (?=0 OR s.id=(SELECT MIN(id) FROM turbo_step WHERE thread_id=s.thread_id AND state='pending'))
+      ORDER BY s.id LIMIT 50`).all(name,project,project,JSON.stringify(asks.flows),Number(asks.phone)).flatMap(r => {
       const repo = String(r["repo"]), href = "/direct-chats/" + String(r["thread_id"]);
       if (!visible(repo) || !store.accountCanAccess(name,repo)) return [];
       return [{ id:"turbo:" + String(r["id"]),repo,title:"Allow this step?",line:"Claude Direct Chat",href,at:String(r["created_at"]),action:{ label:"Open chat",href } }];
@@ -212,8 +215,8 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     return door.open ? null : door;
   };
   if (job.kind === "deck") {
-    const { viewer, surface, projects, cursor, previews } = job;
-    const input = { store, now, evidenceRoot, project, projects, viewer, surface, ...(cursor ? { cursor } : {}) };
+    const { viewer, surface, projects, cursor, order, previews } = job;
+    const input = { store, now, evidenceRoot, project, projects, viewer, surface, ...(cursor ? { cursor } : {}), ...(order ? { order } : {}) };
     // Only the console can supply a browser's approval preview. Ask for those exact tasks, then build against
     // the same revision and clock. The phone has no browser preview or web consent door.
     if (viewer.via === "cookie") {
@@ -281,8 +284,10 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
   const tasks = account ? work.items.filter(item => item.status.views.includes("completed")
     || (!badge && item.status.views.includes("needs-you"))).map(item => ({ taskId: item.activeTaskId, at: item.listedAt })) : [];
   if (account && !badge) seenTasks(store, account, tasks, seen);
+  // A ready merge is a card on the phone, so it is in the phone's figures alone.
+  const merges = account && job.asks?.phone && state === null ? readyMerges(store, now, access, account, project) : [];
   const alertBadge = account && badge
-    ? unreadNeeds(store, account, needs.total + moved, linked, project, () => {
+    ? unreadMerges(store, account, merges) + unreadNeeds(store, account, needs.total + moved, linked, project, () => {
         const visible = work.items.filter(item => item.status.views.includes("needs-you"));
         if (visible.length !== needs.tasks || linked.groups.some(group => !visible.some(item => item.rootId === group.id)))
           return openedWorkNeeds(store, now, access, project, account, linked.groups.map(group => group.id));
@@ -307,7 +312,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
     ...(job.swipe ? { swipeDecide: true as const } : {}), ...(options.deck ? { deck: true as const } : {}),
   };
   return { kind: "list" as const, view: model, crew: crewFor(store, now, job, work),
-    rows: job.rows ? { ...rowFacts(store, now, job, work, seen, forYou?.groups.map(group => group.id) ?? []), alertBadge } : null,
+    rows: job.rows ? { ...rowFacts(store, now, job, work, seen, forYou?.groups.map(group => group.id) ?? []), alertBadge, readyMerges: merges.length } : null,
     counts: job.rows ? null : project === null && state === null ? groupedCounts(work.projects, linked) : workCountsByProject(store, now, access) };
 }
 

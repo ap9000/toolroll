@@ -2,7 +2,7 @@ import type { WorkIndexPage } from './work-index.js';
 import type { BrowserActionCard } from './browser-workspace.js';
 import type { Principal } from './operate-remote.js';
 /** Shared central-team transport contract. Requests never establish actor identity. */
-export type TeamActor = { name: string; generation: number;
+export type TeamActor = { name: string; generation: number; via?: "cookie" | "bearer";
   /** Set when an `so_` API token signed in: its scope and project limit narrow every check, never widen one. */
   principal?: Principal };
 export type TeamRole = 'viewer' | 'contributor' | 'manager';

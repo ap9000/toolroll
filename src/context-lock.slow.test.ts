@@ -19,6 +19,7 @@ import { changeSkills, freezeSkills, importSkill, readSkillsSnapshot, skillsView
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { openStore, type Store } from "./store.js";
+import { allowProgramsInSaves } from "../test/no-programs-in-saves.js";
 
 const NOW = new Date("2026-12-28T12:00:00Z");
 const realGit = join(execFileSync("git", ["--exec-path"], { encoding: "utf8" }).trim(), "git");
@@ -311,11 +312,13 @@ describe("inside a caller's own transaction", () => {
     expect(store.handle.prepare("SELECT host FROM runner").get()).toEqual({ host: "caller" });
   });
   test("a person's change joins it: seen inside, and gone when the caller rolls back", () => {
-    expect(() => store.transact(() => {
-      knowledge("save", { title: "Second", path: "mobile.md" });
-      expect(knowledgeView(store, repo, "alex").revision).toBe(3);
-      throw new Error("the caller stops");
-    })).toThrow("the caller stops");
+    allowProgramsInSaves("the caller already holds the database when this change is made, so there is no time before the save", () => {
+      expect(() => store.transact(() => {
+        knowledge("save", { title: "Second", path: "mobile.md" });
+        expect(knowledgeView(store, repo, "alex").revision).toBe(3);
+        throw new Error("the caller stops");
+      })).toThrow("the caller stops");
+    });
     expect(knowledgeView(store, repo, "alex").revision).toBe(2);
   });
 });

@@ -1,6 +1,7 @@
 /**
  * Loopback sign-in relay for interactive agent threads.
  */
+import { detachedWork } from "../remote-run.js";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
@@ -576,7 +577,7 @@ export async function startFlexibleRelay(store: Store, input: { thread: string; 
     } finally { release(); }
   };
 
-  const cut = (call: Live, why: string) => { if (call.cut) return; call.cut = true; calls.delete(call); queueMicrotask(() => call.abort(why)); };
+  const cut = (call: Live, why: string) => { if (call.cut) return; call.cut = true; calls.delete(call); detachedWork(() => queueMicrotask(() => call.abort(why))); };
   const stopListening = onRelayCancel(cancel => {
     for (const call of [...calls]) {
       if (cancel.turn !== undefined && cancel.turn === call.turn) cut(call, "the turn ended");
@@ -584,7 +585,7 @@ export async function startFlexibleRelay(store: Store, input: { thread: string; 
       else if (cancel.digest !== undefined && cancel.digest === call.digest) cut(call, "its relay token was revoked");
       else if (cancel.person !== undefined && cancel.person === call.person) cut(call, "its Claude sign-in for threads was removed or ended");
     }
-    if (cancel.turn !== undefined) queueMicrotask(sweep);
+    if (cancel.turn !== undefined) detachedWork(() => queueMicrotask(sweep));
   }, () => { for (const call of [...calls]) cut(call, "Toolroll couldn't check its authority"); });
 
   const watcher = setInterval(() => {

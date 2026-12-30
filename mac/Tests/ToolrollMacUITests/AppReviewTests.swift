@@ -3,8 +3,28 @@ import Foundation
 import SwiftUI
 import Testing
 import ToolrollShared
+import ToolrollSharedUI
 @testable import ToolrollApp
 @testable import ToolrollCore
+
+@MainActor
+enum AccountKeyboard {
+    private static var busy = false
+    private static var waiting: [CheckedContinuation<Void, Never>] = []
+
+    static func take() async {
+        if busy {
+            await withCheckedContinuation { waiting.append($0) }
+        } else {
+            busy = true
+        }
+    }
+
+    static func release() {
+        if waiting.isEmpty { busy = false }
+        else { waiting.removeFirst().resume() }
+    }
+}
 
 @MainActor
 private final class Cursor {
@@ -67,7 +87,7 @@ extension AccountSwitchTests {
         let chat = try crewChat([(1, at, "Round each line once.", nil)], busy: before == "waiting")
         let store = opened(["/engine/chat": ["data": chat], "/engine/chat/crew": crewJobs])
         store.leadChat = try JSONDecoder().decode(LeadChatResponse.self, from: chat)
-        let screen = Screen(LeadTranscript(store: store, wide: true))
+        let screen = Screen(LeadTranscript(store: store, crew: CrewChatModel(), wide: true))
         defer { screen.close() }
         try await until("the conversation") { screen.exposes("Fix checkout totals") }
         try await until("the crew post") { screen.exposes("Round each line once.") }
@@ -83,7 +103,7 @@ extension AccountSwitchTests {
         store.isLocalSession = false
         store.client = ToolrollClient(profile: store.activeProfile, session: URLSession(configuration: config))
         store.leadChat = try JSONDecoder().decode(LeadChatResponse.self, from: crewChat([first]))
-        let screen = Screen(LeadTranscript(store: store, wide: true))
+        let screen = Screen(LeadTranscript(store: store, crew: CrewChatModel(), wide: true))
         defer { screen.close() }
         try await until("the newer post") { screen.exposes("Receipts match now.") }
         #expect(!screen.exposes("Offline") && !screen.exposes("Try again"))
@@ -131,6 +151,10 @@ extension AccountSwitchTests {
         let lane = try #require(LiveShelfModel.Lane(thread: .direct(chat), provider: "Claude", title: "Check totals", project: "Shop", state: "working", now: "Checking"))
         _ = store.shelfFeed.model { LiveShelfModel([lane]) }
         if engine == "remote" { store.isLocalSession = false }
+        await HomeWindowFocus.acquire()
+        defer { HomeWindowFocus.release() }
+        await AccountKeyboard.take()
+        defer { AccountKeyboard.release() }
         let screen = Screen(WorkHomeView(store: store))
         defer { screen.close() }
         func press(_ id: String) async throws {
@@ -139,7 +163,11 @@ extension AccountSwitchTests {
         let cursor = Cursor(screen.window)
         try await press("agent." + lane.id)
         if steer {
-            do { try await until("the note") { cursor.isInField } } catch {
+            do {
+                try await until("the note") {
+                    screen.containsIdentifier("agent.note") && cursor.isInField
+                }
+            } catch {
                 Issue.record("\(cursor.story(fieldShown: screen.containsIdentifier("agent.note")))")
                 throw error
             }

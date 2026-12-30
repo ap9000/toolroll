@@ -85,7 +85,7 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
       // Easy-start C1: team conversations are a remote feature; a laptop's local owner (no password) never reaches them.
       if (who.via === 'cookie' && who.authority !== 'full') return null;
       if (who.via === 'bearer') passwordProvedAt.set(request, clock().getTime());
-      return { name: who.name, generation: account.generation, role: account.role };
+      return { name: who.name, generation: account.generation, role: account.role, via: who.via };
     },
     admit: admitPasswordSource,
     admitAuthenticated: admitBearer,
@@ -94,7 +94,7 @@ export function createRemoteHandlers(runtime: RemoteRuntime) {
       if (!account || account.revokedAt !== null || account.generation !== actor.generation) return false;
       // An API token is re-proved against the store every time: unrevoked, unexpired, inside its project limit.
       if (actor.principal !== undefined) {
-        const live = reproveRemote(store, actor.principal, new Date());
+        const live = reproveRemote(store, actor.principal, clock());
         if (!live.ok) return false;
         // The post-body mutation check must see a scope lowered since authentication, too.
         actor.principal = { ...actor.principal, scope: live.scope };

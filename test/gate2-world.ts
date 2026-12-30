@@ -245,7 +245,7 @@ export function seedReviewableResult(taskId: string, opts: { refuted?: boolean; 
   if (opts.refuted === true) store.saveProofVerdict(runId, "refuted", ["The report doesn't match its changes."], now, [{ id: "c1", statement: "Tests pass", requiredEvidence: ["check"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
   else store.saveProofVerdict(runId, "verified", [], now, [{ id: "c1", statement: "Tests pass", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null }] as never, "verified");
   storeEvidence(store, evidenceRoot, runId, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", now, { captureStatus: "ok" });
-  storeEvidence(store, evidenceRoot, runId, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify({ schema: 1, head: HEAD, base: BASE, filesTruncated: false, fileCount: 1, files: [{ path: "src/auth.ts" }] })), "git diff --numstat", now, { captureStatus: "ok" });
+  storeEvidence(store, evidenceRoot, runId, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify({ schema: 1, head: HEAD, base: BASE, filesTruncated: false, fileCount: 1, additions: 1, deletions: 1, binaryCount: 0, files: [{ path: "src/auth.ts", additions: 1, deletions: 1 }] })), "git diff --numstat", now, { captureStatus: "ok" });
   storeEvidence(store, evidenceRoot, runId, "check-log", "checks.txt", Buffer.from("1 passed\n"), "true", now, { captureStatus: "ok" });
   sealVerificationReceipt(store, evidenceRoot, runId, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: 0 }, now);
   store.recordRunCheck(runId, { status: "passed", exitCode: 0, suites: [] }, now);

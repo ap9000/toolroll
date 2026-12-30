@@ -204,7 +204,8 @@ export function reindexProjectMemory(store: Store, repo: string): void {
         for (const ref of saved.references ?? []) insert.run('reference', ref.id, repo, 'project', ref.title, ref.content);
       } catch { /* unreadable knowledge is reported by its own page */ }
     }
-    for (const row of store.handle.prepare("SELECT id,payload,status FROM project_lesson WHERE repo=? AND status IN ('proposed','adopted')").all(repo)) {
+    // Not the lessons from reviews (review-lessons.ts): one seen once must reach no agent, and those that apply reach planning and building themselves.
+    for (const row of store.handle.prepare("SELECT id,payload,status FROM project_lesson WHERE repo=? AND status IN ('proposed','adopted') AND json_extract(payload,'$.form') IS NULL").all(repo)) {
       try { const p = JSON.parse(String(row['payload'])) as { observation?: string; action?: string }; insert.run('lesson', String(row['id']), repo, 'project', String(p.observation ?? '').slice(0, 200), `${p.action ?? ''} [${row['status']}]`); } catch { /* skip */ }
     }
     for (const row of store.handle.prepare("SELECT id,claim,why FROM project_decision WHERE repo=? AND status='active'").all(repo)) insert.run('decision', String(row['id']), repo, 'project', String(row['claim']), String(row['why']));

@@ -31,8 +31,7 @@ extension View {
 struct LiveThreadCard: View, Equatable {
     let card: ThreadCard
     var defaultHost: String? = nil
-    var offline = false
-    var stale = false
+    let offline: Bool
     var selecting = false
     let open: () -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -41,7 +40,6 @@ struct LiveThreadCard: View, Equatable {
         lhs.card == rhs.card
             && lhs.defaultHost == rhs.defaultHost
             && lhs.offline == rhs.offline
-            && lhs.stale == rhs.stale
             && lhs.selecting == rhs.selecting
     }
 
@@ -51,7 +49,7 @@ struct LiveThreadCard: View, Equatable {
             DebugScrollBenchMetrics.recordRedraw("LiveThreadCard")
             #endif
         }()
-        let label = ThreadCardLabel(card: card, defaultHost: defaultHost, offline: offline, stale: stale,
+        let label = ThreadCardLabel(card: card, defaultHost: defaultHost, offline: offline,
                                     dynamicTypeSize: dynamicTypeSize, selecting: selecting).equatable()
         if selecting {
             label
@@ -68,7 +66,6 @@ private struct ThreadCardLabel: View, Equatable {
     let card: ThreadCard
     let defaultHost: String?
     let offline: Bool
-    var stale = false
     let dynamicTypeSize: DynamicTypeSize
     var selecting = false
 
@@ -76,68 +73,17 @@ private struct ThreadCardLabel: View, Equatable {
         lhs.card == rhs.card
             && lhs.defaultHost == rhs.defaultHost
             && lhs.offline == rhs.offline
-            && lhs.stale == rhs.stale
             && lhs.dynamicTypeSize == rhs.dynamicTypeSize && lhs.selecting == rhs.selecting
     }
 
-    private var workTone: WorkTone? {
-        guard !offline && !stale else { return nil }
-        switch card.status {
-        case .asking: return .needs
-        case .working: return .live
-        case .stuck: return .failed
-        case .fine: return .done
-        case .waiting, .unknown: return nil
-        }
-    }
-
-    private var previewText: String {
-        if offline { return "\(card.agent) · Mac unreachable" }
-        if stale { return card.agent }
-        if let activity = card.activity, !activity.isEmpty {
-            // How the thread stands comes first: what is cut off at the end is the activity.
-            return "\(card.summary) · \(activity)"
-        }
-        return card.summary
-    }
+    @Environment(\.showsStaleData) private var stale
 
     var body: some View {
-        let hostBadge = HostBadgePolicy.nonDefaultHost(host: card.host, defaultHost: defaultHost)
-        let compactAge = RepoPill.compactAge(card.age)
+        let row = card.rowState(offline: offline, stale: stale)
         HStack(alignment: .center, spacing: 10) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .center, spacing: 6) {
-                    if let tone = workTone {
-                        StatusGlyph(tone, size: 12)
-                    }
-                    Text(card.title)
-                        .font(.subheadline.weight(card.isUnread ? .semibold : .regular))
-                        .foregroundStyle(card.seen == true ? DesignTokens.textSecondaryOpaque : ToolrollTheme.ink)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 6)
-                    if !compactAge.isEmpty {
-                        Text(compactAge)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                }
-
-                HStack(alignment: .center, spacing: 6) {
-                    RepoPillView(project: card.project, size: .compact)
-                    Text(previewText)
-                        .font(.footnote)
-                        .foregroundStyle(card.status == .stuck ? ToolrollTheme.danger : ToolrollTheme.muted)
-                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                        .truncationMode(.tail)
-                    if let hostBadge {
-                        Spacer(minLength: 4)
-                        HostBadgeView(host: hostBadge)
-                    }
-                }
-            }
+            ThreadRowLabel(mark: card.provider ?? card.mark, title: card.title, unread: card.isUnread, read: card.seen == true,
+                           age: offline || stale ? "" : RepoPill.compactAge(card.age), project: card.project, state: row.state, spoken: row.spoken,
+                           tone: row.tone, cached: offline || stale, host: HostBadgePolicy.nonDefaultHost(host: card.host, defaultHost: defaultHost))
             if !selecting {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))
@@ -145,10 +91,103 @@ private struct ThreadCardLabel: View, Equatable {
                     .accessibilityHidden(true)
             }
         }
-        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityValue(card.isUnread ? "Unread" : "")
+    }
+}
+
+/// One thread in any list: the agent's logo, the title and its age, then the project and how the thread stands in words.
+struct ThreadRowLabel: View {
+    let mark: String?
+    let title: String
+    let unread: Bool
+    let read: Bool
+    let age: String
+    let project: String?
+    let state: String
+    let spoken: String
+    let tone: WorkTone
+    let cached: Bool
+    let host: String?
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .subheadline) private var logo: CGFloat = Self.logo
+
+    static let logo: CGFloat = 20
+
+    private var color: Color {
+        switch tone {
+        case .needs: DesignTokens.textNeeds
+        case .live: DesignTokens.textWorking
+        case .done: DesignTokens.textDone
+        case .failed: DesignTokens.textFailed
+        case .neutral: DesignTokens.textSecondaryOpaque
+        }
+    }
+
+    var body: some View {
+        let large = typeSize.isAccessibilitySize
+        let line = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        HStack(alignment: .firstTextBaseline, spacing: DesignTokens.spaceMd) {
+            // A figure stands as tall as a capital, so the logo centres on the title's letters.
+            Text(verbatim: "0").font(.subheadline).hidden().frame(width: logo)
+                .overlay { AgentMark(id: mark, size: logo) }
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                line {
+                    Text(verbatim: title)
+                        .font(.subheadline.weight(unread ? .semibold : .medium))
+                        .foregroundStyle(read ? DesignTokens.textSecondaryOpaque : ToolrollTheme.ink)
+                        .lineLimit(large ? nil : 1)
+                    if !large { Spacer(minLength: 6) }
+                    if !age.isEmpty {
+                        Text(verbatim: age).font(.caption.monospacedDigit()).foregroundStyle(DesignTokens.textSecondaryOpaque)
+                            .lineLimit(1).fixedSize()
+                    }
+                }
+                line {
+                    (Text(verbatim: [project, state.isEmpty ? nil : ""].compactMap { $0 }.joined(separator: " · ")).foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        + Text(verbatim: state).foregroundStyle(color))
+                        .font(.footnote)
+                        .lineLimit(large || cached ? nil : 1)
+                        .accessibilityLabel(Text(verbatim: [project, spoken].compactMap { $0 }.joined(separator: ", ")))
+                    if let host {
+                        if !large { Spacer(minLength: 4) }
+                        HostBadgeView(host: host)
+                    }
+                }
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+    }
+}
+
+/// A thread's bar: the agent's logo, then the title over the project and what comes after it.
+struct ThreadBarTitle: View {
+    let mark: String?
+    let title: String
+    let details: [String?]
+
+    var body: some View {
+        let line = details.compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        HStack(spacing: DesignTokens.spaceSm) {
+            if let mark { AgentMark(id: mark, size: 20) }
+            VStack(alignment: .leading, spacing: 1) {
+                if !title.isEmpty {
+                    Text(verbatim: title).font(.subheadline.weight(.semibold)).foregroundStyle(DesignTokens.textPrimary)
+                        .lineLimit(1).truncationMode(.tail)
+                }
+                if !line.isEmpty {
+                    Text(verbatim: line).font(.caption).foregroundStyle(DesignTokens.textSecondaryOpaque)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityElement(children: .combine)
+        .accessibilityShowsLargeContentViewer { Text([title, line].filter { !$0.isEmpty }.joined(separator: " · ")) }
     }
 }
 
@@ -198,12 +237,13 @@ struct MessageReceipt: View {
     let state: String?
     let agent: String
     var answer = false
+    var alignment = Alignment.trailing
     var body: some View {
         if let words = ThreadReceipt.words(state, agent: agent, answer: answer) {
             let success = state == "used" || state == "received"
             Label(words, systemImage: success ? "checkmark" : state == "sent" ? "arrow.up" : "exclamationmark.circle")
                 .font(.footnote.weight(.medium)).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+                .frame(maxWidth: .infinity, alignment: alignment)
         }
     }
 }
@@ -226,85 +266,118 @@ struct ThreadsView: View {
     let chat: LeadChatModel
     var sidebar = false
     @Environment(\.scenePhase) private var phase
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selection = ThreadPicker()
     @State private var showArchived = false
     @State private var restoreFailure: String?
     private var phone: Bool { !sidebar && UIDevice.current.userInterfaceIdiom == .phone }
-    @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running, .waiting]
+    @State private var expandedBuckets: Set<ThreadBucket> = [.needsYou, .running]
+    @State private var search = ""
     @State private var threadsReload = LiveRead()
+    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var page: Loadable<InboxPage> { app.inbox(.all) }
     private struct GroupedThreads {
-        var rowsByBucket: [ThreadBucket: [ThreadCard]] = [:]
-        var countsByBucket: [ThreadBucket: Int] = [:]
+        var sections: ThreadSections
         var directFallbacks: [String: (summary: DirectChatSummary, turboPending: Bool)] = [:]
         var taskFallbacks: [String: WorkRow] = [:]
-        var isEmpty: Bool { countsByBucket.values.allSatisfy { $0 == 0 } }
     }
 
     private var groupedThreads: GroupedThreads {
-        var out = GroupedThreads()
+        var out = GroupedThreads(sections: ThreadSections(query: query, project: showArchived ? nil : app.workProject?.name))
         let asking = Set(page.value?.otherNeeds.compactMap(\.turboThread) ?? [])
-        for item in chat.directLayoutList ?? [] {
+        for entry in chat.directLayoutList ?? [] {
+            let item = query.isEmpty ? entry : chat.directItemBox(entry.id).summary ?? entry
             let turbo = asking.contains(item.id)
-            let status: ThreadStatus = turbo ? .asking : item.threadStatus
             if showArchived {
-                if app.lists["direct:" + item.id] == .archived {
-                    out.countsByBucket[.settled, default: 0] += 1
-                    out.rowsByBucket[.settled, default: []].append(ThreadCard(item, turboPending: turbo))
-                    out.directFallbacks[item.id] = (item, turbo)
-                }
-            } else if !phone || app.archiveVisibility.showsChat(item.id, status: status, lists: app.lists) {
-                let bucket: ThreadBucket = status == .unknown ? .running : status.group.bucket
-                out.countsByBucket[bucket, default: 0] += 1
-                if expandedBuckets.contains(bucket) {
-                    out.rowsByBucket[bucket, default: []].append(ThreadCard(item, turboPending: turbo))
-                    out.directFallbacks[item.id] = (item, turbo)
-                }
+                guard app.lists["direct:" + item.id] == .archived else { continue }
+            } else if phone && !app.archiveVisibility.showsChat(item.id, status: turbo ? .asking : item.threadStatus, lists: app.lists) {
+                continue
             }
+            out.sections.add(ThreadCard(item, turboPending: turbo), override: showArchived ? .settled : nil)
+            out.directFallbacks[item.id] = (item, turbo)
         }
         if showArchived { return out }
-        let legacy = app.macFeatures?.contains(DirectChat.liveFeature) != true
+        let projects = app.workProjectChoices
+        let fallback = app.workProject?.name ?? (projects.count == 1 ? projects.first?.name : nil)
         let overrides = app.liveFleetBucketOverrides
-        for row in page.value?.rows ?? [] where legacy || row.threadAgent != nil || row.kind == .running || row.kind == .queued {
+        for entry in page.value?.rows ?? [] {
+            let row = query.isEmpty ? entry : app.taskBox(entry.id).row ?? entry
             if phone && (app.archiveVisibility.pending.contains("task:" + row.id) ||
                           (app.usesDemoData && app.lists["task:" + row.id].hidden)) { continue }
-            var bucket: ThreadBucket
-            switch row.kind {
-            case .decide, .review, .unblock, .stopped, .failed:
-                bucket = .needsYou
-            case .running:
-                bucket = .running
-            case .queued:
-                bucket = .waiting
-            case .ready, .done:
-                bucket = .settled
-            }
-            if row.kind == .running, let override = overrides[row.id] {
-                let afterBuild = ["Checking", "Reviewing"].contains(row.kind.word(for: row))
-                if override != .settled || !afterBuild {
-                    bucket = override
-                }
-            }
-            out.countsByBucket[bucket, default: 0] += 1
-            if expandedBuckets.contains(bucket) {
-                out.rowsByBucket[bucket, default: []].append(ThreadCard(row, tile: nil))
-                out.taskFallbacks[row.id] = row
-            }
+            let override = row.kind == .running ? overrides[row.id] : nil
+            let checking = override == .settled && ["Checking", "Reviewing"].contains(row.kind.word(for: row))
+            out.sections.add(ThreadCard(row, tile: nil, fallbackProject: fallback), override: checking ? nil : override)
+            out.taskFallbacks[row.id] = row
         }
         return out
     }
 
-    private func bucketExpansionBinding(_ bucket: ThreadBucket) -> Binding<Bool> {
-        Binding(
-            get: { expandedBuckets.contains(bucket) },
-            set: { expanded in
-                if expanded {
-                    expandedBuckets.insert(bucket)
-                } else {
-                    expandedBuckets.remove(bucket)
-                }
+    private func expanded(_ bucket: ThreadBucket) -> Bool {
+        !query.isEmpty || expandedBuckets.contains(bucket)
+    }
+
+    private func header(_ bucket: ThreadBucket, count: Int) -> some View {
+        let title = bucket == .settled ? "Recent" : bucket.rawValue
+        return Button {
+            if expanded(bucket) { expandedBuckets.remove(bucket) }
+            else { expandedBuckets.insert(bucket) }
+        } label: {
+            HStack {
+                Text(title).font(DesignTokens.typeHeadline)
+                Text("\(count)").font(DesignTokens.typeFootnote.monospacedDigit())
+                Spacer()
+                if !expanded(bucket) { Text("Show").font(DesignTokens.typeFootnote) }
             }
-        )
+            .frame(minHeight: DesignTokens.targetTouch).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).textCase(nil)
+        .accessibilityLabel("\(title), \(count)")
+        .accessibilityValue(expanded(bucket) ? "Expanded" : "Collapsed")
+        .accessibilityAddTraits(.isHeader)
+        .disabled(!query.isEmpty)
+    }
+
+    private var filters: some View {
+        let large = typeSize.isAccessibilitySize
+        let layout = large ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 12))
+        return layout {
+            Menu {
+                Picker("Project", selection: Binding(get: { app.workProject }, set: { app.workProject = $0 })) {
+                    Text("All projects").tag(WorkProject?.none)
+                    ForEach(app.workProjectChoices) { project in Text(project.name).tag(WorkProject?.some(project)) }
+                }
+            } label: {
+                Text(app.workProject?.name ?? "All projects").frame(minHeight: DesignTokens.targetTouch)
+            }
+            .disabled(app.isOffline || (app.workProjectChoices.isEmpty && app.workProject == nil))
+            if !large { Spacer(minLength: 0) }
+            if phone && app.supportsLists {
+                Button("Select") { selection.enter() }
+                    .disabled(!app.canSelectThreads).fixedSize()
+                    .frame(minHeight: DesignTokens.targetTouch)
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    @ViewBuilder private func threadSections(_ grouped: GroupedThreads) -> some View {
+        ForEach(ThreadSections.order) { bucket in
+            let rows = grouped.sections.rows(bucket)
+            if !rows.isEmpty {
+                Section {
+                    if expanded(bucket) {
+                        ForEach(rows) { card in
+                            threadRow(card, taskFallbacks: grouped.taskFallbacks, directFallbacks: grouped.directFallbacks)
+                                .listRowInsets(rowInsets)
+                        }
+                    }
+                } header: { header(bucket, count: rows.count).listRowInsets(rowInsets) }
+            }
+        }
+    }
+
+    private var rowInsets: EdgeInsets {
+        EdgeInsets(top: 0, leading: DesignTokens.phoneGutter, bottom: 0, trailing: DesignTokens.phoneGutter)
     }
 
     private var isStale: Bool {
@@ -336,8 +409,8 @@ struct ThreadsView: View {
                 #endif
             }()
             let title = chat.threadPath.isEmpty ? (showArchived ? "Archived chats" : "Threads") : chat.returnTab.rawValue
-            let targets: [ThreadTarget] = selection.active ? ThreadBucket.allCases.filter { expandedBuckets.contains($0) }
-                .flatMap { grouped.rowsByBucket[$0] ?? [] }.compactMap { target($0, taskFallbacks: grouped.taskFallbacks) } : []
+            let targets: [ThreadTarget] = selection.active ? ThreadSections.order.filter { expanded($0) }
+                .flatMap { grouped.sections.rows($0) }.compactMap { target($0, taskFallbacks: grouped.taskFallbacks) } : []
             ThreadList(picker: selection) {
                 Group {
                     if app.isTerminal {
@@ -348,14 +421,14 @@ struct ThreadsView: View {
                         } actions: {
                             Button("For you") { chat.selectTab(.work) }
                         }
-                    } else if app.isOffline && grouped.isEmpty {
+                    } else if app.isOffline && grouped.sections.isEmpty && query.isEmpty && !showArchived {
                         ContentUnavailableView {
                             Label("Mac unreachable", systemImage: "wifi.slash")
                         } actions: {
                             Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
                         }
                     } else {
-                        if !selection.active && isStale && !grouped.isEmpty {
+                        if !selection.active && isStale && !grouped.sections.isEmpty {
                             ThreadsStatusRow(
                                 offline: app.isOffline,
                                 connecting: app.connection == .connecting,
@@ -369,58 +442,44 @@ struct ThreadsView: View {
                                 Button("Try again") { Task { await reload() } }.frame(minHeight: 44)
                             }
                         }
-                        if !showArchived, !selection.active, let project = app.workProject {
-                            Button("Show tasks outside \(project.name)") { app.workProject = nil }.frame(minHeight: 44)
-                        }
+                        if !showArchived && !selection.active { filters.listRowInsets(rowInsets) }
                         if showArchived {
-                            if let archived = grouped.rowsByBucket[.settled], !archived.isEmpty {
-                                ForEach(archived) { card in archivedRow(card, directFallbacks: grouped.directFallbacks) }
-                            } else if chat.directLayoutList != nil && chat.directFailure == nil {
-                                ContentUnavailableView("No archived chats", systemImage: "archivebox")
+                            ForEach(grouped.sections.rows(.settled)) { card in
+                                archivedRow(card, directFallbacks: grouped.directFallbacks)
                             }
-                        } else if grouped.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
-                            if page.phase == .loaded && chat.directLayoutList != nil {
-                                ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
-                            } else { ProgressView().frame(maxWidth: .infinity) }
+                        } else {
+                            threadSections(grouped)
                         }
-                        ForEach(showArchived ? [] : ThreadBucket.allCases) { bucket in
-                            let count = grouped.countsByBucket[bucket] ?? 0
-                            if count > 0 {
-                                let rows = grouped.rowsByBucket[bucket] ?? []
-                                Section {
-                                    if expandedBuckets.contains(bucket) {
-                                        ForEach(rows) { card in
-                                            threadRow(
-                                                card,
-                                                taskFallbacks: grouped.taskFallbacks,
-                                                directFallbacks: grouped.directFallbacks
-                                            )
-                                                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
-                                        }
-                                    }
-                                } header: {
-                                    CollapsibleBucketHeader(
-                                        title: bucket.rawValue,
-                                        count: count,
-                                        isExpanded: bucketExpansionBinding(bucket)
-                                    )
-                                    .textCase(nil)
-                                }
+                        if grouped.sections.isEmpty && chat.directFailure == nil && (showArchived || page.failure == nil) {
+                            if chat.directLayoutList == nil || (!showArchived && page.phase != .loaded) {
+                                ProgressView().frame(maxWidth: .infinity)
+                            } else if !query.isEmpty {
+                                ContentUnavailableView.search(text: query)
+                            } else if showArchived {
+                                ContentUnavailableView("No archived chats", systemImage: "archivebox")
+                            } else {
+                                ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
                             }
                         }
                         if !selection.active, !showArchived, !app.isOffline, page.value?.next != nil {
-                            Button("Load more") { Task { await app.loadMore(.all) } }.frame(minHeight: 44)
+                            VStack(alignment: .leading) {
+                                Text(query.isEmpty ? "More threads available" : "Only loaded threads were searched.")
+                                    .font(DesignTokens.typeFootnote)
+                                Button("Load more") { Task { await app.loadMore(.all) } }.frame(minHeight: DesignTokens.targetTouch)
+                            }
                         }
                     }
                 }
-                .themedRowSurface()
             }
-            .listStyle(.insetGrouped)
-            .listSectionSpacing(16)
-            .themedGroupedSurface()
+            .environment(\.showsStaleData, isStale)
+            .listStyle(.plain)
+            .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search threads")
+            .onChange(of: showArchived) { search = "" }
+            .onChange(of: app.canvasSession) { search = "" }
+            .task(id: app.chatScope) { if !app.isOffline { await app.loadWorkProjects() } }
             .scrollPauseGate(app.scrollGate, surface: "threads")
             .navigationBarTitleDisplayMode(phone ? .inline : .automatic)
-            .modifier(ThreadSelectionBars(app: app, picker: selection, title: title, targets: targets))
+            .modifier(ThreadSelectionBars(app: app, picker: selection, title: title, targets: targets, place: query, started: { dismissKeyboard() }))
             .toolbar {
                 if !selection.active && !app.isTerminal {
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -429,8 +488,6 @@ struct ThreadsView: View {
                         } else {
                             if phone && app.supportsLists {
                                 Menu("More", systemImage: "ellipsis") {
-                                    Button("Select", systemImage: "checkmark.circle") { selection.enter() }
-                                        .disabled(!app.canSelectThreads)
                                     Button("Show archived", systemImage: "archivebox") { showArchived = true }
                                 }
                             }
@@ -526,7 +583,6 @@ struct ThreadsView: View {
                 taskBox: app.taskBox(taskId),
                 fallbackRow: taskFallbacks[taskId],
                 fallbackCard: card,
-                stale: isStale,
                 selecting: selecting,
                 open: { open(card) }
             )
@@ -537,12 +593,12 @@ struct ThreadsView: View {
                     fallback: entry.summary,
                     turboPending: entry.turboPending,
                     defaultHost: app.workspaceLabel,
-                    stale: isStale,
+                    offline: app.isOffline,
                     selecting: selecting,
                     open: { open(card) }
                 )
             } else {
-                LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale, selecting: selecting) { open(card) }
+                LiveThreadCard(card: card, defaultHost: app.workspaceLabel, offline: app.isOffline, selecting: selecting) { open(card) }
             }
         }
     }
@@ -560,15 +616,15 @@ struct ThreadsView: View {
                         fallback: entry.summary,
                         turboPending: entry.turboPending,
                         defaultHost: app.workspaceLabel,
-                        stale: isStale,
+                        offline: app.isOffline,
                         open: { open(card) }
                     )
                 } else {
-                    LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: isStale) { open(card) }
+                    LiveThreadCard(card: card, defaultHost: app.workspaceLabel, offline: app.isOffline) { open(card) }
                 }
             }
                 .accessibilityIdentifier(key)
-                .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                .listRowInsets(rowInsets)
                 .swipeActions(edge: .trailing) {
                     if app.canRunActions && app.supportsLists {
                         Button("Restore", systemImage: "arrow.uturn.backward") {
@@ -583,7 +639,7 @@ struct ThreadsView: View {
                                 }
                             }
                         }
-                        .tint(.blue)
+                        .tint(DesignTokens.tintAction)
                     }
                 }
         }
@@ -591,6 +647,8 @@ struct ThreadsView: View {
 
     private func open(_ card: ThreadCard) {
         guard !selection.active else { return }
+        dismissKeyboard()
+        app.taskArrival = nil
         switch card.id {
         case .direct(let id): chat.openThread(.direct(id), from: .threads)
         case .task(let id): chat.openThread(.route(.task(id)), from: .threads)
@@ -615,22 +673,21 @@ struct ThreadsView: View {
 /// The card is not wrapped in `.equatable()`: inside a selectable `List` that wrapper clears a held row's tick.
 /// Its label is compared instead.
 struct LiveDirectThreadRow: View {
+    @Environment(\.showsStaleData) private var stale
     let box: DirectChatItemBox
     let fallback: DirectChatSummary
     var turboPending = false
     var defaultHost: String? = nil
-    var offline = false
-    var stale = false
+    let offline: Bool
     var selecting = false
     let open: () -> Void
 
     var body: some View {
         let item = box.summary ?? fallback
         LiveThreadCard(
-            card: ThreadCard(item, turboPending: turboPending),
+            card: ThreadCard(item, turboPending: turboPending && !offline && !stale),
             defaultHost: defaultHost,
             offline: offline,
-            stale: stale,
             selecting: selecting,
             open: open
         )
@@ -644,17 +701,16 @@ private struct LiveTaskThreadRow: View {
     let taskBox: TaskItemBox
     let fallbackRow: WorkRow?
     let fallbackCard: ThreadCard
-    let stale: Bool
     let selecting: Bool
     let open: () -> Void
 
     var body: some View {
         let card: ThreadCard = if let row = taskBox.row ?? fallbackRow {
-            ThreadCard(row, tile: taskBox.liveTile)
+            ThreadCard(row, tile: taskBox.liveTile, fallbackProject: fallbackCard.project)
         } else {
             fallbackCard
         }
-        LiveThreadCard(card: card, defaultHost: app.workspaceLabel, stale: stale, selecting: selecting, open: open)
+        LiveThreadCard(card: card, defaultHost: app.workspaceLabel, offline: app.isOffline, selecting: selecting, open: open)
     }
 }
 
@@ -771,7 +827,7 @@ struct ReportedSteps: View {
                     if blocked { Text("Blocked").foregroundStyle(.secondary) }
                 } icon: {
                     Image(systemName: done ? "checkmark.circle.fill" : blocked ? "exclamationmark.circle.fill" : current ? "clock.fill" : "clock")
-                        .foregroundStyle(done ? Color.green : blocked ? Color.red : current ? Color.accentColor : Color.secondary)
+                        .foregroundStyle(done ? DesignTokens.textDone : blocked ? DesignTokens.textFailed : current ? DesignTokens.textWorking : DesignTokens.textSecondaryOpaque)
                 }.accessibilityValue(state)
             }
         }
@@ -782,18 +838,16 @@ struct ReportedSteps: View {
 
 struct PhoneLiveShelf: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.app === rhs.app && lhs.decision == rhs.decision && lhs.folded == rhs.folded
+        lhs.app === rhs.app && lhs.decision == rhs.decision && lhs.folded == rhs.folded && lhs.keyboardUp == rhs.keyboardUp
     }
 
     let app: CompanionAppState
     var decision = false
-    /// A page that asks for something keeps its own shelf, closed until it's opened here. So does every page at the
-    /// accessibility text sizes, where an open shelf leaves only a line or two of the page itself.
+    /// Keep the decision visible until someone opens the shelf on this page.
     var folded = false
-    @State private var own = LiveShelfModel.Selection(expanded: false, resting: false)
+    var keyboardUp: Bool?
+    @State private var own = LiveShelfModel.Selection()
     @Environment(\.liveShelfHeight) private var height
-    @Environment(\.dynamicTypeSize) private var typeSize
-
     var feed: LiveShelfModel { app.shelfFeed.model { model } }
 
     private var model: LiveShelfModel {
@@ -805,8 +859,9 @@ struct PhoneLiveShelf: View, Equatable {
     }
 
     var body: some View {
-        LiveShelfView(feed, selection: folded || typeSize.isAccessibilitySize ? $own : Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
-                      dismissInput: { dismissKeyboard() }, resizing: { app.shelfResizing = $0 }) { thread in
+        LiveShelfView(feed, selection: folded ? $own : Bindable(app).shelfSelection, compact: keyboardUp ?? app.shelfKeyboardUp,
+                      dismissInput: { dismissKeyboard() }, resizing: { app.shelfResizing = $0 },
+                      chose: { if !folded { app.choseShelf($0) } }) { thread in
             let chat = app.leadChat
             switch thread {
             case .task(let id): chat.openThread(.route(.task(id)), from: chat.tab)

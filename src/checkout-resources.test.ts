@@ -248,8 +248,9 @@ describe("per-checkout port and database isolation", () => {
       expect(readVerifiedCheckoutResources(lB.worktree.path)?.portBase).toBe(lB.resources!.portBase);
       expect(readVerifiedCheckoutResources(lC.worktree.path)?.portBase).toBe(lC.resources!.portBase);
 
-      await pool.release(lB.worktree.path, new Date(T0.getTime() + 2_000));
-      await pool.release(lC.worktree.path, new Date(T0.getTime() + 3_000));
+      // A release that was refused says why.
+      expect(await pool.release(lB.worktree.path, new Date(T0.getTime() + 2_000))).toMatchObject({ ok: true });
+      expect(await pool.release(lC.worktree.path, new Date(T0.getTime() + 3_000))).toMatchObject({ ok: true });
       expect(existsSync(lB.resources!.dbDir)).toBe(false);
       expect(existsSync(lC.resources!.dbDir)).toBe(false);
     } finally {

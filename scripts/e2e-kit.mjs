@@ -135,6 +135,7 @@ export function checkedEnv(base = process.env, overrides = {}) {
   if (realModelHome !== null && env.HOME === realModelHome) return env;
   const root = [...worldRoots].find(one => env.HOME !== undefined && insideRoot(env.HOME, one));
   if (root === undefined) throw new Error(`refused to start a child with HOME ${env.HOME ?? "unset"}: outside every world of this run`);
+  if (env.TOOLROLL_SECRET_STORE !== "files") throw new Error("Refused to start a scripted child without TOOLROLL_SECRET_STORE set to files.");
   validOverrides(overrides, { root, tmp: base.TMPDIR ?? null });
   assertIsolated(env, { root, homes: PERSON_HOMES, names: [...CHILD_NAMES, ...Object.keys(overrides)] });
   return env;
@@ -250,6 +251,10 @@ export function nextPollMs(pause, everyMs) {
  * for how long, with the last error and, when `seen` is given, what it saw at the end (`seen` is read only then).
  * A release check caps every wait (TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS) unless `capped` is false: a wait whose
  * deadline is a fixed time the product itself sets (a schedule's next firing) can't be shortened.
+ * @param {string} what
+ * @param {() => unknown} test
+ * @param {{ timeoutMs?: number, everyMs?: number, seen?: () => unknown, capped?: boolean }} [options]
+ * @returns {Promise<any>}
  */
 export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, seen, capped = true } = {}) {
   if (capped && process.env.TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS) {
@@ -265,8 +270,14 @@ export async function until(what, test, { timeoutMs = 120_000, everyMs = 1500, s
     await sleep(Math.min(pause, Math.max(0, deadline - Date.now()))); // guard: bound pause between tries of a wait on a fact, capped by everyMs and the deadline
     pause = nextPollMs(pause, everyMs);
   }
-  const saw = seen === undefined ? "" : await Promise.resolve().then(seen).then(one => ` — saw: ${one}`, error => ` — couldn't read what it saw: ${error.message}`);
+  const saw = await sawLine(seen);
   throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${last instanceof Error ? ` (last error: ${last.message})` : ""}${saw}`);
+}
+
+/** What a wait last saw, on the failure's own line: a report shows only the first line of an error. */
+async function sawLine(seen) {
+  if (seen === undefined) return "";
+  try { return ` — saw: ${String(await seen()).trim().replace(/\s*\n\s*/g, " | ")}`; } catch (error) { return ` — couldn't read what it saw: ${error.message}`; }
 }
 
 /** A Playwright locator's wait, named: when it runs out, the failure says what it waited for and for how long, not only the selector.
@@ -279,9 +290,54 @@ export async function waitFor(locator, what, { timeoutMs = 30_000, state = "visi
     return await locator.waitFor({ timeout: timeoutMs, state });
   } catch (error) {
     if (error?.name !== "TimeoutError" && !/Timeout \d+ms exceeded/.test(String(error?.message))) throw error;
-    const saw = seen === undefined ? "" : await Promise.resolve().then(seen).then(one => ` — saw: ${one}`, failed => ` — couldn't read what it saw: ${failed.message}`);
+    const saw = await sawLine(seen);
     throw new Error(`Timed out after ${Math.round(timeoutMs / 1000)} s waiting for ${what}${saw}`);
   }
+}
+
+const detailPaths = {
+  flow: /^\/flows\/([1-9]\d*)$/,
+  task: /^\/t\/([^/]+)$/,
+  subagent: /^\/settings\/lead\/subagents\/([1-9]\d*)$/,
+};
+
+export function taskIdAt(url) {
+  return detailPaths.task.exec(url.pathname)?.[1] ?? null;
+}
+
+// A native form can navigate to a refusal at its own URL. Only its destination identifies the new record.
+export async function clickForId(page, kind, button) {
+  const { origin } = new URL(page.url());
+  const detail = url => url.origin === origin && detailPaths[kind].test(url.pathname);
+  await Promise.all([page.waitForURL(detail), button.click()]);
+  const opened = new URL(page.url());
+  const id = opened.origin === origin && detailPaths[kind].exec(opened.pathname)?.[1];
+  if (!id) throw Error(`Expected a new ${kind}, opened ${opened.pathname}`);
+  return id;
+}
+
+export async function createGalleryFlow(page) {
+  // In these loopback worlds the form paints before the listener that supplies its key.
+  await page.waitForFunction(() => typeof window.soKeyHeaders === "function");
+  const button = page.locator('form[data-gallery-use] button[value="create"]:visible, button[form="fl-use-form"][value="create"]:visible');
+  return Number(await clickForId(page, "flow", button));
+}
+
+// The task's address keeps its family ID. Only the version in the redirect identifies this revision.
+export async function sendBackRevision(page, previous, options = {}) {
+  const before = new URL(page.url());
+  const isRevision = url => {
+    const version = url.searchParams.get("version");
+    return url.origin === before.origin && url.pathname === before.pathname && taskIdAt(url) !== null
+      && !!version && version !== previous && version !== before.searchParams.get("version");
+  };
+  await Promise.all([
+    page.waitForURL(isRevision, options),
+    page.locator("button[data-request-changes]").click(),
+  ]);
+  const after = new URL(page.url());
+  if (!isRevision(after)) throw Error(`Send back didn't open a new revision of ${previous}`);
+  return after.searchParams.get("version");
 }
 
 /** Pages that already listen for the workspace's own "rendered" event (set once per page, kept across its loads). */
@@ -690,12 +746,20 @@ export function copySeededWorld(templateDir, { root, repo, state, db, seed = nul
   return { passwords, auth: ["--as", "alex", "--token", passwords.alex] };
 }
 
+/** Which build is in a dist folder. A build made while journeys run takes away the page files they are using. */
+export function buildStamp(dist) {
+  return ["bin.js", "browser"].map(name => { const one = statSync(join(dist, name), { throwIfNoEntry: false }); return one === undefined ? "missing" : `${one.ino}:${one.mtimeMs}`; }).join(" ");
+}
+
 export async function world(name, { seed, env = {}, groups = null, flowSpeedup = 1 } = {}) {
   const journeys = option("--journeys", "all");
   if (!JOURNEYS.includes(journeys)) throw new Error(`--journeys is ${JOURNEYS.join(", ")}, not ${journeys}`);
   if (flag("--list")) return listOnly(groups ?? {});
   const BIN = join(here, "dist/bin.js");
   if (!existsSync(BIN)) throw new Error("Build first: npm run build");
+  const built = buildStamp(dirname(BIN));
+  // What Node loads before a scripted world's Toolroll: the sign-in of its stand-in Claude.
+  const signedIn = journeys === "scripted" ? ["--import", new URL("fixtures/claude-sign-in.mjs", import.meta.url).href] : [];
   const { chromium } = await loadPlaywright();
   const only = option("--only", null) === null ? null : new RegExp(option("--only", ""), "i");
   const group = option("--group", null);
@@ -753,7 +817,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
 
   const cli = (argv, { ok = [0], json = true, env = {} } = {}) => {
     try {
-      const stdout = execFileSync(process.execPath, refusePort4180([BIN, ...argv, "--db", db, ...(json ? ["--json"] : [])]), { encoding: "utf8", env: checkedEnv(process.env, { NODE_OPTIONS: "", ...env }), stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 });
+      const stdout = execFileSync(process.execPath, refusePort4180([...signedIn, BIN, ...argv, "--db", db, ...(json ? ["--json"] : [])]), { encoding: "utf8", env: checkedEnv(process.env, { NODE_OPTIONS: "", ...env }), stdio: ["ignore", "pipe", "pipe"], timeout: 180_000 });
       return json ? JSON.parse(stdout) : stdout;
     } catch (error) {
       if (ok.includes(error.status)) return json ? JSON.parse(error.stdout) : error.stdout;
@@ -833,7 +897,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
   processesIn(out);
   const running = new Map();
   const start = (label, argv) => {
-    const child = spawnOwned(label, process.execPath, [BIN, ...argv, "--db", db], { env: { ...process.env, NODE_OPTIONS: "", TOOLROLL_MATE_TRACE: "1", STANDING_ORDERS_MATE_TRACE: "1", TOOLROLL_NO_PLAN_PROBE: "1", STANDING_ORDERS_NO_PLAN_PROBE: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawnOwned(label, process.execPath, [...signedIn, BIN, ...argv, "--db", db], { env: { ...process.env, NODE_OPTIONS: "", TOOLROLL_MATE_TRACE: "1", STANDING_ORDERS_MATE_TRACE: "1", TOOLROLL_NO_PLAN_PROBE: "1", STANDING_ORDERS_NO_PLAN_PROBE: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] });
     child.stdout.pipe(logs[label], { end: false }); child.stderr.pipe(logs[label], { end: false });
     running.set(label, { child, argv });
     return child;
@@ -999,6 +1063,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
       const opened = openedLines(isolation.opened);
       return { checked: "transcripts named after this run, its build cache, git incidents", ...(acceptedUnreadable ? { accepted: acceptedLine(unknown, PERSON_HOMES) } : {}), ...(opened.length === 0 ? {} : { browserOpenerHanded: opened.length }) };
     }, { always: true });
+    const rebuilt = buildStamp(dirname(BIN)) === built ? null : "Toolroll was built again while these journeys ran, so a page may have lost its files. Run them again once the build is done.";
     const journal = provider.journal();
     writeFileSync(join(out, "model-calls.jsonl"), journal.map(one => JSON.stringify(one)).join("\n") + (journal.length > 0 ? "\n" : ""));
     results.splice(0, results.length, ...results.filter(one => one.state !== "not selected"));
@@ -1014,10 +1079,12 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
     writeFileSync(join(out, "report.md"), [`# ${title} — ${passed} passed, ${bad} failed, ${skipped} skipped (${report.minutes} min)`, "",
       `Models: ${provider.mode === "scripted" ? `scripted (${modelCalls.scripted} scripted model calls)` : "real"}; coding agent: ${agentProvider} (${agentModel}); real CLI turns: ${modelCalls.real}`, "",
       ...results.map(one => `- ${one.state === "passed" ? "✅" : one.state === "failed" ? "❌" : "⏭️"} ${one.name}${one.mode === undefined ? "" : ` [${one.mode}]`}${one.seconds === undefined ? "" : ` — ${one.seconds} s`}${one.error ? `\n  - ${one.error.split("\n")[0]}` : ""}${one.state === "skipped" ? `\n  - skipped: ${one.because.join(", ")}` : ""}`),
+      ...(rebuilt === null ? [] : [`- ${rebuilt}`]),
       ...(unstopped === null ? [] : [`- Cleanup failed. ${unstopped}. See ${PROCESSES_FILE}`]),
       ...catalogued.map(one => `- ❌ ${one}`),
       "", `Workspace: ${root}${flag("--keep") ? "" : " (removed; --keep keeps it)"}`, `Logs and screenshots: ${out}`, ""].join("\n"));
     say(`${passed} passed, ${bad} failed, ${skipped} skipped; model calls: ${modelCalls.scripted} scripted, ${modelCalls.real} real — ${join(out, "report.md")}`);
+    if (rebuilt !== null) say(rebuilt);
     for (const one of catalogued) say(`journeys: ${one}`);
     if (unstopped !== null) say(`left running: ${unstopped}`);
     // The world goes whatever the outcome (the report, logs and screenshots stay in the output folder); --keep keeps it.
@@ -1025,7 +1092,7 @@ export async function world(name, { seed, env = {}, groups = null, flowSpeedup =
     process.exitCode = bad === 0 && unstopped === null && catalogued.length === 0 ? 0 : 1;
   }
 
-  return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, crash, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN,
+  return { root, repo, state, db, out, base, port, passwords, auth, cli, sql, rows, until, check, say, git, crash, browser, signIn, page, json, shot, askLead, leadCalls, pendingCard, confirmCard, problems, openPages, start, finish, bin: BIN, signedIn,
     journeys, scripted: provider.mode === "scripted", flowSpeedup: speedNow, provider, agentProvider, agentModel, leadProvider, script, listing: false };
 }
 

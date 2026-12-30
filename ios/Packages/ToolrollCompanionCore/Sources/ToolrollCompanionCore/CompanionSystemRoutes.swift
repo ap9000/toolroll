@@ -5,6 +5,7 @@ import Foundation
 /// cover when that is on.
 public enum CompanionSystemRoute: Equatable, Sendable {
     case alert(id: Int, scope: String)
+    case taskAlert(task: String, id: Int, scope: String? = nil)
     case threads
     case direct(String)
     case needsYou
@@ -41,7 +42,7 @@ public enum CompanionSystemRoute: Equatable, Sendable {
             if Self.validChat(id) { c.path = "/" + id }
         case .needsYou, .alert: c.host = "needs-you"
         case .running: c.host = "running"
-        case .task(let id):
+        case .task(let id), .taskAlert(let id, _, _):
             c.host = "task"
             c.path = "/" + (CompanionTaskId.valid(id) ?? "")
         case .macTask(let mac, let task):
@@ -194,7 +195,8 @@ public struct CompanionRouteQueue: Equatable, Sendable {
 
     private struct Tap: Equatable, Sendable {
         let id: Int
-        let scope: String
+        enum Destination: Equatable, Sendable { case scoped(String), task(String, String?) }
+        let destination: Destination
         let expires: ContinuousClock.Instant
         var switched = false
     }
@@ -210,11 +212,15 @@ public struct CompanionRouteQueue: Equatable, Sendable {
     /// False when it was refused (the queue holds only drafts).
     @discardableResult
     public mutating func push(_ route: CompanionSystemRoute, now: ContinuousClock.Instant = .now) -> Bool {
-        if case .alert(let id, let scope) = route {
-            tap = Tap(id: id, scope: scope, expires: now + .seconds(30))
+        switch route {
+        case .alert(let id, let scope):
+            tap = Tap(id: id, destination: .scoped(scope), expires: now + .seconds(30))
             return true
+        case .taskAlert(let task, let id, let scope):
+            tap = Tap(id: id, destination: .task(task, scope), expires: now + .seconds(30))
+            return true
+        default: cancelAlert()
         }
-        cancelAlert()
         if items.count >= Self.limit {
             guard let index = items.firstIndex(where: { !$0.carriesDraft }) else { return false }
             items.remove(at: index)
@@ -224,7 +230,7 @@ public struct CompanionRouteQueue: Equatable, Sendable {
     }
 
     public enum AlertAction: Equatable, Sendable {
-        case open(Int), switchMac(String), unavailable, discard
+        case task(String, Int), ambiguous(String, Int), open(Int), switchMac(String), unavailable, discard
     }
 
     public func alertAction(active: Bool, unlocked: Bool, protectedData: Bool, connected: Bool,
@@ -232,15 +238,31 @@ public struct CompanionRouteQueue: Equatable, Sendable {
         guard let tap else { return nil }
         guard now < tap.expires else { return .discard }
         guard active && unlocked && protectedData else { return nil }
-        func matches(_ device: String) -> Bool {
-            CompanionPushWithdrawal.scope(device: device, id: tap.id) == tap.scope
+        let scope: String
+        let destination: AlertAction
+        switch tap.destination {
+        case .task(let task, nil):
+            guard !demo else { return .discard }
+            guard macs.count == 1, let mac = macs.first else { return .ambiguous(task, tap.id) }
+            if mac.id != activeMac { return tap.switched ? .discard : .switchMac(mac.id) }
+            return connected ? .task(task, tap.id) : nil
+        case .task(let task, let value?):
+            scope = value
+            destination = .task(task, tap.id)
+        case .scoped(let value):
+            scope = value
+            destination = .open(tap.id)
         }
-        if demo { return matches("demo") ? .open(tap.id) : .discard }
+        func matches(_ device: String) -> Bool {
+            CompanionPushWithdrawal.scope(device: device, id: tap.id) == scope
+        }
+        if demo { return matches("demo") ? destination : .discard }
         guard let mac = macs.first(where: { matches($0.record.deviceId) }) else { return .unavailable }
         if mac.id != activeMac { return tap.switched ? .discard : .switchMac(mac.id) }
-        return connected ? .open(tap.id) : nil
+        return connected ? destination : nil
     }
 
+    public var hasAlert: Bool { tap != nil }
     public mutating func markAlertSwitched() { tap?.switched = true }
     public mutating func cancelAlert() { tap = nil }
 

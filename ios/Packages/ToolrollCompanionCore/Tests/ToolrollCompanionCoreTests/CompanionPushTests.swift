@@ -55,6 +55,23 @@ struct CompanionPushTests {
         #expect(scope == "1089188efeb348e54cca9fe2")
         #expect(CompanionPushWithdrawal.route(from: ["notificationId": "7", "alertScope": scope]) == .alert(id: 7, scope: scope))
         #expect(CompanionPushWithdrawal.route(from: ["notificationId": "7", "alertScope": "other"]) == .needsYou)
+        let task = CompanionPushWithdrawal.route(from: ["notificationId": "7", "taskId": "task-7", "taskScope": scope, "url": "/n/3"])
+        #expect(task == .taskAlert(task: "task-7", id: 7, scope: scope))
+        #expect(CompanionPushWithdrawal.route(from: ["taskId": "task-7", "notificationId": "7", "taskScope": "other"]) == .needsYou)
+        let reply = try JSONDecoder().decode(AlertTarget.TaskReply.self, from: Data(
+            #"{"id":7,"task":"task-7","about":"note","target":12,"settled":"Already answered."}"#.utf8))
+        #expect(reply.match(id: 7, task: "task-7")?.target == 12)
+        #expect(reply.match(id: 7, task: "task-7")?.settled == "Already answered.")
+        #expect(reply.match(id: 7, task: "task-8") == nil)
+        #expect(reply.match(id: 8, task: "task-7") == nil)
+        for old in ["{}", #"{"id":7,"place":"workflow"}"#] {
+            let fallback = try JSONDecoder().decode(AlertTarget.TaskReply.self, from: Data(old.utf8))
+            #expect(fallback.match(id: 7, task: "task-7") == nil)
+        }
+        let scoped = try JSONDecoder().decode(CompanionAlert.self, from: Data(
+            #"{"id":7,"task":"task-7","about":"note","target":12,"settled":"Already answered."}"#.utf8))
+        #expect(scoped.task == "task-7")
+        #expect(scoped.destination?.target == 12 && scoped.destination?.settled == "Already answered.")
         let source = DemoCompanionSource(latency: .zero)
         let target = try await source.alertTarget(7)
         let ref = try #require(AlertTarget.cardReference(target?.cardPath))
@@ -104,8 +121,16 @@ struct CompanionPushTests {
         let numericWithdraw: [AnyHashable: Any] = ["withdrawId": 99]
         #expect(CompanionPushWithdrawal.withdrawId(from: numericWithdraw) == "99")
 
-        #expect(CompanionPushWithdrawal.route(from: ["taskId": "task-7"]) == .task("task-7"))
-        #expect(CompanionPushWithdrawal.route(from: ["url": "/t/task-9"]) == .task("task-9"))
+        let tap = CompanionPushWithdrawal.route(from: ["taskId": "task-7", "notificationId": "42"])
+        #expect(tap == .taskAlert(task: "task-7", id: 42))
+        #expect(CompanionSystemRoute(url: tap.url) == .task("task-7"))
+        for invalid in ["07", "0", "-1", "1234567890123456"] {
+            #expect(CompanionPushWithdrawal.route(from: ["taskId": "task-7", "notificationId": invalid]) == .taskAlert(task: "task-7", id: 0))
+        }
+        #expect(CompanionPushWithdrawal.route(from: ["taskId": "task-7"]) == .taskAlert(task: "task-7", id: 0))
+        #expect(CompanionPushWithdrawal.route(from: ["url": "/t/task-9"]) == .taskAlert(task: "task-9", id: 0))
+        #expect(CompanionPushWithdrawal.route(from: ["url": "/t/task-7", "notificationId": "42"]) == tap)
+        #expect(CompanionPushWithdrawal.route(from: ["taskId": "task-7", "notificationId": "42", "alertScope": 42]) == .needsYou)
         #expect(CompanionPushWithdrawal.route(from: [:]) == .needsYou)
     }
 }

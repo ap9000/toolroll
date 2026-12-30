@@ -17,8 +17,7 @@ final class ThemeSurfacesUITests: JourneyCase {
     private func captureCoreScreens(theme: String, mode: String, extras: Bool = false) {
         launch(["--demo", "--theme", theme])
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20), "\(theme) \(mode): For you never appeared")
-        let task = app.descendants(matching: .any)["work.task.t-frame-limits"].firstMatch
-        XCTAssertTrue(app.descendants(matching: .any)["work.task.t-auth-refresh"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(decision.waitForExistence(timeout: 10))
         shot("\(theme)-work-\(mode)")
 
         // Activity sheet
@@ -35,16 +34,14 @@ final class ThemeSurfacesUITests: JourneyCase {
         tap("Terminals")
         waitFor("Shell 7A31")
         shot("\(theme)-terminals-\(mode)")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 10))
 
         // Task detail
-        if !task.isHittable { app.swipeUp() }
-        XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10))
-        task.tap()
+        front("Cap message size and pace large replies").tap()
         XCTAssertTrue(app.buttons["Review diff"].waitForExistence(timeout: 10))
         shot("\(theme)-task-\(mode)")
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
 
         // Settings sheet (plus Appearance sub-page when extras enabled)
@@ -117,8 +114,8 @@ final class ThemeSurfacesUITests: JourneyCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone theming") }
         let device = XCUIDevice.shared
         let saved = device.appearance
-        defer { device.appearance = saved }
-        device.appearance = .dark
+        defer { device.look(saved) }
+        device.look(.dark)
 
         for theme in Self.themes {
             captureCoreScreens(theme: theme, mode: "dark", extras: theme == "night-ferry" || theme == "system")
@@ -129,8 +126,8 @@ final class ThemeSurfacesUITests: JourneyCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone theming") }
         let device = XCUIDevice.shared
         let saved = device.appearance
-        defer { device.appearance = saved }
-        device.appearance = .light
+        defer { device.look(saved) }
+        device.look(.light)
 
         for theme in Self.themes {
             captureCoreScreens(theme: theme, mode: "light", extras: theme == "night-ferry" || theme == "system")
@@ -142,8 +139,8 @@ final class ThemeSurfacesUITests: JourneyCase {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone theming") }
         let device = XCUIDevice.shared
         let saved = device.appearance
-        defer { device.appearance = saved }
-        device.appearance = .dark
+        defer { device.look(saved) }
+        device.look(.dark)
 
         launch(["--demo"])
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20))
@@ -163,7 +160,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         shot("live-switch-appearance-dark")
 
         // Navigate back to Settings root and verify value label updated
-        app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
+        app.navigationBars["Appearance"].buttons["BackButton"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts["Night Ferry"].waitForExistence(timeout: 5))
         shot("live-switch-settings-dark")

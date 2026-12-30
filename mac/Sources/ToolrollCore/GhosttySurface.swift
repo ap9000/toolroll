@@ -2,6 +2,14 @@ import AppKit
 import GhosttyTerminal
 import ToolrollShared
 
+extension InMemoryTerminalSession {
+    func waitForCompletedOutput() -> Bool {
+        let dequeued = waitForPendingOutput()
+        guard dequeued else { return false }
+        return waitForPendingOutput()
+    }
+}
+
 public enum TerminalEngine: String, CaseIterable, Sendable {
     case ghostty, swiftTerm
 
@@ -134,7 +142,7 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
             view.fitToSize()
             session.receiveReplay(output.filter(data, replay: true))
             Task { [weak self, weak view] in
-                _ = await Task.detached { session.waitForPendingOutput() }.value
+                _ = await Task.detached { session.waitForCompletedOutput() }.value
                 guard let self, let view, self.session === session else { return }
                 view.setBoundsSize(view.frame.size)
                 view.fitToSize()

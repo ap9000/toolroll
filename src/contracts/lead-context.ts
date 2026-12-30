@@ -8,7 +8,7 @@ import { z } from "zod";
 import { limited } from "./contract.js";
 
 /** How many tasks the bundle reads, projects it names, and open promises, corrections, proposals and memory hits it shows. */
-export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, moreProjects: 40, promises: 10, corrections: 5, proposals: 5, memoryHits: 5 } as const;
+export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, moreProjects: 40, promises: 10, corrections: 5, proposals: 5, memoryHits: 5, newLessons: 3 } as const;
 
 const LEAD_CHANNELS = ["console", "terminal", "telegram", "slack", "discord", "teams"] as const;
 
@@ -33,6 +33,9 @@ const leadPromiseSchema = z.strictObject({ id: z.int(), what: limited("promise",
 
 /** A correction the operator confirmed since the lead's last reply. */
 const leadCorrectionSchema = z.strictObject({ proposal: z.int(), change: limited("correction", "leadCorrection") });
+
+/** A lesson from reviews that began to apply since the Lead last wrote to this person (review-lessons.ts). Its rule is data. */
+const leadNewLessonSchema = z.strictObject({ lesson: z.int(), repo: z.string(), rule: z.string() });
 
 /** A proposal still open in this conversation, which a correction may affect. */
 const leadOpenProposalSchema = z.strictObject({ proposal: z.int(), kind: z.string(), about: limited("about", "leadProposalAbout").nullable() });
@@ -80,6 +83,8 @@ export const leadContextSchema = z.strictObject({
   corrections: z.array(leadCorrectionSchema).max(LEAD_CONTEXT_COUNTS.corrections).optional(),
   openProposals: z.array(leadOpenProposalSchema).max(LEAD_CONTEXT_COUNTS.proposals).optional(),
   followThrough: z.string().optional(),
+  newLessons: z.array(leadNewLessonSchema).max(LEAD_CONTEXT_COUNTS.newLessons).optional(),
+  tellLessons: z.string().optional(),
   projects: z.array(z.strictObject({
     repo: z.string(),
     name: z.string(),

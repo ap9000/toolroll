@@ -588,6 +588,9 @@ test("paired model settings use the console roles and exact single-use passkey, 
     expect(await session.call("agents.signin.start.v1", { provider: "codex", assertion: { useFreshSession: true }, challenge: "any" }))
       .toMatchObject({ ok: false, code: "passkey_step_up_required" });
     const initial = await read("all");
+    const subscription = initial.catalog.find(group => group.provider === "claude-subscription");
+    expect(subscription?.options).toContainEqual(expect.objectContaining({ value: "opus", name: "Opus (CLI default)", earlier: true }));
+    expect(subscription?.options).toContainEqual(expect.objectContaining({ value: "claude-opus-5-6", name: "Claude Opus 5.6" }));
     const model = initial.catalog.find(group => group.provider === "claude")!.options[0]!.value;
     const plan = { project: "all", digest: initial.digest, role: "plan", provider: "claude", model };
     expect(await session.call("models.set.v1", plan)).toMatchObject({ ok: false, code: "passkey_required" });

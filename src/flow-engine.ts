@@ -477,7 +477,9 @@ export function recentPresetFlow(store: Store, repo: string, preset: WorkflowPre
 
 export function startPresetWorkflow(
   store: Store,
-  input: { repo: string; preset: WorkflowPreset | null; exact?: FlowRow | null; title: string; description?: string | null },
+  input: { repo: string; preset: WorkflowPreset | null; exact?: FlowRow | null; title: string; description?: string | null;
+    /** The caller knows a person typed the title and details (flow-approved.ts ownWords). Left out, the work made from them asks. */
+    words?: "own" },
   actor: string,
   now: Date,
 ): { ok: true; flowId: number; cardId: number; href: string } | { ok: false; message: string } {
@@ -503,7 +505,7 @@ export function startPresetWorkflow(
     title: title || flow.name,
     description: description || null,
     stage: null,
-    words: "own",
+    ...ownWords(input.words === "own"),
   }, actor, now);
   if (!added.ok) return added;
   if (added.card === undefined) return { ok: false, message: "That card couldn't be added. Try again." };

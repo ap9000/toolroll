@@ -20,7 +20,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { assertNoHorizontalOverflow, flag, gotoSettled, groupList, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
+import { sendBackRevision, assertNoHorizontalOverflow, flag, gotoSettled, groupList, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
 
 const GROUPS = {
   board: {
@@ -618,13 +618,7 @@ await journey("promote", "Leave feedback on promoted task result and Send back c
   const noteBox = page.locator('#comment-form textarea[name="note"]');
   await noteBox.waitFor({ state: "visible", timeout: 10_000 });
   await noteBox.fill("The subtract test should also check a negative result: subtract(2, 5) is -3.");
-  await Promise.all([
-    page.waitForNavigation({ timeout: 20_000 }),
-    page.locator("button[data-request-changes]").click(),
-  ]);
-
-  const revisionId = new URL(page.url()).searchParams.get("version")
-    ?? rows(`SELECT external_id AS id FROM task_ref WHERE revision_of IS NOT NULL ORDER BY id DESC LIMIT 1`)[0]?.id;
+  const revisionId = await sendBackRevision(page, promotedTaskId, { timeout: 20_000 });
   assert(revisionId && revisionId !== promotedTaskId, `Send back did not create a revision: ${page.url()}`);
 
   // "Build again right away" is ticked, and this task's size needs no plan: the one press approves exactly the follow-up's terms.

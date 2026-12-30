@@ -16,6 +16,7 @@ import { projectCheckSet } from "./check-levels.js";
 import { projectName } from "./project.js";
 import { landingBranchOf, landingHistoryOf, publishesThroughPullRequests, shownName } from "./local-landing.js";
 import { catchUpConflictOf, upToDateNote } from "./revision-catch-up.js";
+import { standingBranch } from "./teardown-git.js";
 import { recentGitReads, type GitRead, type TaskBaseView } from "./task-base.js";
 
 /** The bounded git reads a checklist's landing history uses (display only, answers kept for a moment). */
@@ -229,7 +230,10 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
 
 /** The branch `repo`'s work lands on: the recorded destination, else the branch the project folder stands on. */
 export function landsOn(store: Store, repo: string, read: GitRead = landingReads): string | null {
-  return landingBranchOf(store, repo, null) ?? (read(repo, ["symbolic-ref", "--short", "-q", "HEAD"]) || null);
+  const recorded = landingBranchOf(store, repo, null);
+  if (recorded !== null) return recorded;
+  const standing = standingBranch(repo);
+  return standing !== undefined ? standing : read(repo, ["symbolic-ref", "--short", "-q", "HEAD"]) || null;
 }
 /** A few conflicted names, made safe to show. */
 const conflictNames = (files: readonly string[]): string => files.length === 0 ? "" : ` in ${files.slice(0, 3).map(one => shownName(one)).join(", ")}${files.length > 3 ? ", …" : ""}`;

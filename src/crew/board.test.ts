@@ -1,4 +1,4 @@
-import { crewThread } from "../../test/crew.js";
+import { crewThread, wideReads } from "../../test/crew.js";
 import { expect, test, vi } from "vitest";
 import { CrewPostInputSchema, type CrewAuthor } from "../contracts/crew.js";
 import { leadChatSchema } from "../contracts/engine-api.js";
@@ -277,11 +277,61 @@ test("a Lead keeps interleaved jobs in commit order and pages without mixing acc
     const busy=older();
     expect(busy).toMatchObject({next:226,groups:[],before:27});
     expect(ids(older(27))).toEqual(ids(newest));
+    for (const kind of ["question", "failure"]) {
+      crew.db.prepare("UPDATE crew_post SET kind=?,author=? WHERE id=225").run(kind, JSON.stringify(lane("a")));
+      for (const [who, update, root, open] of [
+        [lane("a"), "status", 1, true], [lane("a"), "control", 1, true], [lane("b"), "finding", 1, true],
+        [lane("a"), "finding", 1, false], [lane("a"), "finding", null, false], [person, "decision", 1, false],
+      ] as const) {
+        crew.db.prepare("UPDATE crew_post SET kind=?,author=?,thread_root_id=? WHERE id=226").run(update, JSON.stringify(who), root);
+        expect(ids(older()).includes(225)).toBe(open);
+        if (open) expect(older().groups).toMatchObject([{ board, posts: [{ id: 225, kind, threadRoot: 1 }] }]);
+      }
+    }
     expect(crew.db.prepare("EXPLAIN QUERY PLAN SELECT * FROM crew_post WHERE lead_key=? AND id<? ORDER BY id DESC LIMIT 200").all(lead,9)
       .map(r=>r.detail).join()).toContain("crew_feed");
     expect(crew.db.prepare("EXPLAIN QUERY PLAN SELECT * FROM crew_post WHERE lead_key=? AND id>? ORDER BY id LIMIT 21").all(lead,0)
       .map(r=>r.detail).join()).toContain("crew_feed");
   } finally {store.close();}
+});
+
+test("the Lead feed reports whether a request still needs an answer across pages", () => {
+  const { store, crew, board, db, clock, post } = setup();
+  try {
+    const lead = "lead:" + crew.access(board, person)!.lead_thread_id;
+    const read = (page = {}) => conversation(store, lead, person.name, page, clock(), () => true, () => true)!;
+    const posts = (page = {}) => read(page).groups.flatMap(group => group.posts);
+    const first = post(lane("a"), "rows", { kind: "question" });
+    if (!first.ok) throw Error(first.reason);
+    const root = first.post.id;
+    const peer = { kind: "workflow", card: 12, step: "layout" } as const;
+    for (let i = 1; i <= 30; i++) expect(post(peer, String(i), { replyTo: root }).ok).toBe(true);
+    const answer = db.prepare("UPDATE crew_post SET author=?, kind=?, claim_state=? WHERE id=?");
+    const schema = leadChatSchema.shape.crew.unwrap();
+    for (const kind of ["question", "failure"]) {
+      db.prepare("UPDATE crew_post SET kind=? WHERE id=?").run(kind, root);
+      for (const [who, update, copy, settled] of [
+        [person, "decision", null, true], [{ kind: "lead" }, "finding", null, true],
+        [lane("a"), "finding", null, true], [lane("b"), "finding", null, false],
+        [lane("a"), "control", null, false], [lane("a"), "status", null, false],
+        [person, "question", '{"leadMessage":1}', false], [{ kind: "lead" }, "question", '{"leadCard":1}', false],
+      ] as const) {
+        answer.run(JSON.stringify(who), update, copy, root + 25);
+        const opening = schema.parse(read());
+        expect(opening.groups[0]?.posts).toMatchObject([{ id: root, replies: 30, settled }]);
+        expect(posts({ crewCursor: 0 })[0]).toMatchObject({ id: root, settled });
+        expect(crew.details(first.post, clock())).toMatchObject({ settled });
+        if (copy) expect(posts({ crewCursor: root + 24 }).map(p => p.id)).not.toContain(root + 25);
+      }
+    }
+    expect(wideReads(store, /crew_post/, () => read())).toEqual([]);
+    expect(post(person, "elsewhere", { kind: "question" }).ok).toBe(true);
+    expect(posts()[0]).toMatchObject({ settled: false });
+    expect(posts()[1]).not.toHaveProperty("settled");
+    expect(post(lane("a"), "private", { kind: "question", toLane: "b" }).ok).toBe(true);
+    expect(posts()[0]).toMatchObject({ settled: true });
+    expect(posts().at(-1)).not.toHaveProperty("settled");
+  } finally { store.close(); }
 });
 
 test("running jobs come first, then the newest, and paging reaches every one", () => {

@@ -631,13 +631,15 @@ private struct ProofSwitch: View {
 
     var body: some View {
         Toggle(isOn: $isOn) {
-            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(isOn ? tint : ToolrollTheme.ink).frame(minHeight: 32)
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(isOn ? tint : ToolrollTheme.ink)
+                .lineLimit(nil).multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(minHeight: 32)
         }
             .toggleStyle(.button)
             .buttonStyle(.bordered)
-            .buttonBorderShape(.capsule)
-            .fixedSize()
-            .frame(minHeight: 44)
+            .buttonBorderShape(.roundedRectangle(radius: DesignTokens.Radius.small))
+            .frame(minHeight: DesignTokens.targetTouch)
     }
 }
 

@@ -449,6 +449,20 @@ describe("what git writes in the plane's GIT_DIR persists (Codex review of a0fa1
     expect(refusal(range), range.stderr).toContain("can't keep");
   });
 
+  test("work git set aside for a merge that stopped is kept, and comes back when the merge is dropped", async () => {
+    writeFileSync(join(a, "a.txt"), "main's\n"); git(a, "commit", "-qam", "main a");
+    writeFileSync(join(aLinked, "a.txt"), "task's\n"); writeFileSync(join(aLinked, "notes.txt"), "first\n");
+    git(aLinked, "add", "a.txt", "notes.txt"); git(aLinked, "commit", "-qm", "task a");
+    writeFileSync(join(aLinked, "notes.txt"), "not saved yet\n");
+    const stopped = await build(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "--autostash", "main"]);
+    expect(stopped.code).not.toBe(0);
+    expect(refusal(stopped)).toBeNull();
+    expect([existsSync(join(admin(), "MERGE_AUTOSTASH")), readFileSync(join(aLinked, "notes.txt"), "utf8")]).toEqual([true, "first\n"]);
+    const dropped = await build(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "--abort"]);
+    expect([dropped.code, refusal(dropped)], dropped.stderr).toEqual([0, null]);
+    expect([existsSync(join(admin(), "MERGE_AUTOSTASH")), readFileSync(join(aLinked, "notes.txt"), "utf8")]).toEqual([false, "not saved yet\n"]);
+  });
+
   test("a conflict's labels, which newer versions of git write beside its message, are kept too", async () => {
     writeFileSync(join(a, "a.txt"), "main's\n"); git(a, "commit", "-qam", "main a");
     writeFileSync(join(aLinked, "a.txt"), "task's\n"); git(aLinked, "commit", "-qam", "task a");

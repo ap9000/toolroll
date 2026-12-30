@@ -312,8 +312,11 @@ describe("the agent's status file", () => {
     const run = start("lease-1");
     recordAgentTurn(store, { run, attemptKey: keyOf(run), state: "busy", at: T0 });
     const ask = { status: "needs-decision" as const, key: "keep-oauth", question: "Keep the old OAuth button?" };
+    const prior = store.recordAction({ actor: "alex", action: "task opened", at: T0.toISOString(), repo: null, taskId: null, runId: run, source: "work", outcome: "read" });
     expect(ingestStatus(store, run, keyOf(run), { lines: [ask, { status: "working", note: "styling the form" }], nextOffset: 90 }, at(1000)))
       .toEqual({ asked: ["keep-oauth"], moved: true });
+    const [question] = openAgentQuestions(store, taskRef);
+    expect(store.serviceCursor(`lead-question:${question!.id}`)).toBe(prior);
     // The same offset again, or the same key again, changes nothing.
     expect(ingestStatus(store, run, keyOf(run), { lines: [ask], nextOffset: 90 }, at(2000)).asked).toEqual([]);
     expect(ingestStatus(store, run, keyOf(run), { lines: [ask], nextOffset: 140 }, at(3000)).asked).toEqual([]);

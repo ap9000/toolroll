@@ -23,6 +23,9 @@ import { taskReadinessBlocker } from "./dispatch.js";
 import { workIndexPage } from "./work-index.js";
 import { repairStaleStatuses } from "./lead-status.js";
 import { fakePid } from "../test/fake-pid.js";
+import { legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
+import { askingFirst } from "./asked-first.js";
+import { injectMachineIdentity } from "./machine-identity.js";
 import { processMayBeAlive } from "./process-liveness.js";
 
 const T0 = new Date("2026-09-12T08:00:00.000Z");
@@ -197,6 +200,55 @@ describe("safe task stop and resume (v52)", () => {
     } finally { kill.mockRestore(); engine.mockRestore(); ps.mockReset(); clock.mockRestore(); Object.defineProperty(process, "platform", platform); }
   });
 
+  test("a cold host records the first witness and its cursor together, once", () => {
+    const { runId } = runningAttempt(store, "t-first-witness");
+    const launch = { runId, pid: fakePid(3), started: T0.toISOString(), specDigest: "a".repeat(64) };
+    const now = () => later(1_000);
+    const replay = legacyRunHostCustodyCallbacks(store, runId, now, launch, 0);
+    const event = { v: 1, kind: "unknown-process", at: now().toISOString(), seq: 1 } as const;
+    injectMachineIdentity(null);
+    replay.applyLegacyEvent(event, replay.onUnknown);
+    replay.applyLegacyEvent(event, replay.onUnknown);
+    expect(replay.appliedThrough()).toBe(1);
+    injectMachineIdentity(null);
+    const key = { launchKey: "first-spawn", eventSeq: 1 };
+    const first = store.reserveRunHostSpawnIfAbsent(runId, now(), true, key);
+    expect(store.reserveRunHostSpawnIfAbsent(runId, now(), true, key)).toBe(first);
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM run_process WHERE run = ?").get(runId)?.["n"]).toBe(2);
+  });
+
+  test.each(["standalone", "engine", "legacy"])("a replayed exit checks reuse before taking the write lock (%s)", path => {
+    const a = runningAttempt(store, "t-replay"), pid = fakePid(2);
+    store.recordRunProcess(a.runId, pid, T0, true);
+    store.handle.prepare("UPDATE run SET outcome = 'failed', finished_at = ? WHERE id = ?").run(later(1_000).toISOString(), a.runId);
+    const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(T0.getTime() + 3_600_000);
+    const during: boolean[] = [];
+    const engine = mockEngineReused(() => {
+      during.push((store.handle as unknown as { isTransaction: boolean }).isTransaction);
+      return { reused: true };
+    });
+    try {
+      if (path === "standalone") expect(store.recordRunProcessExitIfUnapplied(a.runId, pid, later(2_000))).toBe(true);
+      else {
+        const launch = { runId: a.runId, pid: fakePid(3), started: T0.toISOString(), specDigest: "a".repeat(64) };
+        store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+          .run(`run_launch:${a.runId}`, JSON.stringify({ ...launch, phase: "host-launch-started" }), T0.toISOString());
+        const now = () => later(2_000);
+        const replay = path === "engine" ? runHostCustodyCallbacks(store, a.runId, now, launch)
+          : legacyRunHostCustodyCallbacks(store, a.runId, now, launch, 0);
+        const apply = "applyEvent" in replay ? replay.applyEvent : replay.applyLegacyEvent;
+        const event = { v: 1, kind: "descendant-exit", at: now().toISOString(), seq: 1, pid, group: true } as const;
+        apply(event, () => replay.onDescendantExit(pid, true, 1));
+        apply(event, () => { throw new Error("duplicate"); });
+        expect(replay.appliedThrough()).toBe(1);
+      }
+      expect(during).toEqual([false]);
+    } finally { kill.mockRestore(); engine.mockRestore(); clock.mockRestore(); Object.defineProperty(process, "platform", platform); }
+  });
+
   test("a group with no recorded exit forwards no --exited flag to Rust darwin-reused", () => {
     const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
     Object.defineProperty(process, "platform", { value: "darwin" });
@@ -208,6 +260,9 @@ describe("safe task stop and resume (v52)", () => {
     });
     const clock = vi.spyOn(Date, "now").mockReturnValue(T0.getTime() + 3_600_000);
     try {
+      const witness = { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() };
+      expect(askingFirst(store.handle, () => processMayBeAlive(fakePid(2), true, witness),
+        () => processMayBeAlive(fakePid(2), true, { ...witness, exitedAt: later(1_000).toISOString() }))).toBe(false);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString() })).toBe(true);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString(), exitedAt: null })).toBe(true);
       expect(processMayBeAlive(fakePid(2), true, { observedAt: T0.toISOString(), finishedAt: later(60_000).toISOString(), exitedAt: "not a time" })).toBe(true);

@@ -154,6 +154,14 @@ function inTransaction<T>(store: Store, body: () => T | Refusal): T | Refusal {
   catch (error) { if (error instanceof AutoRefused) return refuse(error.message); throw error; }
 }
 
+/** Whether a commit is in the project's own Git directory, whole. */
+function commitReadable(repo: string, sha: string): boolean {
+  try {
+    const gitDir = projectGitDir(repo);
+    return gitDir !== null && readVerifiedCommit(gitDir, sha).ok;
+  } catch { return false; }
+}
+
 /**
  * The approval step with the setting on: seal `auto-check`, so the release task's build runs its check before anyone
  * approves it. Idempotent: an `auto-check` already standing on this digest is the answer. A person's own approval
@@ -163,6 +171,9 @@ export function authorizeAutoCheck(store: Store, input: { taskId: string; digest
   /** Where the candidate left its release's base branch, as the plane read it from GitHub (release-adapters.ts
    * readMergeBase): the one comparison base every check of this commit is judged against. Never a task branch. */
   base: string; now: Date }): { ok: true; already: boolean } | Refusal {
+  // Git is read before the save (nobody waits for the database while it runs), for exactly this project and commit.
+  const project = store.lookupRef(input.taskId)?.repo ?? null;
+  const readable = project !== null && /^[0-9a-f]{40}$/.test(input.base) && commitReadable(project, input.base);
   return inTransaction(store, (): { ok: true; already: boolean } | Refusal => {
     const facts = releaseTaskFacts(store, input);
     if (!facts.ok) return facts;
@@ -175,8 +186,7 @@ export function authorizeAutoCheck(store: Store, input: { taskId: string; digest
       return refuse(personApprovalOf(store, input.taskId).ok ? "a person already approved it" : "it already has an approval that isn't automatic");
     }
     if (!/^[0-9a-f]{40}$/.test(input.base)) return refuse("GitHub named no base for this commit");
-    const gitDir = projectGitDir(facts.repo);
-    if (gitDir === null || !readVerifiedCommit(gitDir, input.base).ok) return refuse(`the base ${input.base.slice(0, 7)} isn't in the project's own Git directory`);
+    if (!readable || facts.repo !== project) return refuse(`the base ${input.base.slice(0, 7)} isn't in the project's own Git directory`);
     sealWith(store, "auto-check", input.taskId, facts.by, facts.repo, { digest: input.digest, candidate: input.candidate, base: input.base }, input.now,
       "the scope can't be approved automatically (its approval rules, text or check access need a person)");
     return { ok: true as const, already: false };
@@ -378,16 +388,47 @@ function changeProblem(repo: string, base: string | null, candidate: string): st
   return null;
 }
 
+/** What git says of one release, read before its seal: only for exactly this project and these commits. */
+type ReleaseReading = { repo: string; base: string | null; head: string; candidate: string;
+  /** Why the build's commit, or the candidate's change, can't be approved automatically. Null: nothing found. */
+  problem: string | null };
+
+/** Read the release's commits with no transaction open: the whole source at two commits takes seconds, and everyone else
+ * would wait for the database. Null when something the seal needs anyway isn't there yet: the seal says what. */
+function readRelease(store: Store, input: { taskId: string; digest: string; candidate: string; run: number }): ReleaseReading | null {
+  const facts = releaseTaskFacts(store, input), checking = autoReleaseApprovalOf(store, input.taskId, "auto-check");
+  const head = store.getRun(input.run)?.headRevision ?? null;
+  if (!facts.ok || !checking.ok || head === null) return null;
+  const { repo } = facts, base = checking.evidence.base, { candidate } = input;
+  const problem = (): string | null => {
+    if (head !== candidate) {
+      // A prepared candidate's build records its own commit of exactly the candidate's tree (builder.ts).
+      const gitDir = projectGitDir(repo);
+      const built = gitDir === null ? null : readVerifiedCommit(gitDir, head), wanted = gitDir === null ? null : readVerifiedCommit(gitDir, candidate);
+      if (built === null || wanted === null || !built.ok || !wanted.ok || built.value.tree !== wanted.value.tree) return `the build's commit ${head.slice(0, 7)} doesn't hold exactly ${candidate.slice(0, 7)}'s files`;
+    }
+    // Compared with where the candidate left its base branch, as the plane read it when the check was authorized —
+    // the same base for every attempt, never a build's own recorded base (a task branch can be seeded ahead of time).
+    return changeProblem(repo, base, candidate);
+  };
+  try { return { repo, base, head, candidate, problem: problem() }; }
+  catch { return { repo, base, head, candidate, problem: "the candidate's change couldn't be read, so a person decides" }; }
+}
+
 /**
  * The release approval, once the check passed: seal `auto-green` over the standing `auto-check`, or refuse in words —
  * and on any refusal take the `auto-check` back, so a person decides. Everything is proven again in this one write
- * transaction (docs/plans/auto-approve-green.md, "What auto-green proves").
+ * transaction (docs/plans/auto-approve-green.md, "What auto-green proves"), but for git: that is read just before it, and
+ * counts only when the project and all three commits are still the very ones it was read for.
  */
 export function sealAutoGreen(store: Store, input: {
   taskId: string; digest: string; candidate: string; run: number; receipt: string; ci: CiObservation; evidenceRoot: string; now: Date;
   /** Whether main's protection holds for the account that merges (release-adapters.ts readMainProtection), as the plane's gh read it just now (null: unreadable). */
   mainUpToDate: boolean | null;
 }): { ok: true; by: string; at: string; ci: { id: number; name: string }[] } | Refusal {
+  const began = performance.now(), held = releaseCiHoldOf(store, input.taskId);
+  // Not read when it can't be approved whatever git says.
+  const reading = input.mainUpToDate === true ? readRelease(store, input) : null;
   const answer = inTransaction(store, (): { ok: true; by: string; at: string; ci: { id: number; name: string }[] } | Refusal => {
     const facts = releaseTaskFacts(store, input);
     if (!facts.ok) return facts;
@@ -450,23 +491,21 @@ export function sealAutoGreen(store: Store, input: {
     const assignment = assignmentOf(store, input.taskId, input.now, { principal: "operator", repos: null, includeUnplaced: true }, input.evidenceRoot);
     const receipt = assignment?.receipt ?? null;
     if (receipt === null || receipt.runId !== run.id || receipt.digest !== input.receipt || receipt.head !== head || receipt.scopeDigest !== input.digest) return refuse("the result the release read isn't this build's");
-    // The candidate's change, from verified objects: nothing that defines CI or the check, or steers agents.
-    if (head !== input.candidate) {
-      // A prepared candidate's build records its own commit of exactly the candidate's tree (builder.ts).
-      const gitDir = projectGitDir(facts.repo);
-      const built = gitDir === null ? null : readVerifiedCommit(gitDir, head), wanted = gitDir === null ? null : readVerifiedCommit(gitDir, input.candidate);
-      if (built === null || wanted === null || !built.ok || !wanted.ok || built.value.tree !== wanted.value.tree) return refuse(`the build's commit ${head.slice(0, 7)} doesn't hold exactly ${input.candidate.slice(0, 7)}'s files`);
-    }
-    // Compared with where the candidate left its base branch, as the plane read it when the check was authorized —
-    // the same base for every attempt, never a build's own recorded base (a task branch can be seeded ahead of time).
+    // The candidate's change, from verified objects: nothing that defines CI or the check, or steers agents. Read before
+    // this transaction, so it speaks only for the project and commits it was read for, compared here with the ones being approved.
     const base = checking.evidence.base;
-    const changed = changeProblem(facts.repo, base, input.candidate);
-    if (changed !== null) return refuse(changed);
+    if (reading === null || reading.repo !== facts.repo || reading.base !== base || reading.head !== head || reading.candidate !== input.candidate) {
+      return refuse("the release changed while its commits were being read, so a person decides");
+    }
+    if (reading.problem !== null) return refuse(reading.problem);
+    const holds = releaseCiHoldOf(store, input.taskId);
+    if (holds !== null && (held === null || holds.candidate !== held.candidate)) return refuse("its CI was put on hold while its commits were being read, so a person decides");
     // GitHub CI, as the plane's own gh saw it moments ago, on exactly this commit.
     // GitHub's nightly lane debt (evals-nightly.md, part A2): dormant while automatic approval is refused, held here too.
     const nightly = nightlyDebtHold(store, { repo: facts.repo, taskId: input.taskId, candidate: input.candidate, phase: "auto", release: true, now: input.now });
     if (nightly !== null) return refuse(nightly.why);
-    const ci = ciVerdict(input.ci, input.candidate, input.now, { pr: facts.pr, base });
+    // As old as it is now, the reading of the commits included.
+    const ci = ciVerdict(input.ci, input.candidate, new Date(input.now.getTime() + Math.ceil(performance.now() - began)), { pr: facts.pr, base });
     if (!ci.ok) return refuse(`CI: ${ci.problem}`);
     const observed = input.ci.runs.map(one => ({ id: one.id!, name: one.name, suite: one.suite ?? null }));
     sealWith(store, "auto-green", input.taskId, facts.by, facts.repo, {

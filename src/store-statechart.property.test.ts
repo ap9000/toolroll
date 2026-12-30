@@ -87,6 +87,8 @@ function decision(allowed: boolean, act: () => boolean) {
 }
 
 test("only the approved plan starts a builder and retries leave every finished attempt closed", () => {
+  // Each history holds its own rollback transaction around the entire run, including process settlement.
+  store.knowThisMachine();
   histories(["edit", "approve", "stale", "dispatch", "dispatch", "done", "failed", "retry", "phase", "hand-back", "cancel"],
     ["dispatch", "approve", "edit", "stale", "dispatch", "approve", "dispatch", "hand-back", "dispatch",
       "failed", "phase", "retry", "dispatch", "done", "dispatch", "retry", "phase", "cancel", "approve", "dispatch"], steps => {

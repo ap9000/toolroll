@@ -660,7 +660,11 @@ async fn directions_list(
     if st.directions_unsupported {
         return json_answer(404, json!({ "error": "not found" }));
     }
-    json_answer(200, json!({ "directions": st.directions }))
+    let mut reply = json!({ "directions": st.directions });
+    if uri.query() == Some("options=1") {
+        reply["scopes"] = json!(["/a/shop", "/b/shop"]);
+    }
+    json_answer(200, reply)
 }
 
 async fn directions_add(

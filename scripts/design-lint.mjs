@@ -98,7 +98,7 @@ export function designIssues(path, source) {
     visit(file);
   } else {
     const text = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, comment => comment.replace(/[^\n]/g," "));
-    if (path.endsWith(".swift")) scan(text,/\b(?:NS|UI)?Color\s*\(\s*(?:srgbRed|red|hue|white):|\b0x(?:[\da-f]{6}|[\da-f]{8})\b|#[\da-f]{6,8}\b/gi);
+    if (path.endsWith(".swift")) scan(text,/\b(?:NS|UI)?Color\s*\(\s*(?:srgbRed|red|hue|white):|(?<!\bEventHotKeyID\s*\(\s*signature:\s*)\b0x(?:[\da-f]{6}|[\da-f]{8})\b|#[\da-f]{6,8}\b/gi);
     else if (path.endsWith(".rs")) scan(text.split("#[cfg(test)]\nmod tests")[0],/\b(?:Color::Rgb|Rgb)\(\s*\d|"#[\da-f]{3,8}"/gi);
     else {
       scan(text,raw);

@@ -72,6 +72,7 @@ import { familyInWebReach, familyRootOf, getFinding, NOT_ON_TASK, resendFinding,
 import { labelProviderCapture, providerCapture } from "../provider-capture.js";
 import { fastStartBuild, keepGrownChange, prepareFastStart, type PasswordFacts } from "../fast-start.js";
 import { evidencePack } from "../evidence-pack.js";
+import { SECRET_NOTE_REFUSAL, secretCommand } from "../secret-shapes.js";
 import { readDisplayArtifact, readVerifiedArtifact,readVerifiedReport,scanForSecrets,writeEvidenceFile } from "../evidence.js";
 import type { BrowserLivePeek, BrowserResultView } from "../browser-workspace.js";
 import { liveWindowLines, liveWindowRecords, readLiveWindow } from "../live.js";
@@ -92,7 +93,7 @@ import { projectChoices } from "../project-choices.js";
 import { fileTaskProposal } from "../proposal.js";
 import { taskSetupSelection, startTaskWorkflow, taskPreset } from "../new-task-workflows.js";
 import { isProviderId,PROVIDER_IDS,validateSpec,type ProviderId } from "../provider.js";
-import { completeAndOpenPullRequest,mergeAsPerson } from '../pull-request-flow.js';
+import { completeAndOpenPullRequest,currentResultRunId,mergeAsPerson } from '../pull-request-flow.js';
 import { isQualityMode, qualityModeTitle, type QualityMode } from "../quality.js";
 import { createResultRevision,requestResultChanges,feedbackImageProblem } from "../result-actions.js";
 import { structuredHandoffView,terminalDiffView } from "../result-evidence-readers.js";
@@ -1131,7 +1132,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       return answer(fileOnce(() => {
         const person = runtime.leadPrincipal(who);
         if (!person || !person.repos.includes(repo) || !visible(repo)) return { ok: false, reason: "changed", message: "Choose an available project." };
-        const started = startTaskWorkflow(store, person, repo, preset, title, goal, now, undefined, setup);
+        const started = startTaskWorkflow(store, person, repo, preset, title, goal, now, ownWords(who.via === "cookie"), undefined, setup);
         if (started.ok && rootMode) store.upsertProject(repo, projectName(repo), now);
         return started.ok ? { ok: true, id: "", problem: null, card: started.href } : { ok: false, reason: "invalid", message: started.message };
       }));
@@ -1399,8 +1400,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const named = (body.get("run") ?? "").trim();
     const run = /^[0-9]{1,15}$/.test(named) ? store.getRun(Number(named)) : null;
     const runTask = run === null ? null : store.externalIdFor(run.taskRef);
-    if (run === null || runTask === null || familyOf(runTask)?.root.id !== (familyOf(act.taskId)?.root.id ?? act.taskId)) {
+    const family = familyOf(act.taskId);
+    if (run === null || runTask === null || familyOf(runTask)?.root.id !== (family?.root.id ?? act.taskId)) {
       return taskScreen(response, who, act.taskId, "That pull request isn't part of this task.", 409);
+    }
+    if (currentResultRunId(store, family) !== run.id) {
+      return taskScreen(response, who, act.taskId, "The task has changed. Review its current result.", 409);
     }
     const fastOwner = who.via === "cookie" ? runtime.fastPrincipalOf(who, ctx.request) : null;
     if (who.via === "cookie" && who.authority === "local-owner" && !fastOwnerMay("pr-merge", fastOwner, clock())) {
@@ -1929,6 +1934,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     switch (verb) {
       case "steer": {
         const body = readForm(posted, CONSOLE_FORMS.taskSteer);
+        const note = body.get("note") ?? "";
+        if (scanForSecrets(note).length || secretCommand(note)?.extra) {
+          if (who.via !== "cookie") return refuse(response, who, 403, SECRET_NOTE_REFUSAL);
+          if (request?.headers.accept === "application/json") return answerActInPlace(response, "refused", SECRET_NOTE_REFUSAL, 400);
+          return taskScreen(response, who, taskId, SECRET_NOTE_REFUSAL, 400);
+        }
         // Steering is a browser session's act, explicitly (arc 1 v2 §3):
         // identify() accepts bearer credentials generically, and those are
         // for machines — a person watching steers, cookie + CSRF only.

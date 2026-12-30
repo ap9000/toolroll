@@ -93,6 +93,7 @@ struct AccountSwitchTests {
         store.client = ToolrollClient(localSession: LocalSessionCredentials(
             origin: "http://127.0.0.1:9", account: account, cookieHeader: "tr_s=\(account)", csrf: "c", key: "k", epoch: "e",
             databasePath: database, passwordSet: true, authMethod: .passwordSignIn), session: URLSession(configuration: config))
+        store.terminalStore.bindClient(store.client)
     }
 
     func sentBy(_ path: String) -> [String] { AccountEngine.with { $0.posts.filter { $0.path == path }.map(\.account) } }

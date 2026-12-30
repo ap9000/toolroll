@@ -492,6 +492,7 @@ struct RoadmapView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listGutter()
         .scrollContentBackground(.hidden)
         .refreshable {
             await appState.loadRoadmap(boardRequest, quiet: true)
@@ -1155,6 +1156,7 @@ struct IPadRoadmapView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listGutter()
         .scrollContentBackground(.hidden)
     }
 

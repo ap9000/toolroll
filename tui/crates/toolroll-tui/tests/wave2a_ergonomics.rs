@@ -398,26 +398,29 @@ fn standing_directions_palette_modal_view_add_and_fallback() {
     assert!(matches!(app.mode, Mode::Directions(_)));
 
     // Receive existing standing directions from engine.
-    app.update(Msg::Directions(Ok(DirectionsListOutcome::Listed(vec![
-        StandingDirection {
-            id: "dir_1".into(),
-            scope: "global".into(),
-            text: "Never push directly to main without tests passing.".into(),
-            enabled: true,
-            source: "user".into(),
-            created_at: "2026-12-01T10:00:00Z".into(),
-            updated_at: "2026-12-01T10:00:00Z".into(),
-        },
-        StandingDirection {
-            id: "dir_2".into(),
-            scope: "shop".into(),
-            text: "Keep SQLite migrations strictly reversible.".into(),
-            enabled: true,
-            source: "user".into(),
-            created_at: "2026-12-01T11:00:00Z".into(),
-            updated_at: "2026-12-01T11:00:00Z".into(),
-        },
-    ]))));
+    app.update(Msg::Directions(Ok(DirectionsListOutcome::Listed {
+        scopes: None,
+        directions: vec![
+            StandingDirection {
+                id: "dir_1".into(),
+                scope: "global".into(),
+                text: "Never push directly to main without tests passing.".into(),
+                enabled: true,
+                source: "user".into(),
+                created_at: "2026-12-01T10:00:00Z".into(),
+                updated_at: "2026-12-01T10:00:00Z".into(),
+            },
+            StandingDirection {
+                id: "dir_2".into(),
+                scope: "shop".into(),
+                text: "Keep SQLite migrations strictly reversible.".into(),
+                enabled: true,
+                source: "user".into(),
+                created_at: "2026-12-01T11:00:00Z".into(),
+                updated_at: "2026-12-01T11:00:00Z".into(),
+            },
+        ],
+    })));
 
     let shown = check_all_themes(&mut app, 120, 32);
     assert!(shown.contains("Standing Directions"), "{shown}");
@@ -461,6 +464,31 @@ fn standing_directions_palette_modal_view_add_and_fallback() {
     });
     assert_eq!(app.standing_directions.len(), 3);
 
+    // One saved off says how to turn it on from here, and that key opens the page with its switch.
+    app.update(Msg::DirectionAdded {
+        text: "Keep pull requests small.".into(),
+        scope: None,
+        result: Ok(DirectionAddOutcome::Added(StandingDirection {
+            id: "dir_off".into(),
+            scope: "global".into(),
+            text: "Keep pull requests small.".into(),
+            enabled: false,
+            source: "user".into(),
+            created_at: "2026-12-02T10:00:00Z".into(),
+            updated_at: "2026-12-02T10:00:00Z".into(),
+        })),
+    });
+    let said = app.status.clone().expect("a status line").1;
+    assert!(said.contains("Press w"), "{said}");
+    let off_screen = check_all_themes(&mut app, 120, 32);
+    assert!(off_screen.contains("change in browser"), "{off_screen}");
+    assert!(off_screen.contains("3 active"), "{off_screen}");
+    assert_eq!(
+        app.key(key('w')),
+        vec![Effect::OpenPage("standing-directions")]
+    );
+    app.standing_directions.pop();
+
     // Graceful 404/405 fallback on older servers.
     app.update(Msg::Directions(Ok(DirectionsListOutcome::Unsupported)));
     let fallback_screen = check_all_themes(&mut app, 120, 32);
@@ -478,6 +506,43 @@ fn standing_directions_palette_modal_view_add_and_fallback() {
 
     app.key(code(KeyCode::Esc));
     assert_eq!(app.mode, Mode::Normal);
+}
+
+#[test]
+fn direction_choices_follow_the_console() {
+    let mut app = on("t-live");
+    toolroll_tui::directions::open(&mut app);
+    for (tabs, expected) in [(0, "/a/shop"), (1, "/b/shop"), (2, "/a/shop")] {
+        let listed = serde_json::from_value(json!({
+            "directions": [], "scopes": ["/a/shop", "/b/shop"]
+        }))
+        .unwrap();
+        app.update(Msg::Directions(Ok(listed)));
+        app.key(key('a'));
+        for _ in 0..tabs {
+            app.key(code(KeyCode::Tab));
+        }
+        assert!(check_all_themes(&mut app, 100, 30).contains(expected));
+        app.key(key('x'));
+        assert_eq!(
+            app.key(code(KeyCode::Enter)),
+            vec![Effect::AddDirection {
+                text: "x".into(),
+                scope: Some(expected.into()),
+            }]
+        );
+        app.update(Msg::DirectionAdded {
+            text: "x".into(),
+            scope: Some(expected.into()),
+            result: Ok(DirectionAddOutcome::Added(StandingDirection::default())),
+        });
+    }
+    let empty = serde_json::from_value(json!({"directions": [], "scopes": []})).unwrap();
+    app.update(Msg::Directions(Ok(empty)));
+    assert!(!check_all_themes(&mut app, 100, 30).contains(" add"));
+    app.key(key('a'));
+    app.key(key('x'));
+    assert!(app.key(code(KeyCode::Enter)).is_empty());
 }
 
 #[test]

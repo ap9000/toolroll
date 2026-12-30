@@ -187,9 +187,6 @@ public struct WorkflowProposalCard: View {
                         .buttonStyle(ThemeButtonStyle(.secondary, compact: false)).accessibilityIdentifier("proposal.edit")
                 }
             }
-            #if os(macOS)
-            .frame(maxWidth: 340)
-            #endif
             .disabled(loaded == nil)
         }
     }

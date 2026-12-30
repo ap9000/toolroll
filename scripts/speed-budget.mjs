@@ -34,6 +34,8 @@
  *   node scripts/speed-budget.mjs [--tasks 1000] [--samples 5] [--output folder] [--playwright <index.mjs>]
  *     [--protocols h1,h2] [--profiles slow,recent] [--pages "Work,Chat"] [--trace] [--strict-timings] [--write-reference] [--write-resource-ceilings]
  *
+ * --sizes-only judges the same gate from one first visit to each page (HTTP/1.1, no CPU slowdown) and times nothing:
+ * what the pre-push hook runs, in seconds (`npm run test:perf:size`).
  * --assets-only reports bundled workspace bytes without a browser. It cannot judge a page or its timing.
  * --profiles slow,recent times every page a second way, as a recent iPhone on good Wi-Fi (RECENT below), reported beside
  * the slow phone under each page's `recent` and never judged.
@@ -53,6 +55,7 @@ import { calibrate, openPhone, phoneShape, speedPages, startWorld } from "./spee
 import { calibrationDrift } from "./speed-stats.mjs";
 
 const TASKS = Number(option("--tasks", "1000"));
+const SIZES_ONLY = flag("--sizes-only");
 const SAMPLES = Number(option("--samples", "5"));
 const FIRST_SAMPLES = 3;
 const SERVER_SAMPLES = 7;
@@ -64,9 +67,10 @@ const CEILINGS = JSON.parse(readFileSync(CEILINGS_FILE, "utf8"));
 const OUT = join(option("--output", join(here, "evidence", "speed-budget")), "speed-budget.json");
 const PROFILES = option("--profiles", "slow").split(",").filter(one => one === "slow" || one === "recent");
 if (!PROFILES.includes("slow")) throw new Error("--profiles: the slow phone is always timed (it is the budget's reference)");
-const PROTOCOLS = option("--protocols", "h1,h2").split(",").filter(one => one === "h1" || one === "h2");
+const PROTOCOLS = SIZES_ONLY ? ["h1"] : option("--protocols", "h1,h2").split(",").filter(one => one === "h1" || one === "h2");
 const ONLY = option("--pages", null)?.split(",").map(one => one.trim()).filter(Boolean) ?? null;
 const TRACE = flag("--trace");
+if (SIZES_ONLY && ["--strict-timings", "--write-reference", "--write-resource-ceilings"].some(flag)) throw new Error("--sizes-only times nothing and visits each page once: run without it for this");
 if (ONLY !== null && flag("--write-resource-ceilings")) throw new Error("--write-resource-ceilings rewrites every page's ceiling: run it without --pages");
 
 const median = values => { const sorted = [...values].sort((a, b) => a - b); return sorted[Math.floor((sorted.length - 1) / 2)]; };
@@ -99,6 +103,26 @@ if (flag("--assets-only")) {
 }
 
 const report = { at: new Date().toISOString(), tasks: TASKS, samples: SAMPLES, protocols: PROTOCOLS, calibration: null, pages: [], violations: [], timingNotes: [] };
+/** The gate: each page's bytes and requests against its ceilings, and that the server drew what the app then kept. */
+function judgeSizes() {
+  const resources = CEILINGS.resources ?? {};
+  for (const row of report.pages) {
+    const ceiling = resources[row.label];
+    if (ceiling === undefined) { report.violations.push(`${row.label}: no resource ceiling (add one: --write-resource-ceilings)`); continue; }
+    if (row.criticalBytes > ceiling.criticalBytes) report.violations.push(`${row.label}: ${row.criticalBytes} bytes on the critical path, over its ${ceiling.criticalBytes}`);
+    if (row.criticalRequests > ceiling.criticalRequests) report.violations.push(`${row.label}: ${row.criticalRequests} critical requests, over its ${ceiling.criticalRequests}`);
+    if (ceiling.paintBytes !== undefined && row.paintBytes > ceiling.paintBytes) report.violations.push(`${row.label}: ${row.paintBytes} bytes before its first paint, over its ${ceiling.paintBytes}`);
+    // The page paints before its scripts arrive only when the server drew it, and the app keeps that drawing only when
+    // its own first render matches it: either failing is a bug, whatever the timings.
+    for (const protocol of PROTOCOLS) {
+      if (!row[protocol].drawn) report.violations.push(`${row.label} (${protocol}): the server did not draw the page (no data-render on its workspace)`);
+      if (!row[protocol].sheets) report.violations.push(`${row.label} (${protocol}): a stylesheet it links did not load`);
+      if (row[protocol].earlySheets > 0) report.violations.push(`${row.label} (${protocol}): today's stylesheets were fetched before the page was interactive`);
+      if (!row[protocol].upgraded) report.violations.push(`${row.label} (${protocol}): today's stylesheets were not added once the page was idle`);
+      if (row[protocol].mismatches > 0) report.violations.push(`${row.label} (${protocol}): ${row[protocol].mismatches} hydration mismatches (React drew part of the page again)`);
+    }
+  }
+}
 let front = null;
 const strictTimings = flag("--strict-timings");
 try {
@@ -107,7 +131,20 @@ try {
   const { base, facts, lines } = world;
   const { chromium } = await loadPlaywright();
   const browser = await chromium.launch(chromiumLaunchOptions({ headless: true, env: checkedEnv(world.env) }, { ephemeral: true })), mainBrowser = browser;
-  try {
+  measuring: try {
+    const pages = speedPages(facts).filter(([label]) => ONLY === null || ONLY.includes(label));
+    if (ONLY !== null && pages.length !== ONLY.length) throw new Error(`--pages names a page the budget doesn't time: ${ONLY.join(", ")}`);
+    if (SIZES_ONLY) {
+      const { visit, newContext } = await openPhone(browser, world, "h1", { ...phoneShape("slow", CEILINGS.reference, CEILINGS.reference), rate: 1 });
+      for (const [label, path] of pages) {
+        const cold = await newContext(), one = await visit(cold, label, path);
+        await cold.close();
+        report.pages.push({ label, path, criticalBytes: one.bytes, criticalRequests: one.requests, paintBytes: one.paintBytes, h1: { ...one, upgraded: one.upgraded || one.styles === "all" } });
+      }
+      judgeSizes();
+      if (report.violations.length === 0) console.log(`${report.pages.length} pages are within their sizes.`);
+      break measuring;
+    }
     const before = await calibrate(browser);
     if (flag("--write-reference")) console.log(`reference for this computer: ${JSON.stringify({ browserBenchMs: Math.round(before.browserBenchMs * 10) / 10, nodeBenchMs: Math.round(before.nodeBenchMs * 10) / 10 })}`);
     const reference = CEILINGS.reference;
@@ -116,8 +153,6 @@ try {
     const serverScale = reference.nodeBenchMs / before.nodeBenchMs;
     console.log(`calibration: browser workload ${before.browserBenchMs.toFixed(1)} ms (reference ${reference.browserBenchMs}) -> CPU slowdown ${cpuRate.toFixed(2)}x; node ${before.nodeBenchMs.toFixed(1)} ms (reference ${reference.nodeBenchMs}) -> server wall times x${serverScale.toFixed(2)}`);
 
-    const pages = speedPages(facts).filter(([label]) => ONLY === null || ONLY.includes(label));
-    if (ONLY !== null && pages.length !== ONLY.length) throw new Error(`--pages names a page the budget doesn't time: ${ONLY.join(", ")}`);
     const rows = new Map();
     for (const profile of PROFILES) for (const protocol of PROTOCOLS) {
       const shape = phoneShape(profile, reference, before);
@@ -189,23 +224,7 @@ try {
       console.log(`rewrote the resource ceilings in ${CEILINGS_FILE}`);
     }
     // The gate: resources. Then the timings, reported (judged only with --strict-timings, and only when stable).
-    const resources = CEILINGS.resources ?? {};
-    for (const row of report.pages) {
-      const ceiling = resources[row.label];
-      if (ceiling === undefined) { report.violations.push(`${row.label}: no resource ceiling (add one: --write-resource-ceilings)`); continue; }
-      if (row.criticalBytes > ceiling.criticalBytes) report.violations.push(`${row.label}: ${row.criticalBytes} bytes on the critical path, over its ${ceiling.criticalBytes}`);
-      if (row.criticalRequests > ceiling.criticalRequests) report.violations.push(`${row.label}: ${row.criticalRequests} critical requests, over its ${ceiling.criticalRequests}`);
-      if (ceiling.paintBytes !== undefined && row.paintBytes > ceiling.paintBytes) report.violations.push(`${row.label}: ${row.paintBytes} bytes before its first paint, over its ${ceiling.paintBytes}`);
-      // The page paints before its scripts arrive only when the server drew it, and the app keeps that drawing only when
-      // its own first render matches it: either failing is a bug, whatever the timings.
-      for (const protocol of PROTOCOLS) {
-        if (!row[protocol].drawn) report.violations.push(`${row.label} (${protocol}): the server did not draw the page (no data-render on its workspace)`);
-        if (!row[protocol].sheets) report.violations.push(`${row.label} (${protocol}): a stylesheet it links did not load`);
-        if (row[protocol].earlySheets > 0) report.violations.push(`${row.label} (${protocol}): today's stylesheets were fetched before the page was interactive`);
-        if (!row[protocol].upgraded) report.violations.push(`${row.label} (${protocol}): today's stylesheets were not added once the page was idle`);
-        if (row[protocol].mismatches > 0) report.violations.push(`${row.label} (${protocol}): ${row[protocol].mismatches} hydration mismatches (React drew part of the page again)`);
-      }
-    }
+    judgeSizes();
     const timings = CEILINGS.timings;
     for (const row of report.pages) {
       const own = timings.pages[row.label] ?? {};

@@ -19,7 +19,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
     }
 
     private func setAppearance(_ appearance: XCUIDevice.Appearance) {
-        XCUIDevice.shared.appearance = appearance
+        XCUIDevice.shared.look(appearance)
     }
 
     private func launchPaired(_ extra: [String] = []) {
@@ -97,7 +97,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         let savedOrientation = device.orientation
         defer {
             device.orientation = .portrait
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             if savedOrientation != .unknown { device.orientation = savedOrientation }
         }
         device.orientation = .portrait
@@ -357,7 +357,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         let savedOrientation = device.orientation
         defer {
             device.orientation = .portrait
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             if savedOrientation != .unknown { device.orientation = savedOrientation }
         }
         device.orientation = .portrait
@@ -487,7 +487,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         let savedOrientation = device.orientation
         defer {
             device.orientation = .portrait
-            device.appearance = savedAppearance
+            device.look(savedAppearance)
             if savedOrientation != .unknown { device.orientation = savedOrientation }
         }
         device.orientation = .portrait
@@ -523,7 +523,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         setAppearance(.light)
 
         // Task -> Terminal for a task run with no shell: also shows "Start this shell on Mac" and Back to task.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
         waitFor("Needs you", timeout: 15)
         tap("More")
         tap("Running")

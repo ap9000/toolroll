@@ -191,7 +191,7 @@ struct AgentsModelsView: View {
                 Button { editing = choice } label: {
                     HStack(spacing: 12) {
                         let group = data.catalog.first { $0.provider == choice.provider }
-                        AgentMark(id: group?.logo ?? choice.provider?.replacingOccurrences(of: "-subscription", with: ""))
+                        AgentMark(id: group?.logo ?? choice.provider)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(choice.title)
                             Text(choice.summary(group)).foregroundStyle(.secondary)
@@ -319,7 +319,7 @@ extension AgentSettings {
         guard let choice = roles.first(where: { $0.role == role }), let provider = choice.provider else { return nil }
         let group = catalog.first { $0.provider == provider }
         guard let model = choice.model, model != "default" else { return group?.label ?? choice.agentName }
-        let name = group?.options.first { $0.value == model }?.label.components(separatedBy: " · ").first ?? model
+        let name = group?.options.first { $0.value == model }?.title ?? model
         return name.hasPrefix("Claude ") ? String(name.dropFirst(7)) : name
     }
 }
@@ -336,7 +336,7 @@ private extension AgentSettings.Choice {
     }
 
     var agentName: String {
-        let name = (provider ?? "").replacingOccurrences(of: "-subscription", with: "")
+        let name = LeadModel.logo(for: provider ?? "")
         return name.prefix(1).uppercased() + name.dropFirst()
     }
 
@@ -345,26 +345,8 @@ private extension AgentSettings.Choice {
         let name = group?.label ?? agentName
         if provider.hasSuffix("-api") { return "\(name) · \(model ?? "Default") · Mac only" }
         guard let model, model != "default" else { return name }
-        let label = group?.options.first { $0.value == model }?.label.components(separatedBy: " · ").first
+        let label = group?.options.first { $0.value == model }?.title
         return [name, label ?? model, effort.map(LeadModel.label(for:))].compactMap { $0 }.joined(separator: " · ")
-    }
-}
-
-struct AgentMark: View {
-    let id: String?
-    var size: CGFloat = 24
-
-    var body: some View {
-        Group {
-            if let id, let mark = UIImage(named: "Agent-" + id) {
-                Image(uiImage: mark).resizable().scaledToFit()
-            } else {
-                Image(systemName: Vocabulary.Symbols.agents)
-            }
-        }
-        .frame(width: size, height: size)
-        .foregroundStyle(.primary)
-        .accessibilityHidden(true)
     }
 }
 
@@ -392,87 +374,108 @@ private struct ModelList: View {
         ScrollViewReader { proxy in models(proxy) }
     }
 
+    private var selectionSection: some View {
+        Section {
+            if appState.hasSeveralMacs { LabeledContent("Mac", value: appState.workspaceLabel) }
+            LabeledContent("Project", value: settings.scopeLabel ?? "Unavailable")
+            if editingLead {
+                let model = settings.leadModel(selection)
+                let agent = settings.catalog.first { $0.provider == selection.provider }?.label
+                let label = model?.label ?? (selection.model.isEmpty ? "Choose below" : selection.model)
+                LabeledContent("Model", value: [agent, label].compactMap { $0 }.joined(separator: " · "))
+                    .id("lead.selection")
+                LeadEffortPicker(model: model, effort: $selection.effort,
+                                 unavailable: choice.effortUnavailable == true && selection == choice.selection)
+            }
+            if choice.overridden && search.isEmpty {
+                Button("Reset to defaults") { save(provider: nil, model: nil) }
+            }
+        }
+    }
+
+    @ViewBuilder private var reviewSuggestion: some View {
+        if choice.role == "review", search.isEmpty, settings.canChange, let offer = settings.reviewSuggestion,
+           !appState.lists["review-default"].hidden {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(offer.words).foregroundStyle(.secondary)
+                HStack(spacing: 20) {
+                    Button(offer.action) { save(provider: offer.provider, model: offer.model) }
+                        .frame(minHeight: 44)
+                    Button("Dismiss") {
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do { try await appState.setListItem("review-default", to: .deleted) }
+                            catch { problem = "Couldn’t dismiss the suggestion. Try again." }
+                        }
+                    }
+                    .frame(minHeight: 44)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func providerSection(_ group: AgentSettings.Group, proxy: ScrollViewProxy) -> some View {
+        let titles = LeadModel.titles(group.options, showPrices: true)
+        return Section {
+            ForEach(Array(group.options.enumerated()), id: \.element.value) { index, option in
+                modelRow(option, title: titles[index], provider: group.provider, proxy: proxy)
+            }
+        } header: {
+            providerHeader(group)
+        }
+    }
+
+    private func providerHeader(_ group: AgentSettings.Group) -> some View {
+        HStack {
+            AgentMark(id: group.logo)
+            Text(group.label)
+            if let agent = settings.agents.first(where: { $0.id == group.logo }) {
+                if agent.state == "signed-out" { Text("Signed out") }
+                if choice.role == "lead" && agent.state == "not-installed" {
+                    Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
+                }
+            }
+        }
+        .textCase(nil)
+    }
+
+    private func modelRow(_ option: LeadModel, title: String, provider: String, proxy: ScrollViewProxy) -> some View {
+        let selected = provider == selection.provider && option.value == selection.model
+        return Button {
+            if editingLead {
+                selection.select(provider, option)
+                proxy.scrollTo("lead.selection", anchor: .top)
+            } else { save(provider: provider, model: option.value) }
+        } label: {
+            HStack {
+                Text(title).multilineTextAlignment(.leading)
+                Spacer()
+                if selected { Image(systemName: Vocabulary.Symbols.selected).accessibilityHidden(true) }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("model.\(provider).\(option.value)")
+    }
+
     private func models(_ proxy: ScrollViewProxy) -> some View {
         NavigationStack {
             let groups = settings.groups(for: choice.role, search: search)
             List {
                 Group {
-                    Section {
-                        if appState.hasSeveralMacs { LabeledContent("Mac", value: appState.workspaceLabel) }
-                        LabeledContent("Project", value: settings.scopeLabel ?? "Unavailable")
-                        if editingLead {
-                            let model = settings.leadModel(selection)
-                            let agent = settings.catalog.first { $0.provider == selection.provider }?.label
-                            let label = model?.label ?? (selection.model.isEmpty ? "Choose below" : selection.model)
-                            LabeledContent("Model", value: [agent, label].compactMap { $0 }.joined(separator: " · "))
-                                .id("lead.selection")
-                            LeadEffortPicker(model: model, effort: $selection.effort,
-                                             unavailable: choice.effortUnavailable == true && selection == choice.selection)
-                        }
-                        if choice.overridden && search.isEmpty {
-                            Button("Reset to defaults") { save(provider: nil, model: nil) }
-                        }
-                    }
+                    selectionSection
                     if !appState.isDemoMode { Button("Add a provider…", action: addProvider).disabled(saving) }
-                    if choice.role == "review", search.isEmpty, settings.canChange, let offer = settings.reviewSuggestion,
-                       !appState.lists["review-default"].hidden {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(offer.words).foregroundStyle(.secondary)
-                            HStack(spacing: 20) {
-                                Button(offer.action) { save(provider: offer.provider, model: offer.model) }
-                                    .frame(minHeight: 44)
-                                Button("Dismiss") {
-                                    saving = true
-                                    Task {
-                                        defer { saving = false }
-                                        do { try await appState.setListItem("review-default", to: .deleted) }
-                                        catch { problem = "Couldn’t dismiss the suggestion. Try again." }
-                                    }
-                                }
-                                .frame(minHeight: 44)
-                            }
-                            .buttonStyle(.borderless)
-                        }
-                    }
+                    reviewSuggestion
                     if groups.isEmpty && !search.isEmpty {
                         ContentUnavailableView.search(text: search)
                             .listRowBackground(Color.clear)
                     }
                     ForEach(groups) { group in
-                        Section {
-                            ForEach(group.options) { option in
-                                let selected = group.provider == selection.provider && option.value == selection.model
-                                Button {
-                                    if editingLead {
-                                        selection.select(group.provider, option)
-                                        proxy.scrollTo("lead.selection", anchor: .top)
-                                    } else { save(provider: group.provider, model: option.value) }
-                                } label: {
-                                    HStack {
-                                        Text(option.label).multilineTextAlignment(.leading)
-                                        Spacer()
-                                        if selected { Image(systemName: Vocabulary.Symbols.selected) }
-                                    }
-                                    .frame(minHeight: 44)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityAddTraits(selected ? .isSelected : [])
-                                .accessibilityIdentifier("model.\(group.provider).\(option.value)")
-                            }
-                        } header: {
-                            HStack {
-                                AgentMark(id: group.logo)
-                                Text(group.label)
-                                if let agent = settings.agents.first(where: { $0.id == group.logo }) {
-                                    if agent.state == "signed-out" { Text("Signed out") }
-                                    if choice.role == "lead" && agent.state == "not-installed" {
-                                        Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
-                                    }
-                                }
-                            }
-                            .textCase(nil)
-                        }
+                        providerSection(group, proxy: proxy)
                     }
                 }
                 .themedRowSurface()
@@ -560,7 +563,7 @@ private struct ModelList: View {
 struct PhoneLeadModel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working &&
-            lhs.onDemand == rhs.onDemand && (lhs.told == nil) == (rhs.told == nil)
+            lhs.onDemand == rhs.onDemand && lhs.short == rhs.short && (lhs.told == nil) == (rhs.told == nil)
     }
 
     let app: CompanionAppState
@@ -573,86 +576,156 @@ struct PhoneLeadModel: View, Equatable {
     var told: ((String?) -> Void)?
     /// The logo shown before the settings are read again: the Mac it's from, and the agent.
     @AppStorage("home.lead.logo") private var lastLogo = ""
-    @State private var read: AgentSettings?
-    @State private var saving = false
-    @State private var problem: String?
+    /// Beside the live shelf: a logo and a short name, with any problem inside its menu.
+    var short = false
+    @State private var state = LeadPickerState<AgentSettings>()
     @State private var visible = false
     @State private var open = false
+    @State private var reload = 0
+    @State private var recovery: Recovery?
+    @State private var save: Task<Void, Never>?
 
-    var body: some View {
-        let role = read?.roles.first { $0.role == "lead" }
-        let groups = read?.groups(for: "lead", search: "") ?? []
+    private struct Recovery {
+        let problem: String?
+        let close: Bool
+    }
+
+    private var read: AgentSettings? { state.read }
+    private var role: AgentSettings.Choice? { read?.roles.first { $0.role == "lead" } }
+    private var ready: Bool {
+        state.ready(app.leadSettingsRevision) && app.canRunActions && (app.isDemoMode || read?.canChange == true)
+    }
+
+    private var blocked: Bool {
+        if !open && !app.canRunActions { return true }
+        if !app.isDemoMode && read?.canChange == false { return true }
+        return !onDemand && read == nil && state.problem == nil && !open
+    }
+
+    private var menu: LeadModelMenu {
+        let choices = read?.groups(for: "lead", search: "") ?? []
+        let groups = choices.map { LeadModelMenu.Subscription($0.provider, $0.label, $0.options) }
+        var again: (@MainActor () -> Void)?
+        if app.canRunActions { again = { refresh() } }
+        return LeadModelMenu(groups, digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working,
+                             presented: $open, failure: state.problem, mark: short || told == nil ? nil : mark, short: short,
+                             pending: state.pending, ready: ready, needsReload: state.needsReload, reload: again, pick: { pick($0) })
+    }
+
+    private var picker: some View {
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
-            LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) },
-                          digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working,
-                          presented: onDemand ? $open : nil, failure: problem, mark: told == nil ? nil : mark) { selection in
-                guard let read, let role, !saving, pairing == app.chatScope else { return }
-                let auto = selection.effort == "auto" && role.effort == nil && role.effortUnavailable != true
-                let change = ModelChange(settings: read, role: "lead", provider: selection.provider,
-                                         model: selection.model, effort: auto ? nil : selection.effort)
-                saving = true
-                problem = nil
-                Task {
-                    defer { saving = false }
-                    do {
-                        if app.isDemoMode && read.digest == "demo" {
-                            self.read = try await app.saveSampleLead(change)
-                        } else {
-                            let (reviewed, challenge) = try await app.prepareModel(change, pairing: pairing)
-                            self.read = try await app.setModel(reviewed, challenge: challenge, pairing: pairing)
-                        }
-                    } catch is CancellationError {
-                        return
-                    } catch {
-                        problem = (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message
-                            ?? "Couldn’t confirm the change. Check the saved model."
-                        await load()
-                    }
-                }
-            }
-            .equatable()
-            .disabled(saving || !app.canRunActions || (!app.isDemoMode && (onDemand ? read?.canChange == false : read?.canChange != true)))
-            if let problem, told == nil {
-                Button { Task { await load() } } label: {
-                    Label(problem + " Reload", systemImage: "arrow.clockwise")
-                        .font(DesignTokens.typeFootnote).frame(minHeight: DesignTokens.targetTouch)
-                }
+            menu
+                .equatable()
+                .modifier(CrewMarks())
+                .disabled(blocked)
+            if !short, !open, let problem = state.problem, told == nil {
+                Text(problem).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
             }
         }
-        .onChange(of: problem) { told?(problem) }
-        .onChange(of: open) { if open, told != nil, problem != nil { Task { await load() } } }
+    }
+
+    var body: some View {
+        picker
+        .onChange(of: state.problem) { tellProblem() }
+        .onChange(of: open) { tellProblem() }
+        .onChange(of: app.canRunActions) { _, connected in
+            if !connected { interruptSave() }
+        }
         .onChange(of: logo) { if let logo { lastLogo = (pairing ?? "") + "\n" + logo } }
         .afterLeadFrame($visible)
-        .task(id: [String(wanted), String(app.leadSettingsRevision), String(app.canRunActions)]) {
-            if wanted && app.canRunActions && !saving { await load(refresh: false) }
+        .task(id: [app.leadScope(project), String(wanted), String(app.leadSettingsRevision), String(app.canRunActions), String(reload)]) {
+            guard wanted, app.canRunActions, pairing == app.chatScope else { return }
+            if let recovery {
+                await load(failure: recovery.problem)
+                guard !Task.isCancelled, pairing == app.chatScope else { return }
+                self.recovery = nil
+                if state.problem != nil { open = true }
+                else if recovery.close { open = false }
+            } else if state.pending == nil { await load() }
+        }
+    }
+
+    private func tellProblem() {
+        told?(open || (short && app.canRunActions) ? nil : state.problem)
+    }
+
+    private func interruptSave() {
+        guard pairing == app.chatScope, state.pending != nil else { return }
+        save?.cancel()
+        recovery = nil
+        app.leadSettings.invalidate(app.leadScope(project))
+        state.connectionLost()
+    }
+
+    private func pick(_ selection: LeadSelection) {
+        guard let read, let role, ready, pairing == app.chatScope,
+              state.beginSave(selection, revision: app.leadSettingsRevision) else { return }
+        let auto = selection.effort == "auto" && role.effort == nil && role.effortUnavailable != true
+        let change = ModelChange(settings: read, role: "lead", provider: selection.provider,
+                                 model: selection.model, effort: auto ? nil : selection.effort)
+        let closeAfterSave = short && selection.notice(previous: role.selection) == nil
+        save = Task {
+            do {
+                let saved: AgentSettings
+                if app.isDemoMode && read.digest == "demo" {
+                    saved = try await app.saveSampleLead(change)
+                } else {
+                    let (reviewed, challenge) = try await app.prepareModel(change, pairing: pairing)
+                    try Task.checkCancellation()
+                    saved = try await app.setModel(reviewed, challenge: challenge, pairing: pairing)
+                }
+                guard !Task.isCancelled, pairing == app.chatScope, saved.project == project else { return }
+                state.loaded(saved, revision: app.leadSettingsRevision)
+                if closeAfterSave { open = false }
+            } catch {
+                guard !Task.isCancelled, pairing == app.chatScope else { return }
+                guard app.canRunActions else { interruptSave(); return }
+                let message = (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message
+                    ?? "Couldn’t confirm the change. Check the saved model."
+                app.leadSettings.invalidate(app.leadScope(project))
+                let cancelled = error is CancellationError
+                if !cancelled { state.failed(message) }
+                recovery = Recovery(problem: cancelled ? nil : message, close: closeAfterSave)
+                if short && cancelled { told?("Model change canceled.") }
+                reload += 1
+            }
         }
     }
 
     private var logo: String? {
-        guard let provider = read?.roles.first(where: { $0.role == "lead" })?.provider else { return nil }
-        return read?.catalog.first { $0.provider == provider }?.logo ?? provider.replacingOccurrences(of: "-subscription", with: "")
+        guard let provider = role?.provider else { return nil }
+        return LeadModel.logo(for: provider)
     }
 
     private var mark: Image {
         let last = lastLogo.split(separator: "\n", omittingEmptySubsequences: false)
         let known = logo ?? (last.count == 2 && last[0] == pairing ?? "" ? String(last[1]) : nil)
-        return known.flatMap { UIImage(named: "Agent-" + $0) }.map { Image(uiImage: $0) } ?? Image(systemName: Vocabulary.Symbols.agents)
+        return known.flatMap { UIImage(named: "Agent-" + LeadModel.logo(for: $0)) }.map { Image(uiImage: $0) } ?? Image(systemName: Vocabulary.Symbols.agents)
     }
 
     private var wanted: Bool { onDemand ? open || read != nil || app.isDemoMode : visible }
 
-    private func load(refresh: Bool = true) async {
+    private func refresh() {
+        guard app.canRunActions, state.pending == nil, !state.loading, pairing == app.chatScope else { return }
+        state.refreshing()
+        app.leadSettings.invalidate(app.leadScope(project))
+        reload += 1
+    }
+
+    private func load(failure: String? = nil) async {
         guard pairing == app.chatScope else { return }
-        if refresh { app.leadSettings.clear() }
+        let revision = app.leadSettingsRevision
+        state.refreshing(failure: failure)
         do {
             let value = try await app.leadSettings.read(app.leadScope(project)) { [app, project] in
                 try await app.agentSettings(project: project, check: false)
             }
             guard !Task.isCancelled, pairing == app.chatScope, value.project == project else { return }
-            read = value
-            if !saving { problem = value.canChange && value.groups(for: "lead", search: "").isEmpty ? "No Lead models available." : nil }
+            let saved = value.roles.first { $0.role == "lead" }?.model
+            let empty = saved == nil && value.groups(for: "lead", search: "").isEmpty
+            state.loaded(value, revision: revision, failure: failure ?? (empty ? "No Lead models available." : nil))
         } catch {
-            if !Task.isCancelled && !saving { problem = modelLoadProblem(error) }
+            if !Task.isCancelled && pairing == app.chatScope { state.failed(failure ?? modelLoadProblem(error)) }
         }
     }
 }

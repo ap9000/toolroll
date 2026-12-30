@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "b7bb6761c9021672f33d56354207d5b7ca71015beadca8165d3ba5d08ca50e0a";
+    "1e851072480fc0f61fc63b36b793ce5273ebb5c51ef5f80559fa7976210ef820";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -728,6 +728,8 @@ pub struct WorkRows {
     pub project_name: String,
     pub needs_count: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_merges: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub for_you: Option<ForYou>,
     pub groups: Option<Vec<Group>>,
     pub rows: Vec<WorkRow>,
@@ -737,6 +739,48 @@ pub struct WorkRows {
     pub spend: Option<Spend>,
     #[serde(default)]
     pub limits: Option<Vec<ProviderLimit>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadSentAnswer {
+    pub asked: String,
+    pub from: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_back: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadSent {
+    pub act: String,
+    pub name: String,
+    pub provider: String,
+    pub task: String,
+    pub text: String,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<bool>,
+    pub by: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<LeadSentAnswer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadAnswered {
+    pub card: i64,
+    pub sent: LeadSent,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1185,8 +1229,63 @@ pub struct StepMovedToRoadmap {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepKept {
+    pub commit: String,
+    pub branch: String,
+    pub command: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StepFinish {
+    pub step: String,
+    pub can_act: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_merge: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub anyway: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_land: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_undo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<StepKept>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepCards {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_answers: Option<Vec<LeadAnswered>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<StepRecovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1250,6 +1349,8 @@ pub struct StepCards {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_to_roadmap: Option<StepMovedToRoadmap>,
     pub room: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish: Option<StepFinish>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1854,6 +1955,8 @@ pub struct ReviewSuggestion {
 pub struct ModelOption {
     pub value: String,
     pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1919,6 +2022,8 @@ pub struct LeadCrewOverlap {
 pub struct LeadCrewPost {
     pub replies: i64,
     pub active_files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<bool>,
     pub id: i64,
     pub board: i64,
     pub seq: i64,
@@ -1959,6 +2064,8 @@ pub struct LeadCrewMeter {
     pub task_microusd: Option<i64>,
     pub chatter_microusd: Option<i64>,
     pub context_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub everyone: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2002,6 +2109,13 @@ pub struct SentSetup {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LeadMessageCrew {
+    pub board: i64,
+    pub job: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LeadWorkCall {
     pub id: String,
     pub label: String,
@@ -2041,6 +2155,18 @@ pub struct LeadWork {
     pub parts: Vec<LeadWorkPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadCrewChange {
+    pub board: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2316,6 +2442,10 @@ pub struct LeadLink {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<LeadCrewChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<LeadSent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<LeadSetup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow: Option<bool>,
@@ -2364,6 +2494,8 @@ pub struct LeadMessage {
     pub automatic: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SentSetup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<LeadMessageCrew>,
     pub id: i64,
     pub role: String,
     pub text: String,
@@ -3382,6 +3514,26 @@ pub struct DecideCard {
     pub has_unanswered_required_question: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_quote: Option<DecideAgentQuote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub family_stamp: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_for: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<TurboRequest>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

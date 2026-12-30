@@ -142,13 +142,13 @@ describe("the page", () => {
     await bounded.wait(200);
     expect(Date.now() - started).toBeGreaterThanOrEqual(190);
     expect(existsSync(one.started[0]!.args[0]!)).toBe(false);
-    let spent = false;
+    let spent = false, told = 0;
     const two = recording();
-    const used = await openSignInLink(LINK, { parent, spent: () => spent, opener: two.opener, expiresAt: later(), everyMs: 20 });
+    const used = await openSignInLink(LINK, { parent, spent: () => { if (spent) told++; return spent; }, opener: two.opener, expiresAt: later(), everyMs: 20 });
     setTimeout(() => { spent = true; }, 100);
-    const before = Date.now();
-    await used.wait(10_000);
-    expect(Date.now() - before).toBeLessThan(2_000);
+    // Longer than this test may take: only the spent link can end it, the first time the page hears of it.
+    await used.wait(600_000);
+    expect(told).toBe(1);
     expect(existsSync(two.started[0]!.args[0]!)).toBe(false);
   });
 

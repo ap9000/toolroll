@@ -137,6 +137,16 @@ exec ${shellWord(target)}${extra} "$@"
 `;
 }
 
+/** A `tailscale` that says it isn't running or, given a name, that this computer has that tailnet name. Without one, a Mac
+ * reads its own tailnet from its network (src/tailnet.ts), and a console with a tailnet name asks no browser for its key.
+ * It is only found with TOOLROLL_PATH_AS_GIVEN: Toolroll runs no program from a folder a build could write.
+ * @param {string | null} [name]
+ */
+export function tailscaleStandIn(name = null) {
+  const status = name === null ? { BackendState: "Stopped" } : { BackendState: "Running", Self: { DNSName: `${name}.`, TailscaleIPs: ["100.64.0.9"] } };
+  return `#!/bin/sh\necho ${shellWord(JSON.stringify(status))}\n`;
+}
+
 /**
  * The approved tools in `dir`: each name of `names` that the caller's PATH has, linked by its resolved absolute path
  * (node is this process's own binary; npm, npx and corepack the ones beside it); a version-manager shim is never linked.
@@ -231,6 +241,7 @@ export function isolatedEnvironment({ root, owner = root, first = [], set = {}, 
   exe("open-browser", `#!/bin/sh\nprintf 'browser %s\\n' "$1" >> ${shellWord(opened)}\nexit 0\n`);
   for (const supervisor of ["launchctl", "systemctl"]) exe(supervisor, `#!/bin/sh\necho "${supervisor} is refused in a throwaway world" >&2\nexit 1\n`);
   exe("gh", ghStandIn(join(base, "gh-calls.txt")));
+  exe("tailscale", tailscaleStandIn());
   approvedTools(toolDir, { outerPath: outer.PATH, names: [...APPROVED_TOOLS, ...tools] });
   const gitconfig = join(home, ".gitconfig");
   if (!existsSync(gitconfig)) writeFileSync(gitconfig, "");

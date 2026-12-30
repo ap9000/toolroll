@@ -105,7 +105,6 @@ public struct InboxSidebarView: View {
 
             if let proj = store.selectedProject {
                 HStack(spacing: 6) {
-                    RepoPillView(project: proj, size: .compact)
                     Text(proj)
                         .font(.system(size: 11.5, weight: .medium))
                         .tracking(-0.1)
@@ -141,7 +140,7 @@ public struct InboxSidebarView: View {
                                         preview: "\(thread.provider.displayName) · CLI session",
                                         host: nil,
                                         tone: .unknown,
-                                        showsGlyph: false,
+                                        provider: thread.provider.rawValue,
                                         isSelected: store.selectedCliThreadId == thread.id
                                     )
                                 }
@@ -538,7 +537,6 @@ public struct InboxSidebarView: View {
                 preview: preview,
                 host: nil,
                 tone: isRunning ? .running : .finished,
-                showsGlyph: isRunning,
                 isSelected: isSelected || isSplit
             )
         }
@@ -635,7 +633,7 @@ public struct InboxSidebarView: View {
 
     private func settledRow(_ row: WorkRow, archived: Bool = false) -> some View {
         let isSelected = (!store.isComposingNewWork && store.selectedTaskId == row.id) || store.bulkSelection.contains(row.id)
-        let preview = [row.chip, row.detail ?? row.word].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let preview = archived ? "Archived" : row.threadState
         let hostBadge = HostBadgePolicy.nonDefaultHost(host: row.host, defaultHost: store.defaultHostName)
 
         return Button {
@@ -648,8 +646,7 @@ public struct InboxSidebarView: View {
                 preview: preview,
                 host: hostBadge,
                 tone: row.displayTone,
-                showsGlyph: store.notificationPreferences.showsListBadge(for: row.displayTone.workTone),
-                bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
+                provider: row.provider,
                 isSelected: isSelected,
                 emphasized: !archived && row.isUnread,
                 mutedTitle: !isSelected && (archived || row.seen == true)
@@ -677,17 +674,7 @@ public struct InboxSidebarView: View {
         let needsAnswer = sessionView?.needsAnswer == true
         let unread = thread.seen == false && (needsAnswer || (!isRunning && thread.lastStatus != nil && thread.lastStatus != "running"))
         let offersTerminal = sessionView?.offersTerminal ?? true
-        let changedCount = max(thread.changedFilesCount, store.chatThreadDiffs[thread.id]?.changedFiles.count ?? 0)
-        let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
-        let lastPreview = thread.messages.last(where: { !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?
-            .text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).first
-        let statusParts: [String] = [
-            needsAnswer ? "Needs you" : (isRunning ? "Running" : thread.agentName),
-            changedCount > 0 ? "+\(changedCount) files" : nil,
-            termState.map { $0.shortLabel },
-            changedCount == 0 && !needsAnswer && !isRunning ? lastPreview : nil,
-        ].compactMap { $0 }.filter { !$0.isEmpty }
-        let preview = statusParts.joined(separator: " · ")
+        let preview = needsAnswer ? "Needs you" : isRunning ? "Working" : thread.lastStatus == "failed" ? "Failed" : thread.lastStatus == "stopped" ? "Stopped" : "Finished"
 
         return Button {
             store.selectChatThread(thread.id)
@@ -699,7 +686,7 @@ public struct InboxSidebarView: View {
                 preview: preview,
                 host: nil,
                 tone: needsAnswer ? .needs : (isRunning ? .running : .finished),
-                showsGlyph: needsAnswer || (isRunning && store.notificationPreferences.working.listBadge),
+                provider: thread.provider.rawValue,
                 isSelected: isSelected,
                 emphasized: unread,
                 mutedTitle: thread.seen == true
@@ -819,6 +806,16 @@ struct NeedsOrderMenu: View {
     }
 }
 
+private extension WorkRow {
+    @MainActor var threadState: String {
+        if check != nil { return checkSummary(steps: nil).label }
+        if need?.question != nil { return "Needs an answer" }
+        if group == "review" || need?.ask == "review" { return "Ready to review" }
+        if !word.isEmpty { return word }
+        return StatusChip(tone: displayTone).label
+    }
+}
+
 private struct SidebarHoverPeekTaskRow: View {
     @Bindable var store: WorkbenchStore
     let row: WorkRow
@@ -841,22 +838,8 @@ private struct SidebarHoverPeekTaskRow: View {
 
     var body: some View {
         let unread = group.map { $0.seen == false } ?? row.isUnread
-        let pres = store.presence.tasks[row.id]
-        let termState = store.terminalStore.terminalState(forTaskId: row.id)
-        let showsGlyph = store.notificationPreferences.showsListBadge(for: row.displayTone.workTone)
         let hostBadge = HostBadgePolicy.nonDefaultHost(host: row.host, defaultHost: store.defaultHostName)
-        let statusLine: String = {
-            if let line = group?.before?.line ?? group?.sentence ?? row.waitsFor?.words, !line.isEmpty {
-                return line
-            }
-            let parts = [
-                row.chip,
-                row.detail ?? row.word,
-                pres?.summary,
-                termState?.shortLabel,
-            ].compactMap { $0 }.filter { !$0.isEmpty }
-            return parts.joined(separator: " · ")
-        }()
+        let statusLine = group?.before?.line ?? row.threadState
         Button {
             cancelHoverPeek()
             Task { await store.handleRowClick(row) }
@@ -868,8 +851,7 @@ private struct SidebarHoverPeekTaskRow: View {
                 preview: statusLine,
                 host: hostBadge,
                 tone: row.displayTone,
-                showsGlyph: showsGlyph,
-                bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0,
+                provider: row.provider ?? group?.provider,
                 isSelected: isSelected,
                 emphasized: unread,
                 mutedTitle: (group?.seen ?? row.seen) == true
@@ -957,7 +939,6 @@ struct NeedAskRow: View {
                 preview: need.reason ?? need.ask ?? "Waiting on you",
                 host: nil,
                 tone: .needs,
-                showsGlyph: true,
                 isSelected: false,
                 emphasized: true
             )
@@ -974,8 +955,7 @@ struct SidebarInsetRow: View {
     let preview: String
     let host: String?
     let tone: TaskStatusTone
-    var showsGlyph: Bool = false
-    var bounce: Int = 0
+    var provider: String? = nil
     var isSelected: Bool = false
     var emphasized: Bool = false
     var mutedTitle: Bool = false
@@ -1002,44 +982,40 @@ struct SidebarInsetRow: View {
 
     var body: some View {
         let compactTime = RepoPill.compactAge(age)
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(alignment: .center, spacing: 6) {
-                if showsGlyph {
-                    StatusGlyph(tone: tone, bounce: bounce, size: 12)
+        HStack(alignment: .top, spacing: 8) {
+            Group {
+                if let provider, ProviderBrandGlyph.image(for: provider) != nil {
+                    ProviderBrandGlyph(provider: provider, size: 16)
+                } else {
+                    Color.clear
                 }
-                Text(title)
-                    .font(.system(size: 13, weight: (isSelected || emphasized) ? .semibold : .medium))
-                    .tracking(-0.1)
-                    .foregroundStyle(mutedTitle ? ToolrollPalette.seenTitle : ToolrollPalette.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Spacer(minLength: 6)
-                if !compactTime.isEmpty {
-                    Text(compactTime)
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(isSelected ? ToolrollPalette.ink.opacity(0.8) : ToolrollPalette.secondary(0.8))
+            }.frame(width: 16, height: 16)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: title)
+                        .font(DesignTokens.typeBody.weight(isSelected || emphasized ? .semibold : .medium))
+                        .foregroundStyle(mutedTitle ? ToolrollPalette.seenTitle : ToolrollPalette.ink)
                         .lineLimit(1)
-                        .fixedSize()
+                    Spacer(minLength: 0)
+                    if !compactTime.isEmpty {
+                        Text(compactTime).font(DesignTokens.typeFootnote).monospacedDigit()
+                            .foregroundStyle(DesignTokens.textSecondaryOpaque).fixedSize()
+                    }
                 }
-            }
-
-            HStack(alignment: .center, spacing: 6) {
-                RepoPillView(project: project, size: .compact)
-                Text(preview.isEmpty ? (project ?? "Workspace") : preview)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(isSelected ? ToolrollPalette.ink.opacity(0.82) : ToolrollPalette.muted)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let host, !host.isEmpty {
-                    Spacer(minLength: 4)
-                    HostBadgeView(host: host)
+                HStack(spacing: 4) {
+                    if let project, !project.isEmpty {
+                        Text(verbatim: project).truncationMode(.middle)
+                        Text("·")
+                    }
+                    Text(verbatim: preview).layoutPriority(1)
+                    if let host { Text(verbatim: host).truncationMode(.middle) }
                 }
+                .font(DesignTokens.typeCallout).foregroundStyle(DesignTokens.textSecondaryOpaque).lineLimit(1)
             }
         }
-        .padding(.horizontal, 9)
+        .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .frame(maxWidth: .infinity, minHeight: 58, maxHeight: 60, alignment: .leading)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
         .background(
             isSelected ? Color.accentColor.opacity(0.14) : Color.clear,
             in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)

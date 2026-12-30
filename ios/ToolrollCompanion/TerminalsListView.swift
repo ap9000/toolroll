@@ -98,6 +98,7 @@ struct TerminalsListView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .listGutter()
                 .scrollContentBackground(.hidden)
                 .refreshable {
                     await store.refresh()
@@ -350,6 +351,7 @@ struct TaskTerminalsView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .listGutter()
                 .scrollContentBackground(.hidden)
             }
         }

@@ -9,11 +9,13 @@ public struct FeedbackCount: View {
     }
 
     public var body: some View {
-        Text(verbatim: note.status)
-            .font(DesignTokens.typeFootnote)
-            .monospacedDigit()
-            .foregroundStyle(note.tooLong ? DesignTokens.textPrimary : DesignTokens.textSecondary)
-            .fontWeight(note.tooLong ? .semibold : .regular)
-            .fixedSize(horizontal: false, vertical: true)
+        if let status = note.status {
+            Text(verbatim: status)
+                .font(DesignTokens.typeFootnote)
+                .monospacedDigit()
+                .foregroundStyle(note.tooLong ? DesignTokens.textPrimary : DesignTokens.textSecondary)
+                .fontWeight(note.tooLong ? .semibold : .regular)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

@@ -62,6 +62,23 @@ const settingOnly = (op: string) => /^PRAGMA\s+busy_timeout\s*=\s*\d+\s*;?$/i.te
 const ending = (op: string) => /^(?:COMMIT|END|ROLLBACK|RELEASE)\b[^;]*;?\s*$/i.test(op);
 const states = new WeakMap<Database, State>();
 
+/** Files and functions every save goes through: its name is the first caller past them. */
+const PASSED = /^(?:sqlite-telemetry|server-telemetry|statement-cache|busy-retry|workspace-revision|asked-first|prepared-reads):|:(?:\S*\.)?(?:transact|settling|askedBefore|endingLeases|overWorkspace|taking|savepoint|exec|run|inTransaction)$/;
+
+/** The save ending right now, as "function (file)", read from the stack: Toolroll's own names, never SQL, a value or a folder. */
+function savingNow(): string {
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 30;
+  const frames = (new Error().stack ?? '').split('\n').slice(2);
+  Error.stackTraceLimit = limit;
+  for (const frame of frames) {
+    const [, name, file, line] = /^\s*at (?:(?:async |new )*([\w$.<>#]+)[^(]*\()?(?:[^()]*[/\\])?([\w.-]+?)\.[cm]?[jt]s:(\d+):\d+\)?$/.exec(frame) ?? [];
+    if (file === undefined || PASSED.test(`${file}:${name ?? ''}`)) continue;
+    return `${name === undefined || name.endsWith('<anonymous>') ? `line ${line}` : name} (${file})`.slice(0, 200);
+  }
+  return 'unknown';
+}
+
 /** One observation for the entire bounded BEGIN retry, including a failed acquisition. */
 export function measureWriteWait<T>(db: Database, body: () => T): T {
   const state = states.get(db);
@@ -86,7 +103,7 @@ export function instrumentDatabase(db: Database, telemetry: ServerTelemetry, opt
     const at = telemetry.clock();
     try { return options.standaloneWrite ? options.standaloneWrite(body) : body(); } finally { telemetry.writeStatement.observe(elapsed(at)); }
   };
-  const finish = () => { if (heldAt !== null) { telemetry.writeHold.observe(elapsed(heldAt)); heldAt = null; } };
+  const finish = () => { if (heldAt !== null) { telemetry.observeHold(elapsed(heldAt), savingNow); heldAt = null; } };
   /** The write count when this connection's open transaction began (null with none open). */
   let openedAt: number | null = null;
   const native = db as Database & { isTransaction?: unknown };

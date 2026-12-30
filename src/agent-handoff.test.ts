@@ -1,9 +1,13 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { noteFrom } from "./steer-from.js";
+import { asTokenRequest } from "./remote-run.js";
+import { syncBuiltinESMExports } from "node:module";
+import childProcess, { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withActor } from "./actor.js";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import {
   buildHandoffBrief,
@@ -13,6 +17,7 @@ import {
   handoffBriefForTask,
   handoffIntentDigest,
   parseHandoffIntentInput,
+  persistTaskHandoffIntent,
   previewTaskHandoff,
   renderHandoffBrief,
   summarizeHandoffBrief,
@@ -238,7 +243,7 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
         "operator",
         now,
       );
-      addStandingDirection(store, { scope: "global", text: "Always run unit tests before handoff.", enabled: true }, now);
+      addStandingDirection(store, { scope: "global", text: "Always run unit tests before handoff.", enabled: true, by: "person" }, now);
       configureBuilders(store, now);
 
       // Record a running builder run pointing at this live worktree.
@@ -266,7 +271,22 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(preview!.readyAgents.map(one => one.id)).not.toContain("pi");
 
       // Off this computer, a running task isn't switched under its run: the person is told what to do.
-      const whileRunning = executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", by: "operator", now });
+      const spawn = childProcess.spawnSync;
+      const transactions: boolean[] = [];
+      const observer = vi.spyOn(childProcess, "spawnSync").mockImplementation(((...args: Parameters<typeof spawn>) => {
+        transactions.push((store.handle as { isTransaction?: boolean }).isTransaction === true);
+        return spawn(...args);
+      }) as typeof spawn);
+      syncBuiltinESMExports();
+      let whileRunning;
+      try {
+        whileRunning = asTokenRequest(() => executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", by: "operator", now }), "operator");
+      } finally {
+        observer.mockRestore();
+        syncBuiltinESMExports();
+      }
+      expect(transactions.length).toBeGreaterThan(0);
+      expect.soft(transactions).not.toContain(true);
       expect(whileRunning).toMatchObject({ ok: false, reason: "running" });
       expect(store.listSteerNotes(ref.id)).toHaveLength(0);
       // The run lets the task go.
@@ -282,6 +302,21 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       store.pinTaskAgent(ref.id, "claude", "claude-opus-5-5");
       expect(executeTaskHandoff(store, { taskId: "t-handoff", toAgent: "codex", by: "operator", now })).toMatchObject({ ok: false, reason: "pinned" });
       store.handle.prepare("UPDATE task_ref SET agent_provider = NULL, agent_model = NULL WHERE id = ?").run(ref.id);
+
+      const checked: boolean[] = [];
+      const before = readTaskHandoffBrief(store, "t-handoff");
+      const denied = asTokenRequest(() => executeTaskHandoff(store, {
+        taskId: "t-handoff", toAgent: "codex", by: "operator", now, note: "Check again.",
+        revalidate: () => {
+          const writing = (store.handle as { isTransaction?: boolean }).isTransaction === true;
+          checked.push(writing);
+          return !writing;
+        },
+      }), "operator");
+      expect.soft(checked).toEqual([false, true]);
+      expect(denied).toMatchObject({ ok: false, status: 403 });
+      expect(readTaskHandoffBrief(store, "t-handoff")).toEqual(before);
+      expect(store.listSteerNotes(ref.id)).toEqual([]);
 
       // Hop 1: claude -> codex
       const hop1 = executeTaskHandoff(store, {
@@ -321,13 +356,14 @@ describe("task worktree handoff, relay chains, and live tiles", () => {
       expect(store.listSteerNotes(ref.id)).toHaveLength(1);
 
       // Hop 2: codex -> gemini, no model named: the configured one is used.
-      const hop2 = executeTaskHandoff(store, {
+      const hop2 = withActor({ account: "operator", lead: true }, () => executeTaskHandoff(store, {
         taskId: "t-handoff",
         toAgent: "gemini",
         note: "Final architecture polish.",
         by: "operator",
         now: new Date(now.getTime() + 1_000),
-      });
+      }));
+      expect(store.listSteerNotes(ref.id).find(one => one.note.includes("Final architecture polish."))?.author).toBe("lead for operator");
       expect(hop2.ok).toBe(true);
       if (!hop2.ok) throw new Error("expected hop2 ok");
       expect(hop2.relayChain).toEqual(["claude", "codex", "gemini"]);
@@ -767,6 +803,22 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
       if (taskRes.ok) expect(taskRes.body).toMatchObject({ deliverable: "report" });
       expect(drafted).toHaveLength(3);
 
+      const task = "t-program";
+      store.createTask({ id: task, title: "Check the parser" }, now);
+      const previous = store.refFor("built-in", task);
+      store.placeTask(previous.id, repo, {}, now);
+      expect(asTokenRequest(() => executeTaskHandoff(store, {
+        taskId: task, toAgent: "codex", by: who.name, note: "Keep testing.", now,
+      }), who.name)).toMatchObject({ ok: true });
+      const request = { task, toAgent: "gemini" };
+      for (const invalid of ["Check\u202ethis", "x".repeat(1_001)]) {
+        expect.soft(() => prepareSharedAction(store, who, "task_handoff", { ...request, note: invalid }, undefined, now)).toThrow();
+      }
+      const note = "Switch to a streaming parser.";
+      expect(executeLeadTool(ctx, "handoff_task", { ...request, note })).toMatchObject({ ok: true });
+      const card = drafted[3]!;
+      expect(card.payload["terms"]).toContain(`Note: ${note}`);
+
       // Finish turn so all drafted proposals become pending for human confirmation.
       store.finalizeLeadTurn(
         turn.id,
@@ -774,6 +826,16 @@ describe("Lead deferred tools: handoff_task & orchestrate_workflow", () => {
         { state: "answered", settledMicrousd: 0, tokensIn: 10, tokensOut: 10, message: { text: "Ready to confirm.", activity: "" } },
         now,
       );
+
+      const sent = confirmLeadProposal(store, who, card.id, now, { authority: "full", via: "web", confirm: true, person: true });
+      expect(sent.ok, JSON.stringify(sent)).toBe(true);
+      const delivered = store.listSteerNotes(previous.id).at(-1)!;
+      expect.soft(delivered).toMatchObject({ author: "lead for operator, confirmed", note });
+      expect.soft(noteFrom(store, delivered.author)).toBe("confirmed");
+      const carried = handoffBriefForTask(store, "", task, now)!;
+      expect(carried.brief).toMatchObject({ stateProgram: "program for operator", currentState: expect.stringContaining("Keep testing.") });
+      expect(carried.brief.currentState).not.toContain(note);
+      expect(taskHandoffBriefForAgent(carried).find(line => line.includes("Keep testing."))).toContain("program for operator");
 
       const exec1 = confirmLeadProposal(store, who, drafted[0]!.id, now, { authority: "full", via: "web", confirm: true, person: true });
       expect(exec1.ok, JSON.stringify(exec1)).toBe(true);
@@ -951,6 +1013,18 @@ describe("HandoffBrief v2 safety and durability guarantees (blockers 8, 9, 13, 1
     } finally {
       store.close();
     }
+  });
+
+  test("carried state keeps its program on save, replacement and confirmation", () => {
+    const store = openStore(":memory:");
+    try {
+      const marked = { currentState: "Read this", stateProgram: "program for alex" };
+      for (const replace of [true, false]) {
+        const brief = persistTaskHandoffIntent(store, "saved", marked, { replace });
+        expect.soft(extractHandoffIntent(brief)).toMatchObject(marked);
+        expect.soft(readTaskHandoffBrief(store, "saved")).toMatchObject(marked);
+      }
+    } finally { store.close(); }
   });
 
   test("B13: briefs persist in per-task atomic files and corrupt storage throws an error instead of returning empty", () => {

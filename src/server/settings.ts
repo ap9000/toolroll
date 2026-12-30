@@ -1,3 +1,4 @@
+import { detachedWork } from "../remote-run.js";
 import { applyRecovery, changedRequest } from "../native-recovery.js";
 import { changeTurbo, turboSettings, turboProject } from "../turbo.js";
 import { rereadBrowser } from "./live.js";
@@ -26,6 +27,7 @@ import { finishGoogleConsent,GOOGLE_CALLBACK } from "../google-mail.js";
 import { kitInstalled,kitOf } from "../kits.js";
 import { CONNECT_CALLBACK,connectionsOf,finishConnect,localConnectOf,oneClickOf } from "../mcp-connect.js";
 import { learningView } from "../project-learning.js";
+import { learnedLessons } from "../review-lessons.js";
 import { lessonNoteOf } from "../lesson-notes.js";
 import { decideTidy, disabledLessons, listTidy, proposeTidy, restoreDecision, restoreLesson, restoreReference, undoableMerges, unmergeDecisions } from "../memory-tidy.js";
 import { skillTestResult } from "../project-skills.js";
@@ -118,7 +120,7 @@ import { computersOf } from "./agents-computers.js";
 import { buildersFor } from "../dispatch.js";
 import { CHANGE_DOCUMENTS } from "./settings-section-table.js";
 import { retiredRedirect } from "./retired-routes.js";
-import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere,whileOpen } from "./http.js";
+import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere,taskHref,whileOpen } from "./http.js";
 import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
@@ -170,7 +172,7 @@ import { checkLeadIdentity } from "../lead-identity.js";
 import { mailboxAccess,readThroughImap } from "../mailbox.js";
 import { grantOf, readOnlyGrant, startConnect } from "../mcp-connect.js";
 import { decideProposal,defaultTidyAnalyzer,listProposals } from "../memory-pass.js";
-import { checkModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
+import { checkModels,earlierModels,isNewModel,livePin,modelOptions,modelWords,reconcileStaleChatPricePin,RUNTIME_TOOLS,runtimeStates,seenModels,setWatch,updateRuntime,watchState,type RuntimeTool } from "../model-catalog.js";
 import { acceptSuggestion, dismissSuggestion, grantWords, keepRule, modelName, ruleWords, rulesOf, setSuggestModels, startTrial, stopTrial, suggestionsFor, suggestionWords, suggestModelsOn, trialOffersFor, trialOfferWords, trialsOf, trialWords, turnOffRule } from "../route-rules.js";
 import type { RuleDoor } from "../route-store.js";
 import { customStepAgents, stepModels, stepRows } from "./step-models.js";
@@ -1003,7 +1005,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     let errMsg: string | null = null;
     if (chosen) {
       try {
-        data = buildLearningViewData(store, evidenceRoot, chosen, who.name, projectName(chosen), Math.max(0, Number(url.searchParams.get("before")) || 0));
+        data = buildLearningViewData(store, evidenceRoot, chosen, who.name, projectName(chosen), Math.max(0, Number(url.searchParams.get("before")) || 0), clock());
       } catch {
         errMsg = "Learning is unavailable. Reload to retry. Task results are unchanged.";
       }
@@ -2265,9 +2267,9 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (who.via !== "cookie") return refuse(response, who, 403, "Sign in to change learning.", "/settings/learning");
     const repo = body.get("repo") ?? "", action = body.get("action") ?? "";
     if (!visible(repo) || !consoleProjects().includes(repo)) return refuse(response, who, 403, "That project is outside your access.", "/settings/learning");
-    if ((["repo", "action", "identity", "revision", "lesson", "version", "sha"] as const).some(k => body.getAll(k).length > 1) || !["adopt", "disable", "reset", "enable", "pause"].includes(action) || !/^[0-9]+$/.test(body.get("revision") ?? "")) return refuse(response, who, 400, "Invalid learning form.", "/settings/learning");
+    if ((["repo", "action", "identity", "revision", "lesson", "version", "sha", "family"] as const).some(k => body.getAll(k).length > 1) || !["adopt", "disable", "readopt", "drop-case", "reset", "enable", "pause"].includes(action) || !/^[0-9]+$/.test(body.get("revision") ?? "")) return refuse(response, who, 400, "Invalid learning form.", "/settings/learning");
     try {
-      changeLearning(store, evidenceRoot, { repo, actor: who.name, identity: body.get("identity") ?? "", revision: Number(body.get("revision")), action: action as "adopt" | "disable" | "reset" | "enable" | "pause", lesson: Number(body.get("lesson")), version: Number(body.get("version")), sha: body.get("sha") ?? "" }, clock());
+      changeLearning(store, evidenceRoot, { repo, actor: who.name, identity: body.get("identity") ?? "", revision: Number(body.get("revision")), action: action as "adopt" | "disable" | "readopt" | "drop-case" | "reset" | "enable" | "pause", family: body.get("family") ?? "", lesson: Number(body.get("lesson")), version: Number(body.get("version")), sha: body.get("sha") ?? "" }, clock());
     } catch (error) {
       return sendScreen(response, 409, settingsViewScreen("Learning", {
         kind: "settings-learning",
@@ -3006,10 +3008,12 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const { effortsFor } = catalog;
     const leadGroups = availableLeadProviders().flatMap(({ provider, agent, label }) => {
       if (!isSubscriptionChatProvider(provider)) return [];
-      const options = optionsOf(agent as ProviderId).filter(one => one.value !== "default");
+      const offered: { value: string; label: string; name?: string }[] = [{ value: "default", label: "Default" },
+        ...optionsOf(agent as ProviderId).filter(one => one.value !== "default")];
+      const earlier = earlierModels(offered);
       return [{ provider, logo: agent, label, roles: ["lead"],
-        options: [{ value: "default", label: "Default" }, ...options].map(({ value, label }) =>
-          ({ value, label, efforts: effortsFor(provider, value) })) }];
+        options: offered.map(({ value, label, name = label }) =>
+          ({ value, label, name, efforts: effortsFor(provider, value), ...(earlier.has(value) ? { earlier: true } : {}) })) }];
     });
     return { roles, scope, leadGroups };
   }
@@ -3523,12 +3527,15 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }
     const catalog = leadCatalog(providerHome);
     const view = roleMenus(now, new URLSearchParams(), catalog);
+    // Older terminal clients reject unknown fields, so a client asks for the names without their prices.
+    const names = ctx.url.searchParams.get("names") === "1";
     // The builders for small and for large or risky tasks too: the terminal workbench adds a second builder here.
     const keys = ["plan", "build", "build-light", "build-strong", "review"] as const;
     const roles = keys.map(key => {
       const role = view.roles.find(one => one.key === key)!;
       return { key, label: role.label, current: role.current, words: role.words,
-        choices: role.groups.map(group => ({ provider: group.provider, label: group.label, models: group.options.map(option => ({ value: option.value, label: option.label })) })) };
+        choices: role.groups.map(group => ({ provider: group.provider, label: group.label, models: group.options.map(({ value, label, name = label }) =>
+          ({ value, label, ...(names ? { name } : {}) })) })) };
     });
     const build = rowAt(store, INSTALLATION_SCOPE, { phase: "build", tier: "routine" });
     const presets = (["claude", "codex"] as const).map(agent => ({
@@ -4146,7 +4153,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     });
     if (removed === null) return back("problem", self ? "Enter your Toolroll password to remove your Claude sign-in." : "An instance operator removes someone's Claude sign-in for threads, with their password.");
     const state = signInState();
-    if (state !== null) void tidyFlexibleSignIns(store, state, { now, person }).catch(() => { /* the upkeep deletes it */ });
+    if (state !== null) void detachedWork(() => tidyFlexibleSignIns(store, state, { now, person })).catch(() => { /* the upkeep deletes it */ });
     // Their running threads were stopped on the record in the removal's own transaction; each console stops the agents it
     // holds on its next upkeep tick (a few seconds) and keeps trying until each exit is verified.
     const stopping = removed.ended.threads.length;
@@ -5551,7 +5558,7 @@ function buildKnowledgeViewData(
   };
 }
 
-function buildLearningViewData(store: Store, evidenceRoot: string, repo: string, actor: string, repoName: string, before: number): LearningViewData {
+function buildLearningViewData(store: Store, evidenceRoot: string, repo: string, actor: string, repoName: string, before: number, now: Date): LearningViewData {
   const view = learningView(store, evidenceRoot, repo, actor, before);
   return {
     repo,
@@ -5559,6 +5566,10 @@ function buildLearningViewData(store: Store, evidenceRoot: string, repo: string,
     identity: view.identity,
     revision: view.revision,
     paused: !view.enabled,
+    learned: learnedLessons(store, repo, view.accepted, now, true, actor).map(one => ({
+      id: one.id, version: one.version, sha: one.sha, rule: one.rule, state: one.state,
+      cases: one.cases.map(at => ({ family: at.family, title: at.title, href: taskHref(at.task), state: at.state })),
+    })),
     lessons: view.lessons.map(l => ({
       id: l.id,
       version: l.version,

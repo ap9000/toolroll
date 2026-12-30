@@ -19,7 +19,8 @@ public struct FeedbackNote: Equatable, Sendable {
     public var fitsDecline: Bool { count <= Self.declineLimit }
     public var tooLong: Bool { count > Self.limit }
     public var canSend: Bool { count > 0 && !tooLong }
-    public var status: String {
+    public var status: String? {
+        guard count >= Self.limit * 9 / 10 else { return nil }
         let used = "\(count.formatted()) of \(Self.limit.formatted()) characters"
         return tooLong ? "\(used). Shorten the note." : used
     }

@@ -1,3 +1,4 @@
+import { detachedWork } from "../remote-run.js";
 import { CLAUDE_EFFORTS } from "../claude-efforts.js";
 import { COMPUTER_ACCESS } from "../launch-access.js";
 import { personEnv } from "../program-folders.js";
@@ -129,11 +130,11 @@ async function startLocked(store: Store, input: FlexibleTurnStartInput): Promise
     if (!spec.ok) throw new Error(spec.message);
     return skillsDir === null ? spec.spec.env : { ...spec.spec.env, TOOLROLL_SKILLS_DIR: skillsDir };
   };
-  const spawned = await flexibleThreadSpawn(store, { id: turn.thread, network, storage: input.storage, proxyEnv: input.network.proxyEnv, agentEnvFor, launch: { provider: turn.provider, level: turn.level, turn: turn.id, holder: input.holder }, beforeOpen: () => stillMayStart(store, turn.id, input.holder) }, agent.spec.file, agent.spec.args, platform, input.seams ?? {});
+  const spawned = await detachedWork(() => flexibleThreadSpawn(store, { id: turn.thread, network, storage: input.storage, proxyEnv: input.network.proxyEnv, agentEnvFor, launch: { provider: turn.provider, level: turn.level, turn: turn.id, holder: input.holder }, beforeOpen: () => stillMayStart(store, turn.id, input.holder) }, agent.spec.file, agent.spec.args, platform, input.seams ?? {}));
   const issued = endpoint as FlexibleRelayEndpoint | null;
   if (!spawned.ok) { issued?.revoke(); endTurn(`the agent didn't start: ${spawned.message}`); return spawned; }
   onLaunchStopped(spawned.launchId, input.network.close); if (issued !== null) onLaunchStopped(spawned.launchId, issued.revoke);
-  const stopWatching = watchLaunch(store, spawned.launchId, fenced.paths.folder, input.seams?.io), launchId = spawned.launchId;
+  const stopWatching = detachedWork(() => watchLaunch(store, spawned.launchId, fenced.paths.folder, input.seams?.io)), launchId = spawned.launchId;
   spawned.child.once("exit", () => {
     void stopFlexibleThreadAgent(store, { id: turn.thread, reason: "its agent exited", expect: { launch: launchId, holder: input.holder }, ...(input.seams?.io === undefined ? {} : { io: input.seams.io }) })
       .then(s => { input.seams?.exitSettled?.(launchId, s); }, () => { input.seams?.exitSettled?.(launchId, null); });
@@ -870,7 +871,7 @@ export function createCodexCodingProvider(options: { guard?: GuardPaths; cwd?: s
   };
   const emit = (event: CodingProviderEvent) => { for (const l of [...listeners]) { try { l(event); } catch { if (event.kind !== "exit") fail("Codex updates could not be recorded. The session was disconnected; inspect its saved result."); } } };
   const disconnect = (message: string) => { if (disconnected !== null) return; disconnected = new CodingProviderDisconnectedError(message); for (const o of pending.values()) o.reject(disconnected); pending.clear(); incoming.clear(); frameParts = []; frameBytes = 0; emit({ kind: "exit", message }); };
-  const fail = (message: string) => { disconnect(message); void close().catch(() => {}); };
+  const fail = (message: string) => { disconnect(message); void detachedWork(close).catch(() => {}); };
   function write(message: Record<string, unknown>): void {
     if (disconnected !== null) throw disconnected; if (closing || child?.stdin == null || child.stdin.destroyed) throw new CodingProviderDisconnectedError();
     let line: string; try { line = `${JSON.stringify(message)}\n`; } catch { throw new CodingProviderRequestError(-32602, "Codex request must contain JSON-serializable values."); }

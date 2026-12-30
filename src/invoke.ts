@@ -1292,8 +1292,10 @@ export async function invokeAgent(
           diagnostic: "Claude needs you to sign in again." };
       }
       if (!token || childOmitEnv.includes("CLAUDE_CODE_OAUTH_TOKEN")) {
-        return { kind: "refused", reason: "provider-init", providerVersion: attested?.version ?? null,
-          diagnostic: "Toolroll couldn’t read your Claude sign-in from Keychain." };
+        const diagnostic = "Toolroll couldn’t read your Claude sign-in from Keychain.";
+        // Kept on the run: its reason code alone can't say why the agent never started (engine-reads.ts neverStartedWhy).
+        store.recordOutcomeFacts(runId, { handoff: diagnostic });
+        return { kind: "refused", reason: "provider-init", providerVersion: attested?.version ?? null, diagnostic };
       }
       childOmitEnv.push("CLAUDE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
         "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY");
@@ -2732,6 +2734,8 @@ type ClaudeTokenOptions = {
   read?: (service: string, readOpts?: { timeoutMs?: number; signal?: AbortSignal }) => string | null | Promise<string | null>;
 };
 
+/** Set only in a scripted journey's own processes (scripts/fixtures/claude-sign-in.mjs). */
+const STAND_IN_SIGN_IN = Symbol.for("toolroll.test.claude-sign-in");
 const RENEWAL_KEY = "renew:claude:subscription";
 const RENEWAL_COOLDOWN_MS = 60_000;
 type TokenRead = ClaudeTokenOptions & { signal: AbortSignal; clock: () => Date };
@@ -2768,7 +2772,10 @@ async function readClaudeToken(options: TokenRead, generation?: number): Promise
   if (options.signal?.aborted === true) return null;
   if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
   const keychain = (options.platform ?? process.platform) === "darwin";
-  if (options.read === undefined && options.binary === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return null;
+  if (options.read === undefined && options.binary === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") {
+    const standIn = (globalThis as Record<symbol, unknown>)[STAND_IN_SIGN_IN];
+    return typeof standIn === "string" ? readClaudeToken({ ...options, read: () => standIn }) : null;
+  }
   const entry = KEYCHAIN_SIGN_INS.find(one => one.env === "CLAUDE_CODE_OAUTH_TOKEN")!;
   const readOpts = {
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),

@@ -12,6 +12,8 @@ import { setOwnerMode } from "../owner-mode.js";
 import { run as execRun } from "../exec.js";
 import { revokePairedDeviceRecord, getPasskeyChallenge } from "./store.js";
 import type { PublishExec } from "../publish.js";
+import type { DecideDeckRead } from "../decide-deck-types.js";
+import { createCompanionReads } from "./reads.js";
 import { quickVerifyKey } from "../check-levels.js";
 import { phoneFinishOf } from "./finish.js";
 import { DEVICE_1, DEVICE_2, REPO, createSimulatedPasskey, buildAssertionPayload, evidenceRoot, store, now, principal, actions, runtime, alexToken, pairDevice, enrollKey, seedReviewableResult, seedPullRequest, userHandle, accepted, mainHead } from "../../test/gate2-world.js";
@@ -97,6 +99,56 @@ describe("Finish from the phone: Open pull request, Land, Merge", () => {
     await restricted(pub.task, pub.runId, publish);
     expect(store.publicationForRun(pub.runId)).toBeNull();
     expect(await publish()).toMatchObject({ published: true });
+  });
+
+  test("a pull request that can merge now is a decision card, bound to its commit; an unlocked phone swipes only ordinary work", async () => {
+    const reads = createCompanionReads({ runtime: { ...runtime, workAccess: () => ({ principal: "operator", repos: null, includeUnplaced: true, viewer: null }) },
+      readWorkRows: async () => null, workspaceLabel: () => "Studio Mac", toolrollVersion: "0.9.266" });
+    const cards = async () => (await reads.decideDeck!(principal, {}) as DecideDeckRead).cards.filter(card => card.kind === "merge");
+    const { runId, headSha } = seedReviewableResult("t-merge-card");
+    seedPullRequest("t-merge-card", runId, headSha);
+    const publication = store.publicationForRun(runId)!;
+    expect(await cards(), "its checks haven't passed").toEqual([]);
+    store.recordPublicationCheckState(publication.id, "passing", now);
+    const main = { actKind: "merge", label: "Merge", taskId: "t-merge-card", runId, digest: headSha, source: "main" };
+    expect(await cards()).toMatchObject([{ chip: "Ready to merge", familyStamp: expect.any(String), size: "1 file, +1 −1", swipeAllowed: false, blockCode: "auth-required", mainChoice: { ...main, opensPrompt: "passkey" } }]);
+
+    const key = createSimulatedPasskey();
+    await enrollKey(key);
+    const unlock = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
+    await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
+    expect(await cards()).toMatchObject([{ swipeAllowed: true, mainChoice: { ...main, opensPrompt: "none" }, otherChoices: [{ actKind: "send-back-result", opensPrompt: "note", runId }] }]);
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", now);
+    expect(await cards()).toMatchObject([{ swipeAllowed: false, mainChoice: { opensPrompt: "passkey" } }]);
+    store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: [] }, "alex", now);
+
+    // Waiting for its full check (only "merge anyway" would do), merging already, or merging by itself: no card.
+    const check = store.handle.prepare("UPDATE run_check SET status = ? WHERE run = ?");
+    check.run("failed", runId);
+    expect(await cards()).toEqual([]);
+    check.run("passed", runId);
+    expect(await cards()).toHaveLength(1);
+    store.handle.prepare("UPDATE publication_grant SET merge_when_green = 1").run();
+    expect(await cards()).toEqual([]);
+    store.handle.prepare("UPDATE publication_grant SET merge_when_green = 0").run();
+    store.handle.prepare("INSERT INTO merge_in_flight (publication, task_ref, token, by, at) VALUES (?, ?, 'x', 'alex', ?)").run(publication.id, publication.taskRef, now.toISOString());
+    expect(await cards()).toEqual([]);
+    store.handle.prepare("DELETE FROM merge_in_flight").run();
+    expect(await cards()).toHaveLength(1);
+
+    // What the merge itself refuses is no card either.
+    const never = async (why: string, make: string, undo: string) => {
+      store.handle.exec(make);
+      expect(await cards(), why).toEqual([]);
+      store.handle.exec(undo);
+      expect(await cards(), why).toHaveLength(1);
+    };
+    await never("the project publishes to another repository now", "UPDATE publication_grant SET github_repo = github_repo || '-moved'", "UPDATE publication_grant SET github_repo = replace(github_repo, '-moved', '')");
+    store.holdOwned({ taskRef: publication.taskRef, ownerKind: "operator", ownerId: "project-delete:1", reason: "Deleting the project", until: null }, now);
+    expect(await cards(), "its project is being deleted").toEqual([]);
+    store.handle.exec("DELETE FROM hold");
+    await never("a release approved it by itself", "UPDATE task_scope SET approval_basis = 'auto-green' WHERE task_id = 't-merge-card'", "UPDATE task_scope SET approval_basis = NULL WHERE task_id = 't-merge-card'");
+    await never("a Flexible Ship merges it", "UPDATE task_ref SET filed_via = 'flexible:x' WHERE external_id = 't-merge-card'", "UPDATE task_ref SET filed_via = NULL WHERE external_id = 't-merge-card'");
   });
 
   test("in Secure mode a landing that writes the project folder, its recovery and its undo need the passkey each time; in Fast an unlocked phone is enough", async () => {

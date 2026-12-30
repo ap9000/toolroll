@@ -372,6 +372,8 @@ export const workRowsSchema = z.object({
   project: z.string().nullable(),
   projectName: z.string(),
   needsCount: z.number().int(),
+  /** Pull requests this person can merge now, each a card on their iPhone. Beside `needsCount` and `forYou.count`, which leave them out. */
+  readyMerges: z.number().int().positive().optional(),
   /** Linked tasks as one item; absent when none are linked. */
   forYou: forYouSchema.optional(),
   /** The list's own groups in order (null: one plain list). */
@@ -466,7 +468,15 @@ export const stepCardSchema = z.object({
 
 /** `GET /t/<task>/steps`: the task page's stepper rows (workspace-ui.ts stepRowsOf over the same road) with who ran
  * each step, when, and what it cost; `cards` is null when the task has no road (cancelled, or no status yet). */
+/** One of the Lead's cards to an agent (lead-sent.ts LeadSent). */
+export const leadSentSchema = z.object({
+  act: z.enum(["told", "asked", "stopped", "new"]), name: z.string(), provider: z.string(), task: z.string(), text: z.string(), status: z.string(),
+  alert: z.literal(true).optional(), by: z.string(), readAt: z.string().optional(), why: z.string().optional(), again: z.literal(true).optional(),
+  answer: z.object({ asked: z.string(), from: z.string(), was: z.string().optional(), change: z.literal(true).optional(), sendBack: z.string().optional() }).optional(),
+});
 export const stepCardsSchema = z.object({
+  /** The agent's questions the Lead answered from what the person had settled, newest first. `card` names one to change it. */
+  leadAnswers: z.array(z.object({ card: z.number().int(), sent: leadSentSchema })).optional(),
   recovery: z.object({
     kind: z.enum(["archive", "scope", "plan", "finding", "initial", "retry", "unlink", "recheck", "resume", "reply", "unhold", "place", "route"]),
     choices: z.array(z.object({ id: z.string(), label: z.string() })).optional(),
@@ -605,6 +615,15 @@ export const stepCardsSchema = z.object({
   /** Present when this task was moved to the Roadmap (read-only on Mac/iOS). Absent otherwise. */
   movedToRoadmap: z.object({ itemId: z.string(), itemTitle: z.string().nullable(), by: z.string(), reason: z.string(), at: iso }).nullable().optional(),
   room: z.string(),
+  finish: z.object({
+    step: z.string(), canAct: z.boolean(), accepted: z.boolean().optional(), run: z.number().int().optional(),
+    receipt: z.string().optional(), target: z.string().optional(), pr: z.number().int().nullable().optional(),
+    url: z.string().nullable().optional(), state: z.string().optional(), label: z.string().optional(), detail: z.string().optional(),
+    method: z.string().optional(), base: z.string().nullable().optional(), canMerge: z.boolean().optional(),
+    anyway: z.string().nullable().optional(), mergeCommit: z.string().nullable().optional(), branch: z.string().nullable().optional(),
+    landed: z.string().nullable().optional(), canLand: z.boolean().optional(), canUndo: z.boolean().optional(),
+    kept: z.object({ commit: z.string(), branch: z.string(), command: z.string().nullable() }).nullable().optional(),
+  }).nullable().optional(),
 });
 
 /** `GET /t/<task>/approval`: the approval waiting for this person's yes on a task (a sent-back revision's plan, say), read
@@ -847,7 +866,9 @@ export const modelsReadSchema = z.object({
     /** "provider|model" as the form posts it; "" when not set. */
     current: z.string(),
     words: z.string(),
-    choices: z.array(z.object({ provider: z.string(), label: z.string(), models: z.array(z.object({ value: z.string(), label: z.string() })) })),
+    choices: z.array(z.object({ provider: z.string(), label: z.string(), models: z.array(z.object({ value: z.string(), label: z.string(),
+      /** The model without its price, when the client asked (`names=1`). */
+      name: z.string().optional() })) })),
   })),
   defaultAgent: z.string().nullable(),
   presets: z.array(z.object({ agent: z.string(), name: z.string(), words: z.string(),
@@ -899,6 +920,11 @@ const leadCardPrimarySchema = z.discriminatedUnion("kind", [
 /** One card attached to a Lead reply: either a Toolroll data card (`data: true`, with `card` carrying the validated
  * `ChatCard` blocks) or an actionable proposal (`data: false`, plain-text `lines`, confirmable via POST /chat/proposal/<id>/confirm). */
 export const leadChatCardSchema = z.object({
+  /** The Lead's own crew change, shown as one quiet line. `on`: how the chat still stands, so the person can switch it
+   * back. `task`: the agent it redirected or stopped; `stopped` while that stop still holds. */
+  crew: z.object({ board: z.number().int(), on: z.boolean().optional(), task: z.string().optional(), stopped: z.literal(true).optional() }).optional(),
+  /** What the Lead told, asked or stopped: the agent, its words and where they stand (lead-sent.ts). It replaces the card. */
+  sent: leadSentSchema.optional(),
   setup: setupSnapshot.optional(),
   workflow: z.boolean().optional(),
   workflowDraft: z.object({
@@ -966,6 +992,8 @@ const leadMessageSchema = z.object({
   automatic: z.boolean().optional(),
   /** What the person chose when they sent it; `auto` is a part they left to the Lead. Absent when they chose nothing. */
   setup: taskSetup.optional(),
+  /** The crew this message also went to. */
+  crew: z.object({ board: z.int(), job: z.string() }).optional(),
   id: z.number().int(),
   role: z.enum(["operator", "assistant"]),
   text: z.string(),
@@ -987,7 +1015,7 @@ const leadQueuedSchema = z.object({
  * plain text, validated `ChatCard` blocks, and confirmable proposals — never HTML). Sends go to `POST /chat` and live
  * reply updates arrive on `GET /live?room=<room>` as `event: turn` and `event: change`. */
 const crewPost = z.object({
-  replies:z.int(),activeFiles:z.array(z.string()),
+  replies:z.int(),activeFiles:z.array(z.string()),settled:z.boolean().optional(),
   id:z.int(), board:z.int(), seq:z.int(), kind:CrewKindSchema, body:z.string(), files:z.array(z.string()),
   threadRoot:z.int().nullable(), toLane:z.string().nullable(), at:z.string(),
   author:z.discriminatedUnion("kind",[
@@ -1005,7 +1033,9 @@ export const leadChatSchema = z.object({
     groups:z.array(z.object({board:z.int(),job:z.string(),posts:z.array(crewPost)})),
     running:z.array(z.object({board:z.int(),task:z.string(),run:z.int(),provider:z.string(),title:z.string()})),
     meters:z.array(z.object({board:z.int(),job:z.string(),totalMicrousd:z.int().nullable(),taskMicrousd:z.int().nullable(),chatterMicrousd:z.int().nullable(),
-      contextPercent:z.number().nullable()})),
+      contextPercent:z.number().nullable(),
+      /** This person may send one message to the Lead and this job's agents (`crew` on POST /chat). */
+      everyone:z.literal(true).optional()})),
   }).optional(),
   opening: z.string().optional(),
   version,
@@ -1240,10 +1270,11 @@ export const directChatStepsSchema = z.object({
   next: z.number().int().nullable(),
 });
 
+const turboRequestSchema = z.object({ id:z.number().int(),digest:z.string(),title:z.string(),reason:z.string(),detail:z.string(),hidden:z.boolean(),askedAt:z.string() });
 export const directChatGuardrailsSchema = z.object({
   state: z.enum(["off","on","paused"]), governed: z.boolean(), scopes: z.array(z.object({ id:z.string(),label:z.string() })),
   line:z.string(),note:z.string().nullable(),canPause:z.boolean(),canResume:z.boolean(),autoCount:z.number().int(),
-  pending:z.array(z.object({ id:z.number().int(),digest:z.string(),title:z.string(),reason:z.string(),detail:z.string(),hidden:z.boolean(),askedAt:z.string() })),
+  pending:z.array(turboRequestSchema),
 });
 
 /** What waits in a Direct Chat, in the order it goes out. Sent only when asked for (`?queue=1`): an older client refuses fields it doesn't know. */
@@ -1970,6 +2001,17 @@ const decideCardSchema = z.strictObject({
   alreadyAnswered: z.boolean(),
   hasUnansweredRequiredQuestion: z.boolean(),
   agentQuote: agentReportQuoteSchema.nullable().optional(),
+  seen: z.boolean().optional(),
+  /** Which of its words an agent wrote. The rest are Toolroll's own. */
+  quoted: z.array(z.enum(["title", "summary", "risk"])).optional(),
+  rootId: z.string().optional(),
+  familyStamp: z.string().optional(),
+  provider: z.string().optional(),
+  risk: z.string().max(160).optional(),
+  size: z.string().max(80).optional(),
+  terms: z.string().optional(),
+  passkeyFor: z.string().optional(),
+  request: turboRequestSchema.optional(),
 });
 
 export const roadmapRankedItemSchema = z.strictObject({

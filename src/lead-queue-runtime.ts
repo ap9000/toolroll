@@ -5,6 +5,7 @@
  * and re-checked before every model step. A refusal before admission waits with its words and wakes when what refused
  * it changes; anything after admission is settled from the turn's own record and never sent again.
  */
+import { detachedWork } from "./remote-run.js";
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { taskComposerContext } from "./lead-context.js";
@@ -225,7 +226,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     }
   }
 
-  async function pass(): Promise<void> {
+  const pass = () => detachedWork(drain);
+  async function drain(): Promise<void> {
     if (closed || passing || store.isDemo() || writerRecentlyBusy(store)) return;
     passing = true;
     try {

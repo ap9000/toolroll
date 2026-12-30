@@ -8,6 +8,42 @@ private let remoteFilingReply = #"{"exitCode":0,"stdout":"{\"envelopeVersion\":1
 
 @Suite("ToolrollClient task acts")
 struct ClientRequestTests {
+    @Test("Role menus request model names while retaining the price for Settings")
+    func modelNames() async throws {
+        let server = StubServer { _, _ in
+            .json(200, #"""
+            {"roles":[{"key":"build","label":"Build","choices":[{"provider":"codex","label":"Codex","models":[
+              {"value":"astra","label":"Astra · Pro · $2","name":"Astra · Pro"},{"value":"old","label":"Old · Pro"}]}]}]}
+            """#)
+        }
+        let (local, _) = client(server)
+        let read = try await local.fetchModels()
+        let request = try #require(server.requests.first)
+        #expect(request.path == "/engine/models" && request.query == "reviewSuggestion=1&names=1")
+        let models = try #require(read.roles.first?.choices.first?.models)
+        #expect(models.map { $0.title(showPrices: false) } == ["Astra · Pro", "Old · Pro"])
+        #expect(models.first?.title(showPrices: true) == "Astra · Pro · $2")
+        let legacy = ModelOption(value: "codex|other", label: "Old · Pro · free / $2 per 1M tokens · New")
+        #expect(legacy.title(showPrices: false) == "Old · Pro")
+        #expect(legacy.title(showPrices: true) == legacy.label)
+        let group = ModelChoice(provider: "codex", label: "Codex", models: models + [legacy])
+        #expect(group.titles(showPrices: false) == ["Astra · Pro", "Old · Pro (old)", "Old · Pro (other)"])
+        #expect(group.titles(showPrices: true).last == legacy.label + " (other)")
+        let chat = DirectChatModelOption(provider: AgentChatProvider(rawValue: "openrouter"), id: "old", label: "Old · Pro · $2 / $3 per million")
+        #expect(chat.menuTitle == "Old · Pro")
+    }
+
+    @Test("Standing directions distinguish projects with the same name")
+    func directionScopes() async throws {
+        let server = StubServer { _, _ in
+            .json(200, #"{"scopes":["/a/shop","/b/shop"],"directions":[]}"#)
+        }
+        let (local, _) = client(server)
+        let settings = try await local.directionSettings()
+        #expect(server.requests.first?.query == "options=1")
+        #expect(settings.scopes == ["/a/shop", "/b/shop"])
+    }
+
     @Test("Fast uses the signed-in local session and exact preview")
     func fastApprovals() async throws {
         let server = StubServer { _, _ in
@@ -321,7 +357,7 @@ struct ClientRequestTests {
         let (client, _) = client(server)
         for root in ["t-7", "t-8"] {
             let steps = try await client.fetchSteps(taskId: root)
-            #expect(server.requests.last?.header("x-toolroll-features") == "task.recovery.v1")
+            #expect(server.requests.last?.header("x-toolroll-features") == "task.recovery.v1,task.finish.v1")
             _ = try await client.cancelTask(taskId: steps.task.id, state: try #require(steps.task.state), runId: steps.shownRunForCancel)
         }
         let acts = server.requests.filter { $0.method == "POST" }
@@ -505,6 +541,17 @@ struct ClientRequestTests {
 extension ClientRequestTests {
     @Test("A refusal inside a successful HTTP response does not acknowledge a composer")
     func composerRefusals() async throws {
+        let (crew, _) = self.client(StubServer { _, index in
+            index == 0 ? .refused(403, "This job has finished.") : .refused(409, "This attempt ended.")
+        })
+        let post = try await crew.crewChat(CrewCall("post", board: 7, write: true), project: nil)
+        #expect(post.said == "This job has finished.")
+        var redirect = CrewCall("redirect", board: 7, write: true)
+        redirect.params.task = "tax"
+        redirect.params.run = 4
+        redirect.params.note = "Round the final total"
+        let result = try await crew.crewChat(redirect, project: nil)
+        #expect(result.said == "This attempt ended.")
         let server = StubServer { _, _ in .json(200, #"{"ok":false,"error":"Connection lost."}"#) }
         let (client, _) = client(server)
         await #expect(throws: ToolrollClientError.self) {
@@ -596,6 +643,11 @@ extension ClientRequestTests {
         for _ in 0..<2 {
             await #expect(throws: ToolrollClientError.self) {
                 _ = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")
+            }
+        }
+        for note in ["/secret TEST_KEY example", "ghp_" + String(repeating: "fixture42", count: 4)] {
+            await #expect(throws: ToolrollClientError.self) {
+                _ = try await client.steerTask(taskId: "tax", note: note, liveRun: 9, key: "draft-secret")
             }
         }
         let receipt = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")

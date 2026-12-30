@@ -25,6 +25,7 @@ import { taskWorkSummaryOf } from "./work-summary.js";
 import { WorktreePool } from "./worktree.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { initRepo } from "../test/git-identity.js";
+import { playsAnotherProcess } from "../test/no-programs-in-saves.js";
 import { watchBegins } from "../test/sqlite-lock.js";
 import { OK, T0 } from "../test/tick-kit.js";
 import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
@@ -248,7 +249,7 @@ describe("a claimed task whose start failed goes straight back", () => {
   } as const;
   // Count a save once, even when it probes the lock and retries its transaction several times.
   const tickWithLocks = async (lockAt: (nth: number, ended: number) => string | null): Promise<number> => {
-    const other = new DatabaseSync(db);
+    const other = playsAnotherProcess(new DatabaseSync(db));
     let worker: DatabaseSync | undefined, ended = 0, nth = 0, locks = 0, refused = 0;
     let retrying = false;
     let restore: (() => void) | undefined;
@@ -501,7 +502,7 @@ describe("a claimed task whose start failed goes straight back", () => {
 
   test("a worker that takes the task over while the hand-back looks at its checkout keeps claim and checkout", async () => {
     await ready("scout");
-    const store = openStore(db), other = new DatabaseSync(db);
+    const store = openStore(db), other = playsAnotherProcess(new DatabaseSync(db));
     try {
       const { taken, trees, tree } = await withCheckout(store);
       const look = Reflect.get(trees, "isDirty") as (path: string) => Promise<boolean | null>;
@@ -518,7 +519,7 @@ describe("a claimed task whose start failed goes straight back", () => {
 
   test("an attempt whose host has ended waits for a short lock like any other hand-back", async () => {
     await ready("planner");
-    const store = openStore(db), other = new DatabaseSync(db);
+    const store = openStore(db), other = playsAnotherProcess(new DatabaseSync(db));
     try {
       const { taken, tree } = await withCheckout(store, true);
       other.exec("BEGIN IMMEDIATE");
@@ -533,7 +534,7 @@ describe("a claimed task whose start failed goes straight back", () => {
 
   test("while the worker stops, a hand-back gets past a moment's lock and gives up on one that stays, without looking at the checkout", async () => {
     await ready("scout");
-    const store = openStore(db), other = new DatabaseSync(db);
+    const store = openStore(db), other = playsAnotherProcess(new DatabaseSync(db));
     try {
       const { taken, tree } = await withCheckout(store);
       store.workerShutdown = { handoff: false };

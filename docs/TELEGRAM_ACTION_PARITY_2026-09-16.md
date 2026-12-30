@@ -135,7 +135,7 @@ configuration and pairing. Slack transport tests also use scripted responses.
 | `propose_roadmap_reorder` | direct | Drafts a roadmap-change decision card to reorder a Roadmap item, move it to another column, or change its tier or approval; the queue changes only when a person approves the card. | `roadmap-ranked-queue.test.ts` (HTTP `/engine/roadmap/proposals/reorder` approval and audit) | none |
 | `propose_roadmap_batch` | direct | Drafts a batch decision card to start a set of ranked Roadmap items, optionally onto a release branch; nothing starts until a person approves the card. | `roadmap-ranked-queue.test.ts` (HTTP `/engine/roadmap/batch` approval and audit) | none |
 | `report_harness_problem` | direct | Runs during a turn: records an idempotent Needs-you attention item for a harness problem (credential, missing file, tool failure, sandbox refusal) without blocking the reply. | `harness-problems.test.ts` (Lead tool `report_harness_problem` idempotent Needs-you reporting) | none |
-| `try_stuck_again` | direct | Runs inside an automatic update turn; the reply says what the lead did. | `lead.test.ts` and `lead-unstick.test.ts` (one more try on the same approval, only for stuck work the update named) | none |
+| `try_stuck_again` | direct | Runs inside the person's own reply, never in a project that asks first; the reply says what the lead did. | `lead.test.ts` and `lead-unstick.test.ts` (one more try on the same approval, for stuck work the update named), `lead-follow.test.ts` (in the person's own reply) | none |
 
 ## Shared actions (2026-09-17)
 

@@ -18,27 +18,20 @@ extension AccountSwitchTests {
         try await until("Merge") { screen.press("Merge") }
     }
 
-    @Test("For you changes the Lead model and effort in two clicks")
+    @Test("For you changes the effort for the selected Lead model")
     func homeJourneyModel() async throws {
         let store = WorkbenchStore(demoMode: true)
         store.preferredOrchestrationMode = "lead"
         let screen = Screen(WorkHomeView(store: store))
         defer { screen.close() }
-        var taps = 0
-        try await until("Lead model") { screen.control("lead.model")?.accessibilityPerformPress?() == true }
-        taps += 1
-        try await until("High effort") {
-            for window in NSApp.windows where window.isVisible && window !== screen.window {
-                if screen.control("lead.pick.codex-subscription.gpt-6.3-astra.high", in: window.contentView)?.accessibilityPerformPress?() == true {
-                    return true
-                }
-            }
-            return false
-        }
-        taps += 1
-        try await until("Saved effort") { screen.exposes("GPT-6.3 Astra, High") }
+        let clicks = CountedClicks()
+        try await until("Lead model") { screen.containsIdentifier("lead.model") }
+        try clicks.press(screen, "Lead model")
+        try await until("Effort") { clicks.pressPopover(screen, "lead.effort") }
+        try await until("High") { clicks.pressPopover(screen, "lead.effort.high") }
+        try await until("Saved effort") { screen.exposes("GPT-6.3 Astra, High") && store.sampleLeadEffort == "high" }
         #expect(store.sampleLeadEffort == "high")
-        #expect(taps == 2)
+        #expect(clicks.count == 3)
     }
 
     @Test("For you acts on the displayed item and stays on the front screen", arguments: ["answer", "approve", "terms", "edit", "merge", "stop", "steer", "task"])

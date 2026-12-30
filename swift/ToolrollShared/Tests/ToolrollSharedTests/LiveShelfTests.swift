@@ -21,12 +21,11 @@ final class LiveShelfTests: XCTestCase {
             let next = try XCTUnwrap(Lane(thread: live.thread, run: 7, task: "revision", title: "Build", project: "App", state: "working"))
             XCTAssertEqual(LiveShelfModel([live, next, next, waiting]).agents, [next, live])
             let model = LiveShelfModel([live, waiting], fallback: [duplicate])
-            XCTAssertEqual(model.summary, "1 live · 1 project")
+            XCTAssertEqual(model.summary, "1 live · 1 needs you")
             let only = LiveShelfModel([waiting])
-            XCTAssertEqual(only.summary, "1 waiting")
+            XCTAssertEqual(only.summary, "1 needs you")
             XCTAssertFalse(only.hasLive)
-            XCTAssertEqual(model.needsYou, seen != true)
-            XCTAssertEqual(model.spokenSummary.contains("needs you"), seen != true)
+            XCTAssertTrue(model.needsYou)
             XCTAssertEqual(model.projects.first?.id, "App")
             let shop = try XCTUnwrap(model.projects.first { $0.id == "Shop" })
             XCTAssertEqual(shop.detail, seen == true ? "Review the plan" : "Needs you")
@@ -84,10 +83,10 @@ final class LiveShelfTests: XCTestCase {
         XCTAssertEqual(project.subheading, project.detail)
     }
 
-    func testOnlyLiveProjectsCountTowardTheSummary() {
+    func testTheSummaryCountsLiveWorkAndWhatWaits() {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let model = LiveShelfModel.demo(start: now)
-        XCTAssertEqual(model.summary, "3 live · 2 projects")
+        XCTAssertEqual(model.summary, "3 live · 1 needs you")
         XCTAssertEqual(model.projects.map(\.id), ["toolroll", "cadence", "agent-clubhouse"])
         let first = model.projects[0].lane(nil)
         XCTAssertEqual(first.progress, "4/6 steps")
@@ -117,16 +116,40 @@ final class LiveShelfTests: XCTestCase {
         XCTAssertEqual(selection.projects(in: refresh).map(\.id), ["B", "A"])
     }
 
-    func testAShelfThatRestsClosedStaysClosedWhenWorkReturns() throws {
+    func testTheShelfStartsClosedAndOnlyThePersonOpensIt() throws {
         let lane = try XCTUnwrap(Lane(thread: .direct("a"), title: "A", project: "A", state: "working"))
-        var page = LiveShelfModel.Selection(expanded: false, resting: false)
-        page.reconcile(LiveShelfModel([]))
-        page.reconcile(LiveShelfModel([lane]))
-        XCTAssertFalse(page.expanded)
-        var shared = LiveShelfModel.Selection()
-        shared.back()
-        shared.reconcile(LiveShelfModel([]))
-        XCTAssertTrue(shared.expanded)
+        let more = try XCTUnwrap(Lane(thread: .direct("b"), title: "B", project: "B", state: "working"))
+        let ask = try XCTUnwrap(Lane(thread: .direct("c"), title: "C", project: "C"))
+        let moments = [[], [lane], [lane, more], [lane, more, ask], [ask], [], [lane]].map { LiveShelfModel($0) }
+        for open in [false, true] {
+            var shelf = LiveShelfModel.Selection()
+            XCTAssertFalse(shelf.expanded)
+            shelf.expanded = open
+            for moment in moments {
+                shelf.reconcile(moment)
+                XCTAssertEqual(shelf.expanded, open)
+            }
+        }
+    }
+
+    func testTheClosedRowSaysInWordsWhatWaits() throws {
+        let live = try XCTUnwrap(Lane(thread: .direct("a"), title: "A", project: "A", state: "working"))
+        let new = try ["b", "c"].map { try XCTUnwrap(Lane(thread: .direct($0), title: $0, project: "B")) }
+        let seen = try XCTUnwrap(Lane(thread: .direct("d"), title: "D", project: "D", seen: true))
+        for (lanes, words) in [([live], "1 live · 1 project"), ([live, new[0]], "1 live · 1 needs you"), ([live, seen] + new, "1 live · 3 need you"),
+                               ([live, seen], "1 live · 1 needs you"), ([new[0]], "1 needs you"), ([seen], "1 needs you")] {
+            XCTAssertEqual(LiveShelfModel(lanes).summary, words)
+        }
+    }
+
+    func testTheLastChoiceIsKeptOnTheDevice() throws {
+        let name = "shelf-" + UUID().uuidString, defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        XCTAssertFalse(ShelfMemory(defaults).open)
+        for open in [true, false] {
+            ShelfMemory(defaults).open = open
+            XCTAssertEqual(ShelfMemory(try XCTUnwrap(UserDefaults(suiteName: name))).open, open)
+        }
     }
 
     func testEndedAndIdleLanesNeverStartAClock() throws {

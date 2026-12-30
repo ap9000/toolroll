@@ -7,6 +7,7 @@
  * the app's alone: it is bound to its own panel, and it leaves nothing behind when the page is replaced.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { SEND_BACK_NOTE } from "../send-back-note.js";
 import { resultWork } from "./result.js";
 
 const ORIGIN = "http://127.0.0.1:4999";
@@ -586,5 +587,17 @@ describe("the app's own: bound to its page, gone with it", () => {
     expect(field("image").value).toBe("not json");
     expect($<HTMLImageElement>("[data-feedback-image] img").hidden).toBe(true);
     expect($("[data-feedback-image] figcaption").textContent).toBe("This screenshot is unavailable. Restore it or remove it from your feedback.");
+  });
+
+  test("an answer handed over for this result opens the form with it once, as text the page filled in", () => {
+    const note = 'New answer to your question "parser": The old one.';
+    document.body.innerHTML = PAGE();
+    const task = $("[data-result-task]").getAttribute("data-result-task")!;
+    sessionStorage.setItem(SEND_BACK_NOTE + "another", "Not for this one.");
+    sessionStorage.setItem(SEND_BACK_NOTE + task, note);
+    start();
+    expect([shell().open, field("context").value, noteBox().value]).toEqual([true, note, ""]);
+    expect(($("[data-request-changes]") as HTMLButtonElement).disabled).toBe(false);
+    expect([sessionStorage.getItem(SEND_BACK_NOTE + task), sessionStorage.getItem(SEND_BACK_NOTE + "another")]).toEqual([null, "Not for this one."]);
   });
 });

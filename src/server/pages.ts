@@ -1718,7 +1718,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
       ...(row.agentQuote == null ? {} : { agentQuote: row.agentQuote }) });
     const rawById = new Map(metadata.map(one => [one.rootId, one]));
     const body: WorkRows = {
-      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(built.rows.alertBadge === undefined ? {} : { alertBadge: built.rows.alertBadge }), ...(view.forYou === undefined ? {} : { forYou: { ...view.forYou, groups: view.forYou.groups.map(group => ({ ...agent(group.id), ...group })) } }), groups: list.groups,
+      version: ENGINE_API_VERSION, project: view.project, projectName: view.projectName, needsCount: view.needsCount, ...(built.rows.alertBadge === undefined ? {} : { alertBadge: built.rows.alertBadge }), ...(built.rows.readyMerges > 0 ? { readyMerges: built.rows.readyMerges } : {}), ...(view.forYou === undefined ? {} : { forYou: { ...view.forYou, groups: view.forYou.groups.map(group => ({ ...agent(group.id), ...group })) } }), groups: list.groups,
       rows: list.rows.map(row => {
         const raw = rawById.get(row.id);
         const seen = raw?.seen;

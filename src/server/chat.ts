@@ -1,3 +1,4 @@
+import { detachedWork, programSender } from "../remote-run.js";
 import { readSetup } from "../task-setup.js";
 import { leadCatalog, effortProblem } from "../lead-effort.js";
 import { dispatchDirectCard } from "../direct-chat-card.js";
@@ -99,6 +100,7 @@ import { chatMoney } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
 import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,jsonBodyOf,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
 import { phoneCrew } from "../crew/phone.js";
+import { CrewShareError, shareWithCrew, takesEveryone } from "../crew/everyone.js";
 import { crewRequests, type CrewRequest } from "../crew/wire.js";
 import { EngineError, refuse as refuseCrew } from "../engine-service.js";
 import { rereadBrowser } from "./live.js";
@@ -1164,6 +1166,12 @@ export function createChatHandlers(
     if (problem || body.getAll("planning").length > 1 || body.getAll("communication").length > 1)
       return said(400, problem ?? "Choose one setup.");
     const rawMessage = (body.get("message") ?? "").trim();
+    // One message for the Lead and every agent of a job's crew (crew/everyone.ts). Words only.
+    const crewValue = body.get("crew");
+    const crew = crewValue === null ? null : /^[1-9]\d{0,14}$/.test(crewValue) && body.getAll("crew").length === 1 ? Number(crewValue) : undefined;
+    if (crew === undefined || crew !== null && (hasAttachments || setup || rawMessage === "")) return said(400, "Files and task setup go to the Lead only.");
+    // A program's token never writes to a crew as the person.
+    if (crew !== null && who.via !== "cookie") return said(403, "Messages to a crew are sent by a signed-in person.");
     const effectiveMessage = rawMessage === "" && hasAttachments ? ATTACHMENTS_ONLY_MESSAGE : rawMessage;
     const resultValue = body.get("result");
     const viewedRun = resultValue === null ? null : /^[0-9]{1,15}$/.test(resultValue) ? store.getRun(Number(resultValue)) : null;
@@ -1247,9 +1255,13 @@ export function createChatHandlers(
         : chatProject !== null ? { project: chatProject } : null;
       // The images and uploaded attachments sent with it wait with it (kept beside the database as the message's
       // attachments; the queue gives them to its turn), exactly as they go with a message that runs now.
-      const queueContext = setup ? { ...scopeContext, setup } : scopeContext;
-      const queueIt = () => runtime.personalQueue.queue.sendOrQueue({ approver: who.name, approverGeneration: principal.generation, session: leadSession.id,
-        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: rawMessage, requestId, context: queueContext,
+      const mayUse = (repo: string) => visible(repo) && leadPrincipal(who)?.repos.includes(repo) === true;
+      if (crew !== null && !takesEveryone(store, who.name, crew, opened.thread.id, false, mayUse) && store.leadRequestReceipt(leadSession.id, requestId) === null) return said(409, "This job's crew chat isn't open any more. Send your message to the Lead.", leadSession.id);
+      const sent = setup || crew !== null ? { ...scopeContext, ...(setup && { setup }), ...(crew !== null && { crew }) } : scopeContext;
+      const queueContext = who.via === "cookie" ? sent : { ...sent, token: true as const };
+      const sender = programSender();
+      const queueIt = () => runtime.personalQueue.queue.sendOrQueue({ sender, approver: who.name, approverGeneration: principal.generation, session: leadSession.id,
+        ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: rawMessage, requestId, context: queueContext, mayUse,
         // A chosen setup is kept with its message, so every device can show it.
         ...(setup ? { enqueue: true } : {}),
         ...(userImages.length > 0 ? { images: userImages } : {}),
@@ -1259,7 +1271,7 @@ export function createChatHandlers(
       if (scanForSecrets(rawMessage).length === 0 && store.leadRequestReceipt(leadSession.id, requestId) === null) {
         let decided: ReturnType<typeof queueIt>;
         try { decided = queueIt(); }
-        catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
+        catch (err) { return said(400, err instanceof AttachmentError || err instanceof CrewShareError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
         if (decided.kind === "conflict") return said(409, "This message was already sent with different words. Reload the conversation to see it.", leadSession.id);
         if (decided.kind === "full") return said(409, decided.message, leadSession.id);
         if (decided.kind === "queued") {
@@ -1287,7 +1299,7 @@ export function createChatHandlers(
       const canActLocally = who.via === "cookie" && viewAllowed(request, who);
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
       const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
-      void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, codexHome: join(runtime.providerHome, ".codex"), message: effectiveMessage, queueContext,
+      void freshFacts.run(null, () => detachedWork(() => runLeadTurn({ sender, store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, codexHome: join(runtime.providerHome, ".codex"), message: effectiveMessage, queueContext,
         revalidate: async () => leadPrincipal(who)?.ceilingDigest === principal.ceilingDigest
           ? { ok: true } : { ok: false, reason: "projects-changed" },
         ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
@@ -1296,12 +1308,13 @@ export function createChatHandlers(
         ...(files !== null ? { attachments: files } : {}),
         onAdmitted: (admitted, messageId) => {
           if (messageId !== undefined) {
+            if (crew !== null) shareWithCrew(store, { id: messageId, text: rawMessage, account: who.name, board: crew, thread: opened.thread.id, phone: false, mayUse }, clock());
             if (attachmentIds.length > 0) attachConsoleReady(store, who.name, attachmentIds, messageId, opened.thread.id, clock());
             if (userImages.length > 0 && files !== null) attachConsoleImages(store, files, { account: who.name, message: messageId, thread: opened.thread.id, images: userImages }, clock());
           }
           onProgress = beginLiveTurn(opened.thread.id, liveShape, false, admitted);
           finishAdmission({ queued: false });
-        }, onProgress: event => onProgress?.(event), channel: "console", requestId,
+        }, onProgress: event => onProgress?.(event), channel: "console", requestId, person: who.via === "cookie",
         // The workbench's look and safe reversible local actions are this computer's person's own: a browser session
         // from this computer, signed in as this computer's local owner, or as the one person of a single-person install.
         ...(canActLocally ? {
@@ -1311,7 +1324,7 @@ export function createChatHandlers(
           ...(extras?.directChatDiff === undefined ? {} : { directChatDiff: extras.directChatDiff }),
           ...(extras?.publishDirectChat === undefined ? {} : { publishDirectChat: extras.publishDirectChat }),
           ...(extras?.sharedBrowser === undefined ? {} : { sharedBrowser: extras.sharedBrowser }),
-        } : {}), ...(focusTask === null && chatProject !== null ? { context: `Current project: ${projectName(chatProject)} (${chatProject}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` } : {}), ...(focusTask === null ? {} : taskComposerContext(focusTask.id, modeContext, viewedRun === null ? null : { run: viewedRun.id, execution: store.externalIdFor(viewedRun.taskRef) })), fetcher: chatFetcher, ...(options.subscriptionChatRunner === undefined ? {} : { subscriptionRunner: options.subscriptionChatRunner }), clock, evidenceRoot }))
+        } : {}), ...(focusTask === null && chatProject !== null ? { context: `Current project: ${projectName(chatProject)} (${chatProject}). Keep this conversation about that project unless the operator explicitly asks to broaden it; use it as the repo for project tools.` } : {}), ...(focusTask === null ? {} : taskComposerContext(focusTask.id, modeContext, viewedRun === null ? null : { run: viewedRun.id, execution: store.externalIdFor(viewedRun.taskRef) })), fetcher: chatFetcher, ...(options.subscriptionChatRunner === undefined ? {} : { subscriptionRunner: options.subscriptionChatRunner }), clock, evidenceRoot })
         .then(outcome => {
           // Lost a race to another turn of this person's between deciding and admission: it waits instead of being refused.
           if (!outcome.ok && "refused" in outcome && (outcome.refused === "concurrent" || outcome.refused === "backlog")) {
@@ -1331,13 +1344,14 @@ export function createChatHandlers(
           ended(outcome.ok);
         })
         .catch(err => {
-          const msg = err instanceof AttachmentError ? err.message : "Lead could not start this message. Try again.";
+          const known = err instanceof AttachmentError || err instanceof CrewShareError;
+          const msg = known ? err.message : "Lead could not start this message. Try again.";
           finishAdmission({ refused: msg });
-          noteForCookie(err instanceof AttachmentError ? err.message : "the turn failed unexpectedly");
+          noteForCookie(known ? err.message : "the turn failed unexpectedly");
           ended(false);
         })
         // A personal turn ended: the next waiting message (this person's or anyone's) may start now.
-        .finally(() => runtime.personalQueue.kick());
+        .finally(() => runtime.personalQueue.kick())));
       if (wantsJson) {
         // Browser clients poll their request receipt. The TUI and engine/chat/send treat this response as acknowledgement.
         const waitForAdmission = mode.forceJson || request.headers["x-toolroll-client"] === "terminal";
@@ -1417,7 +1431,7 @@ export function createChatHandlers(
       const said = LEAD_REFUSAL_COPY[opened.reason];
       return redirect(response, `/chat?said=${encodeURIComponent(said)}`);
     }
-    void runChatTurn(opened.id, who.session, enabled, message, document, turnRepos, reserved);
+    void detachedWork(() => runChatTurn(opened.id, who.session, enabled, message, document, turnRepos, reserved));
     return redirect(response, "/chat#latest");
   }
   const chatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: false, allowBearer: false });
@@ -2203,6 +2217,7 @@ function chatFallbackViewData(data: {
       goal: one.draft.goal,
       outOfScope: one.draft.outOfScope ?? null,
       touches: [...(one.draft.touches ?? [])],
+      doneWhen: one.draft.acceptance.map(line => line.how === null ? line.statement : `${line.statement} (${line.how})`),
       repoName: projectName(one.repoPath),
     })),
     recentTurns: data.recent.map(t => ({

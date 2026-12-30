@@ -15,6 +15,7 @@
  * on the way out, so a conversation opened from a result finds it whichever form the result page had.
  */
 import { replaceAddress } from "../navigate.js";
+import { SEND_BACK_NOTE } from "../send-back-note.js";
 
 export type ResultDeps = { replaceAddress: (url: string) => void; confirm: (text: string) => boolean };
 
@@ -265,6 +266,11 @@ export function resultWork(signal: AbortSignal, deps: ResultDeps = { replaceAddr
     bound = JSON.stringify([saved["note"], saved["path"] || "", saved["line"] || "", saved["image"] || "", ...(saved["context"] ? [saved["context"]] : [])]);
     noteBox?.dispatchEvent(new Event("input"));
   }
+  // An answer the person gave after the agent had finished goes with the note, as text the page filled in.
+  try {
+    const key = SEND_BACK_NOTE + (panel.getAttribute("data-result-version") ?? task), handed = window.sessionStorage.getItem(key);
+    if (handed !== null && handed.length <= 2_000 && contextBox !== null) { window.sessionStorage.removeItem(key); addContext(handed.replace(/\s+/g, " ")); openForm(); noteBox?.dispatchEvent(new Event("input")); }
+  } catch { /* No storage: the person writes it here. */ }
   function save(): void {
     const note = noteBox?.value ?? "", path = pathBox?.value ?? "", line = lineBox?.value ?? "";
     // Bind every payload seen, including FormData sent without a submit event. A changed note, file, line or screenshot

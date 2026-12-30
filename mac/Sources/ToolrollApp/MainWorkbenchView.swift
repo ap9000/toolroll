@@ -200,7 +200,8 @@ public struct MainWorkbenchView: View {
             }
         }
         .task {
-            await store.start()
+            await store.startAtLaunch().value
+            guard !Task.isCancelled else { return }
             #if DEBUG
             DebugTerminalJourney.runIfRequested(store: store)
             if store.activeProfile.isDemo, let requested = store.demoScreen, !store.isSetupOpen {

@@ -3,7 +3,7 @@ import ToolrollShared
 
 private typealias D = DesignTokens
 
-private extension CrewChatModel {
+extension CrewChatModel {
     var shown: Binding<CrewFilter> {
         Binding { self.filter } set: { value in Task { await self.select(value) } }
     }
@@ -33,19 +33,28 @@ private enum ProviderMark: EnvironmentKey {
     static let defaultValue: @MainActor @Sendable (String, CGFloat) -> AnyView? = { _, _ in nil }
 }
 
-private struct CrewFace: View {
+struct CrewFace: View {
     let id: String
     var size: CGFloat = D.space2xl
+    var maximum: CGFloat = .infinity
     @ScaledMetric(relativeTo: .body) private var scale = 1.0
     @Environment(\.providerMark) private var mark
+    @Environment(\.colorScheme) private var scheme
+
+    static func backing(for id: String, scheme: ColorScheme) -> Color? {
+        guard D.brands[LeadModel.logo(for: id)] != nil else { return nil }
+        return scheme == .light ? .white : .black
+    }
 
     var body: some View {
-        let side = (size * scale).rounded()
+        let side = min(maximum, (size * scale).rounded())
         Group {
-            if id != "person" && id != "workflow", let mark = mark(id, side) { mark }
+            if id != "person" && id != "workflow", let mark = mark(id, side) {
+                mark.background(Self.backing(for: id, scheme: scheme) ?? .clear, in: RoundedRectangle(cornerRadius: side / 8))
+            }
             else if id == "lead" { AgentFace(agent: "Lead", status: .fine, size: side, badge: false) }
             else {
-                Image(systemName: id == "person" ? "person.crop.circle" : id == "workflow" ? "arrow.triangle.branch" : "sparkle")
+                Image(systemName: id == "person" ? "person.crop.circle" : id == "workflow" ? "arrow.triangle.branch" : Vocabulary.Symbols.agents)
                     .resizable().scaledToFit().foregroundStyle(D.textSecondaryOpaque)
             }
         }
@@ -54,31 +63,27 @@ private struct CrewFace: View {
     }
 }
 
-/// One line above the conversation: who is working, a way to stop each, and what it has cost.
+/// What belongs to the whole conversation: a message that couldn't be sent, and the crew's sheets. On the Mac, also the pile.
 public struct CrewHeader: View {
     @Bindable var model: CrewChatModel
-    let folded: Bool
-    @Environment(\.dynamicTypeSize) private var size
-    public init(_ model: CrewChatModel, folded: Bool = false) { self.model = model; self.folded = folded }
+    private let handlesEscape: Bool
 
-    #if os(macOS)
-    private var shown: Bool { model.active || model.canWrite && model.jobs.contains { $0.finished != true } }
-    #else
-    private var shown: Bool { model.active && !folded }
-    #endif
+    public init(_ model: CrewChatModel, handlesEscape: Bool = true) {
+        self.model = model
+        self.handlesEscape = handlesEscape
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if shown {
-                HStack(spacing: D.spaceSm) {
-                    if model.active { agents }
-                    Spacer(minLength: 0)
-                    notice
-                    menu.layoutPriority(1)
-                }
-                .frame(minHeight: D.targetTouch)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("crew.viewport")
+            #if os(macOS)
+            if model.active || model.canWrite && model.jobs.contains(where: { $0.finished != true }) {
+                CrewBar(model: model, handlesEscape: handlesEscape)
+            }
+            #else
+            if model.active && model.agents.isEmpty { CrewCost(model: model) }
+            #endif
+            if model.fanned, let notice = model.notice {
+                Text(verbatim: notice).font(D.typeCallout).accessibilityIdentifier("crew.notice")
             }
             if model.composer == nil && model.failure != nil {
                 SendFailure(model: model).padding(.bottom, D.spaceSm)
@@ -86,10 +91,10 @@ public struct CrewHeader: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         #if os(macOS)
-        .sheet(item: $model.composer) { draft in CrewComposer(model: model, draft: draft) }
+        .sheet(item: Binding(get: { model.composer }, set: { model.compose($0) })) { draft in CrewComposer(model: model, draft: draft) }
         #else
         .sheet(item: Binding(get: { model.thread == nil ? model.composer : nil },
-                             set: { if model.thread == nil { model.composer = $0 } })) { draft in
+                             set: { if model.thread == nil { model.compose($0) } })) { draft in
             CrewComposer(model: model, draft: draft)
         }
         .sheet(isPresented: Binding(get: { model.thread != nil }, set: { if !$0 { model.closeThread() } })) {
@@ -103,92 +108,9 @@ public struct CrewHeader: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Done") { model.closeThread() }.accessibilityIdentifier("crew.close") }
             }
-            .sheet(item: $model.composer) { draft in CrewComposer(model: model, draft: draft) }
+            .sheet(item: Binding(get: { model.composer }, set: { model.compose($0) })) { draft in CrewComposer(model: model, draft: draft) }
         }
         #endif
-    }
-
-    @ViewBuilder private var agents: some View {
-        if model.offline {
-            Label("Offline", systemImage: "wifi.slash").font(D.typeCallout).foregroundStyle(D.textSecondaryOpaque)
-            Button("Try again") { Task { await model.reload() } }.font(D.typeCallout)
-                .frame(minHeight: D.targetTouch).contentShape(Rectangle())
-        } else if model.agents.isEmpty {
-            if !model.jobs.isEmpty {
-                Text(model.jobs.allSatisfy { $0.finished == true } ? "Finished" : "No one is working").font(D.typeCallout)
-                    .foregroundStyle(D.textSecondaryOpaque)
-            }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                crowd
-                HStack(spacing: 0) {
-                    ScrollView(.horizontal, showsIndicators: false) { crowd.padding(.trailing, D.spaceXl) }
-                        .mask {
-                            HStack(spacing: 0) {
-                                Color.black
-                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: D.spaceXl)
-                            }
-                        }
-                    // Only a line that goes on past the edge says so.
-                    Image(systemName: "chevron.right").font(D.typeCaption.weight(.semibold)).foregroundStyle(D.textTertiary)
-                        .padding(.leading, D.spaceXs).accessibilityHidden(true)
-                }
-            }
-        }
-    }
-
-    private var crowd: some View {
-        HStack(spacing: D.spaceSm) {
-            ForEach(model.agents, id: \.run) { RunningAgent(model: model, agent: $0) }
-        }
-    }
-
-    /// Beside the menu, never in its place: the menu holds a Stop for every agent.
-    @ViewBuilder private var notice: some View {
-        if let notice = model.notice {
-            Text(notice).font(D.typeFootnote).foregroundStyle(D.textSecondaryOpaque)
-                .lineLimit(size.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.trailing).layoutPriority(1)
-                .accessibilityIdentifier("crew.notice")
-                .task(id: notice) { try? await Task.sleep(for: .seconds(3)); if !Task.isCancelled { model.noticeRead() } }
-        }
-    }
-
-    @ViewBuilder private var menu: some View {
-        if model.active {
-            Menu {
-                Section("Crew spend") {
-                    Text(model.spend)
-                    ForEach(model.costs, id: \.self) { Text($0) }
-                }
-                if model.agents.contains(where: { model.writable($0.board) }) {
-                    Section {
-                        ForEach(model.agents, id: \.run) { agent in
-                            if model.writable(agent.board) {
-                                Button("Stop \(model.label(agent))", role: .destructive) { model.stop(agent) }
-                            }
-                        }
-                    }
-                }
-                #if os(macOS)
-                CrewMenu(model)
-                #endif
-            } label: {
-                Text(model.knowsSpend ? model.spend : "Cost").font(D.typeCallout).monospacedDigit()
-                    .foregroundStyle(D.textSecondaryOpaque).fixedSize()
-                    .frame(minWidth: D.targetTouch, minHeight: D.targetTouch, alignment: .trailing).contentShape(Rectangle())
-            }
-            #if os(macOS)
-            .menuStyle(.borderlessButton).fixedSize()
-            #endif
-            .accessibilityLabel("Crew spend, \(model.spend)")
-            .accessibilityIdentifier("crew.cost")
-        } else {
-            Menu { CrewMenu(model) } label: { Label("Crew chat", systemImage: "person.2").font(D.typeCallout) }
-                #if os(macOS)
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                #endif
-                .accessibilityIdentifier("crew.options")
-        }
     }
 }
 
@@ -198,6 +120,9 @@ public struct CrewMenu: View {
     public init(_ model: CrewChatModel) { self.model = model }
 
     public var body: some View {
+        if model.active && model.offline {
+            Button("Try again", systemImage: "arrow.clockwise") { Task { await model.reload() } }
+        }
         if model.active {
             Picker("Show", selection: model.shown) {
                 ForEach(CrewFilter.allCases, id: \.self) { Text($0 == .all ? "All messages" : $0.rawValue).tag($0) }
@@ -210,7 +135,7 @@ public struct CrewMenu: View {
                     Section(job.name) {
                         if let board = job.board, job.enabled == true {
                             Button("Message crew", systemImage: "bubble.left") {
-                                model.composer = CrewDraft(title: job.name, request: CrewCall("post", board: board, write: true))
+                                model.compose(CrewDraft(title: job.name, request: CrewCall("post", board: board, write: true)))
                             }
                         }
                         Button(job.enabled == true ? "Turn off crew chat" : "Turn on crew chat",
@@ -230,32 +155,67 @@ public struct CrewMenu: View {
     }
 }
 
-private struct RunningAgent: View {
-    let model: CrewChatModel
-    let agent: LeadCrewTask
-    @Environment(\.dynamicTypeSize) private var size
+/// What the Lead changed in a job's crew by itself. It reads as a line of the chat, and the person undoes it here.
+public struct CrewChangeLine: View {
+    private let words: String
+    private let change: LeadCrewChange
+    private let open: ((String) -> Void)?
+    @Environment(CrewChatModel.self) private var model: CrewChatModel?
 
-    var body: some View {
-        HStack(spacing: D.spaceXs) {
-            CrewFace(id: agent.provider, size: D.spaceXl)
-            Text(model.label(agent)).font(D.typeCallout.weight(.medium)).lineLimit(1).fixedSize()
-                .accessibilityLabel("\(crewName(agent.provider)), working on \(agent.title)")
-            if model.writable(agent.board) {
-                Button(role: .destructive) { model.stop(agent) } label: {
-                    Image(systemName: "stop.circle").foregroundStyle(D.textSecondaryOpaque)
-                        .frame(minWidth: D.targetTouch, minHeight: D.targetTouch).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, size.isAccessibilitySize ? 0 : -D.spaceSm)
-                .help("Stop \(crewName(agent.provider))")
-                .accessibilityLabel("Stop \(crewName(agent.provider)), \(agent.title)")
-                .accessibilityIdentifier("crew.stop.\(agent.run)")
-                .disabled(model.sending)
-            }
+    public init(_ words: String, change: LeadCrewChange, open: ((String) -> Void)?) {
+        self.words = words
+        self.change = change
+        self.open = open
+    }
+
+    public var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: D.spaceSm) { label; action }.fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading, spacing: 0) { label; action }
         }
-        .frame(minHeight: D.targetTouch)
-        .padding(.trailing, model.writable(agent.board) ? 0 : D.spaceSm)
-        .help(agent.title)
+        .font(D.typeFootnote)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+    }
+
+    private var label: some View {
+        Label { Text(verbatim: words) } icon: { Image(systemName: symbol).accessibilityHidden(true) }
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var symbol: String {
+        if change.task != nil { return "arrow.turn.down.right" }
+        return change.on == false ? "person.2.slash" : "person.2"
+    }
+
+    @ViewBuilder private var action: some View {
+        if let on = change.on {
+            if let model, model.canWrite, model.jobs.contains(where: { $0.board == change.board && $0.enabled == on && $0.finished != true }) {
+                button(on ? "Turn off" : "Turn on") {
+                    var call = CrewCall("configure", board: change.board, write: true)
+                    call.params.enabled = !on
+                    Task { await model.send(call) }
+                }
+                .disabled(model.sending)
+                .accessibilityLabel(on ? "Turn off crew chat" : "Turn on crew chat")
+            }
+        } else if let task = change.task, let open {
+            button(change.stopped == true ? "Start again" : "Open") { open(task) }
+                .accessibilityHint("Opens the agent")
+        }
+    }
+
+    private func button(_ title: String, act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            Text(title).fontWeight(.semibold).foregroundStyle(.primary)
+                #if os(iOS)
+                .frame(minWidth: D.targetTouch, minHeight: D.targetTouch, alignment: .leading)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("crew.change.\(change.board)")
     }
 }
 
@@ -333,12 +293,13 @@ private struct CrewPostRow: View {
                     Label(model.thread == row.id ? "Hide thread" : label,
                           systemImage: model.thread == row.id ? "chevron.down" : "chevron.right")
                     .font(D.typeCallout.weight(.semibold)).multilineTextAlignment(.leading)
-                    .padding(.vertical, D.spaceMd).frame(minHeight: D.targetTouch).contentShape(Rectangle())
+                    .frame(minHeight: D.targetTouch).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).foregroundStyle(D.tintAction)
                 .accessibilityIdentifier("crew.thread.\(row.id)")
                 .padding(.leading, face + D.spaceSm)
-                .padding(.vertical, -D.spaceMd)
+                .padding(.top, row.direct == nil ? -D.spaceMd : 0)
+                .padding(.bottom, -D.spaceMd)
                 #if os(macOS)
                 if model.thread == row.id {
                     CrewThread(model: model).padding(.leading, face + D.spaceSm)
@@ -444,7 +405,7 @@ private struct CrewPostRow: View {
         var call = CrewCall(action, board: row.post.board, write: true)
         if action == "reply" { call.params.replyTo = row.id }
         else { call.params.task = row.agent?.task; call.params.run = row.agent?.run }
-        model.composer = CrewDraft(title: title, request: call, text: prefix)
+        model.compose(CrewDraft(title: title, request: call, text: prefix))
     }
 
     private func clash(_ conflict: CrewRow.Clash) -> some View {
@@ -515,8 +476,10 @@ private struct SendFailure: View {
         if let failure = model.failure {
             HStack(alignment: .firstTextBaseline, spacing: D.spaceMd) {
                 Label(failure, systemImage: "exclamationmark.circle").fixedSize(horizontal: false, vertical: true)
-                Button("Try again") { Task { await model.retry() } }.disabled(model.sending)
-                    .accessibilityIdentifier("crew.retry")
+                if model.canRetry {
+                    Button("Try again") { Task { await model.retry() } }.disabled(model.sending)
+                        .fixedSize().accessibilityIdentifier("crew.retry")
+                }
             }.font(D.typeFootnote)
         }
     }
@@ -549,10 +512,10 @@ private struct CrewComposer: View {
                         .textFieldStyle(.plain)
                         .font(D.typeBody)
                         .lineLimit(3...8)
-                        .padding(D.spaceMd)
-                        .background(D.surfaceField, in: RoundedRectangle(cornerRadius: D.radiusCard))
                         .focused($focused)
                         .accessibilityIdentifier("crew.input")
+                        .padding(D.spaceMd)
+                        .background(D.surfaceField, in: RoundedRectangle(cornerRadius: D.radiusCard))
                         .disabled(model.sending)
                         .onChange(of: draft.text) { _, _ in
                             if model.failure != nil {
@@ -572,7 +535,12 @@ private struct CrewComposer: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { model.edited(); dismiss() }.disabled(model.sending)
+                    Button("Cancel") {
+                        focused = false
+                        model.edited()
+                        dismiss()
+                    }
+                    .disabled(model.sending)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(redirects ? "Redirect" : "Send", action: send).disabled(!ready)

@@ -1,8 +1,9 @@
+import { askingFirst } from "./asked-first.js";
 import { watchCheck } from "./check-display.js";
 import { createHash } from "node:crypto";
 import { retryWriteOnBusy, saveAttempt } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
-import { hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
+import { endingLeases, hostIdentityKey, isEngineOwnedHost, reserveHostedLaunch } from "./host-custody.js";
 import type { RunHostEvent, RunHostRecord } from "./run-host.js";
 import type { ObservedProcess, ProcessObservationFailure } from "./process-tree.js";
 import { isDatabaseBusy, type Store } from "./store.js";
@@ -99,10 +100,10 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
         options.onContainerEmpty?.();
       },
     });
-    await saveAttempt(store, runId, "how a process of it ended", clock, () => {
+    await saveAttempt(store, runId, "how a process of it ended", clock, gone => {
       for (const witness of witnesses) store.finishUnspawnedProcess(witness, clock());
-      store.recordRunProcessExits(runId, clock());
-    });
+      store.saveRunProcessExits(runId, gone, clock());
+    }, () => store.goneRunProcesses(runId, clock()));
     return result;
   };
 }
@@ -137,11 +138,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
   afterAbortedExit?: () => void,
   stampStart?: () => void,
 ): Promise<HostWitnessLaunch<T>> {
-  const { previousReserved, unstamped, witness } = store.transact(() => {
+  store.knowThisMachine();
+  // An earlier launch of this run or lease has to be done with; what still uses its folder is asked before the save.
+  const { previousReserved, unstamped, witness } = endingLeases(store, () => { const run = store.getRun(runId); return run === null ? [] : [run.leaseId]; }, clock(), () => store.transact(() => {
     const before = { previousReserved: store.serviceCursor(`host-reserved:${runId}`), unstamped: store.getRun(runId)?.providerStartedAt === null };
     stampStart?.();
     return { ...before, witness: reserveHostedLaunch(store, runId, clock()) };
-  });
+  }));
   let spawned: T | null = null;
   let releasing = false;
   try {
@@ -153,13 +156,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
     return { witness, spawned };
   } catch (error) {
     if (spawned !== null) {
-      if (await spawned.abortGate() === true && await settled(store, () => {
+      if (await spawned.abortGate() === true && await settled(store, gone => {
         afterAbortedExit?.();
         store.setServiceCursor(`host-reserved:${runId}`, 0, clock());
         // A child whose pid was never recorded has a witness no process look can settle. It has exited, so it's settled here.
         store.finishUnspawnedProcess(witness, clock());
-        store.recordRunProcessExits(runId, clock());
-      }) && !releasing) throw new AbortedHostLaunch(runId, error);
+        store.saveRunProcessExits(runId, gone, clock());
+      }, () => store.goneRunProcesses(runId, clock())) && !releasing) throw new AbortedHostLaunch(runId, error);
     } else {
       const gatedAbort = (error as { abortGate?: () => Promise<boolean> } | null)?.abortGate;
       const release = () => {
@@ -171,9 +174,9 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
       if (typeof gatedAbort === "function") {
         // The gated child started, but identity probing failed before the gate opened. Wait for the
         // unreaped child to exit via waitpid before releasing the reservation so no live host escapes.
-        if (await gatedAbort() === true && await settled(store, release)) throw new AbortedHostLaunch(runId, error);
+        if (await gatedAbort() === true && await settled(store, release, () => undefined)) throw new AbortedHostLaunch(runId, error);
       } else if (!(error as { hostSpawnAttempted?: boolean } | null)?.hostSpawnAttempted) {
-        await settled(store, release);
+        await settled(store, release, () => undefined);
       }
     }
     throw error;
@@ -181,10 +184,13 @@ export async function launchWitnessedRunHost<T extends { pid: number; started: s
 }
 
 /** Save that a launch is over, once nothing of it is alive. Another process's lock is waited for, off the event loop,
- * unless Toolroll is stopping. False: it couldn't be saved, so the reservation stays for recovery, and the caller's own
- * error is the one that's told. */
-async function settled(store: Store, write: () => void): Promise<boolean> {
-  const save = () => store.transact(write);
+ * unless Toolroll is stopping. `ask` looks at its processes before each try, never under the lock. False: it couldn't be
+ * saved, so the reservation stays for recovery, and the caller's own error is the one that's told. */
+async function settled<A>(store: Store, write: (asked: A) => void, ask: () => A): Promise<boolean> {
+  const save = () => {
+    const asked = ask();
+    store.transact(() => write(asked));
+  };
   try { save(); return true; } catch (error) { if (!isDatabaseBusy(error)) return false; }
   return retryWriteOnBusy(store, save, { shouldStop: () => store.workerShutdown !== undefined }).then(one => one.ok, () => false);
 }
@@ -200,6 +206,20 @@ export type CustodyLaunchIdentity = {
 function runHostCustodyLaunchKey(launch: CustodyLaunchIdentity): string {
   const digest = hostIdentityKey(launch);
   return `run-host-custody:${launch.runId}:${digest}`;
+}
+
+/** The event cursor and its effects must still commit together. The first machine lookup, like exit evidence, can start a program. */
+function saveHostEvent(store: Store, runId: number, event: RunHostEvent, clock: () => Date, through: () => number, save: () => void): void {
+  askingFirst(store.handle, () => {
+    switch (event.kind) {
+      case "spawn-reserved": case "agent-spawned": case "descendant": case "container": case "unknown-process":
+        if (event.seq > through()) store.knowThisMachine();
+        break;
+      case "descendant-exit":
+        if (event.seq > through()) store.goneRunProcesses(runId, clock(), { pid: event.pid, group: event.group });
+        break;
+    }
+  }, () => store.transact(save));
 }
 
 /** Wire engine-owned run-host events idempotently into the store's process-custody ledger (`run_process`), keyed by launch and event sequence. */
@@ -240,9 +260,10 @@ export function runHostCustodyCallbacks(
       throw Error("Host exit has no complete terminal seal");
     store.setServiceCursor(`host-sealed:${runId}:${digest}`, last, clock());
   });
+  const appliedThrough = () => prefixKey === null ? 0 : store.serviceCursor(prefixKey);
   return {
-    appliedThrough: () => prefixKey === null ? 0 : store.serviceCursor(prefixKey),
-    applyEvent: (event: RunHostEvent, apply: () => void) => store.transact(() => {
+    appliedThrough,
+    applyEvent: (event: RunHostEvent, apply: () => void) => saveHostEvent(store, runId, event, clock, appliedThrough, () => {
       if (prefixKey === null) throw Error("Missing custody launch identity");
       verifyBinding();
       const prefix = store.serviceCursor(prefixKey);
@@ -300,10 +321,11 @@ export function legacyRunHostCustodyCallbacks(
   initialCursor: number,
 ) {
   const cursorKey = `legacy-host-seq:${runId}:${hostIdentityKey(launch)}`;
+  const appliedThrough = () => Math.max(initialCursor, store.serviceCursor(cursorKey));
   return {
-    appliedThrough: () => Math.max(initialCursor, store.serviceCursor(cursorKey)),
-    applyLegacyEvent: (event: RunHostEvent, apply: () => void) => store.transact(() => {
-      const current = Math.max(initialCursor, store.serviceCursor(cursorKey));
+    appliedThrough,
+    applyLegacyEvent: (event: RunHostEvent, apply: () => void) => saveHostEvent(store, runId, event, clock, appliedThrough, () => {
+      const current = appliedThrough();
       if (event.seq <= current) return;
       apply();
       saveReplayedSession(store, runId, event);

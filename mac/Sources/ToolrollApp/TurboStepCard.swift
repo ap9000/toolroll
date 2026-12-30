@@ -52,9 +52,8 @@ struct TurboStepCard: View {
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .padding(.horizontal, 24)
-        .frame(minWidth: 320, maxWidth: 868)
-        .frame(maxWidth: .infinity)
+        .pageColumn()
+        .frame(minWidth: 320)
         .onAppear {
             AccessibilityNotification.Announcement("Allow this step? " + text.preview + ". " + text.reason).post()
         }

@@ -171,7 +171,7 @@ test.each(["expired", "revoked", "console closed"] as const)("an %s sign-in ends
 
 /** A wait no other process has. Its number inside the guard isn't its number outside, so it is found by this. */
 const lasting = () => `600.${randomInt(1e9, 9e9)}`;
-const running = (mark: string) => execFileSync("ps", ["-axo", "args"], { encoding: "utf8" }).split("\n").some(line => line.trim() === `/bin/sleep ${mark}`);
+const running = (mark: string) => execFileSync("ps", ["-axo", "args"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\n").some(line => line.trim() === `/bin/sleep ${mark}`);
 
 test.skipIf(loadPtySpawn() === null)("a code printed at once is still seen, and stopping the console ends the program", async () => {
   await stop();

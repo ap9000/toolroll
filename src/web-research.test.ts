@@ -1,4 +1,6 @@
-import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import childProcess from "node:child_process";
+import { chmodSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -559,6 +561,29 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(await claudeAccessToken(T0, { read: saved(T0.getTime() - 1) })).toBeNull();
     expect(await claudeAccessToken(T0, { read: () => null })).toBeNull();
     expect(await claudeAccessToken(T0, { read: () => "not json" })).toBeNull();
+  });
+
+  test("a scripted journey's stand-in sign-in comes only from its own process, and only where the Keychain is never read", async () => {
+    const mark = Symbol.for("toolroll.test.claude-sign-in"), own = globalThis as Record<symbol, unknown>, store = process.env["TOOLROLL_SECRET_STORE"];
+    const home = mkdtempSync(join(tmpdir(), "so-no-sign-in-"));
+    const spawnBefore = childProcess.spawn;
+    expect(store).toBe("files");
+    expect(await claudeAccessToken(T0, { platform: "darwin" })).toBeNull();
+    try {
+      await import("../scripts/fixtures/claude-sign-in.mjs");
+      expect(await claudeAccessToken(T0, { platform: "darwin" })).toBe("journey-stand-in");
+      // A real install keeps its secrets elsewhere: there, the mark says nothing.
+      delete process.env["TOOLROLL_SECRET_STORE"];
+      expect(await claudeAccessToken(T0, { platform: "linux", home })).toBeNull();
+    } finally {
+      process.env["TOOLROLL_SECRET_STORE"] = store;
+      delete own[mark];
+      childProcess.spawn = spawnBefore;
+      syncBuiltinESMExports();
+      rmSync(home, { recursive: true, force: true });
+    }
+    const files = readdirSync("src", { recursive: true, encoding: "utf8" }).filter(name => /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name));
+    expect(files.filter(name => readFileSync(join("src", name), "utf8").includes("toolroll.test.claude-sign-in"))).toEqual(["invoke.ts"]);
   });
 
   test("web search redacts the exact sign-in before returning the answer and sources", async () => {

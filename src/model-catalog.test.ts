@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import { configHelp } from "./cli-help.js";
-import { checkModels, livePin, modelOptions, modelWords, parseAgyCatalog, recordAgyCatalog, reconcileStaleChatPricePin, recordCatalog, seenModel } from "./model-catalog.js";
+import { checkModels, earlierModels, livePin, modelOptions, modelWords, parseAgyCatalog, recordAgyCatalog, reconcileStaleChatPricePin, recordCatalog, seenModel } from "./model-catalog.js";
 import { PROVIDER_IDS } from "./provider.js";
 import { register } from "./runner.js";
 import { openStore } from "./store.js";
@@ -19,6 +19,25 @@ function tempDir(prefix: string): string {
   dirs.push(dir);
   return dir;
 }
+
+test("the short model list keeps four current families and at least one choice for each agent", () => {
+  const choices = [
+    { value: "default", label: "Default" },
+    { value: "opus", label: "Opus (CLI default)" },
+    { value: "preview", label: "Claude Opus 7 Preview" },
+    { value: "test", label: "Experimental" },
+    { value: "old", name: "Claude Opus 5.9", label: "Claude Opus 5.9 · $2" },
+    { value: "new", name: "Claude Opus 5.10", label: "Claude Opus 5.10 · $3" },
+    { value: "sonnet", label: "Claude Sonnet 5" },
+    { value: "haiku", label: "Claude Haiku 5" },
+    { value: "fable", label: "Claude Fable 5" },
+    { value: "last", label: "Another family" },
+  ];
+  expect([...earlierModels(choices)]).toEqual(["default", "opus", "preview", "test", "old", "last"]);
+  expect([...earlierModels(choices.slice(0, 3))]).toEqual(["opus", "preview"]);
+  expect([...earlierModels([])]).toEqual([]);
+  expect([...earlierModels(["GPT-4o", "GPT-5.4", "GPT-5.3"].map(label => ({ value: label, label })))]).toEqual(["GPT-5.3"]);
+});
 
 describe("ACP and Antigravity model catalog options", () => {
   test("parseAgyCatalog preserves exact listed model IDs (never invents unlisted base IDs), strips ANSI, and skips partner models", () => {
@@ -80,7 +99,7 @@ describe("ACP and Antigravity model catalog options", () => {
       await checkModels(store, now, { path: "", fetcher: (async () => new Response(JSON.stringify({ data: listed }), { status: 200 })) as typeof fetch });
       expect(seenModel(store, "gemini", "gemini-helium")).toMatchObject({ name: "Gemini Helium", inputUsd: 1.5, outputUsd: 7.5, context: 1_000_000 });
       expect(seenModel(store, "gemini", "gemini-helium-tts")).toBeNull();
-      expect(modelOptions(store, "gemini", now)).toEqual([{ value: "gemini-helium", label: "Gemini Helium · $1.5 / $7.5 per 1M tokens · New", isNew: true }]);
+      expect(modelOptions(store, "gemini", now)).toEqual([{ value: "gemini-helium", name: "Gemini Helium", label: "Gemini Helium · $1.5 / $7.5 per 1M tokens · New", isNew: true }]);
     } finally { store.close(); }
   });
 

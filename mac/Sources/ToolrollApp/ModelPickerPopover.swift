@@ -1,13 +1,17 @@
 import SwiftUI
 import ToolrollCore
+import struct ToolrollShared.LeadModel
 
 extension ModelRoleSummary {
     var isPrimaryRole: Bool { ["plan", "build", "review"].contains(key) }
 
     var selectedName: String {
-        guard let providerID, let choice = choices.first(where: { $0.provider == providerID }) else { return words }
+        guard let providerID, let choice = choices.first(where: { $0.provider == providerID }) else { return LeadModel.shortName(words) }
+        if let index = choice.models.firstIndex(where: { $0.formValue(forProvider: providerID) == current }) {
+            return choice.titles(showPrices: false)[index]
+        }
         let prefix = choice.label + " · "
-        return words.hasPrefix(prefix) ? String(words.dropFirst(prefix.count)) : words
+        return LeadModel.shortName(words.hasPrefix(prefix) ? String(words.dropFirst(prefix.count)) : words)
     }
 
     var actionTitle: String {
@@ -35,7 +39,7 @@ extension WorkbenchStore {
                 let options = role?.choices.first { $0.provider == id }?.models ?? []
                 let models = (groups[id] ?? []).map { item in
                     let match = options.first { $0.formValue(forProvider: id) == item.formValue }
-                    return ModelOption(value: item.formValue, label: match?.label ?? provider.label(for: item.model))
+                    return ModelOption(value: item.formValue, label: match?.label ?? provider.label(for: item.model), name: match?.name)
                 }
                 return ModelChoice(provider: id, label: agentName(for: provider), models: models)
             }
@@ -139,6 +143,7 @@ struct ModelRoleMenu: View {
     @Bindable var store: WorkbenchStore
     let role: ModelRoleSummary
     let taskId: String?
+    var showPrices = false
     var onSuccess: () -> Void = {}
     let search: () -> Void
 
@@ -148,26 +153,34 @@ struct ModelRoleMenu: View {
 
     var body: some View {
         let provider = taskModel?.provider ?? role.providerID
-        let name = taskModel.map { AgentChatProvider(rawValue: $0.provider).label(for: $0.model) } ?? role.selectedName
+        let name = taskModel.map { task in
+            if let group = role.choices.first(where: { $0.provider == task.provider }),
+               let index = group.models.firstIndex(where: { $0.value == task.model || $0.value == task.provider + "|" + task.model }) {
+                return group.titles(showPrices: false)[index]
+            }
+            return AgentChatProvider(rawValue: task.provider).label(for: task.model)
+        } ?? role.selectedName
         HStack {
             Text(role.actionTitle)
             Spacer(minLength: 8)
             Menu {
                 ForEach(store.modelChoices(for: role.key, taskId: taskId)) { choice in
                     Section(choice.label) {
-                        ForEach(choice.models) { option in
+                        let titles = choice.titles(showPrices: showPrices)
+                        ForEach(Array(choice.models.enumerated()), id: \.element.value) { index, option in
+                            let title = titles[index]
                             Button {
                                 let value = option.formValue(forProvider: choice.provider)
                                 Task { [sender = store.sender] in
                                     if let taskId {
-                                        await store.setTaskModel(taskId: taskId, roleKey: role.key, value: value, label: option.label, from: sender)
+                                        await store.setTaskModel(taskId: taskId, roleKey: role.key, value: value, label: title, from: sender)
                                     } else {
-                                        await store.selectModel(value: value, label: option.label, forRoleKey: role.key, from: sender)
+                                        await store.selectModel(value: value, label: title, forRoleKey: role.key, from: sender)
                                     }
                                     if store.modelPasswordPrompt == nil && store.modelChangeError == nil { onSuccess() }
                                 }
                             } label: {
-                                ModelMenuLabel(provider: choice.provider, title: option.label)
+                                ModelMenuLabel(provider: choice.provider, title: title)
                             }
                         }
                     }
@@ -235,6 +248,7 @@ struct ModelChangeFeedback: View {
 public struct ModelPickerPopover: View {
     @Bindable var store: WorkbenchStore
     let initialRoleKey: String
+    let showPrices: Bool
     let onDismiss: () -> Void
     let taskId: String?
 
@@ -244,10 +258,11 @@ public struct ModelPickerPopover: View {
     @State private var highlightedIndex: Int? = nil
     @FocusState private var searchFocused: Bool
 
-    public init(store: WorkbenchStore, initialRoleKey: String = "all", taskId: String? = nil, onDismiss: @escaping () -> Void) {
+    public init(store: WorkbenchStore, initialRoleKey: String = "all", taskId: String? = nil, showPrices: Bool = false, onDismiss: @escaping () -> Void) {
         self.store = store
         self.taskId = taskId
         self.initialRoleKey = initialRoleKey
+        self.showPrices = showPrices
         self.onDismiss = onDismiss
     }
 
@@ -259,6 +274,7 @@ public struct ModelPickerPopover: View {
         let provider: String
         let providerLabel: String
         let option: ModelOption
+        let title: String
     }
 
     private var activeRole: ModelRoleSummary? {
@@ -272,14 +288,14 @@ public struct ModelPickerPopover: View {
         var list: [FlatModelEntry] = []
         for choice in providers {
             if let filter = selectedProvider, choice.provider != filter { continue }
-            for opt in choice.models {
-                list.append(FlatModelEntry(provider: choice.provider, providerLabel: choice.label, option: opt))
+            for (opt, title) in zip(choice.models, choice.titles(showPrices: showPrices)) {
+                list.append(FlatModelEntry(provider: choice.provider, providerLabel: choice.label, option: opt, title: title))
             }
         }
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if q.isEmpty { return list }
         return list.filter {
-            $0.option.label.lowercased().contains(q)
+            $0.title.lowercased().contains(q)
                 || $0.option.value.lowercased().contains(q)
                 || $0.providerLabel.lowercased().contains(q)
         }
@@ -315,7 +331,7 @@ public struct ModelPickerPopover: View {
         VStack(alignment: .leading, spacing: 12) {
             if taskId != nil { Text("Models for this task only").font(.headline) }
             ForEach(roles.filter(\.isPrimaryRole)) { role in
-                ModelRoleMenu(store: store, role: role, taskId: taskId, onSuccess: onDismiss) {
+                ModelRoleMenu(store: store, role: role, taskId: taskId, showPrices: showPrices, onSuccess: onDismiss) {
                     targetRoleKey = role.key
                     searchFocused = true
                 }
@@ -364,7 +380,7 @@ public struct ModelPickerPopover: View {
                                 ForEach(["claude", "codex", gemini ? "antigravity" : "gemini"], id: \.self) { id in
                                     let title = store.agentName(for: AgentChatProvider(rawValue: id))
                                     Button {
-                                        applyModelEntry(FlatModelEntry(provider: id, providerLabel: title, option: ModelOption(value: custom, label: custom)))
+                                        applyModelEntry(FlatModelEntry(provider: id, providerLabel: title, option: ModelOption(value: custom, label: custom), title: custom))
                                     } label: {
                                         ModelMenuLabel(provider: id, title: title)
                                     }
@@ -373,13 +389,14 @@ public struct ModelPickerPopover: View {
                         }
                     }
                     ForEach(Array(entries.enumerated()), id: \.element.id) { idx, entry in
+                        let title = entry.title
                         Button { applyModelEntry(entry) } label: {
                             HStack {
                                 ProviderBrandGlyph(provider: entry.provider, size: 22)
-                                Text(entry.option.label)
+                                Text(title).lineLimit(showPrices ? nil : 1).truncationMode(.middle)
                                 Spacer()
                                 if entry.formValue == currentValueForScope {
-                                    Image(systemName: "checkmark").accessibilityLabel("Selected")
+                                    Image(systemName: "checkmark").accessibilityHidden(true)
                                 } else if idx < 6 {
                                     Text("⌘\(idx + 1)").foregroundStyle(.secondary)
                                 }
@@ -387,6 +404,9 @@ public struct ModelPickerPopover: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(entry.providerLabel + ", " + title)
+                        .accessibilityAddTraits(entry.formValue == currentValueForScope ? .isSelected : [])
+                        .help(title)
                         .id(idx)
                         .listRowBackground(highlightedIndex == idx ? Color.accentColor.opacity(0.15) : Color.clear)
                     }
@@ -485,7 +505,7 @@ public struct ModelPickerPopover: View {
     private func applyModelEntry(_ entry: FlatModelEntry) {
         guard store.modelPasswordPrompt == nil, taskId != nil || store.modelsRead.canChange else { return }
         Task { [sender = store.sender] in
-            await apply(value: entry.formValue, label: entry.option.label, from: sender)
+            await apply(value: entry.formValue, label: entry.title, from: sender)
             if store.modelPasswordPrompt == nil && store.modelChangeError == nil {
                 onDismiss()
             }

@@ -98,6 +98,28 @@ func quietStreamReopens() async throws {
     #expect(await seen.states == [true, false, true])
 }
 
+@Test("a change made while the first stream could not open is read once a stream is up, since no timed read runs then", .timeLimit(.minutes(1)))
+func slowFirstOpenReadsWhatChanged() async throws {
+    let seen = Seen(), clock = ManualClock()
+    let (stream, push) = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let loop = LiveEventsLoop(rooms: ["workspace", "task:t-1"], open: { _ in
+        if await seen.opened() == 1 { throw CompanionConnectionError.closed }
+        return stream
+    }, delay: { _ in .seconds(1) }, now: { clock.instant }, sleep: { try await clock.sleep($0) },
+       onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    try await clock.slept.until("the wait before opening again") { clock.deadlines == [.seconds(1)] }
+    clock.advance(by: .seconds(1))
+    try await seen.changes.until("the stream is up") { await seen.states == [false, true] }
+    // The join says where each room stands; the event after it ends the wait whether or not the join was read.
+    push.yield(.change(room: "workspace"))
+    push.yield(.change(room: "task:t-1"))
+    push.yield(.reload)
+    try await seen.changes.until("the join was heard") { await seen.refreshes.last == .everything }
+    #expect(await seen.refreshes == [.work, .task("t-1"), .everything])
+}
+
 @Test("a Mac without the room stream stops the loop for good: screens keep their slow poll")
 func unsupportedStops() async {
     let seen = Seen()

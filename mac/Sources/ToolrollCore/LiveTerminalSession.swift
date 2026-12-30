@@ -656,6 +656,7 @@ public final class LiveTerminalSession {
             }
             do {
                 while !Task.isCancelled, version == callbackVersion, !inputQueue.isEmpty {
+                    guard canType else { return }
                     let value = inputQueue.removeFirst()
                     let chunks = Self.inputChunks(value)
                     let isBracketed = value.hasPrefix(Self.bracketedPasteStart) && value.hasSuffix(Self.bracketedPasteEnd)
