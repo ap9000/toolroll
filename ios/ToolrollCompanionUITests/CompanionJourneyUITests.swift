@@ -2788,6 +2788,7 @@ final class HomeJourneyUITests: JourneyCase {
                 XCTAssertGreaterThan(prompt.frame.height, line + 10, "The box doesn't grow with the words at \(place)")
                 XCTAssertTrue(send.isHittable && send.isEnabled)
                 shot("composer-writing-\(scheme)")
+                XCTAssertTrue(app.buttons["Dismiss keyboard"].firstMatch.waitForExistence(timeout: 5), "Nothing closes the keyboard at \(place)")
             }
         }
         for (state, id) in [("failure", "work.task.t-check-failed"), ("merge-ready", "home.merge"), ("plan", "home.approve")] {
