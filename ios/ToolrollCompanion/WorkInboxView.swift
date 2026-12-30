@@ -666,21 +666,27 @@ struct WorkInboxView: View {
 
     @ViewBuilder private var titleMenuItems: some View {
         if canFilterProjects {
-            Section("Projects") {
+            Menu {
                 Picker("Project", selection: $appState.workProject) {
                     Text("All projects").tag(WorkProject?.none)
                     ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
                 }
                 .pickerStyle(.inline)
+            } label: {
+                Label("Projects", systemImage: "folder")
+                Text(appState.workProject?.name ?? "All projects")
             }
         }
         if appState.hasSeveralMacs {
-            macMenuItems
+            Menu { macMenuItems } label: {
+                Label("Macs", systemImage: "desktopcomputer")
+                Text(appState.workspaceLabel)
+            }
         }
     }
 
     @ViewBuilder private var macMenuItems: some View {
-        Section("Macs") {
+        Section {
             ForEach(appState.macSummaries) { summary in
                 Button {
                     promptFocused = false
@@ -734,6 +740,8 @@ struct WorkInboxView: View {
                         Button("Select", systemImage: "checkmark.circle") { selection.enter() }
                             .disabled(!appState.canSelectThreads)
                     }
+                    Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
+                    Section { titleMenuItems }
                     if !appState.isOffline {
                         Section("Status") {
                             // Needs you and All live on the segmented control; this narrows All.
@@ -755,7 +763,6 @@ struct WorkInboxView: View {
                             }
                         }
                     }
-                    titleMenuItems
                     Section("Tools") {
                         PhoneWorkflowToolbarButton(app: appState, presented: $showWorkflows)
                         if appState.supportsPhoneTerminals {
@@ -766,9 +773,6 @@ struct WorkInboxView: View {
                         }
                         Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
                         Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
-                    }
-                    Section {
-                        Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                     }
                 }
                 .accessibilityLabel("More")
