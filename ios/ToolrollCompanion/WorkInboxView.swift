@@ -89,6 +89,9 @@ struct WorkInboxView: View {
     @State private var confirmRemove = false
     @State private var pairedFromHere = false
     @State private var showAllMacs = false
+    /// Projects or Macs, from More; what the Macs sheet leads to opens once it's gone.
+    @State private var choosing: InboxChoice?
+    @State private var afterChoosing: MacsSheet.Next?
     @State private var watchTarget: LiveWatchTarget?
     /// Which "Up first" lists are open.
     @State private var folds = ForYouFolds()
@@ -304,13 +307,15 @@ struct WorkInboxView: View {
             }
             .onChange(of: SystemRouter.shared.generation) { _, _ in
                 showAllMacs = false
+                choosing = nil
+                afterChoosing = nil
                 showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
             .onChange(of: path) { SystemRouter.shared.cancelAlert() }
             .onChange(of: filter) { SystemRouter.shared.cancelAlert() }
             .cancelAlertOnPresentation(watchTarget != nil || showSettings || showDeck || showCanvas || showBrowser || showWorkflows ||
-                      showNewTask || showActivity || showScanner || showAllMacs)
+                      showNewTask || showActivity || showScanner || showAllMacs || choosing != nil)
             .onChange(of: appState.needsOrder) { _, _ in
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
@@ -402,6 +407,19 @@ struct WorkInboxView: View {
                 PairingScannerSheet(deviceName: $appState.deviceName) { payload in
                     showScanner = false
                     appState.startPairing(payload: payload)
+                }
+            }
+            .sheet(item: $choosing, onDismiss: {
+                switch afterChoosing {
+                case .allMacs: showAllMacs = true
+                case .pair: showScanner = true
+                case nil: break
+                }
+                afterChoosing = nil
+            }) { choice in
+                switch choice {
+                case .projects: ProjectsSheet(appState: appState)
+                case .macs: MacsSheet(appState: appState, next: $afterChoosing)
                 }
             }
             .navigationDestination(isPresented: $showAllMacs) {
@@ -664,47 +682,19 @@ struct WorkInboxView: View {
         return nil
     }
 
+    // Rows that open a sheet, not menus in this menu: a refresh redraws an open menu, and that closes a menu inside it.
     @ViewBuilder private var titleMenuItems: some View {
         if canFilterProjects {
-            Menu {
-                Picker("Project", selection: $appState.workProject) {
-                    Text("All projects").tag(WorkProject?.none)
-                    ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
-                }
-                .pickerStyle(.inline)
-            } label: {
+            Button { promptFocused = false; choosing = .projects } label: {
                 Label("Projects", systemImage: "folder")
                 Text(appState.workProject?.name ?? "All projects")
             }
         }
         if appState.hasSeveralMacs {
-            Menu { macMenuItems } label: {
+            Button { promptFocused = false; choosing = .macs } label: {
                 Label("Macs", systemImage: "desktopcomputer")
                 Text(appState.workspaceLabel)
             }
-        }
-    }
-
-    @ViewBuilder private var macMenuItems: some View {
-        Section {
-            ForEach(appState.macSummaries) { summary in
-                Button {
-                    promptFocused = false
-                    appState.switchMac(to: summary.id)
-                } label: {
-                    if summary.id == appState.activeMacID {
-                        Label(summary.label, systemImage: "checkmark")
-                    } else {
-                        Text(summary.label)
-                    }
-                    Text(MacWords.line(summary))
-                }
-                .accessibilityLabel("\(summary.label), \(MacWords.line(summary))")
-            }
-        }
-        Section {
-            Button { promptFocused = false; showAllMacs = true } label: { Label("All Macs", systemImage: "square.stack") }
-            Button { promptFocused = false; showScanner = true } label: { Label("Pair another Mac", systemImage: "plus") }
         }
     }
 

@@ -1823,10 +1823,12 @@ final class CompanionJourneyUITests: JourneyCase {
         let back = app.navigationBars.buttons["BackButton"].firstMatch
         if back.exists { back.tap() }
         if !app.navigationBars["For you"].waitForExistence(timeout: 5) { selectForYou() }
-        openTitleMenu(expect: name)
-        let begins = NSPredicate(format: "label BEGINSWITH %@", name)
-        let menuItem = app.menuItems.matching(begins).firstMatch
-        let item = menuItem.waitForExistence(timeout: 5) ? menuItem : app.buttons.matching(begins).firstMatch
+        tap("More")
+        let macs = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Macs'")).firstMatch
+        XCTAssertTrue(macs.waitForExistence(timeout: 10) && macs.isHittable, "Macs isn't in sight in More")
+        macs.tap()
+        XCTAssertTrue(app.navigationBars["Macs"].waitForExistence(timeout: 10))
+        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 10))
         item.tap()
         waitForMac(name)
