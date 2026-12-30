@@ -12,6 +12,7 @@
  *  - a task or run the account can't see and one that doesn't exist get the same answer (`not_found`).
  * Nothing here mints an approval nonce or reads a browser session; spend and provider limits are never sent.
  */
+import { draftedFor } from "../actor.js";
 import { reviewerOffline } from "../runner.js";
 
 import { NEEDS } from "../needs-you.js";
@@ -606,8 +607,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         }
         const note = store.handle.prepare(`SELECT s.note, s.delivered_at, r.outcome, r.reason, r.provider FROM task_steer s
           LEFT JOIN run r ON r.id=s.attached_run AND r.task_ref=s.task_ref
-          WHERE s.task_ref=? AND s.author=? AND s.authorship_state='verified' AND s.superseded_at IS NULL
-          ORDER BY s.id DESC LIMIT 1`).get(ref, principal.accountName);
+          WHERE s.task_ref=? AND s.author IN (?,?) AND s.authorship_state='verified' AND s.superseded_at IS NULL
+          ORDER BY s.id DESC LIMIT 1`).get(ref, principal.accountName, draftedFor(principal.accountName, "lead", true));
         if (note) messages.push({ answer: false, text: phoneChatText(String(note["note"]), 500),
           agent: isDirectChatProvider(note["provider"]) ? directChatProviderLabel(note["provider"]) : null,
           receipt: note["delivered_at"] ? taskReceipt(note, true) : "sent" });

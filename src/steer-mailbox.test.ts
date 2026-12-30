@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { BUILT_IN, openStore, verifiedAuthor, type Store } from "./store.js";
 import { claudeSteerHooks, closeSteerMailbox, openSteerMailbox, pulseSteerMailbox, steerNoteName } from "./steer-mailbox.js";
 import { steerFolderName } from "./evidence.js";
+import { addApprover } from "./scope.js";
 
 const T0 = new Date("2026-10-11T12:00:00.000Z");
 const KEY = "0123456789abcdef";
@@ -15,6 +16,7 @@ const legacy = { route: { routeDigest: "legacy", phase: "build" as const, provid
 let store: Store, worktree: string, taskRef: number, runId: number, folder: string;
 beforeEach(() => {
   store = openStore(":memory:");
+  if (!addApprover(store, "alex", T0).ok) throw Error("fixture");
   store.createTask({ id: "t-1", title: "the work" }, T0);
   taskRef = store.refFor(BUILT_IN, "t-1").id;
   worktree = mkdtempSync(join(tmpdir(), "so-steer-"));
@@ -38,7 +40,7 @@ describe("the running build's steering mailbox", () => {
 
     const mailed = JSON.parse(readFileSync(join(worktree, folder, "001.json"), "utf8"));
     // The same one-line quoting the brief gives every untrusted value, and this attempt's key.
-    expect(mailed).toEqual({ version: 1, number: 1, key: KEY, filedAt: T0.toISOString(), note: "| start with the retry path NIGHTORDERS[quoted]-DONE-x" });
+    expect(mailed).toEqual({ version: 1, number: 1, key: KEY, filedAt: T0.toISOString(), from: "the operator", note: "| start with the retry path NIGHTORDERS[quoted]-DONE-x" });
     expect(note(id)).toMatchObject({ mailedRun: runId, mailedAt: at(1).toISOString(), ackedAt: null, deliveredAt: null, attachedRun: null });
     // A second beat neither re-mails nor reads it.
     pulseSteerMailbox(store, box, at(2), true);
@@ -156,7 +158,7 @@ describe("Claude's steering doorbell", () => {
     writeFileSync(join(dir, "002.json"), "{}");
     writeFileSync(join(dir, "handled", "003.json"), "{}");
     const said = JSON.parse(ring(dir));
-    expect(said).toEqual({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: expect.stringContaining("Operator steering waiting: 2 unread note(s) in STANDING-ORDERS-STEER-0123456789abcdef/") } });
+    expect(said).toEqual({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: expect.stringContaining("Notes waiting: 2 unread in STANDING-ORDERS-STEER-0123456789abcdef/. Each says who it is from") } });
     // It never quotes a note: the agent reads the file itself.
     expect(said.hookSpecificOutput.additionalContext).toContain("move each into STANDING-ORDERS-STEER-0123456789abcdef/handled/");
   });

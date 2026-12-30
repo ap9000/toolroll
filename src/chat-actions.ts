@@ -24,7 +24,7 @@ import { switchCrew } from "./workflow-chat-change.js";
 import { crewJob, explainSetup } from "./crew/proposal.js";
 import { cancelSweepRest, sweepOpen, sweepTable, VERDICT_RULE, type SweepOpenItem } from "./lead-sweep.js";
 import { fullAccessProfile, isAcpProfile } from "./acp-agents.js";
-import { withActor } from "./actor.js";
+import { draftedFor, withActor } from "./actor.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { publicChatBody, publicChatText } from "./chat-display.js";
 import { gateWords } from "./approval-policy.js";
@@ -2695,6 +2695,8 @@ function taskHandoffAction(): ActionSpec {
       confirmedIntent,
       confirmedIntentDigest: String(intentDigest),
       by: actor,
+      // The card's words are the Lead's. The person confirmed them.
+      noteBy: draftedFor(actor, "lead", true),
       ...(options.root !== undefined ? { evidenceRoot: options.root } : {}),
       now,
     });

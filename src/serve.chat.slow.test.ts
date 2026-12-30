@@ -1402,7 +1402,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(confirmed.status).toBe(303);
     expect(confirmed.headers.get("location")).toBe("/chat?task=a#latest");
     expect(store.listSteerNotes(store.refFor("built-in", "a").id)).toMatchObject([
-      { note: "Polish the compact mobile navigation before broadening the sidebar.", author: "alex", authorshipState: "verified", attachedRun: null },
+      { note: "Polish the compact mobile navigation before broadening the sidebar.", author: "lead for alex, confirmed", authorshipState: "verified", attachedRun: null },
     ]);
   });
 

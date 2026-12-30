@@ -28,6 +28,9 @@ import { saveScript } from "../flow-scripts.js";
 import { activeUnattendedGrant, signUnattended } from "../flow-unattended.js";
 import { validateFlowDefinition } from "../flows.js";
 import { NO_OS_FENCE } from "../../test/inside-fence.js";
+import { draftedFor } from "../actor.js";
+import { executeTaskHandoff } from "../agent-handoff.js";
+import { asLocalOwner } from "../local-owner.js";
 import { fileWaitingHandoffNote, holdHandoffNote, waitingHandoffNoteOf } from "../handoff-relay.js";
 import { AGENTS_DRIFTED, AGENTS_PICK_AGAIN, applyPendingAgentChanges, LOCAL_AGENT_CHANGE_ACTION, TASK_RUNNING_NOW } from "../local-owner-acts.js";
 
@@ -619,6 +622,20 @@ test("HO1: handing off a running task stops it, starts again on the new builder,
   expect(notes[0]!.note).toContain("[Handoff Brief v2");
   expect(notes[0]!.note).toContain("Pick up the failing date test.");
   expect(world.store.stopOf(build.run)?.resumedAt).not.toBeNull();
+});
+
+test("HO1b: the packet of a card the Lead wrote keeps the Lead's name while it waits for that run", async () => {
+  opusConfigured(world);
+  const ref = placed(world, "ho1b");
+  const build = building(world, ref);
+  const owner = { account: "alex", localGeneration: Number(world.store.handle.prepare("SELECT generation FROM local_mode WHERE id=1").get()!["generation"]), accountGeneration: world.store.accountOf("alex")!.generation,
+    transport: "terminal", act: "change-task-agents", sessionHash: null, request: null } as const;
+  const handed = asLocalOwner(owner, () => executeTaskHandoff(world.store, { taskId: "ho1b", toAgent: "claude", toModel: "opus", note: "Use the shared parser.", by: "alex", noteBy: draftedFor("alex", "lead", true), now: now() }));
+  expect(handed).toMatchObject({ ok: true, state: "restarting" });
+  expect(finalize(world.store, build.lease, { kind: "interrupted", runId: build.run, taskId: "ho1b", stopRun: build.run, now: now() })).toMatchObject({ ok: true });
+  if (world.store.stopOf(build.run)?.settledAt == null) world.store.settleRunStop(build.run, "interrupted", now());
+  expect(applyPendingAgentChanges(world.store, now())).toBe(1);
+  expect(world.store.listSteerNotes(ref).map(note => note.author)).toEqual(["lead for alex, confirmed"]);
 });
 
 test("HO2: a handoff's packet is filed only for its own pick — a planner pick that replaces it never gets it, and filing is once", async () => {

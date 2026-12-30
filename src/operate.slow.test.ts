@@ -1839,6 +1839,19 @@ describe("task pause and task steer --now reach a running Claude build (live ste
     expect(payload()).toMatchObject({ ok: false, reason: "not-live" });
   });
 
+  test("notes filed with a Lead token are the Lead's, with and without --now, and by send", async () => {
+    await run(["approver", "add", "alex", "--json"]);
+    const seed = openStore(db);
+    const { taskRef } = liveBuild(seed, new Date());
+    const { token } = seed.mintLeadCredential("alex", "alex", new Date());
+    seed.close();
+    expect(await run(["task", "steer", "t-1", "--note", "one", "--token", token, "--json"])).toBe(0);
+    expect(await run(["task", "steer", "t-1", "--note", "two", "--now", "--token", token, "--json"])).toBe(0);
+    expect(await run(["task", "send", "t-1", "three", "--token", token, "--json"])).toBe(0);
+    const store = openStore(db);
+    try { expect(store.listSteerNotes(taskRef).map(note => [note.note, note.author])).toEqual([["one", "lead for alex"], ["two", "lead for alex"], ["three", "lead for alex"]]); } finally { store.close(); }
+  });
+
   test("task continue resumes only the paused live run, under the credential, and files no note", async () => {
     await run(["approver", "add", "alex", "--json"]);
     const token = payload().token as string;

@@ -93,6 +93,13 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(store.activeHolds(ref.id, T0).some(h => h.reason === "Wait for copy")).toBe(true);
   });
 
+  test("guidance applied without a card is the Lead's, not the person's", () => {
+    if (!fileTaskProposal(store, { id: "t-1", title: "Polish hero", repo: REPO, filedVia: "cli" }, T0).ok) throw Error("fixture");
+    const proposalId = draftInTurn("steer", { task: "t-1", note: "Start with the tests." });
+    expect(executeLocalInstantProposal(store, who, proposalId, T0, { authority: "full" })).toMatchObject({ ok: true });
+    expect(store.listSteerNotes(store.lookupRef("t-1")!.id).map(note => note.author)).toEqual(["lead for alex"]);
+  });
+
   test("executeLocalInstantProposal refuses protected or non-instant proposals and keeps them drafting", () => {
     const proposalId = draftInTurn("task", { repo: REPO, repoId: "r1", title: "New task", goal: "Do work", planning: "auto", acceptance: [{ id: "c1", statement: "Done", evidence: ["check"] }] });
     const outcome = executeLocalInstantProposal(store, who, proposalId, T0, { authority: "full" });
