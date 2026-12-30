@@ -555,7 +555,8 @@ final class CompanionJourneyUITests: JourneyCase {
         let before = try XCTUnwrap(menu.value as? String)
         XCTAssertFalse(before.contains("Opus") && before.contains("High"))
         taps.tap(menu)
-        taps.tap(app.buttons["lead.pick.claude-subscription.claude-opus-5-6.high"].firstMatch)
+        // iOS 27 keeps no identifier on a menu's entries, so this one is found by its words.
+        taps.tap(app.buttons["Claude Opus 5.6, High"].firstMatch)
         XCTAssertEqual(taps.count - start, 2)
         let cancel = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
         taps.tap(cancel)
@@ -598,6 +599,7 @@ final class CompanionJourneyUITests: JourneyCase {
         taps.checkScreen()
         XCTAssertLessThanOrEqual(taps.count, 3)
         XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5), "Sending left the keyboard open")
         // Workflow is still chosen and nothing is written. Only a tap on it opens the keyboard, not coming back.
         XCUIDevice.shared.press(.home)
         app.activate()
@@ -608,6 +610,26 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons["home.lead"].firstMatch.tap()
         started.tap()
         waitFor(title)
+    }
+
+    func test11gSendingTwiceStartsOneTask() {
+        launchLocked()
+        let title = "Sort the packing slips by aisle"
+        app.buttons["home.task"].firstMatch.tap()
+        let field = app.descendants(matching: .any)["work.prompt"].firstMatch
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        field.typeText(title)
+        let send = app.buttons["home.send"].firstMatch
+        XCTAssertTrue(send.wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        send.tap(withNumberOfTaps: 2, numberOfTouches: 1)
+        XCTAssertTrue(app.buttons["home.receipt"].firstMatch.waitForExistence(timeout: 20))
+        XCTAssertNotEqual(field.value as? String, title, "The sent words can be sent again")
+        app.buttons["home.lead"].firstMatch.tap()
+        app.tabBars.buttons["Threads"].tap()
+        let made = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", title))
+        XCTAssertTrue(made.firstMatch.waitForExistence(timeout: 20))
+        XCTAssertEqual(made.count, 1, "Two taps on Send started two tasks")
+        shot("home-sent-once")
     }
 
     func test11gWorkflowPicker() throws {

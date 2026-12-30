@@ -10,8 +10,13 @@ struct CountedTaps {
     }
 
     mutating func typeTitle(_ title: String, in field: XCUIElement) {
-        if !field.wait(for: \.hasFocus, toEqual: true, timeout: 5) { tap(field) }
-        XCTAssertTrue(field.hasFocus)
+        // `hasFocus` stays false for a text field on iOS 27, with the keyboard open in it.
+        func typing() -> Bool {
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+            return XCTWaiter.wait(for: [focus], timeout: 5) == .completed
+        }
+        if !typing() { tap(field) }
+        XCTAssertTrue(typing())
         app.typeText(title)
         XCTAssertEqual(field.value as? String, title)
     }

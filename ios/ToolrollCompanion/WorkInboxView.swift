@@ -1710,13 +1710,15 @@ private struct HomeWorkComposer: View {
             VStack(spacing: 0) {
                 // The largest text keeps the choices on Send's own line, so the cards keep the screen.
                 let slim = typeSize.isAccessibilitySize
-                if !slim { projectPicker }
+                if !slim { projectPicker.disabled(sending) }
                 if mode == "workflow", let form, let project = form.project {
                     TaskWorkflowField(form.workflows, project: project, source: app.taskSource(form.projects), customize: nil)
                         .task(id: project) { await form.loadPresets(app: app) }
+                        .disabled(sending)
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
+                        // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
                         .lineLimit(1...(slim ? 2 : 4)).frame(minWidth: slim ? nil : promptWidth, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
@@ -1724,7 +1726,7 @@ private struct HomeWorkComposer: View {
                             Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                         }.accessibilityLabel("Dismiss keyboard")
                     }
-                    if !slim { modelChip(scope).layoutPriority(1) }
+                    if !slim { modelChip(scope).layoutPriority(1).disabled(sending) }
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
                     if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
@@ -1742,10 +1744,10 @@ private struct HomeWorkComposer: View {
                     .disabled(!app.canRunActions || chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                               (mode != "lead" && (!canStartWork || form?.verified != true)) ||
                               (mode == "workflow" && form?.preset == nil))
-                }
+                }.disabled(sending)
             }
             .padding(.horizontal, DesignTokens.spaceMd).padding(.vertical, DesignTokens.spaceXs)
-            .composerFill().disabled(sending)
+            .composerFill()
         }
         .onAppear { app.shelfHosts += 1 }
         .onDisappear { app.shelfHosts = max(0, app.shelfHosts - 1) }
@@ -1797,7 +1799,7 @@ private struct HomeWorkComposer: View {
             defer { sending = false }
             guard scope == app.chatScope else { return }
             if mode == "lead" {
-                problem = await chat.askFromHome()
+                problem = await chat.askFromHome(text)
                 guard problem == nil else { return }
                 receipt = ""
             } else if let form {
@@ -1813,7 +1815,7 @@ private struct HomeWorkComposer: View {
                 receipt = made.task.map { "/t/" + $0 } ?? made.flowHref ?? (made.queued == true ? "" : nil)
                 await app.loadInbox(app.activeWorkView, quiet: true)
             }
-            if scope == app.chatScope, receipt != nil, chat.homeDraft == text { chat.homeDraft = "" }
+            if scope == app.chatScope, receipt != nil { chat.homeDraft = HomeTaskPrompt.left(in: chat.homeDraft, sent: text) }
         }
     }
 }
