@@ -9391,13 +9391,14 @@ public final class WorkbenchStore {
                         if stale { return }
                     }
                 }
-                await withTaskGroup(of: Void.self) { group in
-                    group.addTask { [weak self] in
-                        for await signal in stream {
-                            guard let self, !Task.isCancelled, signal != .ended else { return }
-                            await self.receiveLiveStreamSignal(signal, reconnecting: reconnecting)
-                        }
+                let readStream: @Sendable () async -> Void = { [weak self] in
+                    for await signal in stream {
+                        guard let self, !Task.isCancelled, signal != .ended else { return }
+                        await self.receiveLiveStreamSignal(signal, reconnecting: reconnecting)
                     }
+                }
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask(operation: readStream)
                     group.addTask(operation: watchTick)
                     await group.next()
                     group.cancelAll()

@@ -9,7 +9,7 @@ import Testing
     ("\u{FEFF}" + String(repeating: "🌱", count: 2_000) + " ", 4_000, true),
     (String(repeating: "a", count: 3_999) + "🌱", 4_001, false),
     (String(repeating: "e\u{301}", count: 2_000), 4_000, true)
-])
+] as [(String, Int, Bool)])
 func feedbackBoundary(draft: String, units: Int, allowed: Bool) {
     let feedback = FeedbackNote(draft)
     #expect(feedback.count == units)
