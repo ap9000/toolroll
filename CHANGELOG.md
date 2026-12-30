@@ -42,6 +42,7 @@ A new For you on iPhone and Mac, workflows the Lead drafts for you, and a shared
 - **A crash on iPhone.** Fixed the app closing by itself on iOS 27 while it laid out its main frame.
 - **Unlock lasts on iPhone.** Starting an agent chat or changing a model no longer ends your unlocked session early.
 - **Selecting threads on iPhone.** Touching and holding a row in For you or Threads selects it again.
+- **Releasing a hold on iPhone.** The task now says when its hold is released.
 - **Copied and scheduled workflows.** They ask for approval when they should.
 - **Crew messages stay put.** On iPhone and Mac, a crew message no longer disappears when the chat message before it
   joins a reply or waits in the queue.
