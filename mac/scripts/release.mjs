@@ -97,12 +97,25 @@ function macTools(tag, directory) {
     },
     runs: sha => api("actions/workflows/publish.yml/runs?event=push&head_sha=" + sha).workflow_runs,
     build(sha, version) {
-      mkdirSync(root);
-      run("/usr/bin/curl", [...curl, `https://codeload.github.com/${repo}/tar.gz/${sha}`, "-o", "source.tgz"]);
-      run("/usr/bin/tar", ["-xzf", "source.tgz", "--strip-components=1", "-C", root]);
-      if (JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version !== version) throw Error("Tag and package version differ");
-      const env = { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: directory, TOOLROLL_BUILD_NUMBER: version,
-        TOOLROLL_SIGN_IDENTITY: identity, TOOLROLL_NOTARY_PROFILE: process.env.TOOLROLL_NOTARY_PROFILE,
+      const archive = join(directory, "source.tgz");
+      run("/usr/bin/curl", [...curl, `https://codeload.github.com/${repo}/tar.gz/${sha}`, "-o", archive]);
+      const source = hash(readFileSync(archive));
+      const unpack = folder => {
+        if (hash(readFileSync(archive)) !== source) throw Error("The downloaded source changed during the release.");
+        mkdirSync(folder);
+        run("/usr/bin/tar", ["-xzf", archive, "--strip-components=1", "-C", folder]);
+        if (JSON.parse(readFileSync(join(folder, "package.json"), "utf8")).version !== version) throw Error("Tag and package version differ");
+      };
+      const base = { HOME: process.env.HOME, PATH: process.env.PATH, TMPDIR: directory, TOOLROLL_SIGN_IDENTITY: identity };
+      // The checks build and run package code, so they get their own copy. The image is built from a fresh one.
+      const checks = join(directory, "checks");
+      unpack(checks);
+      try {
+        execFileSync("/bin/bash", ["mac/scripts/verify-computer-use.sh", "release"], { cwd: checks, env: base, stdio: "ignore" });
+      } catch { throw Error("The signed computer use checks failed. Nothing was uploaded. See docs/guide/mac-computer-use.md."); }
+      rmSync(checks, { force: true, recursive: true });
+      unpack(root);
+      const env = { ...base, TOOLROLL_BUILD_NUMBER: version, TOOLROLL_NOTARY_PROFILE: process.env.TOOLROLL_NOTARY_PROFILE,
         TOOLROLL_SPARKLE_PUBLIC_KEY: key, TOOLROLL_RELEASE_COMMIT: sha };
       try {
         execFileSync("/bin/bash", ["mac/build-dmg.sh", "--version", version, "--universal", "--notarize", "--output", dmg],

@@ -511,6 +511,31 @@ describe("the CI workflows", () => {
     }
   });
 
+  test("a pull request checks the Mac bridge unsigned, and the signed checks run where the certificate is", () => {
+    const BRIDGE = ["Mac bridge · build", "Mac bridge · tests"], SIGNED = "Signed Mac bridge", FILE = ".github/workflows/mac-bridge.yml";
+    for (const path of ["mac/Sources/ToolrollCore/ComputerUseKey.swift", "src/computer-use/relay.ts", ".github/workflows/mac-computer-use.yml", "mac/scripts/verify-computer-use.sh"]) {
+      const reported = names(pr([path], "release-0.9.80"));
+      expect(reported, path).toEqual(expect.arrayContaining(BRIDGE));
+      // Not even skipped: a release refuses a skipped check it doesn't know.
+      expect(reported, path).not.toContain(SIGNED);
+    }
+    expect(names(pr(["src/release.ts"]))).not.toEqual(expect.arrayContaining(BRIDGE));
+    expect(readFileSync(join(folder, "mac-bridge.yml"), "utf8")).not.toMatch(/secrets\.|github\.token/);
+
+    const SHA = "a".repeat(40);
+    const required = REQUIRED_PR_CHECKS.map((name, i): CheckRun => ({ id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA,
+      suite: REQUIRED_PR_CHECKS_WORKFLOW[name] === CI ? 5 : 6, workflow: REQUIRED_PR_CHECKS_WORKFLOW[name] === CI ? 1 : 2, workflowPath: REQUIRED_PR_CHECKS_WORKFLOW[name]! }));
+    const verdict = (conclusion: string) => prChecksVerdict([...required, ...BRIDGE.map((name, i): CheckRun => ({ id: 400 + i, name, status: "completed", conclusion,
+      app: "github-actions", head: SHA, suite: 10, workflow: 4, workflowPath: FILE }))], SHA, REQUIRED_PR_CHECKS, { workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+    expect(verdict("success")).toMatchObject({ state: "passed" });
+    expect(verdict("failure")).toMatchObject({ state: "failed" });
+
+    const signed = readFileSync(join(folder, "mac-computer-use.yml"), "utf8");
+    expect(Object.keys(workflow("mac-computer-use.yml").on)).toEqual(["workflow_dispatch"]);
+    expect(signed).toContain("Developer ID signing is required for this lane.");
+    expect(signed).toContain("run: bash mac/scripts/verify-computer-use.sh signed");
+  });
+
   test("test-matrix: a documentation-only or web-only pull request skips non-applicable lanes while reporting every required check; anything more runs them", () => {
     const docs = pr(["docs/plans/test-matrix.md", "CHANGELOG.md", "README.md"]);
     const skippedMacosShards = skippedMacosShardsName;

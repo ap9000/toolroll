@@ -141,7 +141,9 @@ async function verify(mode) {
     host = fork(import.meta.filename, [], { cwd: root, env: checkedEnv() });
     const ended = once(host, "exit");
     host.send({ mode, root, ...ids, spki, pid: app.pid });
-    assert.deepEqual(await untilExit(once(host, "message"), ended), ["ready"]);
+    // Node also passes the handle sent with a message, or undefined, as a second value.
+    const [ready] = await untilExit(once(host, "message"), ended);
+    assert.equal(ready, "ready");
     app.stdin.end("ready\n");
     const [result] = await untilExit(once(host, "message"), ended);
     if (mode === "CU12") {

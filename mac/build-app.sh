@@ -92,7 +92,7 @@ fi
 SWIFT_BUILD_ARGS=(-c release --product ToolrollApp --force-resolved-versions --disable-keychain -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
 if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
   if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$PAIRING_PROFILE" ]]; then
-    echo "The verification build is signed separately in CI." >&2
+    echo "The verification build is signed separately. See mac/scripts/verify-computer-use.sh." >&2
     exit 2
   fi
   APP_OUT="$SCRIPT_DIR/build/verification/Toolroll.app"

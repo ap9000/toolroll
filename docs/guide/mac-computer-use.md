@@ -1,8 +1,16 @@
 # Verify computer use on a Mac
 
-Run **Actions → Mac computer use → Run workflow** on a reviewed commit. The manual lane needs the same Developer ID secrets as the Mac release. It builds a universal app with a verification-only entry point, signs it, compares its team with the console’s pinned team, and builds the native relay. It publishes no app or other artifact. A missing identity, a team mismatch or a skipped automated case fails the job.
+The signed checks run on the Mac that signs the release. `node mac/scripts/release.mjs` runs them before it builds the image, and stops there if one fails. To run them on their own, set `TOOLROLL_SIGN_IDENTITY` to your Developer ID Application certificate and run:
 
-Only the lane sets `TOOLROLL_SIGNED_MAC_TESTS=1`. The app uses an ephemeral key and a disposable console database. The normal app has no verification entry point. No test requires an enrolled Keychain key or screen access.
+```sh
+bash mac/scripts/verify-computer-use.sh release
+```
+
+This builds a universal app with a verification-only entry point, signs it, compares its team with the console’s pinned team, and builds the native relay. It publishes no app or other artifact. A missing identity, a team mismatch or a skipped automated case fails it.
+
+GitHub holds no signing secrets, so each pull request that touches the bridge runs **Mac bridge** instead: it builds the universal app, checks that a copy without a Developer ID signature is refused, and runs the relay and bridge tests that need no signature. It never stands in for the signed checks. **Actions → Mac computer use → Run workflow** runs the signed checks on GitHub, and fails unless you add the Developer ID secrets there.
+
+Only the signed checks set `TOOLROLL_SIGNED_MAC_TESTS=1`. The app uses an ephemeral key and a disposable console database. The normal app has no verification entry point. No test requires an enrolled Keychain key or screen access.
 
 | Check | Evidence |
 | --- | --- |

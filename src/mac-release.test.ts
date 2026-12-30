@@ -231,6 +231,30 @@ describe("macOS release signing contract", () => {
     expect(partial).not.toContain("private-marker");
   });
 
+  it("runs the signed computer use checks before it builds the image, and never without a Developer ID", () => {
+    const read = (file: string) => readFileSync(join(import.meta.dirname, "..", file), "utf8");
+    const release = read("mac/scripts/release.mjs"), checks = release.indexOf('["mac/scripts/verify-computer-use.sh", "release"]');
+    expect(checks).toBeGreaterThan(0);
+    expect(release.indexOf('["mac/build-dmg.sh"')).toBeGreaterThan(checks);
+    // The checks run package code, so the image comes from a copy unpacked after they finish.
+    expect(release.slice(checks)).toMatch(/^[^\n]*cwd: checks,/);
+    const fresh = release.indexOf("unpack(root)");
+    expect(fresh).toBeGreaterThan(checks);
+    expect(release.indexOf('["mac/build-dmg.sh"')).toBeGreaterThan(fresh);
+    const script = join(import.meta.dirname, "../mac/scripts/verify-computer-use.sh");
+    for (const identity of [undefined, "-", "Apple Development: Someone (AAAAAAAAAA)"]) {
+      const ran = spawnSync("/bin/bash", [script, "release"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", ...(identity && { TOOLROLL_SIGN_IDENTITY: identity }) } });
+      expect([ran.status, ran.stdout]).toEqual([1, ""]);
+      expect(ran.stderr).toContain("Developer ID Application");
+    }
+    // Every signed check there is has to pass by name, so a skipped one fails the run.
+    const wanted = [...read("mac/scripts/verify-computer-use.sh").matchAll(/"(\w+)\(\)"/g)].map(found => found[1]).sort();
+    const tests = ["Bridge", "Session"].flatMap(name => [...read(`mac/Tests/ToolrollCoreTests/ComputerUse${name}Tests.swift`)
+      .matchAll(/\.enabled\(if: SignedComputerUse\.enabled[^\n]*\n(?:\s*@\w+[^\n]*\n)*\s*func (\w+)\(/g)].map(found => found[1]!)).sort();
+    expect(tests).toHaveLength(8);
+    expect(wanted).toEqual(tests);
+  });
+
   it("allows unsigned dry-run packaging without Apple secrets", () => {
     const { result, output } = runStep(secrets, { EVENT_NAME: "workflow_dispatch", PUBLISH_RELEASE: "false", RELEASE_TAG: "", ALLOW_UNSIGNED: "true" });
     expect(result.status, result.stderr).toBe(0);

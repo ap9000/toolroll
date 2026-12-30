@@ -17,7 +17,7 @@ Once a signed image is published, download **Toolroll-&lt;version&gt;-macos.dmg*
 
 ## Set up once on the owner’s Mac
 
-Signing happens on this Mac, not on GitHub. You need Xcode 26.3 or later, Node 24 and the GitHub CLI. Keep the values below in your shell or a private file outside the checkout.
+Signing happens on this Mac, not on GitHub. You need Xcode 26.3 or later, Node 24, Rust and the GitHub CLI. Keep the values below in your shell or a private file outside the checkout.
 
 1. In your Apple Developer account, create a **Developer ID Application** certificate and install it in Keychain Access. Set `TOOLROLL_SIGN_IDENTITY` to its full name, including the team ID in parentheses.
 2. Pick a name for the notarization login, set `TOOLROLL_NOTARY_PROFILE` to it, run `xcrun notarytool store-credentials "$TOOLROLL_NOTARY_PROFILE"` and answer Apple’s prompts.
@@ -42,7 +42,7 @@ Wait until **Publish** has passed and the GitHub release is public, then run thi
 node mac/scripts/release.mjs v1.2.3
 ```
 
-It names any setting that is missing and stops before building. Otherwise it checks the tag and its Publish run, builds a universal app from that exact commit, signs it, has Apple notarize it, checks the result, signs the update feed, and uploads the image, checksum, `appcast.xml` and `toolroll.rb`. Run it again after an interruption. It reuses the uploaded image and never replaces one.
+It names any setting that is missing and stops before building. Otherwise it checks the tag and its Publish run, runs the [signed computer use checks](mac-computer-use.md), builds a universal app from that exact commit, signs it, has Apple notarize it, checks the result, signs the update feed, and uploads the image, checksum, `appcast.xml` and `toolroll.rb`. Run it again after an interruption. It reuses the uploaded image and never replaces one.
 
 Do this for every release: apps look for the feed on the newest one. After the first, open the download on another Mac, then test an update from the version before it.
 

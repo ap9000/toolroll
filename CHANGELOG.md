@@ -74,6 +74,7 @@ A faster iPhone app, fewer taps to finish work, and task and sign-in fixes you c
 
 ### Fixed
 
+- **No mid-scroll pause on For you.** Scrolling For you on iPhone no longer freezes while loading upcoming rows.
 - **Your ignored files stay.** Landing a result never replaces a file Git ignores in your project folder. It names the
   file that's in the way instead.
 - **Conflicts with newer Git.** A merge or rebase conflict no longer ends with "git left state Toolroll can't keep" on
@@ -157,7 +158,6 @@ Smooth scrolling on iPhone while agents work, clearer live progress, and a Lead 
 
 ### Fixed
 
-- **No mid-scroll pause on For you.** Scrolling For you on iPhone no longer freezes while loading upcoming rows.
 - **Smoother iPhone scrolling.** Progress can wait while you scroll. Replies, decisions and failures appear right away.
   Task results open at the top, and reopened tasks show saved content right away.
 - **iPhone tab bar.** A task left open in Threads no longer hides it on the other tabs.
@@ -194,8 +194,6 @@ several threads at once.
 
 ### Fixed
 
-- **Follow checks and reviews.** On iPhone and Mac, open Live output to see which files are under review.
-  The task page shows check results separately and only offers controls that work.
 - **Typed keys on Mac.** A failed refresh no longer closes a direct chat and clears a key you're entering.
 - **Lead chat on Mac.** Opening a sheet just after sending a message could freeze the window.
 - **Following replies.** On Mac, resizing the window keeps the newest reply in view. On iOS 17, so does cancelling a
