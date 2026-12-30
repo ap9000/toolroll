@@ -22,7 +22,7 @@ const APART = ["ios/README.md", "swift/README.md", "ios/scripts/capture-ci-scree
 /** What the app is built from, and the workflow that builds it. */
 const APP = ["ios/", "swift/", "test/fixtures/companion-", ".github/workflows/ios.yml"];
 /** What only the tests need: files they read by path, and what decides whether they run. */
-const READ_BY_TESTS = ["src/secret-shapes.ts", "test/fixtures/engine-api/", "test/fixtures/lead-effort.json", "test/fixtures/alert-places.json", ".github/workflows/mac-priority.yml", "scripts/ci-swift-scope.mjs"];
+const READ_BY_TESTS = ["src/secret-shapes.ts", "test/fixtures/engine-api/", "test/fixtures/lead-effort.json", "test/fixtures/live-words.json", "test/fixtures/alert-places.json", ".github/workflows/mac-priority.yml", "scripts/ci-swift-scope.mjs"];
 
 const touches = (changed, prefixes) => changed.some(path => !APART.includes(path) && prefixes.some(prefix => path.startsWith(prefix)));
 

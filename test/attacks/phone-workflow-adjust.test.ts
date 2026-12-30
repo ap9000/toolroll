@@ -229,7 +229,7 @@ test("asks are counted when they reach Claude, stopped or not", async () => {
 
 test("a workflow whose settings stay on the Mac tells Claude and the phone no more than its page does", async () => {
   const id = upkeep({ desk: true });
-  expect(open(id).readOnly).toMatch(/Mac/);
+  expect(open(id).readOnly).toBe("This workflow needs a full review.");
   const reply = await proposal(id, "Let me skip major versions", skip);
   const everything = prompts.join("\n") + JSON.stringify(reply);
   for (const held of ["tell-desk", "DESK_TOKEN", "private list", "curl", "desk.example"]) expect(everything).not.toContain(held);

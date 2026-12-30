@@ -117,6 +117,14 @@ func decodesAbsentAndNullableDecisionFields() throws {
 @Test("StepCards waitingTerms carries decoded decision and executionLine omits null parts")
 func stepCardsWaitingTermsCarriesDecision() throws {
     var raw = try JSONSerialization.jsonObject(with: repoFixture("engine-api/step-cards-sent-back.json")) as! [String: Any]
+    func release(_ scoped: Bool?) throws -> Int? {
+        var page = raw
+        page["releasable"] = ["id": 3, "reason": "Pause", "digest": "shown"] as [String: Any]
+        page["scopedHolds"] = scoped
+        return try JSONDecoder().decode(StepCards.self, from: JSONSerialization.data(withJSONObject: page)).scopedRelease?.id
+    }
+    #expect(try release(nil) == nil)
+    #expect(try release(true) == 3)
     var cards = raw["cards"] as! [[String: Any]]
     let approveIndex = try #require(cards.firstIndex { ($0["key"] as? String) == "approve" })
     var terms = cards[approveIndex]["terms"] as! [String: Any]

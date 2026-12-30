@@ -54,6 +54,7 @@ struct DirectChatView: View {
     @State private var authority = DirectChat.Authority()
     @State private var cachedSavedAt: Date?
     @State private var readError: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var showingTurbo = false
     @State private var turboAction: TurboAction?
@@ -94,6 +95,13 @@ struct DirectChatView: View {
 
     private var box: LeadChatModel.DirectBox { chat.directBox(id) }
     private var secrets: ChatSecrets { box.secrets }
+
+    private var headerInfo: DirectChatSummary? {
+        guard let scope, scope == app.chatScope else { return nil }
+        if let snapshot { return snapshot.chat }
+        guard !app.isOffline, readError == nil else { return nil }
+        return chat.directItemBox(id).summary
+    }
 
     private var rails: DirectChatGuardrails? {
         guard let rails = snapshot?.guardrails, rails.state != "off" else { return nil }
@@ -250,6 +258,8 @@ struct DirectChatView: View {
                 } description: { Text(readError) } actions: {
                     Button("Try again") { retryRead() }.buttonStyle(PillButtonStyle(filled: true))
                 }
+            } else if headerInfo != nil {
+                Color.clear
             } else {
                 ProgressView()
             }
@@ -297,7 +307,7 @@ struct DirectChatView: View {
 
     @ToolbarContentBuilder
     private var directToolbar: some ToolbarContent {
-        if !showingTerminal, let info = snapshot?.chat {
+        if !showingTerminal, let info = headerInfo {
             ToolbarItem(placement: .principal) {
                 SessionTitle { unlocked in
                     if let rails {
@@ -350,7 +360,7 @@ struct DirectChatView: View {
                     }
                     Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
                 } label: {
-                    AgentFace(agent: snapshot?.chat.agent ?? "", status: rails?.pending.first != nil ? .asking : snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
+                    AgentFace(agent: headerInfo?.agent ?? "", status: rails?.pending.first != nil ? .asking : snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
                         .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Chat options")
@@ -725,7 +735,7 @@ struct DirectChatView: View {
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }
-            .modifier(EndAnchor(following: scrollFollow.followingBottom))
+            .modifier(EndAnchor(following: scrollFollow.followingBottom && !dragging, activity: scrollActivity))
             .modifier(BottomTracker(
                 follow: Bindable(scrollFollow).state,
                 userScrolling: { userScrolling },
@@ -748,6 +758,7 @@ struct DirectChatView: View {
             .simultaneousGesture(TapGesture().onEnded {
                 if value.turns.last?.secretCard == nil || value.turns.last?.secretCard?.result != nil { dismissKeyboard() }
             })
+            .onDisappear { scrollThrottler.cancel() }
             .onChange(of: dragging) { _, scrolling in
                 if scrolling { scrollThrottler.cancel() }
             }
@@ -762,15 +773,17 @@ struct DirectChatView: View {
                 }
             }
             .onChange(of: box.sent) { _, _ in
-                guard scrollFollow.state.noteUserSend() else { return }
+                guard !userScrolling, scrollFollow.state.noteUserSend() else { return }
                 scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
-                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: true) {
+                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: true, scrolling: { userScrolling }) {
                     scrollFollow.state.jumpToBottom()
                     scrollThrottler.reset()
-                    proxy.scrollTo("end", anchor: .bottom)
+                    withAnimation(ToolrollMotion.page(reduceMotion: reduceMotion || userScrolling)) {
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
                 }
             }
             .refreshable {
@@ -1131,7 +1144,6 @@ private struct DirectComposerDock: View {
     let turboBusy: Bool
     let turboError: String?
     let onAnswer: (TurboAction) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let waitingToOpenTerminal: Bool
     let focusRequest: Int
     let focusChanged: (Bool) -> Void
@@ -1231,7 +1243,6 @@ private struct DirectComposerDock: View {
             }
         }
         .font(.footnote)
-        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: pending.first?.id)
         .composerDock()
     }
 

@@ -922,9 +922,10 @@ export class WorktreePool {
       one !== null && one.outcome === "failed" && !leftItsWork(one) && !cutOff(one) && one.reason !== "auth-expired" && one.reason !== "auth-refused";
     const attempt = attemptOf(prior)!;
     const later = latestRun !== null && latestRun > runId ? attemptOf(this.store.getRun(latestRun)) : null;
-    const unhanded = leftItsWork(attempt)
-      ? attempt
-      : attempt.parentRun === null ? null : this.store.getRun(attempt.parentRun);
+    // A sign-in refusal can predate any new work. Keep the original draft's lineage when one was inherited.
+    const parent = attempt.parentRun === null ? null : this.store.getRun(attempt.parentRun);
+    const unhanded = leftItsWork(attempt) && !(attempt.reason === "auth-expired" && parent && leftItsWork(parent))
+      ? attempt : parent;
     if (unhanded !== null && leftItsWork(unhanded)) {
       return brokeTree(attempt) || brokeTree(later) ? null : { runId: unhanded.id, kind: "partial" };
     }

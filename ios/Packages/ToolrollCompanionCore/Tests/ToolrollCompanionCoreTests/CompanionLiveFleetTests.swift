@@ -249,6 +249,17 @@ func demoLiveFleetWorks() async throws {
     #expect(diff.live)
     #expect(!diff.files.isEmpty)
 
+    let context = try await demo.liveRunDiffContext(runId: 1, file: 1, from: 3, count: 2)
+    #expect(context.lines.map(\.line) == [3, 4])
+    let part0 = try await demo.liveRunDiffFilePart(runId: 1, file: 0, part: 0)
+    #expect(part0.part == 0 && part0.parts == 1)
+    await #expect(throws: CompanionRPCError.self) {
+        _ = try await demo.liveRunDiffFilePart(runId: 1, file: 0, part: 1)
+    }
+    await #expect(throws: CompanionRPCError.self) {
+        _ = try await demo.liveRunDiffContext(runId: 1, file: 0, from: 1, count: 5)
+    }
+
     let paused = try await demo.pauseTask(TaskPauseRequest(task: "t-1", run: 1, idempotencyKey: "k-1"))
     #expect(paused.paused == true)
     let resumed = try await demo.resumeLiveTask(TaskPauseRequest(task: "t-1", run: 1, idempotencyKey: "k-2"))
@@ -288,4 +299,68 @@ func chatShelfPushes() async throws {
     #expect(direct.runningSince == nil)
     #expect(LiveShelfModel([], fallback: [direct]).projects.first?.detail == "Check the build")
     #expect(chat.shelfLane(turboPending: true)?.waiting == true)
+}
+
+@Test("Live run diffs load every part and hidden context lines through run.diff, falling back on older Macs")
+func liveRunDiffPartsAndContext() async throws {
+    let h = try Harness()
+    _ = try await h.connect()
+    let source: any CompanionDataSource = LiveCompanionSource(client: h.client)
+
+    func part(_ index: Int, snapshot: String) -> String {
+        """
+        {"version":1,"task":"t-live","run":77,"live":true,"snapshot":"\(snapshot)",
+         "linesTruncated":false,"part":\(index),"parts":2,"continues":\(index == 1),
+         "file":{"file":0,"path":"Large.swift","meta":[],"hunks":[{"header":"@@ -1,2 +1,2 @@",
+         "lines":[{"kind":"context","text":"Line \(index)","oldLine":\(index + 1),"newLine":\(index + 1)}]}]}}
+        """
+    }
+    var assembly = DiffFileAssembly()
+    await h.mac.set("run.diff", .result(part(0, snapshot: "first")))
+    assembly.add(try await source.liveRunDiffFilePart(runId: 77, file: 0, part: 0))
+    #expect(!assembly.complete && assembly.nextPart == 1)
+    await h.mac.set("run.diff", .result(part(1, snapshot: "changed")))
+    assembly.add(try await source.liveRunDiffFilePart(runId: 77, file: 0, part: 1))
+    #expect(assembly.nextPart == 1)
+    await h.mac.set("run.diff", .result(part(1, snapshot: "first")))
+    assembly.add(try await source.liveRunDiffFilePart(runId: 77, file: 0, part: 1))
+    #expect(assembly.complete && assembly.nextPart == nil)
+    #expect(assembly.body?.hunks.count == 1)
+    #expect(assembly.body?.hunks[0].lines.map(\.text) == ["Line 0", "Line 1"])
+
+    let lastPart = await h.mac.params.last
+    #expect(lastPart == ["run": "77", "file": "0", "part": "1"])
+
+    let contextJson = """
+    {
+      "version": 1, "task": "t-live", "run": 77, "file": 0, "from": 5, "live": true,
+      "lines": [{"newLine": 5, "text": "func hidden() {}"}],
+      "lineCount": 20, "problem": null
+    }
+    """
+    await h.mac.set("run.diff", .result(contextJson))
+    let context = try await source.liveRunDiffContext(runId: 77, file: 0, from: 5, count: 10)
+    #expect(context.lines.map(\.line) == [5])
+    #expect(context.lines.first?.text == "func hidden() {}")
+    #expect(context.lineCount == 20)
+    let lastContext = await h.mac.params.last
+    #expect(lastContext == ["run": "77", "file": "0", "from": "5", "count": "10"])
+
+    // Older Macs that reject `part` / `from` on `run.diff`: part 0 retries without `part`, context maps to unsupported.
+    await h.mac.set("run.diff", .error(code: "invalid_params", message: "Unexpected parameter"))
+    let beforeFallback = await h.mac.params.count
+    await #expect(throws: CompanionRPCError.self) {
+        _ = try await source.liveRunDiffFilePart(runId: 77, file: 0, part: 0)
+    }
+    let fallbackParams = Array((await h.mac.params).dropFirst(beforeFallback))
+    try #require(fallbackParams.count == 2)
+    #expect(fallbackParams[0]["part"] == "0")
+    #expect(fallbackParams[1]["part"] == nil)
+
+    do {
+        _ = try await source.liveRunDiffContext(runId: 77, file: 0, from: 5, count: 10)
+        Issue.record("Expected unsupported error for older Mac live context read")
+    } catch let error as CompanionRPCError {
+        #expect(error.code == CompanionRPCError.unsupported)
+    }
 }

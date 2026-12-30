@@ -2,6 +2,82 @@ import struct ToolrollShared.TaskRecovery
 import Foundation
 import CryptoKit
 
+// A retry must replay the signed submission. A fresh challenge can fail once the first call has committed.
+@MainActor
+public final class SignedSubmissions {
+    public struct Submission: Sendable {
+        public let challenge: String
+        public let assertion: WebAuthnAssertion
+        public let key: String
+    }
+    private var pending: [Data: Submission] = [:]
+
+    public init() {}
+
+    private func identity<Request: Encodable>(_ request: Request) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return Data(SHA256.hash(data: try encoder.encode(request)))
+    }
+
+    public func submit<Request: Encodable, Result: Sendable>(
+        _ request: Request, key: String = UUID().uuidString.lowercased(),
+        allowSession: () -> Bool = { true },
+        challenge: () async throws -> ApprovalChallengeResponse,
+        confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion,
+        send: (Submission) async throws -> Result
+    ) async throws -> Result {
+        let identity = try identity(request)
+        let retry = pending[identity]
+        if let retry, retry.assertion != .session || allowSession() {
+            do { return try await deliver(retry, identity: identity, send: send) }
+            catch let rpc as CompanionRPCError where retry.assertion == .session && rpc.code == ApprovalCopy.stepUpRequired {
+                try Task.checkCancellation()
+            }
+        }
+        let proof = try await challenge()
+        var attempt = retry == nil ? key : UUID().uuidString.lowercased()
+        return try await PhoneWriteGate.submit(retry == nil && allowSession() ? proof : proof.requiringLiveProof, confirm: confirm) { assertion in
+            guard assertion != .session || allowSession() else { throw CancellationError() }
+            // The Mac settles a session refusal under its key. Live proof needs a new one.
+            defer { attempt = UUID().uuidString.lowercased() }
+            let submission = Submission(challenge: proof.challenge, assertion: assertion, key: attempt)
+            return try await deliver(submission, identity: identity, send: send)
+        }
+    }
+
+    public func run<Request: Encodable, Result: Sendable>(
+        _ request: Request, key: String = UUID().uuidString.lowercased(),
+        sign: () async throws -> (String, WebAuthnAssertion),
+        send: (Submission) async throws -> Result
+    ) async throws -> Result {
+        let identity = try identity(request)
+        let submission: Submission
+        if let retry = pending[identity] {
+            submission = retry
+        } else {
+            let (challenge, assertion) = try await sign()
+            submission = Submission(challenge: challenge, assertion: assertion, key: key)
+        }
+        return try await deliver(submission, identity: identity, send: send)
+    }
+
+    private func deliver<Result: Sendable>(_ submission: Submission, identity: Data,
+        send: (Submission) async throws -> Result) async throws -> Result {
+        pending[identity] = submission
+        do {
+            let result = try await send(submission)
+            pending[identity] = nil
+            return result
+        } catch {
+            if !ApprovalKeyLedger.outcomeUnknownToPhone(error) && (error as? CompanionRPCError)?.code != ApprovalCopy.outcomeUnknown {
+                pending[identity] = nil
+            }
+            throw error
+        }
+    }
+}
+
 public struct TaskResponse: Encodable, Sendable {
     public let task: String
     public let action: String
@@ -21,6 +97,15 @@ public struct TaskResponse: Encodable, Sendable {
         run = question.run
         digest = question.digest
         note = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public init(task: String, recheck: StepCards.StopCheck) {
+        self.task = task
+        action = "check-stop"
+        target = recheck.run
+        run = nil
+        digest = recheck.digest
+        note = nil
     }
 
     public init(task: String, hold: Int, digest: String) {
@@ -338,7 +423,8 @@ extension DemoCompanionSource {
     }
 
     public func answerDecision(_ request: DecisionAnswerRequest) async throws -> DecisionAnswerResult {
-        DecisionAnswerResult(decision: request.decision, choice: request.choice, label: nil, task: nil, replayed: false)
+        await DemoChatBook.shared.settleQuestion(request.decision)
+        return DecisionAnswerResult(decision: request.decision, choice: request.choice, label: nil, task: nil, replayed: false)
     }
 
     public func unholdTask(_ request: TaskUnholdRequest) async throws -> TaskUnholdResult {

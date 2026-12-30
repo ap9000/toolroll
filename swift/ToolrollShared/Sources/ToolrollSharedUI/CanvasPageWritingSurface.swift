@@ -88,21 +88,12 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
     }
 
     private func clear() {
-        // A different window may already have continued the draft.
-        let edit = draft.edit
-        let slug = edit.expectedDigest == nil ? nil : edit.slug
-        guard storage?.load(owner: edit.owner, project: edit.project, slug: slug) == draft else { return }
-        storage?.remove(owner: edit.owner, project: edit.project, slug: slug)
+        storage?.removeIfMatching(draft)
     }
 
     private func persist() {
-        let edit = draft.edit
-        if !dirty {
-            storage?.remove(owner: edit.owner, project: edit.project, slug: edit.expectedDigest == nil ? nil : edit.slug)
-        } else {
-            do { try storage?.save(draft); storageFailed = false }
-            catch { storageFailed = true }
-        }
+        do { try storage?.save(draft); storageFailed = false }
+        catch { storageFailed = true }
     }
 
     private func field(_ path: WritableKeyPath<CanvasPageEdit, String>) -> Binding<String> {
@@ -111,10 +102,18 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
                 message = path == \.title ? "Use up to 200 characters for the title." : "Keep the page under 256 KB."
                 return
             }
+            let current = draft.edit[keyPath: path]
+            if !storageFailed, current.utf8.count == text.utf8.count, current.utf8.elementsEqual(text.utf8) { return }
+            let previous = draft
             draft.edit[keyPath: path] = text
             draft.edit.idempotencyKey = UUID().uuidString
             message = nil
-            persist()
+            if dirty {
+                persist()
+            } else {
+                storage?.removeIfMatching(previous)
+                storageFailed = false
+            }
         })
     }
 
@@ -294,7 +293,17 @@ public struct CanvasPageWritingSurface<Preview: View, Changes: View>: View {
         #endif
         .onAppear { if base == nil { focus = .title } else { focusBody() } }
         .confirmationDialog("Keep your draft?", isPresented: $confirming, titleVisibility: .visible) {
-            if storage != nil && !storageFailed { Button("Keep draft", action: cancel) }
+            if let storage, !storageFailed {
+                Button("Keep draft") {
+                    let edit = draft.edit
+                    let slug = edit.expectedDigest == nil ? nil : edit.slug
+                    guard storage.load(owner: edit.owner, project: edit.project, slug: slug) == draft else {
+                        storageFailed = true
+                        return
+                    }
+                    cancel()
+                }
+            }
             Button("Discard", role: .destructive) {
                 clear()
                 cancel()

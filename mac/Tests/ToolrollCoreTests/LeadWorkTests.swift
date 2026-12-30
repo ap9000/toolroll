@@ -31,12 +31,15 @@ struct LeadWorkTests {
 
     @Test("Page references and task headlines survive unreadable work and a cached reply")
     func replyCards() throws {
-        let body = #"{"id":22,"role":"assistant","text":"Updated","work":{"v":2},"pageRefs":[{"id":9,"latest":false,"options":true,"revision":2}],"cards":[{"id":4,"kind":"control","taskHeadline":"Ready"}]}"#
+        let body = #"{"id":22,"role":"assistant","text":"Updated","work":{"v":2},"pageRefs":[{"id":9,"latest":false,"options":true,"revision":2}],"cards":[{"id":4,"kind":"control","taskHeadline":"Ready"},{"id":6,"kind":"task","state":"confirmed","taskHeadline":"Needs you","taskNeed":{"sentence":"Round each item?","action":"Answer the question"}}]}"#
         let message = try JSONDecoder().decode(LeadMessage.self, from: Data(body.utf8))
         let saved = try JSONDecoder().decode(LeadMessage.self, from: JSONEncoder().encode(message))
         #expect(saved.work == nil)
         #expect(saved.pageRefs?.first?.latest == false)
         #expect(saved.cards.first?.taskHeadline == "Ready")
+        #expect(saved.cards.first?.taskNeed == nil)
+        #expect(saved.cards.last?.taskNeed?.sentence == "Round each item?")
+        #expect(saved.cards.last?.taskNeed?.action == "Answer the question")
         let legacy = #"{"id":5,"kind":"task","state":"confirmed","links":[{"label":"Open task","href":"/t/returns","task":"returns"}]}"#
         let card = try JSONDecoder().decode(LeadChatCard.self, from: Data(legacy.utf8))
         #expect(card.taskHeadline == nil)
@@ -137,6 +140,19 @@ struct LeadWorkTests {
     @Test("Times read as seconds, then minutes", arguments: [(-5.0, "0s"), (14_200, "14s"), (59_999, "59s"), (125_000, "2m 5s"), (.nan, "0s")])
     func times(milliseconds: Double, words: String) {
         #expect(LeadWorkTime.words(milliseconds: milliseconds) == words)
+    }
+
+    @Test("Direct chat follows growth only from the end of an idle thread")
+    func directFollow() {
+        let end = DirectChatViewport(top: 600, height: 1000, viewport: 400)
+        let above = DirectChatViewport(top: 560, height: 1000, viewport: 400)
+        let longer = DirectChatViewport(top: 600, height: 1100, viewport: 400)
+        #expect(!above.followsGrowth(from: nil, scrolling: false))
+        #expect(!above.followsGrowth(from: end, scrolling: false))
+        #expect(!longer.followsGrowth(from: end, scrolling: true))
+        #expect(!longer.followsGrowth(from: above, scrolling: false))
+        #expect(longer.followsGrowth(from: end, scrolling: false))
+        #expect(!longer.followsGrowth(from: longer, scrolling: false))
     }
 
     @Test("The thread follows its end until the reader scrolls up, and layout never changes that")

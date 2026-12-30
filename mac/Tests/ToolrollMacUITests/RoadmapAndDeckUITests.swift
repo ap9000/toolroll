@@ -190,7 +190,9 @@ struct RoadmapAndDeckUITests {
         await controller.reloadBoard()
 
         #expect(controller.layout == .board)
-        #expect(controller.handleKey(RoadmapKeyInput(key: "b", command: true)) == .action(.toggleLayout))
+        #expect(controller.handleKey(RoadmapKeyInput(key: "b", command: true)) == .unhandled)
+        #expect(controller.handleKey(RoadmapKeyInput(key: "m", command: true)) == .unhandled)
+        #expect(controller.handleKey(RoadmapKeyInput(key: "v")) == .action(.toggleLayout))
         #expect(controller.layout == .list)
 
         #expect(controller.handleKey(RoadmapKeyInput(key: " ")) == .action(.peek))
@@ -653,7 +655,7 @@ struct RoadmapAndDeckUITests {
         await roadmap.reloadBoard()
         await roadmap.openItem("rm-1")
 
-        let printed = ["b": "\u{438}", "z": "\u{44F}"]
+        let printed = ["b": "\u{438}", "m": "\u{44C}", "z": "\u{44F}"]
         let keyDown: (String, UInt16, NSEvent.ModifierFlags) -> NSEvent = { chars, code, flags in
             NSEvent.keyEvent(
                 with: .keyDown,
@@ -697,7 +699,26 @@ struct RoadmapAndDeckUITests {
             onUndo: { roadmap.undoCoordinator.undo() },
             onRedo: { roadmap.undoCoordinator.redo() }
         )
-        #expect(handledCmdB == true)
+        #expect(handledCmdB == false)
+        #expect(roadmap.layout == .board)
+
+        let handledCmdM = RoadmapKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("m", 46, [.command]),
+            hostWindow: window,
+            onKey: { roadmap.handleKey($0) != .unhandled },
+            onUndo: { roadmap.undoCoordinator.undo() },
+            onRedo: { roadmap.undoCoordinator.redo() }
+        )
+        #expect(handledCmdM == false)
+
+        let handledLayoutKey = RoadmapKeyMonitorView.Coordinator.dispatch(
+            event: keyDown("v", 9, []),
+            hostWindow: window,
+            onKey: { roadmap.handleKey($0) != .unhandled },
+            onUndo: { roadmap.undoCoordinator.undo() },
+            onRedo: { roadmap.undoCoordinator.redo() }
+        )
+        #expect(handledLayoutKey == true)
         #expect(roadmap.layout == .list)
 
         let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))

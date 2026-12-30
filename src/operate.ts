@@ -8,8 +8,9 @@ import { runObservation, type ConsoleAccess } from "./observe-cli.js";
 import { CARD_HELP, READ_HELP, WAIT_HELP, configHelp, FLOWS_HELP, GROK_HELP, LEAD_HELP, MODELS_HELP } from "./cli-help.js";
 import { checkGrokPolicy, GROK_SCOPE_SUMMARY, grokActorLabel, grokRequestedFromFlags, inspectGrokTokenFile, readGrokTokenFile, removeGrokTokenFile, writeGrokTokenFile } from "./grok.js";
 import { collectNeeds, consoleDeepLink, parseSinceTime, resolveConsoleBaseUrl, resolveNeedsProject, stateDirOfDatabase } from "./needs-cli.js";
-import { legacyLiveLogPath, liveLogPath, liveSubLogPath } from "./live.js";
-import { parseLiveRecords } from "./live-records.js";
+import { liveWords } from "./activity-line.js";
+import { readChildWindow, type ChildView } from "./live-children-read.js";
+import type { LiveRecord } from "./live-records.js";
 import { clearResolvedAgentRequests, fileAgentRequest, REQUEST_HOLDS_KEY, requestHoldsKey, listAgentRequests, resolveAgentRequest, waitForAgentRequest, type AgentRequest } from "./agent-requests.js";
 import { readStoredGeminiStatus, refreshSubscriptions } from "./subscription-usage.js";
 import { liveCommandsShown } from "./live-detail.js";
@@ -127,7 +128,9 @@ import { parseRoadmapItemId } from "./roadmap-types.js";
 import { movedToRoadmapLabel, movedToRoadmapWords, moveTasksToRoadmap, previewMoveToRoadmap } from "./move-to-roadmap.js";
 import { captureRoadmapFollowUps } from "./roadmap-ingest.js";
 import { reconcileRoadmapSync } from "./roadmap-sync.js";
-import { approvalSummaryFor, approvalSummaryOf, describeScope, summaryContextOf, summaryLines } from "./approval-summary.js";
+import { terminalText } from "./terminal-text.js";
+import { approvePlan, PLAN_UNAVAILABLE, planApprovalFor, requestPlanOrRecover } from "./plan-approval.js";
+import { describeScope, summaryContextOf, summaryLines } from "./approval-summary.js";
 import type { FetchLike } from "./flow-share.js";
 import { runAssignmentCommand } from "./assignment-adapters.js";
 import { applyProjectProfile, runProjectCommand } from "./project-cli.js";
@@ -178,7 +181,7 @@ import { pruneGeminiHomes } from "./gemini-home.js";
 import { realProcessProbe, type ProcessProbe } from "./runner-process.js";
 import { dur } from "./design/kit.js";
 import {
-  requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, handBackServiceStoppedReview, rebindAdoptedRunClaim, retireCrashedRunHost, MAX_CRASH_RECOVERIES, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
+  runLiveCommands, requeueEligibility, resolveChatDailyTurns, type ClosedState, type SubscriptionChatProviderId, checkoutIdle, setCheckoutIdle, checkoutLowDiskGb, setCheckoutLowDiskGb, leadQuickAnswersOn, setLeadQuickAnswers, openStore, openStoreReadOnly, openStoreNoMigrate, initLocalMode, localModeCandidate, consoleServingNow, consoleComponent, consoleRowForPort, openConsoleRows, enrollOwnerPassword, installationCreatedBy, laptopPortOf, recordLaptopPort, localModeOf, localOwnerBinding, type InitLocalModeResult, archiveTaskFamily, restoreTaskFamily, shipChecksForTask, elapsedSeconds, CONCURRENT_WRITER_WAIT_MS, CONTROL_WRITER_WAIT_MS, isDatabaseBusy, briefly, shortWriterWait, databasePath, BUILT_IN, parseCapabilityKey, verifiedAuthor, isDigestTime, predecessorWatches, RESULT_SCREENSHOTS, reportLifecycle, beatLifecycle, settleProcesslessClaims, handBackRunForSwitch, handBackServiceStoppedReview, rebindAdoptedRunClaim, retireCrashedRunHost, MAX_CRASH_RECOVERIES, type ResultScreenshots, type Capability, type ReviewRetryState, type Store, type TaskState, type Publication,
 } from "./store.js";
 import { createHash, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { acceptComputerPeer } from "./computer-use/peer.js";
@@ -187,7 +190,7 @@ import { claimInstance, clearInstance, instanceRunDir, openComputerSocket, openI
 import { backgroundOff, backgroundOn, backgroundShow, laptopStatus, laptopStop, restartOwnBuilder, type LaptopSeams } from "./laptop-background.js";
 import { authorizePlanUnderMode } from "./plan-auto.js";
 import { ghDispatchAdapter, mirrorTaskId, syncPass, type DispatchAdapter } from "./sync.js";
-import { LIVE_FILE_BOUND, LIVE_RETAIN_MS, sweepLiveLogs } from "./live.js";
+import { LIVE_FILE_BOUND, LIVE_FILE_CAP, LIVE_RETAIN_MS, liveWindowRecords, readLiveWindow, sweepLiveLogs } from "./live.js";
 import { addRepos, removeRepos, updateRepos, loadRepos, loadProjectRegistry, updateProjectRegistry, registryRemovals } from "./repos.js";
 import { deleteProject, holdingsWords, projectHoldings, projectRunning, PROJECT_RECOVERY_DELETE_MESSAGE } from "./project-delete.js";
 import { pushPass } from "./push.js";
@@ -200,7 +203,7 @@ import { isWritesMode, writesWords, type WritesMode } from "./writes-mode.js";
 import { linuxFenceAvailable, macosFenceAvailable } from "./agent-fence.js";
 import { parseMachLookup, parseReadDeny, readDenyWords, type ProjectSandbox } from "./legacy-access.js";
 import { LOCAL_POLICY } from "./surface.js";
-import { handoffWords, land, landedLine, landingBranchOf, landingWords, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, runPendingLocalLands, type LandAuthority } from "./local-landing.js";
+import { handoffWords, land, landedLine, landingBranchOf, landingWords, needsLandingReview, publishesThroughPullRequests, PULL_REQUESTS_INSTEAD, readLanding, reconcileUnfinishedLandings, runPendingLocalLands, type LandAuthority } from "./local-landing.js";
 import { catchUpMergeOf, catchUpRevision, recordCatchUp, type CatchUp } from "./revision-catch-up.js";
 import { asLocalOwner, currentLocalOwner, localActNow, LOCAL_OWNER_LAPSED, LOCAL_MODE_CONFINES, localModeOn, localOwnerRefusal, localOwnerRequested, type LocalOwnerAct, type LocalPrincipal } from "./local-owner.js";
 import { CHECK_ACCESS_WARNINGS, checkAccessRunsAs, checkAccessWords, isCheckAccess, signInHostsMissing, signInsUnavailableWords, checkChangeNeedsOperator, type CheckAccess } from "./check-access.js";
@@ -316,7 +319,7 @@ import { starterOf, startersFor, switchOnStarter } from "./flow-starters.js";
 type CapabilityKind = Capability["kind"];
 import {
   acquire, heartbeat, interruptIfStopped, release, reap, currentClaim, DEFAULT_LEASE_MS, FIRST_BACKOFF_MS, MAX_STRIKES, SYNC_MAX_AGE_MS, finalize,
-  type AcquireResult, type FenceResult,
+  type AcquireResult, type FenceResult, type PlanSeal,
 } from "./claim.js";
 import { moveTask } from "./task-moves.js";
 import { disposeBuildOutcome, holdStaleApproval, regateTask } from "./dispose.js";
@@ -422,6 +425,7 @@ import {
   proveApprovedProfile,
   type Runner as CommandRunner,
 } from "./builder.js";
+import { savePlanBrief } from "./plan-reading.js";
 import { plan as planTask } from "./planner.js";
 import { withSessionUsage } from "./session-usage.js";
 import { attachTmux, elapsedWords, peekUsage, openInTmux, PEEK_TAIL_LINES, runPeek, snapshotLiveRuns } from "./peek-cli.js";
@@ -3758,7 +3762,7 @@ async function tickCommand(
         continue;
       }
       if (outcome.ok) {
-        const sealed = await saveEnding(ref.id, () => finalize(store, lease, {
+        const sealed = await saveEnding(ref.id, () => finalizeDraft(store, lease, {
           kind: "plan",
           runId: planRunId,
           taskId: id,
@@ -5304,10 +5308,10 @@ async function planTaskCommand(
       approvedBy: allowPaidCommittee ? acting.name : existing.approvedBy,
     });
   }
-  const result = store.requestPlan(ref.id, clock());
+  const result = requestPlanOrRecover(store, context.evidenceRoot, ref.id, clock());
   if (!result.ok) return fail(write, json, "task plan", "refused", result.reason, EXIT.refused);
   const planMode = store.taskPlanModeOf(ref.id).mode;
-  const autoPlan = authorizePlanUnderMode(store, id, acting.name, clock());
+  const autoPlan = !("restarted" in result) && authorizePlanUnderMode(store, id, acting.name, clock());
   return succeed(write, json, "task plan", { id, autoPlan, planMode, ...(pinProvider === undefined ? {} : { planProvider: pinProvider, planModel: pinModel ?? null }) }, () => [
     `${id} will be planned${planMode === "committee" ? " by committee (two independent drafters and a third synthesizer)" : ""} before it is built: the next pass dispatches a planner${pinProvider === undefined ? "" : ` on ${pinProvider}${pinModel === undefined ? "" : ` \u00b7 ${pinModel}`}`}.`,
     planMode === "committee"
@@ -12195,8 +12199,8 @@ function showTask(positional: readonly string[], context: Context): number {
     // Operator steering (v120), in the task page's words: read (and when), waiting, or for the next attempt.
     steering: store.listSteerNotes(ref.id).map(one => ({ id: one.id, author: one.author, createdAt: one.createdAt, note: one.note,
       standing: steerStandingOf(one, steeringLive), words: steerStandingWords(one, steeringLive, utcMinute) })),
-    // The approval summary's key for the terms this shows (approval-summary.ts): what `task approve --terms` names.
-    approvalTerms: scope === null ? null : approvalSummaryOf(scope, summaryContextOf(store, id, scope, now)).key,
+    // Scripts echo this fingerprint separately because they also use the scope digest for edits.
+    approvalTerms: planApprovalFor(store, context.evidenceRoot, id, now)?.digest ?? null,
   };
 
   // Accepted (or complete): the person's own check is done, so the frozen "an operator must accept it" lines no longer say
@@ -12449,7 +12453,7 @@ async function repairTaskCommand(
   const { store, write, json, clock } = context;
   const [runText] = positional;
   const runId = Number(runText ?? "");
-  if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task repair", "usage", "`toolroll task repair <run-id> [--yes] --as <you> --token <t>`", EXIT.usage);
+  if (runText === undefined || !Number.isInteger(runId) || runId < 1) return fail(write, json, "task repair", "usage", "`toolroll task repair <run-id> [--yes --terms <key>] --as <you> --token <t>`", EXIT.usage);
   let chain = store.repairChainFor(runId);
   if (chain === null && flags.get("yes") === true) {
     const acting = await askCredentials(flags, context);
@@ -12478,14 +12482,18 @@ async function repairTaskCommand(
   const yes = flags.get("yes") === true;
   if (!yes) {
     const draftScope = store.getScope(draftId);
+    const shown = planApprovalFor(store, context.evidenceRoot, draftId, clock());
     return succeed(
       write,
       json,
       "task repair",
-      { run: runId, draft: draftId, attempt: chain.attempt, unresolved: chain.unresolved, basis: chain.basis, outcome: chain.outcome, approved: draftScope?.approvedAt !== null && draftScope?.approvedAt !== undefined },
+      { run: runId, draft: draftId, terms: shown?.digest ?? null, scope: draftScope, document: shown?.document, attempt: chain.attempt, unresolved: chain.unresolved, basis: chain.basis, outcome: chain.outcome, approved: draftScope?.approvedAt !== null && draftScope?.approvedAt !== undefined },
       () => [
         `${draftId} — attempt ${chain.attempt}, drafted by ${chain.basis === "mode" ? "a signed mode" : "the review pass"}, repairing: ${chain.unresolved.join(", ")}.`,
-        draftScope?.approvedAt != null ? "Already approved — it builds on the next dispatch." : "Unapproved. Add --yes --as <you> --token <t> to approve it now.",
+        ...(draftScope?.approvedAt != null ? ["Already approved — it builds on the next dispatch."] : !shown ? [PLAN_UNAVAILABLE] : [
+          ...summaryLines(shown.summary).map(terminalText), ...(shown.document ? [terminalText(shown.document)] : []),
+          `To approve, add --yes --terms ${shown.digest} --as <you> --token <t>.`,
+        ]),
       ],
     );
   }
@@ -12494,7 +12502,9 @@ async function repairTaskCommand(
   if (acting === null || !verified?.ok) return refuseApprover(context, "task repair", verified, "approving a repair draft is a person's act — it takes `--as <you> --token <t>`", draftId);
   const draftScope = store.getScope(draftId);
   if (draftScope === null) return fail(write, json, "task repair", "no-scope", `${draftId} has no scope to approve`, EXIT.refused);
-  const approved = approve(store, draftId, acting.name, clock(), draftScope.digest, acting.token);
+  const terms = text(flags, "terms");
+  if (!terms) return fail(write, json, "task repair", "unconfirmed", "Read the repair first, then include --terms with the key shown.", EXIT.refused);
+  const approved = approvePlan(store, context.evidenceRoot, draftId, acting.name, clock(), terms, acting.token);
   if (!approved.ok) return fail(write, json, "task repair", approved.reason, approved.reason === "policy" ? `${draftId}: ${approved.message}` : describeApproveFailure(approved.reason, draftId), EXIT.refused);
   return succeed(write, json, "task repair", { run: runId, draft: draftId, approvedBy: acting.name }, () => [
     `Approved: ${draftId} (attempt ${chain.attempt}) will build on the next dispatch.`,
@@ -13345,9 +13355,8 @@ async function approveTask(
   if (store.lookupRef(id)?.plan === "requested") return fail(write, json, "task approve", "planning", `${id} is waiting on a planner — approval is blocked until the drafted plan lands`, EXIT.refused);
 
   let saw = text(flags, "digest");
-  // The summary as it reads now (approval-summary.ts), and the one a person read (`--terms`, the key a screen printed):
-  // when they differ, the yes refuses as a changed plan does.
-  const summary = approvalSummaryOf(scope, summaryContextOf(store, id, scope, now));
+  const shown = planApprovalFor(store, context.evidenceRoot, id, now);
+  if (!shown) return fail(write, json, "task approve", "changed", PLAN_UNAVAILABLE, EXIT.refused);
   let shownTerms = text(flags, "terms");
   let { name: asWho, token } = credentialsFrom(flags, context);
 
@@ -13371,7 +13380,7 @@ async function approveTask(
       return EXIT.refused;
     }
     saw ??= scope.digest;
-    shownTerms ??= summary.key;
+    shownTerms ??= shown.digest;
     const acting = await askCredentials(flags, context);
     if (acting === null) return fail(write, json, "task approve", "usage", "approval needs who is agreeing", EXIT.usage);
     asWho = acting.name;
@@ -13384,7 +13393,7 @@ async function approveTask(
     saw !== undefined && asWho !== undefined && token !== undefined;
   if (!armed) {
     if (json) {
-      write(envelopeJson({ ok: false, command: "task approve", reason: "unconfirmed", scope, terms: summary.key }));
+      write(envelopeJson({ ok: false, command: "task approve", reason: "unconfirmed", scope, terms: shown.digest }));
       return EXIT.refused;
     }
     write(`Would approve this, and let a builder work on ${id}:`);
@@ -13396,25 +13405,22 @@ async function approveTask(
     write("");
     write("Nothing has been approved. Agree to this exact scope with:");
     write(
-      `  toolroll task approve ${id} --yes --digest ${scope.digest} --terms ${summary.key} --as <you> --token <your password>`,
+      `  toolroll task approve ${id} --yes --digest ${scope.digest} --terms ${shown.digest} --as <you> --token <your password>`,
     );
     // Unconfirmed is "no, not yet" — exit 3 in both modes (round-4 finding 10).
     return EXIT.refused;
   }
   if (saw === undefined || asWho === undefined || token === undefined) return fail(write, json, "task approve", "usage", "approving non-interactively takes --yes --digest <d> --terms <key> --as <you> --token <t>", EXIT.usage);
-  // A yes from a script names the terms it read, as well as the plan version (the terms diet, Codex r1 finding 4): the
-  // summary's key, which `task approve <id>` prints. Without it nothing is approved, and the terms and key are said so a
-  // person can read them and run it again.
   if (shownTerms === undefined) {
     if (json) {
-      write(envelopeJson({ ok: false, command: "task approve", reason: "unconfirmed", message: "Name the terms you read: --terms <key>. Nothing was approved.", scope, terms: summary.key }));
+      write(envelopeJson({ ok: false, command: "task approve", reason: "unconfirmed", message: "Name the terms you read: --terms <key>. Nothing was approved.", scope, terms: shown.digest }));
       return EXIT.refused;
     }
     write(`Name the terms you read. Nothing was approved. ${id} would be approved on exactly this:`);
     write("");
     for (const line of describeScope(scope, undefined, null, summaryContextOf(store, id, scope, now))) write(line);
     write("");
-    write(`  toolroll task approve ${id} --yes --digest ${scope.digest} --terms ${summary.key} --as <you> --token <your password>`);
+    write(`  toolroll task approve ${id} --yes --digest ${scope.digest} --terms ${shown.digest} --as <you> --token <your password>`);
     return EXIT.refused;
   }
 
@@ -13424,8 +13430,8 @@ async function approveTask(
   // these commands can read the digest out of `task show`, and an approval
   // nobody has to authenticate would let it agree to its own brief.
   const terms = shownTerms;
-  const approved = store.transact(() => terms !== undefined && approvalSummaryFor(store, id, now)?.key !== terms ? { ok: false as const, reason: "changed" as const }
-    : approve(store, id, asWho, now, saw, token, mutationFrom(flags, now)));
+  const approved = store.transact(() => saw !== store.getScope(id)?.digest ? { ok: false as const, reason: "changed" as const }
+    : approvePlan(store, context.evidenceRoot, id, asWho, now, terms, token, { mutation: mutationFrom(flags, now) }));
   if (!approved.ok) {
     if (approved.reason === "policy") return fail(write, json, "task approve", "policy", `${id}: ${approved.message}`, EXIT.refused);
     return fail(write, json, "task approve", approved.reason, describeApproveFailure(approved.reason, id), EXIT.refused);
@@ -17621,7 +17627,7 @@ async function releaseApproveCommand(positional: readonly string[], flags: Map<s
       { releases: matches.map(one => ({ branch: one.branch, version: one.version, task: one.taskId })) });
   }
   const chosen = matches[0]!;
-  const built = releaseApprovalCard(store, chosen.taskId);
+  const built = releaseApprovalCard(store, chosen.taskId, { evidenceRoot: context.evidenceRoot, now: context.clock() });
   if (!built.ok) return fail(write, json, command, "none", built.why, EXIT.refused);
   const shown = built.card;
   const cardData = { task: shown.taskId, version: shown.seal.identity.packageVersion, branch: shown.seal.identity.branch, candidate: shown.seal.identity.approvedSha, digest: shown.digest, ci: shown.ci?.state ?? null };
@@ -17650,10 +17656,10 @@ async function releaseApproveCommand(positional: readonly string[], flags: Map<s
     name = acting.name; token = acting.token;
   }
   // After the prompt: the card again, from the plane. A change refuses; it is never approved in place of what was shown.
-  const again = releaseApprovalCard(store, chosen.taskId);
+  const again = releaseApprovalCard(store, chosen.taskId, { evidenceRoot: context.evidenceRoot, now: context.clock() });
   if (!again.ok || again.card.digest !== shown.digest) return fail(write, json, command, "changed", "This release changed while you were being asked; nothing was approved. Run the command again to read it.", EXIT.refused);
   const now = context.clock();
-  const answer = approveReleaseCard(store, { taskId: chosen.taskId, cardDigest: shown.digest, approveNow: scopeDigest => approve(store, chosen.taskId, name, now, scopeDigest, token, mutationFrom(flags, now)) });
+  const answer = approveReleaseCard(store, { taskId: chosen.taskId, cardDigest: shown.digest, evidenceRoot: context.evidenceRoot, now, approveNow: (_, digest) => approvePlan(store, context.evidenceRoot, chosen.taskId, name, now, digest, token, { mutation: mutationFrom(flags, now) }) });
   if (!answer.ok) {
     if (answer.reason !== "approve") return fail(write, json, command, answer.reason, `${answer.message} Nothing was approved.`, EXIT.refused);
     const refused = answer.result;
@@ -18260,7 +18266,7 @@ async function localPlanCommand(positional: readonly string[], flags: Map<string
       again.replayed ? `${id} · Already planning again.` : `${id} · Planning again. You approve the plan before anything is built.`,
     ]);
   }
-  const done = requestPlanAsLocalOwner(store, id, digest, clock());
+  const done = requestPlanAsLocalOwner(store, id, digest, clock(), context.evidenceRoot);
   if (!done.ok) return fail(write, json, command, done.reason, done.message, EXIT.refused);
   return succeed(write, json, command, { id, replayed: done.replayed, autoPlan: false }, () => [
     done.replayed ? `${id} · Already asked for a plan.` : `${id} · Asked for a plan. You approve the plan before anything is built.`,
@@ -19114,7 +19120,7 @@ async function projectLiveViewCommand(
   }
   const repo = await knownProject(context, repoFlag, { listed: true, canonical: true });
   if (repo === undefined) return fail(context.write, context.json, command, "not-found", "That isn't a project Toolroll knows.", EXIT.refused);
-  const current = liveCommandsShown(context.store, repo);
+  const current = liveCommandsShown(context.store, repo, context.clock());
   if (wanted === undefined) {
     return succeed(context.write, context.json, command, { repo, showCommands: current }, () => [
       `${repo}: Live View shell commands are ${current ? "shown" : "hidden (redacted)"}.`,
@@ -19232,7 +19238,12 @@ async function landTaskCommand(positional: readonly string[], flags: Map<string,
   const options = { root: context.evidenceRoot, ...(into === undefined ? {} : { into }), ...(undo ? { undo: true } : {}) };
   if (!yes) {
     if (key !== undefined) return fail(write, json, command, "usage", "--key goes with --yes.", EXIT.usage);
+    // An earlier landing cut off partway is settled first by someone who may land here; a shell without that proof is
+    // told where to finish it, since waiting won't.
+    if (local !== null && landRepo !== null) await reconcileUnfinishedLandings(store, landRepo, { kind: "local" }, { repos: localRepos }, now, options);
     const read = await readLanding(store, id, { repos: localRepos }, now, options);
+    if (!read.ok && read.reason === "busy" && landRepo !== null && needsLandingReview(store, landRepo))
+      return fail(write, json, command, "unresolved", "An earlier landing in this project hasn’t finished. If it still says so in a minute, open the task in Toolroll and choose Land to finish or undo it.", EXIT.refused);
     if (!read.ok) return fail(write, json, command, read.reason, read.message, EXIT.refused);
     if (!("plan" in read)) return succeed(write, json, command, { landed: read.landed }, () => [`${id} · ${landedLine(read.landed)}`]);
     const plan = read.plan;
@@ -19512,65 +19523,50 @@ function longCommandProgress(write: Write, json: boolean): (line: string) => voi
 // ---- Live parity CLI commands (task log, send, handoff, attach). Appended last: src/password-freshness.test.ts pins
 // this file's functions by position.
 
-function formatLiveLogLines(raw: string, sub: boolean): string[] {
-  const out: string[] = [];
+function readTaskLogSnapshot(context: Context, run: { id: number; reason: string | null; outcome: string | null }, sub: boolean, maxLines: number) {
+  const { store, clock, evidenceRoot } = context;
+  const allowed = () => runLiveCommands(store, run.id, clock(), activeRemote() === null);
+  const commands = allowed();
+  const lines: string[] = [];
+  const show = (record: LiveRecord | ChildView) => {
+    const prefix = "s" in record ? `[sub#${record.s}] ` : "";
+    const add = (line: string) => { if (line.trim()) lines.push(prefix + line); };
+    const words = liveWords(record);
+    if (words) words.forEach(add);
+    else if (record.k === "step") add(`[${record.kind}]${record.target ? ` ${record.target}` : ""}`);
+    else if (record.k === "done") {
+      if (record.out?.length) record.out.forEach(add);
+      else add(`[done] ${record.ok === false ? "failed" : "ok"}`);
+    } else if (record.k === "child") add(record.desc ?? "child");
+    else if (record.k === "end") add("end");
+  };
   if (sub) {
-    for (const line of raw.split("\n")) {
-      const trimmed = line.trim();
-      if (trimmed === "") continue;
-      try {
-        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-        const stream = typeof parsed["s"] === "number" ? `sub#${parsed["s"]}` : "sub";
-        const kind = typeof parsed["k"] === "string" ? parsed["k"] : "";
-        const textVal = typeof parsed["t"] === "string" ? parsed["t"] : typeof parsed["n"] === "string" ? parsed["n"] : typeof parsed["w"] === "string" ? parsed["w"] : "";
-        if (textVal !== "") out.push(`[${stream}] ${kind ? `${kind}: ` : ""}${textVal}`);
-        else if (kind !== "") out.push(`[${stream}] ${kind}`);
-      } catch {
-        out.push(trimmed);
+    const key = randomBytes(32);
+    let cursor: string | null = null;
+    do {
+      const page = readChildWindow(evidenceRoot, run.id, cursor, { key, commands, fromStart: true });
+      if (!page.ok || page.restarted) break;
+      page.records.forEach(show);
+      cursor = page.more ? page.cursor : null;
+    } while (cursor !== null);
+  } else {
+    const keys = { inKey: false };
+    let gen: string | undefined;
+    for (let offset = 0; offset < LIVE_FILE_CAP;) {
+      const page = readLiveWindow(evidenceRoot, run.id, offset, run.outcome !== null);
+      if (!page.ok) {
+        if (!offset && page.reason === "missing" && run.reason) lines.push(...run.reason.trim().split("\n"));
+        break;
       }
+      if (gen !== undefined && page.gen !== gen) break;
+      gen = page.gen;
+      liveWindowRecords(page, commands, keys).forEach(show);
+      if (page.eof || page.nextOffset <= offset) break;
+      offset = page.nextOffset;
     }
-    return out;
   }
-  const records = parseLiveRecords(raw);
-  if (records.length > 0) {
-    for (const rec of records) {
-      if (rec.k === "say") {
-        for (const line of rec.t) {
-          if (line.trim() !== "") out.push(line);
-        }
-      } else if (rec.k === "step") {
-        out.push(`[${rec.kind}]${rec.target ? ` ${rec.target}` : ""}`);
-      } else if (rec.k === "done") {
-        if (rec.out && rec.out.length > 0) {
-          for (const line of rec.out) if (line.trim() !== "") out.push(line);
-        } else {
-          out.push(`[done] ${rec.ok === false ? "failed" : "ok"}`);
-        }
-      }
-    }
-    return out;
-  }
-  return raw.split("\n").map(l => l.trimEnd()).filter(l => l !== "");
-}
-
-function readTaskLogSnapshot(evidenceRoot: string, run: { id: number; reason: string | null }, sub: boolean, maxLines: number): { lines: string[]; totalLines: number; path: string | null } {
-  const candidates = sub
-    ? [liveSubLogPath(evidenceRoot, run.id)]
-    : [liveLogPath(evidenceRoot, run.id), legacyLiveLogPath(evidenceRoot, run.id)];
-  for (const filePath of candidates) {
-    if (!existsSync(filePath)) continue;
-    try {
-      const raw = readFileSync(filePath, "utf8");
-      const all = formatLiveLogLines(raw, sub);
-      const sliced = all.length > maxLines ? all.slice(all.length - maxLines) : all;
-      return { lines: sliced, totalLines: all.length, path: filePath };
-    } catch { /* fall through */ }
-  }
-  if (!sub && run.reason && run.reason.trim() !== "") {
-    const reasonLines = run.reason.trim().split("\n");
-    return { lines: reasonLines.slice(-maxLines), totalLines: reasonLines.length, path: null };
-  }
-  return { lines: [], totalLines: 0, path: null };
+  if (commands && !allowed()) return { lines: [], totalLines: 0 };
+  return { lines: lines.slice(-maxLines), totalLines: lines.length };
 }
 
 /** `toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]` */
@@ -19579,7 +19575,7 @@ async function logTaskCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
-  const { store, write, json, evidenceRoot } = context;
+  const { store, write, json } = context;
   const id = positional[0];
   if (id === undefined) {
     return fail(write, json, "task log", "usage", "`toolroll task log <id> [--follow|-f] [--sub] [--lines <n>] [--json]`", EXIT.usage);
@@ -19611,8 +19607,8 @@ async function logTaskCommand(
     ]);
   }
 
-  const snap = readTaskLogSnapshot(evidenceRoot, run, sub, maxLines);
-  if (json || !follow || run.outcome !== null) {
+  const snap = readTaskLogSnapshot(context, run, sub, maxLines);
+  if (json || !follow || run.outcome !== null || activeRemote() !== null) {
     return succeed(write, json, "task log", {
       task: id,
       runId: run.id,
@@ -19633,17 +19629,17 @@ async function logTaskCommand(
   const timeoutMs = timeoutRaw !== undefined && Number.isFinite(Number(timeoutRaw)) && Number(timeoutRaw) > 0 ? Number(timeoutRaw) * 1_000 : null;
   for (const line of snap.lines) write(line);
   let seenTotal = snap.totalLines;
-  const startedAt = Date.now();
+  const startedAt = context.clock().getTime();
   while (true) {
     const current = store.getRun(run.id);
-    const next = readTaskLogSnapshot(evidenceRoot, current ?? run, sub, 1_000);
+    const next = readTaskLogSnapshot(context, current ?? run, sub, 1_000);
     if (next.totalLines > seenTotal) {
       const delta = next.lines.slice(Math.max(0, next.lines.length - (next.totalLines - seenTotal)));
       for (const line of delta) write(line);
       seenTotal = next.totalLines;
     }
     if (current === null || current.outcome !== null) break;
-    if (timeoutMs !== null && Date.now() - startedAt >= timeoutMs) break;
+    if (timeoutMs !== null && context.clock().getTime() - startedAt >= timeoutMs) break;
     await new Promise<void>(resolve => setTimeout(resolve, 250));
   }
   return EXIT.ok;
@@ -19763,7 +19759,7 @@ async function attachTaskCommand(
   flags: Map<string, string | true>,
   context: Context,
 ): Promise<number> {
-  const { store, write, json, evidenceRoot } = context;
+  const { store, write, json } = context;
   const id = positional[0];
   if (id === undefined) {
     return fail(write, json, "task attach", "usage", "`toolroll task attach <id> [--lines <n>] [--json]`", EXIT.usage);
@@ -19776,7 +19772,7 @@ async function attachTaskCommand(
   const worktree = store.listWorktrees().find(w => w.taskRef === ref.id)?.path ?? run?.worktree ?? null;
   const maxLinesRaw = text(flags, "lines");
   const maxLines = maxLinesRaw !== undefined && Number.isInteger(Number(maxLinesRaw)) && Number(maxLinesRaw) > 0 ? Math.min(Number(maxLinesRaw), 500) : 40;
-  const snap = run === null ? { lines: [], totalLines: 0, path: null } : readTaskLogSnapshot(evidenceRoot, run, false, maxLines);
+  const snap = run === null ? { lines: [], totalLines: 0 } : readTaskLogSnapshot(context, run, false, maxLines);
   const live = run !== null && run.outcome === null;
   const modelChange = run && modelChanges(store, [run.id]).get(run.id);
   const model = modelChange ? ` · ${modelChange.line}` : run?.model ? ` (${run.model})` : "";
@@ -20249,8 +20245,8 @@ export async function adoptStartupRunsForRepo(
             if (outcome.waiting.repairRunId != null) store.finishRun(outcome.waiting.repairRunId, { outcome: "refused", reason: "waiting-for-parent", now: nowWait });
           });
         } else if (outcome.ok) {
-          const sourceArtifact = store.artifactsFor(runId).find(a => a.kind === "plan-contract")?.id;
-          finalize(store, row.lease_id, {
+          const sourceArtifact = store.plannerSourceArtifactFor(runId)?.id;
+          finalizeDraft(store, row.lease_id, {
             kind: "plan", runId, taskId: row.task_id, plan: outcome.drafted.plan, artifact: outcome.drafted.artifact,
             repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
             ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
@@ -21839,4 +21835,14 @@ export async function recoverFailedTurn(
     ...(context.hostProbe && { hostProbe: context.hostProbe }), progress: line => { if (!context.json) context.write(line); },
   });
   await Promise.all(recovery.tasks);
+}
+
+function finalizeDraft(store: Store, lease: string, draft: PlanSeal & { kind: "plan"; evidenceRoot: string }) {
+  return store.transact(() => {
+    const sealed = finalize(store, lease, draft);
+    if (sealed.ok && draft.plan.brief && draft.artifact && !draft.artifact.truncated) {
+      savePlanBrief(store, draft.evidenceRoot, draft.taskId, draft.runId, draft.now, draft.artifact.sha256, draft.plan);
+    }
+    return sealed;
+  });
 }

@@ -217,6 +217,9 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
     public let taskHeadline: String?
+    public let taskPath: String?
+    public let taskCurrent: String?
+    public let taskNeed: LeadTaskNeed?
     public var receiptTaskHeadline: String? { state == "confirmed" ? taskHeadline : nil }
     public let kind: String
     public let label: String
@@ -237,12 +240,20 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public var proposalDetails: [String] {
         if let display { return display.lines }
+        if state == "pending", lines.first == label { return Array(lines.dropFirst()) }
         // Older Macs may send the review instruction as the only explanation.
         if kind == "action", note?.isEmpty == false, lines == ["Full terms and confirmation are shown on the review screen."] { return [] }
         return lines
     }
 
     /// The lead pointing at a task (its result, plan or page): nothing to confirm, so it only opens here.
+    public var taskMention: LeadTaskMention? {
+        guard !truncated, !data, direct == nil, let task, !task.isEmpty,
+              opensTask || receiptTaskHeadline != nil else { return nil }
+        return LeadTaskMention(id: id, task: taskCurrent ?? task, title: taskCurrent == nil ? display?.title ?? label : label,
+                               headline: taskHeadline ?? "Open task", need: taskNeed, href: taskPath, phone: true)
+    }
+
     public var opensTask: Bool {
         if case .result = destination { return false }
         return kind == "control" && state == "pending" && task != nil && !truncated
@@ -250,7 +261,8 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
-                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil, workflow: Bool = false,
+                approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false, taskHeadline: String? = nil,
+                taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, workflow: Bool = false,
                 destination: PhoneChatDestination? = nil) {
         self.destination = destination
         self.targets = nil
@@ -263,6 +275,9 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.needsUnlock = !truncated && needsUnlock
         self.id = id
         self.taskHeadline = taskHeadline
+        self.taskPath = nil
+        self.taskCurrent = taskCurrent
+        self.taskNeed = taskNeed
         self.kind = kind
         self.label = label
         self.state = state
@@ -275,7 +290,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case destination, targets, card, data, workflow, taskHeadline, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
+    private enum CodingKeys: String, CodingKey { case destination, targets, card, data, workflow, taskHeadline, taskPath, taskCurrent, taskNeed, id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -283,6 +298,9 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         destination = try? c.decodeIfPresent(PhoneChatDestination.self, forKey: .destination)
         targets = try? c.decode([Lenient<PhoneChatDestination>].self, forKey: .targets).map(\.value)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
+        taskPath = try? c.decodeIfPresent(String.self, forKey: .taskPath)
+        taskCurrent = try? c.decodeIfPresent(String.self, forKey: .taskCurrent)
+        taskNeed = try? c.decodeIfPresent(LeadTaskNeed.self, forKey: .taskNeed)
         kind = (try? c.decodeIfPresent(String.self, forKey: .kind)) ?? "action"
         label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? "Proposal"
         state = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? "pending"
@@ -312,6 +330,9 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         if data { try c.encode(true, forKey: .data) }
         if workflow { try c.encode(true, forKey: .workflow) }
         try c.encodeIfPresent(taskHeadline, forKey: .taskHeadline)
+        try c.encodeIfPresent(taskPath, forKey: .taskPath)
+        try c.encodeIfPresent(taskCurrent, forKey: .taskCurrent)
+        try c.encodeIfPresent(taskNeed, forKey: .taskNeed)
         try c.encode(id, forKey: .id); try c.encode(kind, forKey: .kind); try c.encode(label, forKey: .label); try c.encode(state, forKey: .state)
         try c.encode(lines, forKey: .lines); try c.encodeIfPresent(said, forKey: .said); try c.encodeIfPresent(note, forKey: .note)
         try c.encodeIfPresent(task, forKey: .task); try c.encode(truncated, forKey: .truncated); try c.encode(canConfirm, forKey: .canConfirm)
@@ -577,8 +598,11 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
     /// The Lead can point at one task twice (its findings and its result); here both open the same page.
     public var taskShortcuts: [PhoneChatCard] {
-        var listed = Set<String?>()
-        return visibleCards.filter { $0.opensTask && listed.insert($0.task).inserted }
+        var listed = Set<String>()
+        return visibleCards.filter { card in
+            guard let mention = card.taskMention else { return false }
+            return listed.insert(mention.task).inserted
+        }
     }
 
     /// Keep every actionable proposal. A plain navigation card to the exact

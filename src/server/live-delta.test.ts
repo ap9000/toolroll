@@ -1125,13 +1125,17 @@ describe("M4: indexed delta query plans", () => {
     ];
     const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all(T0.toISOString(), T0.toISOString()) as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");
-    const chatPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${THREAD_CHAT_FINGERPRINT_SQL}`).all(1, "[1]", "[1]", "alex") as { detail?: string }[])
+    const chatPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${THREAD_CHAT_FINGERPRINT_SQL}`).all(1, "[1]", "[1]", "[]", "alex") as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");
     expect(chatPlan).toMatch(/SEARCH p USING INTEGER PRIMARY KEY/);
     expect(chatPlan).toMatch(/SEARCH lead_turn_page_ref USING INDEX .*\(turn=\?\)/);
     expect(chatPlan).toContain("lead_status_task_run");
     expect(chatPlan).toContain("task_act_task");
     expect(chatPlan).toContain("hold_by_task");
+    expect(chatPlan).toContain("work_family_parent");
+    expect(chatPlan).toContain("one_open_decision_per_run");
+    expect(chatPlan).toContain("finding_family");
+    expect(chatPlan).toContain("sqlite_autoindex_finding_answer");
     for (const pattern of forbidden) {
       expect(wmPlan).not.toMatch(pattern);
       expect(chatPlan).not.toMatch(pattern);

@@ -29,7 +29,7 @@ import { inspectionWords, resolveAcpAgentForRunner } from "./acp-inspect.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { resolve } from "node:path";
 import { canonicalProject } from "./project.js";
-import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Store, type Mutation } from "./store.js";
+import { lifecycleOf, reportLifecycle, reviveWatchLease, watchLeaseRow, type Run, type Store, type Mutation } from "./store.js";
 import { ALL_CREDENTIAL_ENV, PROVIDER_IDS, inspectionOf, type ProviderId } from "./provider.js";
 import { attestationOf, unattestedWords, versionInRange } from "./attest.js";
 import { IDENTITY_FAILED_PROBE, LOGIN_PROBE, PATH_PROBE, type ReadinessObservation } from "./phase-routing.js";
@@ -463,6 +463,13 @@ export function isAlive(runner: Runner, now: Date, livenessMs = DEFAULT_LIVENESS
   const last = Date.parse(runner.heartbeatAt);
   if (Number.isNaN(last)) return false;
   return now.getTime() - last < livenessMs;
+}
+
+// A lost heartbeat stops live reads, but only worker recovery can settle or adopt the run.
+export function reviewerOffline(store: Store, run: Partial<Pick<Run, "role" | "finishedAt" | "runner">> | null, now: Date): boolean {
+  if (run?.role !== "reviewer" || run.finishedAt !== null) return false;
+  const worker = run.runner && store.getRunner(run.runner)?.runner;
+  return !worker || !isAlive(worker, now);
 }
 
 /** Runners that have stopped saying they are there. */

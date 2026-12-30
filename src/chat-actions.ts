@@ -1,3 +1,5 @@
+import { approvalFormDigest } from "./approval-fingerprint.js";
+import { approvePlan, currentDocument, PLAN_UNAVAILABLE } from "./plan-approval.js";
 import { matchesWorkflowTap, type WorkflowTap } from "./workflow-tap.js";
 import { validateTaskAgentChoice } from "./agentconfig.js";
 import { isCheckLevel } from "./check-levels.js";
@@ -1777,8 +1779,10 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
         summaryText(summary, one => one.fields.includes("goal") || one.fields.includes("outOfScope") || one.fields.includes("acceptance")),
         authModeTerms(authority),
       ];
-      const plan = store.latestPlanArtifact(ref.id), revision = ref.revisionBriefArtifact === null ? null : store.getArtifact(ref.revisionBriefArtifact);
-      if (ref.plan === "drafted" && !plan) throw Error("The saved plan is missing.");
+      const { current: plan, missing } = currentDocument(store, root, ref.id);
+      if (missing) throw Error(PLAN_UNAVAILABLE);
+      state["approvalDigest"] = approvalFormDigest(scope.digest, plan?.sha256 ?? null, summary.key);
+      const revision = ref.revisionBriefArtifact === null ? null : store.getArtifact(ref.revisionBriefArtifact);
       if (ref.revisionBriefArtifact !== null && !revision) throw Error("The revision evidence is missing.");
       for (const artifact of [plan, revision]) if (artifact) {
         if (!root) throw Error("The saved approval evidence is unavailable.");
@@ -1794,8 +1798,8 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
       const by = requireApprovalBy(store, who, repo, now, options, drafted);
       const limited = chatLimitProblem(scope, by.limits, "your chat approval setting");
       if (limited !== null) throw Error(limited);
-      const sawDigest = String((drafted.state["scope"] as { digest?: unknown } | null | undefined)?.digest ?? "");
-      const result = withFreshness("approve-standard", () => approve(store, task, actor, now, sawDigest, options.review?.password ?? "", {}, undefined, by.chat));
+      const sawDigest = String(drafted.state["approvalDigest"] ?? "");
+      const result = withFreshness("approve-standard", () => approvePlan(store, options.root, task, actor, now, sawDigest, options.review?.password ?? "", { chat: by.chat }));
       if (!result.ok) {
         if (result.reason === "second-approver") return { ok: true, taskId: task, awaiting: true, ...(result.already ? { already: true } : {}), said: gateWords({ verdict: "vote", have: result.have, need: 2, already: result.already }) };
         if (result.reason === "requester" || result.reason === "person-required") throw Error(gateWords({ verdict: "refuse", reason: result.reason }));
@@ -2166,9 +2170,8 @@ function sameSharedAction(store: Store, who: VerifiedApprover, id: number, live:
   if (ceiling !== undefined && who.acceptsCeiling(ceiling) && actionStamp(live, who, ceiling) === saved.stamp) return true;
   if (saved.operation !== "scope_approve" || termsStampOf(live) !== termsStampOf(saved)) return false;
   const task = typeof saved.request["task"] === "string" ? saved.request["task"] : null;
-  const scope = task === null ? null : store.getScope(task);
-  if (scope === null) return false;
-  return store.handle.prepare("SELECT 1 FROM scope_approval_vote WHERE task_id = ? AND digest = ? AND approver <> ? LIMIT 1").get(task, scope.digest, who.name) !== undefined;
+  const digest = saved.state["approvalDigest"];
+  return task !== null && typeof digest === "string" && store.approvalVotes(task, digest).some(vote => vote.approver !== who.name);
 }
 export function mintSharedActionReview(
   store: Store,

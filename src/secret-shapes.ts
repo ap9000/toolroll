@@ -113,6 +113,23 @@ export function* matchesOf(name: string, text: string): Generator<RegExpExecArra
   }
 }
 
+export type SecretHit = { name: string; line: number };
+
+/** Scan text line by line; every hit names its pattern and line. */
+export function scanForSecrets(text: string): SecretHit[] {
+  const hits: SecretHit[] = [];
+  const lines = text.split("\n");
+  for (let index = 0; index < lines.length; index += 1) {
+    for (const { name, pattern } of SECRET_PATTERNS) {
+      if (name === "password-in-url" ? !matchesOf(name, lines[index]!).next().done : pattern.test(lines[index]!)) {
+        hits.push({ name, line: index + 1 });
+        break;
+      }
+    }
+  }
+  return hits;
+}
+
 /** An address with a password, found from its "://". Looking for the scheme first reads a long dashed word over and over. */
 function* addresses(text: string) {
   for (const match of text.matchAll(/:\/\/[^\s:@/]+:[^\s:@/]{3,}@[^\s/]/g)) {

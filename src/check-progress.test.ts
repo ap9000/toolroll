@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CheckProgressTracker, coalescedProgressWriter, isCheckProgressLine, parseCheckProgressSnapshot, type CheckProgressSnapshot } from "./check-progress.js";
-import { isTelegramProgressNotification, openStore, type Store } from "./store.js";
+import { checkDisplay } from "./check-display.js";
+import { witnessedRunner } from "./process-custody.js";
+import { captureRunLiveDetail, isTelegramProgressNotification, openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
 import { register } from "./runner.js";
 import { checkProgressState } from "./notification-rows.js";
@@ -182,19 +184,38 @@ describe("saved and delivered progress", () => {
     expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: true, command: "check-progress", run, progress: { line: final.line, final: true } });
   });
 
-  test("progress and the result share one row, and a running check does not block its result", () => {
+  test.each([true, false])("progress shares the result row without disclosing hidden output (commands %s)", async commands => {
     dir = mkdtempSync(join(tmpdir(), "so-check-progress-"));
     const store = openStore(join(dir, "orders.db"));
     const run = fixture(store);
     const seen = samples();
-    store.saveCheckProgress(run, seen[0]!, T0);
-    expect(store.runCheckFor(run)).toBeNull();
+    captureRunLiveDetail(store, run, commands, T0);
+    let ms = 0;
+    const clock = () => later(ms);
+    const runner = witnessedRunner(store, run, clock, async (_file, _args, opts) => {
+      ms = 1000;
+      opts?.onStdout?.("token=fixture-secret\n");
+      expect(JSON.stringify(checkDisplay(store, run, "running", "quick", clock(), true))).not.toContain("fixture-secret");
+      ms = 2000;
+      opts?.onStderr?.("Checking pay");
+      opts?.onStderr?.("outs\n");
+      store.saveCheckProgress(run, seen[0]!, clock());
+      expect(store.runCheckFor(run)).toBeNull();
+      expect(checkDisplay(store, run, "running", "quick", clock(), true)?.sentence).toBe(
+        commands ? "npm test running · 2 s · Checking payouts" : "Quick check running · 2 s");
+      expect(checkDisplay(store, run, "running", "quick", clock(), false)?.line).toBe("");
+      ms = 3200;
+      return { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
+    });
+    await runner("/bin/sh", ["-c", "npm test"], { cwd: dir, env: { TOOLROLL_TASK_BASE: "base" }, onStdout() {}, onStderr() {} });
 
     store.recordRunCheck(run, { status: "passed", exitCode: 0, suites: [{ name: "unit", status: "passed", exitCode: 0 }] }, later(1_000));
     store.recordRunCheck(run, { status: "failed", exitCode: 1, suites: [] }, later(2_000));
     store.saveCheckProgress(run, seen.at(-1)!, later(3_000));
     expect(store.runCheckFor(run)).toEqual({ status: "passed", exitCode: 0, suites: [{ name: "unit", status: "passed", exitCode: 0 }] });
     expect(store.checkProgress(run)).toMatchObject({ run, line: seen.at(-1)!.line, final: true });
+    expect(checkDisplay(store, run, "passed", "quick", later(60_000), true)?.sentence)
+      .toBe((commands ? "npm test" : "Quick check") + " passed · 3 s");
     expect(store.handle.prepare("SELECT count(*) AS n FROM run_check").get()).toEqual({ n: 1 });
     expect(store.handle.prepare("SELECT name FROM sqlite_master WHERE name = 'check_progress'").get()).toBeUndefined();
     store.close();

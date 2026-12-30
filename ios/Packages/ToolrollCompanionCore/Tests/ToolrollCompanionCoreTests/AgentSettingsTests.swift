@@ -32,6 +32,14 @@ func modelChallengeContract() throws {
      "binding":{"verb":"policy","action":"models","title":"Notes","project":"p0123456789abcdef","role":"lead","digest":"shown","provider":"codex-subscription","model":"default"}}
     """#.utf8))
     #expect(request.matches(response))
+    let rule = ModelChange(settings: read, rule: .init(digest: "shown", role: "keep", model: "4", terms: "Use the smaller model."))
+    let offer = #"{"challenge":"proof","verb":"policy","wording":"Turn on","expiresAt":"later","rpId":"test","binding":{"verb":"policy","action":"routing","title":"Notes","project":"p0123456789abcdef","role":"keep","digest":"shown","model":"4","terms":"Use the smaller model."}}"#
+    let approved = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data(offer.utf8))
+    #expect(rule.reviewing(approved) != nil)
+    #expect(!request.matches(approved))
+    #expect(!rule.matches(response))
+    let altered = offer.replacingOccurrences(of: "smaller", with: "larger")
+    #expect(try !rule.matches(JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data(altered.utf8))))
     let wrongProject = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data(#"""
     {"challenge":"proof","verb":"policy","wording":"Use Codex","expiresAt":"later","rpId":"test",
      "binding":{"verb":"policy","action":"models","title":"Other","project":"p0123456789abcdef","role":"lead","digest":"shown","provider":"codex-subscription","model":"default"}}

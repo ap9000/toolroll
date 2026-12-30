@@ -15,11 +15,13 @@ import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { contractProblemOf, type ContractIssue } from "./contracts/contract.js";
 import { planPayloadBody, readPlanPayload, type PlanOwnerQuestion } from "./contracts/plan.js";
+import { fitsPlan, planBriefSchema, type PlanBrief } from "./contracts/plan-brief.js";
 import type { HarnessProblem } from "./contracts/harness-problem.js";
 
 export type PlanProblem = { reason: string; message: string };
 
 export type ParsedPlan = {
+  brief?: PlanBrief;
   goal: string;
   outOfScope: string | null;
   touches: string[];
@@ -248,7 +250,7 @@ const touched = (problems: readonly PlanProblem[], field: string) =>
  * and the Proof naming every criterion. Fields the contract already refused are skipped, so every problem is
  * reported once and all at once.
  */
-function planRuleProblems(body: Record<string, unknown>, contract: readonly PlanProblem[]): { problems: PlanProblem[]; criteria: AcceptanceCriterion[] } {
+function planRuleProblems(body: Record<string, unknown>, contract: readonly PlanProblem[]): { problems: PlanProblem[]; criteria: AcceptanceCriterion[]; milestones: string[] } {
   const problems: PlanProblem[] = [];
   const text = (field: string): string | null => {
     const value = body[field];
@@ -279,6 +281,7 @@ function planRuleProblems(body: Record<string, unknown>, contract: readonly Plan
     acceptanceOk = acceptance.problems.length === 0;
   }
 
+  let milestones: string[] = [];
   const document = text("plan");
   if (document !== null && document !== "") {
     if (Buffer.byteLength(document, "utf8") > TEXT_LIMITS.planDocumentBytes) {
@@ -288,6 +291,7 @@ function planRuleProblems(body: Record<string, unknown>, contract: readonly Plan
       if (!execution.ok) {
         problems.push(...execution.problems.map(problem => ({ reason: problem.reason, message: `plan: ${problem.message}` })));
       } else if (acceptanceOk) {
+        milestones = execution.document.milestones;
         const proof = execution.document.proof.join("\n");
         for (const criterion of criteria) {
           const mentioned = new RegExp(`(^|[^A-Za-z0-9_-])${criterion.id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^A-Za-z0-9_-]|$)`).test(proof);
@@ -298,7 +302,7 @@ function planRuleProblems(body: Record<string, unknown>, contract: readonly Plan
       }
     }
   }
-  return { problems, criteria };
+  return { problems, criteria, milestones };
 }
 
 /**
@@ -342,7 +346,13 @@ export function parsePlan(said: string | Answer, filed: ContractTerms | null = n
   let parsed: unknown;
   try {
     const written: unknown = JSON.parse(raw);
+    const brief = isRecord(written) && "brief" in written ? planBriefSchema.safeParse(written["brief"]) : null;
+    if (brief && isRecord(written)) delete written["brief"];
     parsed = withFiledWords(agentValueWithoutKeys(written, { held }), written, filed);
+    if (brief?.success && isRecord(parsed)) {
+      try { parsed["brief"] = agentValueWithoutKeys(brief.data, { held }); }
+      catch { /* A summary that cannot be shown must not trigger repair. */ }
+    }
   } catch (error) {
     return refuse("not-json", `the payload is not JSON: ${whyNotJson(raw, error, held)}`);
   }
@@ -360,6 +370,8 @@ export function parsePlan(said: string | Answer, filed: ContractTerms | null = n
   return {
     ok: true,
     plan: {
+      ...(payload.brief && fitsPlan(payload.brief, rules.criteria, rules.milestones)
+        ? { brief: payload.brief } : {}),
       goal: payload.goal,
       outOfScope: payload.outOfScope === undefined || payload.outOfScope === null || payload.outOfScope === "" ? null : payload.outOfScope,
       touches: payload.touches ?? [],

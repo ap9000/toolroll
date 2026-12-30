@@ -94,9 +94,7 @@ public enum RoadmapKeymap {
         RoadmapShortcutBinding(keys: "Enter", displayKeys: "⏎", says: "open selected item", resolution: .action(.open)),
         RoadmapShortcutBinding(keys: "Space", displayKeys: "Space", says: "peek selected item", resolution: .action(.peek)),
         RoadmapShortcutBinding(keys: "Escape", displayKeys: "Esc", says: "close sheet or clear selection", resolution: .action(.escape)),
-        RoadmapShortcutBinding(keys: "Cmd+B", displayKeys: "⌘B", says: "switch List and Board", resolution: .action(.toggleLayout)),
-        RoadmapShortcutBinding(keys: "Cmd+I", displayKeys: "⌘I", says: "toggle properties sidebar", resolution: .action(.toggleInspector)),
-        RoadmapShortcutBinding(keys: "Cmd+K", displayKeys: "⌘K", says: "command menu", resolution: .commandMenu),
+        RoadmapShortcutBinding(keys: "v", displayKeys: "v", says: "switch List and Board", resolution: .action(.toggleLayout)),
         RoadmapShortcutBinding(keys: "/", displayKeys: "/", says: "search roadmap", resolution: .action(.search)),
         RoadmapShortcutBinding(keys: "g i", displayKeys: "g i", says: "go to Inbox", resolution: .action(.goInbox)),
         RoadmapShortcutBinding(keys: "g m", displayKeys: "g m", says: "go to My items", resolution: .action(.goMine)),
@@ -115,9 +113,9 @@ public enum RoadmapKeymap {
         RoadmapShortcutBinding(keys: "i", displayKeys: "i", says: "assign to me", resolution: .action(.assignMe)),
         RoadmapShortcutBinding(keys: "e", displayKeys: "e", says: "edit item", resolution: .action(.edit)),
         RoadmapShortcutBinding(keys: "r", displayKeys: "r", says: "rename title", resolution: .action(.rename)),
-        RoadmapShortcutBinding(keys: "Cmd+D", displayKeys: "⌘D", says: "set due date", resolution: .action(.due)),
+        RoadmapShortcutBinding(keys: "Shift+D", displayKeys: "⇧D", says: "set due date", resolution: .action(.due)),
         RoadmapShortcutBinding(keys: "Shift+P", displayKeys: "⇧P", says: "set project", resolution: .action(.project)),
-        RoadmapShortcutBinding(keys: "Cmd+M", displayKeys: "⌘M", says: "add comment", resolution: .action(.comment)),
+        RoadmapShortcutBinding(keys: "Shift+C", displayKeys: "⇧C", says: "add comment", resolution: .action(.comment)),
         RoadmapShortcutBinding(keys: "Cmd+Enter", displayKeys: "⌘⏎", says: "submit form or comment", resolution: .action(.submit)),
         RoadmapShortcutBinding(keys: "Shift+Cmd+.", displayKeys: "⇧⌘.", says: "copy item ID", resolution: .action(.copyId)),
         RoadmapShortcutBinding(keys: "Shift+Cmd+,", displayKeys: "⇧⌘,", says: "copy item link", resolution: .action(.copyUrl)),
@@ -139,11 +137,6 @@ public enum RoadmapKeymap {
                 return nil
             }
             switch lower {
-            case "b": return "Cmd+B"
-            case "i": return "Cmd+I"
-            case "k": return "Cmd+K"
-            case "d": return "Cmd+D"
-            case "m": return "Cmd+M"
             case "enter", "return", "\r", "\n": return "Cmd+Enter"
             default: return nil
             }
@@ -167,6 +160,8 @@ public enum RoadmapKeymap {
             if lower == "l" { return "Shift+L" }
             if lower == "p" { return "Shift+P" }
             if lower == "f" { return "Shift+F" }
+            if lower == "d" { return "Shift+D" }
+            if lower == "c" { return "Shift+C" }
             if input.key == "?" { return "?" }
         }
         return input.key

@@ -142,7 +142,7 @@ describe("the operations console", () => {
     expect(view1.plan).toMatchObject({ planning: true, updating: true });
     expect(view1.steps!.find(row => row.key === "plan")).toMatchObject({ key: "plan", sentence: "Updating the plan" });
     expect(page1).not.toContain('id="approve"');
-    plannerKeptTerms(store, newTaskId);
+    plannerKeptTerms(store, newTaskId, evidenceRoot);
 
     // IV-3: corrupt the brief on disk — the approval surface closes.
     const newRef = store.lookupRef(newTaskId);
@@ -199,7 +199,7 @@ describe("the operations console", () => {
     expect(child?.acceptance.map(one => one.id)).toEqual(["c1", "c2"]);
     expect(child?.profile).toMatchObject({ provider: "claude", permissionArgv: "auto" });
     expect(store.lookupRef(childId)).toMatchObject({ revisionOf: "t-strict", qualityMode: "strict", permissionMode: "auto" });
-    plannerKeptTerms(store, childId);
+    plannerKeptTerms(store, childId, evidenceRoot);
 
     // The task page: the approval summary restates the child's ACTUAL terms (the terms diet): one plain revision
     // sentence, the decisions, and the strict checks level as a difference from the project's usual one.

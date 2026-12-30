@@ -154,7 +154,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 type RunHostEventBody = DistributiveOmit<RunHostEvent, "v" | "seq" | "at">;
 
 /** Final exit record written atomically to `exit.json` once the agent and its resources have closed. */
-export type RunHostExitRecord = {
+export type RunHostExitRecord = Pick<ExecResult, "containment" | "transientSpawnFailure"> & {
   v: 1;
   runId: number;
   hostPid: number;
@@ -1758,6 +1758,8 @@ export function hostExitToExecResult(exit: RunHostExitRecord): ExecResult {
     timedOut: exit.timedOut,
     notFound: exit.notFound,
     ...(exit.stoppedByPlane ? { stoppedByPlane: true } : {}),
+    ...(exit.containment === undefined ? {} : { containment: exit.containment }),
+    ...(exit.transientSpawnFailure ? { transientSpawnFailure: true } : {}),
   };
 }
 
@@ -2456,6 +2458,8 @@ export async function runHostProcess(
       notFound: result.notFound,
       stopped,
       stoppedByPlane: result.stoppedByPlane === true,
+      ...(result.containment === undefined ? {} : { containment: result.containment }),
+      ...(result.transientSpawnFailure ? { transientSpawnFailure: true } : {}),
       stdout: result.stdout,
       stderr: result.stderr,
       sessionId: lastSessionId,

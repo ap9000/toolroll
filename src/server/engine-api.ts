@@ -1,5 +1,8 @@
 import { placementOffer } from "../native-recovery.js";
 import { phoneHold, taskQuestion } from "../companion/task-question.js";
+import { planReadingFor } from "../plan-reading.js";
+import { PLAN_UNAVAILABLE } from "../plan-approval.js";
+import { reviewerOffline } from "../runner.js";
 import { leadOpening, openingFor } from "../thread-opening.js";
 import { sessionYesPossible } from "./send-back-build.js";
 /**
@@ -118,10 +121,11 @@ export function readRunLive(runtime: Pick<ServerRuntime, "identify" | "sessions"
   if (!allowed()) return { ok: false };
   const local = () => options.localRunner !== undefined && store.getRun(runId)?.runner === options.localRunner;
   if (!local()) return allowed() ? { ok: true, run: store.getRun(runId)!, window: null } : { ok: false };
-  const read = { key, commands: runLiveCommands(store, runId) };
+  const commands = () => runLiveCommands(store, runId, clock(), who.via === "cookie");
+  const read = { key, commands: commands() };
   const window = file === "sub" ? readChildWindow(runtime.evidenceRoot, runId, cursor, read) : readMainWindow(runtime.evidenceRoot, runId, cursor, read);
   // Re-proved after the read: a narrowed account, revoked token, or a run gone from view gets nothing it read.
-  if (!allowed() || !local()) return { ok: false };
+  if (!allowed() || !local() || (read.commands && !commands())) return { ok: false };
   return { ok: true, run: store.getRun(runId)!, window };
 }
 
@@ -232,7 +236,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       session: { kind: "run", id: read.run.id, task: ref !== null && ref.backend === "built-in" ? ref.externalId : null },
       // A repair is its build's own activity: its room is the build's (live.ts agent rooms).
       room: `agent:${boardRunOf(store, read.run.id)}`,
-      live: read.run.finishedAt === null,
+      live: read.run.finishedAt === null && !reviewerOffline(store, read.run, runtime.clock()),
       file: query.file,
       window: liveWindowOf(read.window),
     };
@@ -499,9 +503,13 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const taskRecovery = ctx.request.headers["x-toolroll-features"]?.toString().split(",").some(value => value.trim() === "task.recovery.v1") === true;
     const family = familyAt(url, "steps");
     if (family === null || (!taskRecovery && family.problem !== null)) return refusal(response, 404, "task");
-    const canRecover = taskRecovery && who.via === "cookie" && who.role === "approver";
+    const includeQuestion = who.via === "cookie" && who.role === "approver";
+    const canRecover = taskRecovery && includeQuestion;
     const payload = stepCardsOf({ store, family, now: clock(), access: runtime.workAccess(), evidenceRoot, viewer: who.name, withChoices,
-      taskRecovery, canRecover });
+      taskRecovery, canRecover, includeQuestion, localRunner: who.via === "cookie" ? runtime.options.localRunner : undefined });
+    // Installed terminals compare a 32-character refresh key, then post the full digest from /approval.
+    const terms = payload.cards?.find(card => card.key === "approve")?.terms;
+    if (terms) terms.key = terms.key.slice(0, 32);
     if (canRecover && !family.problem && !payload.movedToRoadmap && family.current.state !== "cancelled") {
       if (who.authority === "local-owner" && payload.recovery?.kind === "unlink") delete payload.recovery;
       const { refId, repo, id: task } = family.current;
@@ -512,7 +520,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       const ask = taskQuestion(store, refId, repo, payload.liveRun);
       if (ask && !ask.closed) payload.recovery = { kind: "reply", task, run: ask.run, target: String(ask.id), digest: ask.digest, summary: ask.text };
       if (!payload.recovery && !payload.held) {
-        const hold = phoneHold(store, refId, repo, ctx.now);
+        const hold = phoneHold(store, refId, repo, ctx.now)?.offer;
         if (hold) payload.recovery = { kind: "unhold", task, target: String(hold.id), digest: hold.digest, summary: hold.reason };
       }
     }
@@ -548,7 +556,20 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     // enforces the exact password/freshness/seal rules unchanged.
     const view = runtime.taskViewData(taskId, who, null, { mintNonce: false });
     if (view === null) return refusal(response, 404, "task");
-    if (!waits(view)) return none(NOTHING_TO_APPROVE);
+    if (!waits(view)) return none(view.planUnavailable ? PLAN_UNAVAILABLE : NOTHING_TO_APPROVE);
+    const reading = () => {
+      if (!view.scope) return undefined;
+      const result = planReadingFor(store, evidenceRoot, family.current.refId, view.scope, view.approvalSummary!, view.documentHash ?? null);
+      for (const note of view.approvalDecision?.unusual ?? []) {
+        if (!view.approvalSummary?.warnings.some(warning => warning.words === note)) result.risks.push(note);
+      }
+      const decision = view.approvalDecision;
+      return { ...result, planner: decision?.from ?? undefined, reviewer: decision?.agents.review ?? undefined,
+        estimateMinutes: decision?.estimateMinutes ?? undefined, latestRun: view.runs[0]?.id };
+    };
+    const contract = view.planContract;
+    const currentContract = contract && ("problem" in contract || contract.current) &&
+      contract.run === store.latestPlanArtifact(family.current.refId)?.run ? contract : null;
     if (view.approvalLocal?.eligible !== true) {
       if (!allowStepUp) {
         return none(`${view.approvalLocal?.eligible === false ? `${view.approvalLocal.message} ` : "This approval needs your password. "}${APPROVE_IN_BROWSER}`);
@@ -562,15 +583,16 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       return sendChecked(response, 200, "approvalCard", {
         version: ENGINE_API_VERSION,
         task: taskId,
-        key: view.approvalSummary!.key,
+        reading: reading(),
+        key: view.approvalDigest!.slice(0, 32),
         digest: view.approvalDigest,
         nonce: runtime.heldApprovalNonce(who.name, taskId, view.approvalDigest!),
-        terms: approvalTermsOf(view.approvalSummary!, view.planContract ?? null, view.revision ?? null, sentBackTyped(view)),
+        terms: approvalTermsOf(view.approvalSummary!, currentContract, view.revision ?? null, sentBackTyped(view)),
         problem,
       });
     }
-    return sendChecked(response, 200, "approvalCard", { version: ENGINE_API_VERSION, task: taskId, key: view.approvalSummary!.key, digest: view.approvalDigest,
-      nonce: runtime.heldApprovalNonce(who.name, taskId, view.approvalDigest!), terms: approvalTermsOf(view.approvalSummary!, view.planContract ?? null, view.revision ?? null, sentBackTyped(view)), problem: null });
+    return sendChecked(response, 200, "approvalCard", { version: ENGINE_API_VERSION, task: taskId, reading: reading(), key: view.approvalDigest!.slice(0, 32), digest: view.approvalDigest,
+      nonce: runtime.heldApprovalNonce(who.name, taskId, view.approvalDigest!), terms: approvalTermsOf(view.approvalSummary!, currentContract, view.revision ?? null, sentBackTyped(view)), problem: null });
   }
 
   /** GET /t/<task>/diff[?run=<id>[&file=<n>[&from=<line>&count=<n>]]]: the result's files, one file's hunks (which needs

@@ -38,7 +38,7 @@ import type { Store } from "../store.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, sha256 } from "../engine-service.js";
 import { createPageHandler } from "./canvas-pages.js";
-import { readCompanionHostKeys } from "./store.js";
+import { getDeviceIdempotency, readCompanionHostKeys } from "./store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 
 export interface CompanionCanvasHandlers {
@@ -363,8 +363,11 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         const repo = resolveCanvasProject(scope, params["project"]);
         const screenId = typeof params["screen"] === "string" ? params["screen"] : "";
         const body = cleanPinBody(params["body"]);
-        const kind = params["kind"] === "comment" ? "comment" : params["kind"] === undefined || params["kind"] === "change" ? "change" : null;
-        if (kind === null) throw new CanvasReadError("invalid_params", "kind must be change or comment");
+        const kind = params["kind"] === undefined ? "change" : params["kind"];
+        if (kind !== "comment" && kind !== "change" && kind !== "options") throw new CanvasReadError("invalid_params", "Choose a pin type.");
+        if (kind === "options" && (params["createTask"] !== false || params["version"] !== 3)) {
+          throw new CanvasReadError("invalid_params", "Save options as a draft. They can’t create a task.");
+        }
         const xRaw = params["x"], yRaw = params["y"];
         if (typeof xRaw !== "number" || !Number.isFinite(xRaw) || typeof yRaw !== "number" || !Number.isFinite(yRaw)) {
           throw new CanvasReadError("invalid_params", "x and y must be numbers between 0 and 1");
@@ -415,7 +418,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
             };
             if (reads.filed?.(repo, id)) throw new CanvasReadError("unavailable", "Couldn’t reserve this pin. Try again.");
             writePinJsonAtomic(dir, `${id}.json`, record, true);
-            return { id, digest: sha256(JSON.stringify(record)) };
+            return { id, digest: sha256(JSON.stringify(record)), draftProject: createTask ? null : sha256(repo), owner: principal.accountName };
           };
           // Persist the draft identity before filing. A lost reply or a failed second file write can then
           // resume at the same project/request ledger row, even after the screenshot has been replaced.
@@ -478,6 +481,32 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         const repo = resolveCanvasProject(scope, params["project"]);
         const pinId = typeof params["pin"] === "string" ? params["pin"] : "";
         if (!REQUEST_ID.test(pinId)) throw new CanvasReadError("invalid_params", "pin must be a pin id");
+        if (params["status"] === "discard") {
+          const key = idempotencyKeyOf(params);
+          store.transact(() => {
+            admit(principal);
+            approverOf(principal);
+            const row = getDeviceIdempotency(store.handle, principal.deviceId, key);
+            const receipt = row && receipts.replay(principal, key, "canvas.pin.create", row.requestHash);
+            if (!receipt || receipt["id"] !== pinId || receipt["owner"] !== principal.accountName ||
+                receipt["draftProject"] !== sha256(repo) || !scope.canSee(repo) || reads.filed?.(repo, pinId)) {
+              throw new CanvasReadError("not_found", "No such draft.");
+            }
+            const dir = safeRequestsDir(repo, false);
+            const path = join(dir, pinId + ".json");
+            try { lstatSync(path); } catch (error) {
+              if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return;
+              throw new CanvasReadError("unavailable", "Couldn’t check the draft.");
+            }
+            const raw = readPinJson(dir, pinId);
+            // A saved draft can become a task or be edited in Canvas between taps.
+            if (sha256(JSON.stringify(raw)) !== receipt["digest"]) {
+              throw new CanvasReadError("unavailable", "This pin changed. Check Canvas on your Mac.");
+            }
+            try { unlinkSync(path); } catch { throw new CanvasReadError("unavailable", "Couldn’t delete the draft."); }
+          });
+          return { discarded: pinId };
+        }
         const nextStatus = params["status"] === "open" || params["status"] === "addressed" ? params["status"] : null;
         if (nextStatus === null) throw new CanvasReadError("invalid_params", "status must be open or addressed");
         if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");

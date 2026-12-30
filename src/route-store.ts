@@ -10,6 +10,8 @@
  *
  * A policy path (release-auto.ts EVAL_POLICY).
  */
+import type { RuleBinding } from "./companion/webauthn.js";
+import { verifyPasskeyAction, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
 import { isProtectedWork } from "./approval-policy.js";
 import { trialSealStandsSql } from "./approval-authority.js";
 import { currentLocalOwner, localOwnerInFlight, localOwnerStandsNow } from "./local-owner.js";
@@ -248,7 +250,8 @@ export function forgetProjectRoutes(store: Store, repo: string): number {
  * generation the proof was checked against, how they proved it, and whether the session or login still stands. */
 type RulePerson = { actor: string; generation: number; method: string; live: () => boolean };
 /** Who asks a rule act: a person, or this computer's local owner (local mode) inside the one act it may do. */
-export type RuleDoor = { kind: "person"; person: RulePerson } | { kind: "local-owner"; actor: string };
+export type RuleDoor = { kind: "person"; person: RulePerson } | { kind: "local-owner"; actor: string }
+  | { kind: "phone"; actor: string; repo: string; binding: RuleBinding; proof: PasskeyAssertionProof; live: () => boolean };
 /** The acts and the door each takes (docs/plans/results-routing.md, Authority). Raising acts take a person with a
  * step-up; lowering acts take a person, or a local owner whose in-flight act is exactly the one named here. */
 const RULE_ACTS = Object.freeze({
@@ -278,13 +281,25 @@ const RAISING_PROOFS = new Set(["password-now", "sso-now", "fresh-password", "fr
  * applyModelChoices' re-proof); a local owner only for a lowering act, only while it still stands, and only when its
  * in-flight act is exactly that act's.
  */
-export function proveRuleDoor(store: Store, door: RuleDoor, act: RuleAct, repo: string): { ok: true; door: ProvedRuleDoor } | { ok: false; reason: RuleRefusalReason } {
+export function proveRuleDoor(store: Store, door: RuleDoor, act: RuleAct, repo: string, target?: { id: string; now: Date }): { ok: true; door: ProvedRuleDoor } | { ok: false; reason: RuleRefusalReason } {
   if (machineActing() || process.env["TOOLROLL_LEAD_TOKEN"] !== undefined) return { ok: false, reason: "lead-refused" };
   const spec = RULE_ACTS[act];
   if (door.kind === "local-owner") {
     const local = currentLocalOwner();
     if (spec.localAct === null || local === null || !localOwnerInFlight(local) || local.act !== spec.localAct || local.account !== door.actor || !localOwnerStandsNow(store, local)) return { ok: false, reason: "authority" };
     const proved: ProvedRuleDoor = Object.freeze({ actor: door.actor, act, via: "local-owner" as const });
+    provedDoors.add(proved);
+    return { ok: true, door: proved };
+  }
+  if (door.kind === "phone") {
+    // A model selection, approval window or lease cannot authorize a routing rule.
+    const { actor, binding } = door;
+    if (!target || (act !== "keep" && act !== "accept") || binding.verb !== "policy" || binding.action !== "routing"
+      || binding.role !== act || binding.model !== target.id || door.repo !== repo || !door.live()
+      || !store.isInstanceOperator(actor) || !store.accountCanAccess(actor, repo)) return { ok: false, reason: "authority" };
+    const verified = verifyPasskeyAction(store, { accountName: actor, repo, verb: "policy", expectedBinding: binding, proof: door.proof, now: target.now });
+    if (!verified.ok) return { ok: false, reason: "authority" };
+    const proved: ProvedRuleDoor = Object.freeze({ actor, act, via: "person" });
     provedDoors.add(proved);
     return { ok: true, door: proved };
   }

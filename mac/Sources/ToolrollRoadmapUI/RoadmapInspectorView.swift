@@ -18,7 +18,8 @@ public struct RoadmapInspectorView: View {
     @State private var newSubItemDraft: String = ""
     @State private var newDepKind: String = "blocks"
     @State private var newDepTarget: String = ""
-    @State private var commentDraft: String = ""
+    @State private var draftItem: String?
+    @State private var posting = false
     @State private var hasDueDate: Bool = false
     @State private var dueDateDraft: Date = Date()
     @FocusState private var commentFocused: Bool
@@ -30,19 +31,23 @@ public struct RoadmapInspectorView: View {
 
     public var body: some View {
         Group {
-            if let detail = controller.selectedDetail {
+            if let detail = controller.selectedDetail, detail.item.id == controller.selectedItemId {
                 detailScroll(detail)
-            } else {
-                VStack(spacing: 8) {
-                    Text("No item selected")
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(RoadmapColors.ink)
-                    Text("Pick an item on the board or press ⏎ on a focused card.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(muted)
-                        .multilineTextAlignment(.center)
+            } else if controller.isLoadingDetail || (controller.isLoading && controller.selectedItemId != nil) {
+                ProgressView("Loading item…")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let id = controller.selectedItemId {
+                ContentUnavailableView {
+                    Label("Couldn’t load item", systemImage: "exclamationmark.triangle")
+                } actions: {
+                    Button("Retry") { Task { await controller.openItem(id) } }
                 }
-                .padding(24)
+            } else {
+                ContentUnavailableView {
+                    Label("No item selected", systemImage: "sidebar.right")
+                } description: {
+                    Text("Pick an item on the board or press Return on a focused card.")
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
@@ -71,16 +76,27 @@ public struct RoadmapInspectorView: View {
         titleDraft = item.title
         bodyDraft = item.body
         assigneeDraft = item.assignee ?? ""
-        newLabelDraft = ""
-        newSubItemDraft = ""
-        newDepTarget = ""
-        commentDraft = ""
+        if draftItem != item.id {
+            draftItem = item.id
+            newLabelDraft = ""
+            newSubItemDraft = ""
+            newDepTarget = ""
+        }
         if let due = item.dueAt, let parsed = Self.parseISODate(due) {
             hasDueDate = true
             dueDateDraft = parsed
         } else {
             hasDueDate = false
             dueDateDraft = Date()
+        }
+    }
+
+    private func saveDueDate(_ id: String, value: String?) {
+        Task { [session = controller.sessionGeneration] in
+            guard session == controller.sessionGeneration, controller.selectedItemId == id else { return }
+            if !(await controller.updateDueDate(itemId: id, dueAt: value)), controller.selectedItemId == id {
+                syncDrafts()
+            }
         }
     }
 
@@ -322,22 +338,19 @@ public struct RoadmapInspectorView: View {
             propRow("Due date") {
                 if detail.canEdit {
                     HStack(spacing: 6) {
-                        Toggle("", isOn: $hasDueDate)
-                            .labelsHidden()
-                            .onChange(of: hasDueDate) { _, on in
-                                Task {
-                                    _ = await controller.updateDueDate(
-                                        itemId: item.id,
-                                        dueAt: on ? Self.formatISODate(dueDateDraft) : nil
-                                    )
-                                }
-                            }
+                        Toggle("Has due date", isOn: Binding(get: { hasDueDate }, set: { on in
+                            hasDueDate = on
+                            saveDueDate(item.id, value: on ? Self.formatISODate(dueDateDraft) : nil)
+                        }))
+                        .labelsHidden()
+                        .accessibilityLabel("Has due date")
                         if hasDueDate {
-                            DatePicker("", selection: $dueDateDraft, displayedComponents: .date)
-                                .labelsHidden()
-                                .onChange(of: dueDateDraft) { _, next in
-                                    Task { _ = await controller.updateDueDate(itemId: item.id, dueAt: Self.formatISODate(next)) }
-                                }
+                            DatePicker("Due date", selection: Binding(get: { dueDateDraft }, set: { next in
+                                dueDateDraft = next
+                                saveDueDate(item.id, value: Self.formatISODate(next))
+                            }), displayedComponents: .date)
+                            .labelsHidden()
+                            .accessibilityLabel("Due date")
                         } else {
                             Text("None")
                                 .font(.system(size: 12))
@@ -379,12 +392,12 @@ public struct RoadmapInspectorView: View {
                 Text("Labels")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(muted)
-                HStack(spacing: 5) {
-                    if item.allLabels.isEmpty {
-                        Text("None")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(muted)
-                    } else {
+                if item.allLabels.isEmpty {
+                    Text("None")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(muted)
+                } else {
+                    RoadmapLabelWrapLayout(spacing: 5) {
                         ForEach(item.allLabels, id: \.k) { lbl in
                             HStack(spacing: 4) {
                                 Text("\(lbl.k)=\(lbl.v)")
@@ -397,6 +410,7 @@ public struct RoadmapInspectorView: View {
                                             .font(.system(size: 8.5, weight: .bold))
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel("Remove label \(lbl.k)=\(lbl.v)")
                                 }
                             }
                             .padding(.horizontal, 7)
@@ -408,10 +422,12 @@ public struct RoadmapInspectorView: View {
                 if detail.canEdit {
                     HStack(spacing: 6) {
                         TextField("area=mac", text: $newLabelDraft)
+                            .accessibilityLabel("New label")
                             .toolrollField()
                             .font(.system(size: 12))
                             .onSubmit { addLabel(item.id) }
                         Button("Add") { addLabel(item.id) }
+                            .disabled(posting)
                             .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
                     }
                 }
@@ -440,10 +456,24 @@ public struct RoadmapInspectorView: View {
     }
 
     private func addLabel(_ itemId: String) {
-        let clean = newLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        newLabelDraft = ""
-        Task { _ = await controller.mutateLabels(itemId: itemId, add: [clean]) }
+        submitField($newLabelDraft, for: itemId) { value in
+            await controller.mutateLabels(itemId: itemId, add: [value])
+        }
+    }
+
+    private func submitField(_ field: Binding<String>, for item: String,
+                             save: @escaping @MainActor (String) async -> Bool) {
+        let original = field.wrappedValue
+        let value = original.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !posting, !value.isEmpty else { return }
+        posting = true
+        Task { [generation = controller.sessionGeneration] in
+            defer { posting = false }
+            guard generation == controller.sessionGeneration, controller.selectedItemId == item,
+                  await save(value), generation == controller.sessionGeneration, draftItem == item,
+                  field.wrappedValue == original else { return }
+            field.wrappedValue = ""
+        }
     }
 
     private func linkedTasksSection(_ tasks: [RoadmapLinkedTask]) -> some View {
@@ -502,6 +532,7 @@ public struct RoadmapInspectorView: View {
                         .font(.system(size: 12))
                         .onSubmit { submitSubItem(detail) }
                     Button("Add") { submitSubItem(detail) }
+                        .disabled(posting)
                         .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
                 }
             }
@@ -509,17 +540,9 @@ public struct RoadmapInspectorView: View {
     }
 
     private func submitSubItem(_ detail: RoadmapItemDetailResponse) {
-        let clean = newSubItemDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
-        newSubItemDraft = ""
-        Task {
-            _ = await controller.createItem(
-                title: clean,
-                columnId: detail.item.columnId,
-                repo: detail.item.repo,
-                parentItemId: detail.item.id
-            )
-            await controller.refreshSelectedDetail()
+        submitField($newSubItemDraft, for: detail.item.id) { value in
+            await controller.createItem(title: value, columnId: detail.item.columnId, repo: detail.item.repo,
+                                        parentItemId: detail.item.id) != nil
         }
     }
 
@@ -548,6 +571,7 @@ public struct RoadmapInspectorView: View {
                                 .foregroundStyle(muted)
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Remove dependency \(dep.itemId)")
                     }
                 }
                 .padding(6)
@@ -573,10 +597,9 @@ public struct RoadmapInspectorView: View {
     }
 
     private func submitDep(_ itemId: String) {
-        let target = newDepTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !target.isEmpty else { return }
-        newDepTarget = ""
-        Task { _ = await controller.addDependency(itemId: itemId, kind: newDepKind, targetItemId: target) }
+        submitField($newDepTarget, for: itemId) { [kind = newDepKind] value in
+            await controller.addDependency(itemId: itemId, kind: kind, targetItemId: value)
+        }
     }
 
     private func activitySection(_ detail: RoadmapItemDetailResponse, colNames: [String: String]) -> some View {
@@ -610,7 +633,10 @@ public struct RoadmapInspectorView: View {
 
             if detail.canEdit {
                 VStack(alignment: .leading, spacing: 6) {
-                    TextField("Leave a comment… (⌘⏎ to post)", text: $commentDraft, axis: .vertical)
+                    let id = detail.item.id
+                    let draft = Binding(get: { controller.commentDrafts[id] ?? "" }, set: { controller.commentDrafts[id] = $0.isEmpty ? nil : $0 })
+                    TextField("Leave a comment…", text: draft, axis: .vertical)
+                        .accessibilityLabel("Comment")
                         .toolrollField()
                         .font(.system(size: 12))
                         .lineLimit(2...5)
@@ -618,13 +644,14 @@ public struct RoadmapInspectorView: View {
                     HStack {
                         Spacer()
                         Button("Comment") {
-                            let body = commentDraft
-                            commentDraft = ""
-                            Task { _ = await controller.addComment(itemId: detail.item.id, body: body) }
+                            submitField(draft, for: id) { body in
+                                await controller.addComment(itemId: id, body: body)
+                            }
                         }
                         .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
-                        .disabled(commentDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(posting || isEditingText || draft.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .keyboardShortcut(.return, modifiers: [.command])
+                        .help("Post comment (⌘⏎)")
                     }
                 }
             }
@@ -653,7 +680,9 @@ public struct RoadmapInspectorView: View {
     }
 
     private func sectionTitle(_ text: String) -> some View {
-        Text(text).font(.headline)
+        Text(text)
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func propRow<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
@@ -664,6 +693,47 @@ public struct RoadmapInspectorView: View {
                 .frame(width: 72, alignment: .leading)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+private struct RoadmapLabelWrapLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+            if x > 0 && x + size.width > maxWidth {
+                x = 0
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            usedWidth = max(usedWidth, x + size.width)
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+        return CGSize(width: usedWidth, height: y + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+        for subview in subviews {
+            let size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
         }
     }
 }

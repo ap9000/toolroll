@@ -1,6 +1,10 @@
+import CoreGraphics
+import ImageIO
+import Observation
 import Testing
 import SwiftUI
-import ToolrollSharedUI
+@testable import ToolrollShared
+@testable import ToolrollSharedUI
 
 @Test func contentPalettesAndStatusMarks() {
     #expect(Theme.allCases.first == .system)
@@ -128,8 +132,6 @@ import AppKit
 }
 #endif
 
-import ToolrollShared
-
 @Test func appearanceSelection() {
     var choice = AppearancePreference.legacy(theme: "dark", glass: true)
     #expect(choice.palette == .system && choice.colorScheme == .dark)
@@ -153,6 +155,87 @@ import ToolrollShared
     #expect(model.value.palette == .saltAir && !model.finishing)
     model.later()
     #expect(!model.customizing && model.value == AppearancePreference())
+}
+
+@Test @MainActor func sessionUsageBoxIsolatesRunsAndClearsOnScopeOrFailure() {
+    @MainActor final class Flag { var value = false }
+    let box = SessionUsageBox()
+    box.reset(owner: "mac-a")
+    let u1 = SessionUsage(cpuPercent: 12.0, rssBytes: 100_000_000)
+    let u2 = SessionUsage(cpuPercent: 25.0, rssBytes: 200_000_000)
+    box.apply([1: u1, 2: u2], for: "mac-a")
+    #expect(box.reading(for: 1, scope: "mac-a") == u1)
+    #expect(box.reading(for: 1, scope: "mac-b") == nil)
+    #expect(box.reading(for: 1, scope: nil) == nil)
+
+    let changed = Flag()
+    let read1 = withObservationTracking {
+        box.reading(for: 1, scope: "mac-a")
+    } onChange: {
+        MainActor.assumeIsolated { changed.value = true }
+    }
+    #expect(read1 == u1)
+    box.apply([1: u1, 2: SessionUsage(cpuPercent: 80.0, rssBytes: 250_000_000)], for: "mac-a")
+    #expect(!changed.value)
+
+    let u1Next = SessionUsage(cpuPercent: 40.0, rssBytes: 110_000_000)
+    box.apply([1: u1Next, 2: SessionUsage(cpuPercent: 80.0, rssBytes: 250_000_000)], for: "mac-a")
+    #expect(changed.value)
+    #expect(box.reading(for: 1, scope: "mac-a") == u1Next)
+
+    box.apply([:], for: "mac-a")
+    #expect(box.reading(for: 1, scope: "mac-a") == nil)
+    box.apply([1: u1], for: "mac-a")
+    box.reset(owner: nil)
+    box.apply([1: u1], for: "mac-a")
+    #expect(box.reading(for: 1, scope: "mac-a") == nil)
+    box.reset(owner: "mac-b")
+    box.apply([1: u2], for: "mac-b")
+    box.apply([1: u1], for: "mac-a")
+    #expect(box.reading(for: 1, scope: "mac-b") == u2)
+    #expect(box.reading(for: 1, scope: "mac-a") == nil)
+    box.apply([2: u1], for: "mac-b")
+    #expect(box.reading(for: 1, scope: "mac-b") == nil)
+    #expect(box.reading(for: 2, scope: "mac-b") == u1)
+}
+
+@Test func homeFigureRejectsInvalidAndCancelledResults() async throws {
+    let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+    let ctx = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+                                     space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    let cg = try #require(ctx.makeImage())
+    let buffer = try #require(CFDataCreateMutable(nil, 0))
+    let dest = try #require(CGImageDestinationCreateWithData(buffer, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(dest, cg, nil)
+    #expect(CGImageDestinationFinalize(dest))
+
+    let decoded = await HomeFigure.decode(data: buffer as Data, caption: "Result")
+    #expect(decoded?.caption == "Result")
+    #expect(decoded?.image.width == 4 && decoded?.image.height == 4)
+    let invalid = await HomeFigure.decode(data: Data("not-an-image".utf8), caption: "Bad")
+    #expect(invalid == nil)
+    let data = buffer as Data
+    let cancelled = await Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        return await HomeFigure.decode(data: data, caption: "Old result")
+    }.value
+    #expect(cancelled == nil)
+}
+
+@Test func appearanceThemeGridNavigation() {
+    #expect(AppearancePicker.gridColumnCount(for: 140) == 1)
+    #expect(AppearancePicker.gridColumnCount(for: 268) == 2)
+    #expect(AppearancePicker.gridColumnCount(for: 408) == 3)
+
+    #expect(AppearancePicker.nextThemeIndex(current: 0, count: 7, columns: 3, move: .down) == 3)
+    #expect(AppearancePicker.nextThemeIndex(current: 3, count: 7, columns: 3, move: .down) == 6)
+    #expect(AppearancePicker.nextThemeIndex(current: 6, count: 7, columns: 3, move: .down) == 0)
+    #expect(AppearancePicker.nextThemeIndex(current: 0, count: 7, columns: 3, move: .up) == 6)
+    #expect(AppearancePicker.nextThemeIndex(current: 1, count: 7, columns: 3, move: .up) == 4)
+    #expect(AppearancePicker.nextThemeIndex(current: 1, count: 7, columns: 3, move: .down) == 4)
+    #expect(AppearancePicker.nextThemeIndex(current: 4, count: 7, columns: 3, move: .down) == 1)
+    #expect(AppearancePicker.nextThemeIndex(current: 0, count: 7, columns: 3, move: .left) == 6)
+    #expect(AppearancePicker.nextThemeIndex(current: 6, count: 7, columns: 3, move: .right) == 0)
 }
 
 #if os(iOS)

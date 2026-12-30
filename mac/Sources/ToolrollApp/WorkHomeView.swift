@@ -50,6 +50,7 @@ struct LocalSignInStrip: View {
 }
 
 struct WorkHomeView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted = false
     @FocusState private var quickPromptFocused: Bool
@@ -106,8 +107,7 @@ struct WorkHomeView: View {
             } else if !store.activeProfile.isDemo && store.client == nil {
                 HStack(spacing: 10) {
                     if store.isAutoConnectingLocal || store.busyLabel != nil {
-                        ProgressView()
-                            .controlSize(.mini)
+                        Image(systemName: "bolt.horizontal.circle").foregroundStyle(.secondary).accessibilityHidden(true)
                         Text(store.busyLabel ?? "Starting Local Toolroll…")
                             .font(.system(size: 12))
                             .foregroundStyle(ToolrollPalette.muted)
@@ -237,8 +237,6 @@ struct WorkHomeView: View {
                             Text("\(needsTotal)")
                                 .monospacedDigit()
                                 .foregroundStyle(.tertiary)
-                                .contentTransition(.numericText(countsDown: true))
-                                .animation(.snappy, value: needsTotal)
                         }
                         .font(.headline)
                         .accessibilityElement(children: .combine)
@@ -310,7 +308,7 @@ struct WorkHomeView: View {
     }
 
     private var working: some View {
-        WorkingLabel(animate: !WorkspaceThemeEngine.shared.config.reducedMotion)
+        WorkingLabel(animate: !reduceMotion && !WorkspaceThemeEngine.shared.config.reducedMotion)
     }
 
     private var recentContinuityChats: [AgentChatThread] {
@@ -450,6 +448,7 @@ struct WorkHomeView: View {
                 )
             }
 
+            if currentGear == .lead { LeadComposerControls(store: store) }
             VoiceListeningPill(controller: VoiceDictationController.shared)
 
             if currentGear != .lead || store.leadChat.canSend || store.activeProfile.isDemo, let problem = store.workDraft.problem {
@@ -535,8 +534,10 @@ struct WorkHomeView: View {
         .padding(.vertical, 7)
         .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous)
-                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : ToolrollPalette.line.opacity(0.45), lineWidth: isComposerDropTargeted ? 1.5 : 0.75)
+            if isComposerDropTargeted {
+                RoundedRectangle(cornerRadius: DesignTokens.radiusComposer, style: .continuous)
+                    .strokeBorder(ToolrollPalette.live)
+            }
         }
         .onComposerPaste(isActive: !store.activeProfile.isDemo && quickPromptFocused) { incoming in
             appendUniqueAttachments(incoming, to: &store.workDraftAttachments)
@@ -585,7 +586,7 @@ struct WorkHomeView: View {
             Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
             Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
             Button("New task") { store.preferredOrchestrationMode = "task" }
-            Button(Vocabulary.Verbs.workflow) { store.isWorkflowListOpen = true }
+            Button("Manage workflows…") { store.isWorkflowListOpen = true }
             Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
                 .disabled(!store.supportsProjectTerminals)
             Divider()
@@ -852,8 +853,13 @@ struct WorkHomeView: View {
     private var needsAttentionSection: some View {
         let items = needItems
         let current = items.first { $0.id == focusedCard } ?? items.first
-        let key = deckKey + [current?.id ?? ""]
-        return HomePager(items, selection: $focusedCard, animate: !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
+        let key: [String]
+        if case .task(let row) = current {
+            key = reviewKey(row)
+        } else {
+            key = []
+        }
+        return HomePager(items, selection: $focusedCard, animate: !reduceMotion && !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
             switch item {
             case .task(let row): decisionCard(row, detailsKey: key, visible: item.id == current?.id)
             case .ask(let need):
@@ -877,11 +883,12 @@ struct WorkHomeView: View {
                   row.need?.action?.homeRun == nil || row.need?.action?.homeRun == run,
                   !Task.isCancelled, client === store.client else { return }
             reviewDetails = (key, steps, nil, nil)
+            async let resultRead = client.fetchTaskResult(taskId: row.id, runId: run)
             let diff = try? await client.fetchDiff(taskId: row.id, runId: run)
             guard !Task.isCancelled, client === store.client else { return }
             reviewDetails = (key, steps, diff, nil)
             guard diff?.current != false,
-                  let result = try? await client.fetchTaskResult(taskId: row.id, runId: run),
+                  let result = try? await resultRead,
                   let shot = result.homeScreenshot(task: row.id, run: run),
                   !Task.isCancelled, client === store.client,
                   let data = try? await client.fetchAuthenticatedBytes(path: shot.url),
@@ -899,6 +906,11 @@ struct WorkHomeView: View {
             demoDeck = demo
             deck = response?.cards ?? []
         }
+    }
+
+    private func reviewKey(_ row: WorkRow) -> [String] {
+        [store.pageSessionID.uuidString, row.id, row.title, row.need?.at ?? "", row.need?.action?.href ?? "",
+         row.group, row.check?.rawValue ?? "", row.problem ?? ""]
     }
 
     private var deckKey: [String] {

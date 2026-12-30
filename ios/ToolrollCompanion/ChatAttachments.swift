@@ -1,3 +1,4 @@
+import ImageIO
 import Observation
 import SwiftUI
 import UIKit
@@ -46,15 +47,45 @@ struct ComposerAttachment: Identifiable, Equatable {
 @MainActor
 @Observable
 final class ChatAttachmentLoader {
+    @MainActor
+    @Observable
+    final class ImageBox {
+        var image: UIImage?
+        var revision = 0
+        init(image: UIImage? = nil) { self.image = image }
+    }
+
     @ObservationIgnored private weak var app: CompanionAppState?
     @ObservationIgnored private var data: [String: Data] = [:]
     private let inFlight = AttachmentReads()
-    /// Bumped by `forget` (the Mac on screen changed or was removed): a read that began before never lands.
-    @ObservationIgnored private var generation = 0
-    /// Bumped when something new can be shown (views re-read).
-    private(set) var tick = 0
-    /// Bumped when the Mac can be reached again: images that couldn't load try again.
+    @ObservationIgnored private var decoding: [String: Task<UIImage?, Never>] = [:]
+    // Only visible controls and the evictable cache own decoded pixels.
+    @ObservationIgnored private let imageBoxes = NSMapTable<NSString, ImageBox>.strongToWeakObjects()
+    @ObservationIgnored private let decoded: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 48
+        cache.totalCostLimit = 48 * 1024 * 1024
+        return cache
+    }()
+    private(set) var generation = 0
     private(set) var reachable = 0
+
+    nonisolated static func decodeForDisplay(_ data: Data) -> UIImage? {
+        guard !Task.isCancelled, let image = UIImage(data: data) else { return nil }
+        return image.preparingForDisplay() ?? image
+    }
+
+    nonisolated static func preview(_ bytes: Data, pixels: Int) async -> UIImage? {
+        guard !Task.isCancelled, let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixels,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
+    }
 
     func macReachable() { reachable += 1 }
 
@@ -66,19 +97,70 @@ final class ChatAttachmentLoader {
     /// The bytes of one of this phone's own sends (shown before the Mac's copy comes back).
     func remember(_ id: String, data bytes: Data) {
         data[key(id, .full)] = bytes
-        tick += 1
+        data[key(id, .thumb)] = nil
+        for variant in [ChatAttachmentVariant.full, .thumb] {
+            let slot = key(id, variant)
+            inFlight.cancel(slot)
+            decoding.removeValue(forKey: slot)?.cancel()
+            decoded.removeObject(forKey: slot as NSString)
+            if let box = imageBoxes.object(forKey: slot as NSString) {
+                box.image = nil
+                box.revision += 1
+            }
+        }
     }
 
     func cached(_ id: String, variant: ChatAttachmentVariant) -> Data? {
         data[key(id, variant)] ?? (variant == .thumb ? data[key(id, .full)] : nil)
     }
 
-    func image(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant) -> UIImage? {
-        cached(attachment.id, variant: variant).flatMap(UIImage.init(data:))
+    func imageBox(_ id: String, variant: ChatAttachmentVariant) -> ImageBox {
+        let slot = key(id, variant) as NSString
+        if let existing = imageBoxes.object(forKey: slot) { return existing }
+        let image = decoded.object(forKey: slot)
+        let box = ImageBox(image: image)
+        imageBoxes.setObject(box, forKey: slot)
+        return box
+    }
+
+    func loadImage(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant, into box: ImageBox, thumbPixels: Int? = nil) async {
+        guard box.image == nil else { return }
+        let id = attachment.id
+        let slot = key(id, variant)
+        let started = generation, revision = box.revision
+        guard imageBoxes.object(forKey: slot as NSString) === box,
+              let bytes = await load(attachment, variant: variant),
+              started == generation, revision == box.revision, slot == key(id, variant), !Task.isCancelled else { return }
+        if box.image != nil { return }
+        let task: Task<UIImage?, Never>
+        if let existing = decoding[slot] {
+            task = existing
+        } else {
+            task = Task.detached(priority: .userInitiated) {
+                if let thumbPixels { return await Self.preview(bytes, pixels: thumbPixels) }
+                return Self.decodeForDisplay(bytes)
+            }
+            decoding[slot] = task
+        }
+        let image = await task.value
+        guard started == generation, decoding[slot] == task else { return }
+        decoding[slot] = nil
+        guard !task.isCancelled, slot == key(id, variant) else { return }
+        guard let image else {
+            // A retry must fetch fresh bytes if the full image couldn't be decoded.
+            if variant == .full { data[slot] = nil }
+            return
+        }
+        let cost = image.cgImage.map { $0.bytesPerRow * $0.height } ?? 0
+        decoded.setObject(image, forKey: slot as NSString, cost: cost)
+        box.image = image
+        if variant == .full, let thumb = imageBoxes.object(forKey: key(id, .thumb) as NSString), thumb.image == nil {
+            thumb.revision += 1
+        }
     }
 
     /// Reads it from the Mac (once at a time per file), or nil when it can't be read now.
-    func load(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant) async -> Data? {
+    private func load(_ attachment: PhoneChatAttachment, variant: ChatAttachmentVariant) async -> Data? {
         if let have = cached(attachment.id, variant: variant) { return have }
         guard let app, !attachment.unavailable else { return nil }
         let slot = key(attachment.id, variant)
@@ -96,11 +178,9 @@ final class ChatAttachmentLoader {
                 return nil
             }
         }
-        guard started == generation, !Task.isCancelled else { return nil }
-        if let read, data[slot] == nil {
-            data[slot] = read
-            tick += 1
-        }
+        guard started == generation, !Task.isCancelled, slot == key(id, variant) else { return nil }
+        if let remembered = cached(id, variant: variant) { return remembered }
+        if let read { data[slot] = read }
         return read
     }
 
@@ -115,13 +195,20 @@ final class ChatAttachmentLoader {
         return try? ChatAttachmentFiles.write(bytes, sha256: attachment.sha256, filename: attachment.filename, mime: attachment.mime, root: root)
     }
 
-    /// The pairing went: nothing stays.
-    func forget() {
+    func clearMemory() {
         generation += 1
         inFlight.cancelAll()
+        for task in decoding.values { task.cancel() }
+        decoding = [:]
+        decoded.removeAllObjects()
+        for box in imageBoxes.dictionaryRepresentation().values { box.image = nil }
+        imageBoxes.removeAllObjects()
         data = [:]
+    }
+
+    func forget() {
+        clearMemory()
         try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory.appendingPathComponent("ChatFiles", isDirectory: true))
-        tick += 1
     }
 }
 
@@ -133,13 +220,14 @@ struct ChatAttachmentThumb: View {
     let loader: ChatAttachmentLoader
     var width: CGFloat
     var height: CGFloat
+    @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var failed = false
     @State private var retry = 0
 
     var body: some View {
-        let _ = loader.tick
-        let image = loader.image(attachment, variant: .thumb)
+        let box = loader.imageBox(attachment.id, variant: .thumb)
+        let image = box.image
         ZStack {
             Rectangle().fill(ToolrollTheme.raised)
             if let image {
@@ -162,11 +250,11 @@ struct ChatAttachmentThumb: View {
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 0.5))
         .animation(reduceMotion ? nil : .smooth(duration: 0.16), value: image == nil)
         .onChange(of: loader.reachable) { if failed { retry += 1 } }
-        .task(id: "\(attachment.id)#\(retry)") {
-            guard loader.image(attachment, variant: .thumb) == nil else { return }
+        .task(id: "\(attachment.id)#\(box.revision)#\(retry)") {
+            guard box.image == nil else { return }
             failed = false
-            let loaded = await loader.load(attachment, variant: .thumb)
-            if !Task.isCancelled { failed = loaded == nil }
+            await loader.loadImage(attachment, variant: .thumb, into: box, thumbPixels: Int(220 * displayScale))
+            if !Task.isCancelled { failed = box.image == nil }
         }
         .accessibilityElement()
         .accessibilityLabel(attachment.caption ?? "Image, \(attachment.filename)")
@@ -272,14 +360,13 @@ struct ComposerAttachmentTray: View {
             HStack(spacing: 8) {
                 ForEach(attachments) { item in
                     ComposerAttachmentTile(item: item, onRemove: { onRemove(item.id) }, onRetry: { onRetry(item.id) })
-                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                        .transition(.opacity)
                 }
             }
             .padding(.horizontal, 12)
             .padding(.top, 12)
             .padding(.bottom, 2)
         }
-        .animation(interactionSpring, value: attachments.map(\.id))
     }
 }
 
@@ -287,6 +374,8 @@ private struct ComposerAttachmentTile: View {
     let item: ComposerAttachment
     let onRemove: () -> Void
     let onRetry: () -> Void
+    @State private var previewImage: UIImage?
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -320,6 +409,13 @@ private struct ComposerAttachmentTile: View {
         .padding(.trailing, 4)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.isImage ? "Photo" : "File") \(item.filename), \(stateWords)")
+        .task(id: item.prepared?.sha256) {
+            previewImage = nil
+            guard item.isImage, let data = item.prepared?.data else { return }
+            let decoded = await ChatAttachmentLoader.preview(data, pixels: Int(64 * displayScale))
+            guard !Task.isCancelled else { return }
+            previewImage = decoded
+        }
     }
 
     private var failed: Bool {
@@ -329,8 +425,8 @@ private struct ComposerAttachmentTile: View {
 
     @ViewBuilder
     private var preview: some View {
-        if let data = item.prepared?.data, item.isImage, let image = UIImage(data: data) {
-            Image(uiImage: image).resizable().scaledToFill()
+        if let previewImage {
+            Image(uiImage: previewImage).resizable().scaledToFill()
         } else {
             Rectangle().fill(ToolrollTheme.raised)
         }
@@ -365,7 +461,6 @@ private struct ComposerAttachmentTile: View {
                 Circle().trim(from: 0, to: max(0.04, fraction)).stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .round)).rotationEffect(.degrees(-90))
             }
             .frame(width: 24, height: 24)
-            .animation(interactionSpring, value: fraction)
         case .failed(_, let retry):
             RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.black.opacity(0.45))
             Image(systemName: retry ? "arrow.clockwise" : "exclamationmark.triangle.fill")

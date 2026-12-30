@@ -25,7 +25,6 @@ const unavailable = (reason: string) => ({ status: "not offered", reason } as co
 const gap = (at: `src/${string}.ts:${number}`, symptom: string) => ({ status: "gap", at, symptom } as const);
 type Row = { [K in Use]: ReturnType<typeof works<K>> | ReturnType<typeof unavailable> | ReturnType<typeof gap> };
 
-const login = gap("src/exhaustion.ts:57", "An authentication request can fail the task without pausing it or showing a sign-in notice.");
 const full = unavailable("Builds and repairs only. Choose Claude or Codex to plan or research.");
 const noReview = unavailable("Cannot isolate a reviewer. Choose Claude or Codex for review.");
 const noLead = unavailable("No Lead connection. Choose a supported Lead in Settings.");
@@ -39,24 +38,22 @@ const common = {
   stop: works("stop"), resume: works("resume"), queue: works("queue"), steer: works("steer"), question: works("question"),
   tools: works("tools"), chatTools: works("chatTools"), crash: works("crash"), offline: works("offline"), usage: works("usage"),
   model: works("model"), skills: works("skills"), helpers: noHelpers, cost: noCost,
-  secret: noSecret, commands: works("commands"), effort: works("effort"),
+  secret: noSecret, auth: works("auth"), commands: works("commands"), effort: works("effort"),
 };
 const native = {
   ...common, plan: works("plan"), correction: works("correction"), review: works("review"), scout: works("scout"),
-  cost: works("cost"), investigate: works("investigate"), lead: works("lead"), limit: works("limit"), auth: works("auth"),
+  cost: works("cost"), investigate: works("investigate"), lead: works("lead"), limit: works("limit"),
 };
 const acp = {
   ...common, plan: full, correction: full, review: noReview, scout: full, investigate: works("investigate"),
-  lead: noLead, auth: login, limit: noLimit,
+  lead: noLead, limit: noLimit,
 };
 export const matrix: Record<ProviderId, Row> = {
   claude: { ...native, helpers: works("helpers"), secret: works("secret") },
   codex: { ...native, secret: works("secret") },
   openrouter: { ...native, effort: noEffort, limit: noLimit },
-  gemini: { ...native, chatTools: gap("src/agent-thread/chat-tools.ts:35", "Gemini chats started before the Antigravity check lack project tools. Check Gemini and start a new chat."), limit: noLimit, review: noReview, effort: noEffort,
-    commands: gap("src/live-records.ts:865", "The command finishes without showing its output.") },
-  pi: { ...acp, auth: works("auth"),
-    commands: gap("src/live-records.ts:1094", "The task log can omit both the command and its output.") },
+  gemini: { ...native, limit: noLimit, review: noReview, effort: noEffort },
+  pi: acp,
   antigravity: { ...acp, limit: works("limit") },
   grok: { ...acp, lead: works("lead") },
   opencode: acp, cursor: acp, cline: acp, qwen: acp, goose: acp, copilot: acp, kiro: acp, amp: acp, droid: acp,
@@ -70,7 +67,7 @@ export function page(): string {
   const table = (values: string[]) => "| " + values.join(" | ") + " |";
   const groups = new Map<string, ProviderId[]>();
   for (const id of agents) {
-    const key = JSON.stringify(matrix[id]);
+    const key = id === "pi" ? id : JSON.stringify(matrix[id]);
     groups.set(key, [...groups.get(key) ?? [], id]);
   }
   const columns = [...groups.values()];
@@ -78,8 +75,8 @@ export function page(): string {
     "# Agent use cases", "",
     "Generated from [the table](../test/agent-use-cases.ts) by `node --import tsx -e 'import(\"./test/agent-use-cases.ts\").then(m => process.stdout.write(m.page()))' > docs/USE_CASES.md`.",
     "", "✓ works in the [offline contract](../src/agent-use-cases.slow.test.ts) for that agent and row. G marks a gap. – means not offered. Numbers refer to notes below.",
-    "", "OpenRouter supplies models to Codex. New Gemini chats use Antigravity after its check. Existing agy chats can stay on agy. Claude includes the Anthropic API for Lead.",
-    "The contract checks launch and reply formats. ACP agents share the recorded v1 protocol. Effort requires an advertised variant. Sign-in can show unknown where the agent provides no status check.",
+    "", "OpenRouter supplies models to Codex. Gemini chats can use project tools on the next message after a local Antigravity check offers their model and the project allows it. Claude includes the Anthropic API for Lead.",
+    "The contract checks launch and reply formats. ACP agents share the recorded v1 protocol. Only a typed authentication request pauses them. Effort requires an advertised variant. Sign-in can show unknown where the agent provides no status check.",
     "Access checks inspect the launch policy and fixture sign-ins. Tool checks cover selection and launch settings. The test runs without installed agents, OS sandbox enforcement or a live tool server.",
     "Metered builds use reported cost or catalogue prices. Subscription use can be unpriced. ACP usage is the agent’s own report.",
     "", table(["Use case", ...columns.map(group => group.length > 1 ? "Other ACP" : group[0]!)]),

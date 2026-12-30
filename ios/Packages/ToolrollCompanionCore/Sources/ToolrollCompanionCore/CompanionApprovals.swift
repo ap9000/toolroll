@@ -389,6 +389,21 @@ public enum ApprovalCopy {
         }
     }
 
+    public static func responseFailure(_ error: Error) -> ApprovalFailure? {
+        if let rpc = error as? CompanionRPCError {
+            switch rpc.code {
+            case "invalid_note", "secret_in_message", refused, changed:
+                return ApprovalFailure(kind: .failed, message: rpc.message.isEmpty ? "This changed. Review it again." : rpc.message)
+            case noPasskey, enrollmentClosed:
+                return ApprovalFailure(kind: .failed, message: "Set up a passkey in Settings to continue.")
+            case invalidParams, CompanionRPCError.unsupported, CompanionRPCError.routeNotAllowed:
+                return ApprovalFailure(kind: .failed, message: "This action isn’t supported in this version of Toolroll.")
+            default: break
+            }
+        }
+        return failure(error, verb: .resume)
+    }
+
     public static func failure(code: String, message: String, verb: PasskeyApprovalVerb) -> ApprovalFailure {
         switch code {
         case changed:
@@ -433,7 +448,7 @@ public enum ApprovalCopy {
 
     public static func changedMessage(_ verb: PasskeyApprovalVerb) -> String {
         switch verb {
-        case .approve: return "Nothing was approved. Changes are highlighted above."
+        case .approve: return "Nothing was approved. Review the updated plan."
         case .accept: return "Nothing was accepted. Review the new result before accepting."
         case .land: return "Nothing landed. Review what would land now."
         case .ship: return "Nothing merged. Review the pull request again."
@@ -459,8 +474,10 @@ public enum ApprovalCopy {
         case .landed(let response, let undo):
             let commit = response.commit.map { " · \(String($0.prefix(7)))" } ?? ""
             let branch = response.branch ?? "the branch"
-            if response.mode == "handoff" { return "Landing commit\(commit.replacingOccurrences(of: " · ", with: " ")) is ready · bring it in on your Mac" }
-            return undo ? "Undone on \(branch)\(commit)" : "Landed on \(branch)\(commit)"
+            if response.mode == "dismiss" { return "Notice cleared. The branch and files stayed as they were." }
+            if response.mode == "rollback" { return "Restored \(branch)\(commit)" }
+            if response.mode == "handoff" { return "Landing commit\(commit.replacingOccurrences(of: " · ", with: " ")) is ready but hasn’t landed" }
+            return undo || response.mode == "undo" ? "Undone on \(branch)\(commit)" : "Landed on \(branch)\(commit)"
         case .shipped(let response, let pr):
             return "Merged PR #\(pr)\(response.commit.map { " · \(String($0.prefix(7)))" } ?? "")"
         case .resumed(let response):
@@ -475,16 +492,26 @@ public enum ApprovalCopy {
 public enum ApprovalTermsChange {
     /// The labels of the rows whose words or lines differ between what the person read and the new plan.
     public static func changedLabels(old: ApprovalTerms, new: ApprovalTerms) -> Set<String> {
-        var changed = Set<String>()
-        let before = Dictionary(old.rows.map { ($0.label.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
-        for row in new.rows {
-            let key = row.label.lowercased()
-            if let was = before[key] {
-                if was.words != row.words || was.lines != row.lines { changed.insert(key) }
-            } else {
-                changed.insert(key)
+        func values(_ terms: ApprovalTerms) -> [String: [String]] {
+            var groups: [String: [String]] = [:]
+            for row in terms.rows {
+                groups[row.label.lowercased(), default: []].append(([row.words] + row.lines).joined(separator: "\n"))
             }
+            for row in terms.usual { groups[row.label.lowercased(), default: []].append(row.words) }
+            let consent = terms.consentSurface(decision: terms.decision)
+            if !consent.warnings.isEmpty { groups["note"] = consent.warnings }
+            if let revision = consent.revision { groups["revision"] = [revision] }
+            if !terms.usualLabel.isEmpty { groups["settings"] = [terms.usualLabel] }
+            if let reading = terms.reading {
+                if let document = reading.document { groups["full plan"] = [document] }
+                if !reading.protectedPaths.isEmpty { groups["protected files"] = reading.protectedPaths }
+                if !reading.changes.isEmpty { groups["changed"] = reading.changes }
+                if !reading.risks.isEmpty { groups["risk"] = reading.risks }
+            }
+            return groups
         }
+        let before = values(old), after = values(new)
+        let changed = Set(before.keys).union(after.keys).filter { before[$0] != after[$0] }
         return changed
     }
 }

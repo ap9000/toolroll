@@ -536,6 +536,59 @@ final class CompanionJourneyUITests: JourneyCase {
         }
     }
 
+    func test11fCancelLeadModelChange() throws {
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "-approvals.alwaysAsk.v1", "<true/>", "--soft-passkey-decline-first", "--soft-passkey-sheet"])
+        let lead = app.tabBars.buttons["Lead"]
+        var taps = CountedTaps(app: app)
+        if !lead.isSelected { taps.tap(lead) }
+        let start = taps.count
+        let menu = app.descendants(matching: .any)["lead.model"].firstMatch
+        XCTAssertTrue(menu.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        let before = try XCTUnwrap(menu.value as? String)
+        XCTAssertFalse(before.contains("Opus") && before.contains("High"))
+        taps.tap(menu)
+        taps.tap(app.buttons["lead.pick.claude-subscription.opus.high"].firstMatch)
+        XCTAssertEqual(taps.count - start, 2)
+        let cancel = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
+        taps.tap(cancel)
+        XCTAssertTrue(cancel.waitForNonExistence(timeout: 10))
+        XCTAssertTrue(menu.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        XCTAssertEqual(menu.value as? String, before)
+        taps.checkScreen()
+        XCTAssertEqual(taps.count - start, 3)
+    }
+
+    func test11fLandCheckedOutResult() throws {
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--screen", "task:receipt-tax"])
+        waitFor("Include tax on order receipts")
+        var taps = CountedTaps(app: app)
+        taps.tap(app.buttons["Land it"].firstMatch)
+        waitFor("checked out and clean")
+        taps.tap(app.buttons["finish.confirm"].firstMatch)
+        waitFor("Landed on main")
+        taps.checkScreen()
+        XCTAssertLessThanOrEqual(taps.count, 3)
+        let mac = try E2EMac.named("a")
+        let file = URL(fileURLWithPath: try XCTUnwrap(mac.world)).appendingPathComponent("toolroll/app/src/receipt.txt")
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "Tax included\n")
+    }
+
+    func test11gStartWorkflowInThreeTaps() {
+        launch(["-approvals.unlockOnOpen.v1", "<false/>"])
+        var taps = CountedTaps(app: app)
+        taps.tap(app.buttons["New task"].firstMatch)
+        let title = "Add a printable order summary"
+        let field = app.descendants(matching: .any)["What should change"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        taps.typeTitle(title, in: field)
+        taps.tap(app.buttons["workflow.pick.new-feature"].firstMatch)
+        taps.tap(app.buttons["Start workflow"].firstMatch)
+        XCTAssertTrue(field.waitForNonExistence(timeout: 10))
+        waitFor(title)
+        taps.checkScreen()
+        XCTAssertLessThanOrEqual(taps.count, 3)
+    }
+
     func test11gWorkflowPicker() throws {
         launchLocked()
         let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
@@ -738,6 +791,9 @@ final class CompanionJourneyUITests: JourneyCase {
         openIntent("Morning desk")
         tap("workflow.steps")
         waitFor("Run a script")
+        XCTAssertTrue(app.descendants(matching: .any)["workflow.readOnly"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["workflow.editSteps"].exists)
+        XCTAssertTrue(app.buttons["Copy workflow link"].firstMatch.exists)
         XCTAssertFalse(element(containing: "DESK_TOKEN").exists)
         workflowShots("workflow-intent-mac")
         tap("workflow.when")
@@ -972,11 +1028,10 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("workflow.save")
         waitFor("Save it like this?")
         app.alerts.buttons["Save"].tap()
-        waitFor("This workflow needs a full review on your Mac.")
-        workflowShots("workflow-needs-mac")
-        tap("workflow.mac")
-        tap("Discard changes")
-        waitFor("Open Toolroll → Workflows.")
+        waitFor("This workflow needs a full review")
+        if !button("workflow.fullEditor").exists { waitFor("The full editor isn’t available on this connection.") }
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Open on your Mac")).firstMatch.exists)
+        workflowShots("workflow-full-review")
     }
 
     /// Lets the Mac's `claude` stand-in answer (scripts/companion-e2e-claude.sh), or makes it wait.
@@ -1771,6 +1826,16 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Done")
         shot("44-screenshot-full-screen")
         tap("Done")
+
+        let rates = element(containing: "rates.json")
+        rates.scrollIntoViewIfNeeded(in: app)
+        rates.tap()
+        tap("Read full changes")
+        XCTAssertTrue(app.buttons["Copy result link"].waitForExistence(timeout: 5))
+        tap("Next")
+        waitFor("Canadian dollars")
+        tap("Done")
+        app.navigationBars.buttons.firstMatch.tap()
 
         // A comment on a changed line, kept on this phone only (nothing is sent).
         let file = element(containing: "totals.ts")

@@ -6,8 +6,9 @@ import type { Readable, Writable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import type { ApprovalSummary, SummaryNote, SummaryRow } from "../approval-summary.js";
 import { fence } from "../brief-fence.js";
+import { liveWindowRecords } from "../live.js";
 import { userFrame } from "../live-input.js";
-import { cleanLiveText, createLiveRecorder, HIDDEN_LINE, liveSecretHit, parseLiveRecords, serializeLiveRecord, type LiveRecord, type LiveRecorder } from "../live-records.js";
+import { cleanLiveText, createLiveRecorder, HIDDEN_LINE, liveSecretHit, serializeLiveRecord, type LiveRecord, type LiveRecorder } from "../live-records.js";
 import { CLAUDE_EXACT } from "../model-catalog.js";
 import { agentModelName } from "../model-names.js";
 import { lastingWrites, type Store } from "../store.js";
@@ -98,7 +99,7 @@ export function flexibleTurnRecordsOf(folder: string, turn: string): LiveRecord[
   try {
     const held = fstatSync(fd); if (!held.isFile() || held.size > TURN_RECORDS_BYTES) return [];
     const bytes = Buffer.alloc(held.size), n = readSync(fd, bytes, 0, bytes.length, 0);
-    return parseLiveRecords(bytes.subarray(0, n).toString("utf8")).filter(one => TURN_KINDS.has(one.k));
+    return liveWindowRecords({ text: bytes.subarray(0, n).toString("utf8"), format: "records" }, false).filter(one => TURN_KINDS.has(one.k));
   } catch { return []; } finally { closeSync(fd); }
 }
 const sayTextOf = (records: readonly LiveRecord[]): string => records.flatMap(one => (one.k === "say" ? one.t : [])).join("\n");

@@ -81,7 +81,10 @@ public struct NewWorkCanvasView: View {
                             .font(.title2.weight(.semibold))
 
                         VStack(alignment: .leading, spacing: 10) {
-                            if mode == .askLead { LeadSendRecovery(store: store) }
+                            if mode == .askLead {
+                                LeadComposerControls(store: store, draft: \.newWork)
+                                LeadSendRecovery(store: store)
+                            }
                             if mode != .askLead || store.leadChat.canSend || store.activeProfile.isDemo, let problem = composer.problem {
                                 Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                             }

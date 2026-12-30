@@ -121,12 +121,44 @@ public final class AppearanceModel {
 }
 
 public struct AppearancePicker: View {
+    public enum GridMove: Sendable {
+        case left, right, up, down
+    }
+
+    public nonisolated static func gridColumnCount(for width: CGFloat, minimumItemWidth: CGFloat = 128, spacing: CGFloat = 12) -> Int {
+        guard width > 0 else { return 1 }
+        return max(1, Int(((width + spacing) / (minimumItemWidth + spacing)).rounded(.down)))
+    }
+
+    public nonisolated static func nextThemeIndex(current: Int, count: Int, columns: Int, move: GridMove) -> Int {
+        guard count > 0 else { return 0 }
+        let safeCurrent = max(0, min(current, count - 1))
+        let cols = max(1, columns)
+        switch move {
+        case .left:
+            return (safeCurrent - 1 + count) % count
+        case .right:
+            return (safeCurrent + 1) % count
+        case .down:
+            let next = safeCurrent + cols
+            return next < count ? next : safeCurrent % cols
+        case .up:
+            if safeCurrent >= cols { return safeCurrent - cols }
+            let col = safeCurrent % cols
+            let lastRowStart = ((count - 1) / cols) * cols
+            let target = lastRowStart + col
+            return target < count ? target : max(0, target - cols)
+        }
+    }
+
     #if os(macOS)
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.toolrollThemedSurfaces) private var usesSurfaces
     #endif
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let model: AppearanceModel
     @FocusState private var focused: Theme?
+    @State private var gridColumns = 3
     public init(_ model: AppearanceModel) { self.model = model }
 
     private func select(_ theme: Theme) {
@@ -161,6 +193,12 @@ public struct AppearancePicker: View {
                 Text("Glass").tag("glass")
                 Text("Classic").tag("classic")
             }.id("interface")
+            if reduceTransparency && model.value.interface == "glass" {
+                Text("Reduce Transparency is on, so surfaces use Classic until you turn it off.")
+                    .font(DesignTokens.typeFootnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Picker("Accent", selection: Binding(get: { model.value.accentChoice.rawValue },
                                                  set: { field(\.accent).wrappedValue = $0 })) {
                 Text("System").tag("system")
@@ -173,11 +211,22 @@ public struct AppearancePicker: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12)], spacing: 16) {
                 ForEach(Theme.allCases, id: \.self) { theme in
                     let selected = model.value.palette == theme
+                    let isFocused = focused == theme
                     Button { select(theme) } label: {
                         VStack(spacing: 6) {
                             ThemeSample(colors: theme.colors)
+                                .overlay {
+                                    if isFocused {
+                                        RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
+                                            .strokeBorder(DesignTokens.focus, lineWidth: 2.5)
+                                    }
+                                }
+                                .accessibilityHidden(true)
                             HStack(spacing: 4) {
-                                if selected { Image(systemName: "checkmark") }
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .accessibilityHidden(true)
+                                }
                                 Text(theme.name).fontWeight(selected ? .semibold : .regular)
                             }.font(.subheadline)
                         }.contentShape(Rectangle())
@@ -188,23 +237,40 @@ public struct AppearancePicker: View {
                         if press.key == .return || press.key == .space {
                             select(theme)
                         } else if let index = Theme.allCases.firstIndex(of: theme) {
-                            let step = press.key == .leftArrow || press.key == .upArrow ? -1 : 1
-                            let count = Theme.allCases.count
-                            focused = Theme.allCases[(index + step + count) % count]
+                            let move: GridMove = switch press.key {
+                            case .leftArrow: .left
+                            case .rightArrow: .right
+                            case .upArrow: .up
+                            default: .down
+                            }
+                            let next = Self.nextThemeIndex(
+                                current: index,
+                                count: Theme.allCases.count,
+                                columns: gridColumns,
+                                move: move
+                            )
+                            focused = Theme.allCases[next]
                         }
                         return .handled
                     }
                     .accessibilityLabel(theme.name)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-            }.id("palette")
+            }
+            .onGeometryChange(for: Int.self) { proxy in
+                Self.gridColumnCount(for: proxy.size.width)
+            } action: { gridColumns = $0 }
+            .id("palette")
         }
         .listRowBackground(rowBackground)
         if let problem = model.problem {
-            HStack {
-                Text(problem)
-                Spacer()
-                if model.canRetry { Button("Try again") { model.tryAgain() } }
+            Section {
+                HStack {
+                    Text(problem)
+                        .foregroundStyle(DesignTokens.statusFailed)
+                    Spacer()
+                    if model.canRetry { Button("Try again") { model.tryAgain() } }
+                }
             }
             .listRowBackground(rowBackground)
         }
@@ -234,13 +300,17 @@ public struct CustomizeLook: View {
     @Environment(\.toolrollThemeColors) private var colors
     @Environment(\.toolrollThemedSurfaces) private var usesSurfaces
     #endif
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private let model: AppearanceModel
     public init(_ model: AppearanceModel) { self.model = model }
     public var body: some View {
         let themed = model.value.palette != .system
         let surface = model.value.palette.colors.surfaceWindow
         VStack(spacing: 0) {
-            Text("Customize the look").font(.title2.bold()).padding()
+            Text("Customize the look")
+                .font(DesignTokens.typeTitle2)
+                .accessibilityAddTraits(.isHeader)
+                .padding()
             #if os(iOS)
             Form { AppearancePicker(model) }
                 .formStyle(.grouped)
@@ -251,9 +321,25 @@ public struct CustomizeLook: View {
                 .scrollContentBackground(usesSurfaces ? .hidden : .automatic)
             #endif
             HStack {
-                Button("Later") { model.later() }
+                Button("Skip") { model.later() }
+                    .keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Continue") { model.change(model.value, finish: true) }.keyboardShortcut(.defaultAction)
+                Button {
+                    model.change(model.value, finish: true)
+                } label: {
+                    if model.finishing {
+                        HStack(spacing: DesignTokens.spaceSm) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityLabel("Saving appearance")
+                            Text("Saving…")
+                        }
+                    } else {
+                        Text("Continue")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
             }.padding()
         }
         #if os(iOS)
@@ -263,6 +349,8 @@ public struct CustomizeLook: View {
         #endif
         .disabled(model.finishing)
         .preferredColorScheme(model.value.colorScheme)
+        .environment(\.toolrollInterface, model.value.style(reduced: reduceTransparency))
+        .tint(model.value.palette.accent(model.value.accentChoice))
         .interactiveDismissDisabled()
         #if os(macOS)
         .frame(width: 540, height: 550)

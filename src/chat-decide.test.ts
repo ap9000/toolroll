@@ -1,3 +1,4 @@
+import { stagePlanEdit } from "../test/approval-terms.js";
 /**
  * Decisions finish in the chat app (chat-decide.ts), against a scripted Bot API: a pushed Ready card accepts and
  * finishes, requests changes or retries in place with a two-tap confirm bound to the exact result; under a signed
@@ -452,6 +453,18 @@ describe("decisions finish in the chat app", () => {
 
     // Past the two-minute batch: the next plan is its own message.
     now = new Date(now.getTime() + 3 * 60_000);
+    const other = planWaiting("plan-edit", "Log refused payouts");
+    const apply = stagePlanEdit(store, dir, "plan-edit", now);
+    planReady(other, "plan-edit");
+    await pass();
+    const editCard = script.cardWith(BOB, /^Review plan$/);
+    await tapIn(BOB, editCard.token(/^Review plan$/), editCard.messageId);
+    const approveEdit = script.current(BOB, editCard.messageId).token(/^Approve & start$/);
+    apply();
+    await tapIn(BOB, approveEdit, editCard.messageId);
+    expect(script.current(BOB, editCard.messageId).text).toContain("The plan changed");
+    expect(store.getScope("plan-edit")!.approvedDigest).toBeNull();
+    now = new Date(now.getTime() + 3 * 60_000);
     const later = planWaiting("plan-7", "Log refused payouts");
     planReady(later, "plan-7");
     await pass();
@@ -487,9 +500,9 @@ describe("decisions finish in the chat app", () => {
     if (!planRoute?.ok) throw new Error("plan route fixture");
     const plannerRun = store.startRun({ taskRef: store.refFor("built-in", id).id, leaseId: "l-plan", runner: RUNNER, role: "planner", branch: "so/p", worktree: "/pool/p", route: planRoute.stamp, now });
     store.saveArtifact({ run: plannerRun, kind: "plan", key: `${plannerRun}/plan.json`, bytesOriginal: 2, bytesStored: 2, truncated: false, sha256: "0".repeat(64), capture: "planner" }, now);
-    expect(planInChat(store, id, "bob", now, "telegram", dir)).toEqual({ ok: false, why: "The saved plan can't be verified here, so you approve it in Toolroll." });
+    expect(planInChat(store, id, "bob", now, "telegram", dir)).toEqual({ ok: false, why: "The saved plan could not be verified. Ask for a new plan." });
     store.setApprovalRules(REPO, { notRequester: false, protectProject: false, protectedPaths: ["src/"] }, "alex", now);
-    expect(why()).toBe("The saved plan can't be verified here, so you approve it in Toolroll.");
+    expect(why()).toBe("The saved plan could not be verified. Ask for a new plan.");
 
     // Pushed, it keeps the card's ordinary link: no act rides it.
     planReady(store.refFor("built-in", id).id, id);

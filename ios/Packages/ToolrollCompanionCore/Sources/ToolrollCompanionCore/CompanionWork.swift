@@ -220,6 +220,7 @@ public struct ResultDiffFilePart: Codable, Equatable, Sendable {
     public let part: Int?
     public let parts: Int?
     public let continues: Bool?
+    public let snapshot: String?
 
     public init(version: Int, task: String, run: Int, file: ResultDiffFileBody, linesTruncated: Bool, part: Int?, parts: Int?, continues: Bool?) {
         self.version = version
@@ -230,6 +231,7 @@ public struct ResultDiffFilePart: Codable, Equatable, Sendable {
         self.part = part
         self.parts = parts
         self.continues = continues
+        self.snapshot = nil
     }
 
     public init(whole: ResultDiffFile) {
@@ -255,6 +257,7 @@ public struct ResultDiffContext: Codable, Equatable, Sendable {
     public let run: Int
     public let file: Int
     public let from: Int
+    public let snapshot: String?
     public let lines: [Line]
     public let lineCount: Int?
     public let problem: String?
@@ -264,6 +267,7 @@ public struct ResultDiffContext: Codable, Equatable, Sendable {
 public struct DiffFileAssembly: Equatable, Sendable {
     public private(set) var body: ResultDiffFileBody?
     public private(set) var parts: Int?
+    public private(set) var snapshot: String?
     public private(set) var received: Int = 0
     public private(set) var linesTruncated = false
 
@@ -275,7 +279,14 @@ public struct DiffFileAssembly: Equatable, Sendable {
     /// Adds the next part (parts arrive in order; anything else is ignored).
     public mutating func add(_ part: ResultDiffFilePart) {
         let index = part.part ?? 0
-        guard index == received else { return }
+        let total = part.parts ?? 1
+        guard index == nextPart, total > index, total <= 10_000,
+              parts == nil || (total == parts && snapshot == part.snapshot && body?.file == part.file.file &&
+                               body?.path == part.file.path && body?.oldPath == part.file.oldPath) else { return }
+        if part.continues == true {
+            guard let header = body?.hunks.last?.header, header == part.file.hunks.first?.header else { return }
+        }
+        snapshot = part.snapshot
         received += 1
         parts = part.parts ?? 1
         linesTruncated = linesTruncated || part.linesTruncated
@@ -300,7 +311,7 @@ public struct DiffFileAssembly: Equatable, Sendable {
 public enum DiffPhoneCopy {
     public static func problem(_ words: String) -> String {
         guard let range = words.range(of: #"\s*Press [^.]*\."#, options: .regularExpression) else { return words }
-        return words.replacingCharacters(in: range, with: " Open it on your Mac to see the rest.").trimmingCharacters(in: .whitespaces)
+        return words.replacingCharacters(in: range, with: " Open the full result to see the rest.").trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -607,4 +618,12 @@ public struct HomeTaskPrompt {
         title = String(first.prefix(WorkLimits.titleChars))
         details = first.count > WorkLimits.titleChars ? words : String(lines.dropFirst().first ?? "")
     }
+}
+
+public struct DiffTextPage: Decodable, Sendable {
+    public let run: Int
+    public let file: Int?
+    public let text: String
+    public let next: String?
+    public let truncated: Bool
 }

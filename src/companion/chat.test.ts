@@ -8,7 +8,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { astra, leadModels } from "../../test/lead-effort.js";
 import { leadCatalog } from "../lead-effort.js";
-import { addApprover, approve, machineActing } from "../scope.js";
+import { addApprover, approve, machineActing, propose } from "../scope.js";
 import { openStore, type ChatConfig, type Store } from "../store.js";
 import { fileTaskProposal } from "../proposal.js";
 import { PersonalQueue } from "../lead-queue.js";
@@ -426,13 +426,18 @@ describe("the watch (F7)", () => {
     send(chat, phone, "Show tasks", KEY(1));
     const thread = store.liveLeadThreadFor("alex", LEAD)!.id;
     const room = chat.liveRoomOf!(phone, null)!;
-    const web = () => threadChatFingerprint(store, thread, "alex");
+    const web = () => threadChatFingerprint(store, thread, "alex", [REPO]);
     const update = store.handle.prepare("UPDATE task SET state='running' WHERE id=?");
     for (let turn = 1; turn <= 41; turn++) {
       store.appendLeadMessage({ thread, turn, role: "assistant", text: "Update" }, T0);
       if (turn <= 2) store.draftLeadProposal({ thread, turn, kind: "control", payload: { task: "t-" + turn, control: "task" }, ceilingDigest: "" }, T0);
     }
     store.handle.prepare("UPDATE lead_proposal SET state='pending' WHERE thread=?").run(thread);
+    const newest = chat.chatRead(phone, { thread: LEAD }) as { messages: { id: number }[] };
+    const cursor = newest.messages[0]!.id;
+    const older = chat.chatRead(phone, { thread: LEAD, before: cursor }) as typeof newest;
+    expect(older.messages.map(row => row.id)).toEqual([cursor - 2, cursor - 1]);
+    expect(codeOf(() => chat.chatRead(phone, { thread: LEAD, before: cursor + 200 }))).toBe("not_found");
     const before = web(), phoneBefore = room.fingerprint();
     update.run("t-1");
     expect.soft(web() === before, "older than both windows").toBe(true);
@@ -448,6 +453,19 @@ describe("the watch (F7)", () => {
     expect(web()).not.toBe(shown);
     // A still-pending card can move to a new automatic reply without changing its owning turn.
     store.appendLeadMessage({ thread, turn: 140, role: "assistant", text: "Follow up", activity: "Automatic update\nearlier=2,1" }, new Date(T0.getTime() + 3));
+    const { register } = await import("../runner.js");
+    for (const phase of ["plan", "build", "review"]) store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
+    register(store, { name: "builder", host: "test", capacity: 2, repos: [REPO], now: T0, newToken: () => "fixture-builder" });
+    store.setTaskState("t-1", "queued", T0);
+    const plan = propose(store, { taskId: "t-1", goal: "Review refunds", now: T0 });
+    const waiting = room.fingerprint();
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ messages: expect.arrayContaining([
+      expect.objectContaining({ text: "Follow up", cards: [expect.objectContaining({ task: "t-1", taskHeadline: "Needs you",
+        taskNeed: { sentence: "Review the plan and approve it to start.", action: "Review plan", destination: "approve-scope" } })] }),
+    ]) });
+    expect(approve(store, "t-1", "alex", T0, plan.digest, alexToken).ok).toBe(true);
+    expect(room.fingerprint()).not.toBe(waiting);
+    expect(JSON.stringify(chat.chatRead(phone, { thread: LEAD }))).not.toContain('"taskNeed"');
     const carried = web(), phoneCarried = room.fingerprint();
     store.setTaskState("t-1", "cancelled", T0);
     expect(web()).not.toBe(carried);
@@ -463,6 +481,11 @@ describe("the watch (F7)", () => {
     update.run("t-2");
     expect(web()).toBe(latest);
     expect(room.fingerprint()).toBe(phoneLatest);
+    store.handle.prepare("UPDATE task_ref SET repo='/private' WHERE external_id='t-1'").run();
+    const outside = [web(), room.fingerprint()];
+    update.run("t-1");
+    expect([web(), room.fingerprint()]).toEqual(outside);
+    expect(JSON.stringify(chat.chatRead(phone, { thread: LEAD }))).not.toContain('"taskCurrent":"t-1"');
   });
 
   test("the phone refreshes when setup changes without a model change", () => {

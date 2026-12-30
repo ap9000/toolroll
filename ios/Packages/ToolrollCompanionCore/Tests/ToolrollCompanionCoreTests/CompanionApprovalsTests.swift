@@ -391,6 +391,9 @@ func approveParamsEncoding() throws {
     let live = try json(LiveCompanionSource.approveParams(task: "t", digest: "d", note: "Keep old route", challenge: "c", idempotencyKey: key, assertion: assertion, useFreshSession: false))
     #expect((live["assertion"] as? [String: Any])?["credentialId"] as? String == "Y3JlZA")
     #expect(live["note"] as? String == "Keep old route")
+    #expect(live["digest"] as? String == "d")
+    #expect(fresh["digest"] as? String == "d")
+    #expect(ApprovalIntent.approve(task: "t", digest: "one") != .approve(task: "t", digest: "two"))
     let withNote = ApprovalIntent.approve(task: "t", digest: "d", note: "Note A")
     let differentNote = ApprovalIntent.approve(task: "t", digest: "d", note: "Note B")
     #expect(withNote != differentNote)
@@ -414,6 +417,35 @@ func passkeyStatusDecoding() throws {
     let bare = Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","windowMinutes":15,"freshUntil":null}"#.utf8)
     let status = try JSONDecoder().decode(PasskeyStatus.self, from: bare)
     #expect(status.passkeys == nil && status.windowMinutes == 15)
+    #expect(status.commands == nil)
+    let current = Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"test","commands":{"on":true,"projects":[{"id":"p","name":"Shop","on":false}]}}"#.utf8)
+    let decoded = try JSONDecoder().decode(PasskeyStatus.self, from: current)
+    #expect(decoded.with(freshUntil: nil).commands?.projects.first?.on == false)
+    struct OldPhone: Decodable { let registered: Bool; let rpId: String }
+    #expect(try JSONDecoder().decode(OldPhone.self, from: current).registered)
+    let change = CommandChange(project: "p", on: true, inherit: true)
+    let proof = try JSONDecoder().decode(ApprovalChallengeResponse.self, from: Data(#"""
+    {"challenge":"proof","verb":"policy","wording":"Shop: use the default and show commands and output for new runs","expiresAt":"later","rpId":"test","userVerification":"required",
+     "binding":{"verb":"policy","action":"commands","title":"Shop","project":"p","on":true,"inherit":true}}
+    """#.utf8))
+    #expect(change.matches(proof, title: "Shop"))
+    let wrongWords = ApprovalChallengeResponse(challenge: proof.challenge, rpId: proof.rpId, allowCredentials: [],
+        userVerification: "required", verb: "policy", wording: "Show commands", expiresAt: "later", binding: proof.binding)
+    #expect(!change.matches(wrongWords, title: "Shop"))
+    func wire(_ value: CommandChange) throws -> [String: Any] {
+        try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any])
+    }
+    let off = try wire(CommandChange(project: "all", on: false, inherit: false))
+    #expect(Set(off.keys) == ["action", "project", "on", "inherit"] && off["on"] as? Bool == false)
+    let ask = try wire(change.challengeRequest)
+    #expect(ask["verb"] as? String == "policy" && ask["action"] as? String == "commands")
+    let assertion = WebAuthnAssertion(credentialId: "id", clientDataJSON: "data", authenticatorData: "auth", signature: "sig", userHandle: "user")
+    let save = try wire(change.saveRequest(challenge: proof.challenge, assertion: assertion))
+    #expect(Set(save.keys) == ["action", "project", "on", "inherit", "challenge", "assertion"])
+    #expect(save["project"] as? String == "p" && save["inherit"] as? Bool == true && save["challenge"] as? String == "proof")
+    #expect(!change.matches(proof, title: "Other"))
+    #expect(!CommandChange(project: "p", on: true, inherit: false).matches(proof, title: "Shop"))
+    #expect(!CommandChange(project: "all", on: true, inherit: false).matches(proof, title: "Shop"))
     let listed = Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","passkeys":[{"label":"iPhone","createdAt":"2026-11-27T09:00:00.000Z"}]}"#.utf8)
     #expect(try JSONDecoder().decode(PasskeyStatus.self, from: listed).passkeys?.first?.label == "iPhone")
 }
@@ -422,7 +454,7 @@ func passkeyStatusDecoding() throws {
 func errorCopy() {
     let changed = ApprovalCopy.failure(CompanionRPCError(code: "refused", message: "This plan changed. Refresh before approving."), verb: .approve)
     #expect(changed?.kind == .changed)
-    #expect(changed?.message == "Nothing was approved. Changes are highlighted above.")
+    #expect(changed?.message == "Nothing was approved. Review the updated plan.")
     let resultChanged = ApprovalCopy.failure(CompanionRPCError(code: "refused", message: "This result changed. Refresh before accepting."), verb: .accept)
     #expect(resultChanged?.kind == .changed)
     let policy = ApprovalCopy.failure(CompanionRPCError(code: "refused", message: "Only an approver account can authorize actions from iPhone."), verb: .approve)
@@ -456,6 +488,10 @@ func termsChange() {
     let old = terms([("Done when", "24 hours", []), ("Files", "two", ["a", "b"]), ("May cost", "$2", [])])
     let new = terms([("Done when", "48 hours", []), ("Files", "two", ["a", "b", "c"]), ("May cost", "$2", []), ("Network", "off", [])])
     #expect(ApprovalTermsChange.changedLabels(old: old, new: new) == ["done when", "files", "network"])
+    let edited = ApprovalTerms(key: "k", revision: "New limits", rows: old.rows, warnings: ["Protected work"],
+                               usualLabel: "Other settings", usual: [.init(label: "Time limit", words: "20 min")])
+    #expect(ApprovalTermsChange.changedLabels(old: old, new: edited) == ["revision", "note", "settings", "time limit"])
+    #expect(ApprovalTermsChange.changedLabels(old: edited, new: old) == ["revision", "note", "settings", "time limit"])
 }
 
 @Test("Decide's plan lists only the steps after the approval, with the agent")

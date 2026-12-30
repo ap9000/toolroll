@@ -1,17 +1,9 @@
 name: Mac computer use
 
 on:
+  # By hand only: GitHub holds no signing secrets here. mac-bridge.yml checks each pull request unsigned, and
+  # mac/scripts/release.mjs runs these signed checks on this Mac before it builds a release.
   workflow_dispatch:
-  # Before merge as well: a pull request that touches the bridge runs the signed lane. A fork's pull request gets no
-  # signing secrets, so it fails at signing rather than skipping (a skipped job would read as passing).
-  pull_request:
-    paths:
-      - "src/computer-use/**"
-      - "src/computer-use*.ts"
-      - "tui/crates/toolroll-engine/src/peer_verify*"
-      - "mac/Sources/**/ComputerUse*.swift"
-      - "mac/Package.resolved"
-      - ".github/workflows/mac-computer-use.yml"
 
 permissions:
   contents: read
@@ -86,42 +78,5 @@ jobs:
           (cd tui && cargo build --locked -p toolroll-engine && cargo test --locked -p toolroll-engine peer_verify)
           npm ci --ignore-scripts
           npm run build:dist
-      - name: Confirm the relay team and prepare a same-identifier replacement
-        run: |
-          set -euo pipefail
-          app=mac/build/verification/Toolroll.app
-          replacement=mac/build/verification/Replacement.app
-          node --input-type=module <<'JS'
-          import { spawnSync } from "node:child_process";
-          import { toolrollApp } from "./dist/computer-use/events.js";
-          const result = spawnSync("/usr/bin/codesign", ["-dv", "--verbose=4", "mac/build/verification/Toolroll.app"], { encoding: "utf8" });
-          const teams = [...(result.stderr ?? "").matchAll(/^TeamIdentifier=(.*)$/gm)];
-          if (result.status !== 0 || teams.length !== 1 || teams[0][1] !== toolrollApp.teamId) {
-            throw Error("The signed app does not match the relay team.");
-          }
-          JS
-          ditto "$app" "$replacement"
-          codesign --force --deep --options runtime --sign - "$replacement" >/dev/null 2>&1
-          codesign --verify --deep --strict "$replacement" >/dev/null 2>&1
       - name: Verify CU1, CU7, CU8, CU12, CU13, CU14 and CU26 with isolated Mac fixtures
-        working-directory: mac
-        env:
-          TOOLROLL_SIGNED_MAC_TESTS: "1"
-        run: |
-          set -euo pipefail
-          TOOLROLL_TEST_NODE="$(command -v node)"
-          export TOOLROLL_TEST_NODE
-          swift test --force-resolved-versions --xunit-output "$RUNNER_TEMP/cu-tests.xml" --filter 'ComputerUse(Bridge|Session|Picker|SignInPause|HumanInput|Stop)Tests'
-          python3 - "$RUNNER_TEMP" <<'PY'
-          from pathlib import Path
-          import sys
-          import xml.etree.ElementTree as ET
-          required = {"requireSignedPeer()", "rejectReplacement()", "loseConsole()", "switchUsers()",
-                      "replaceOwnerDuringView()", "secureFocusDuringView()", "revokePermission()", "moveMouseDuringView()"}
-          for report in Path(sys.argv[1]).glob("cu-tests*.xml"):
-              for case in ET.parse(report).iter("testcase"):
-                  if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
-                      required.discard(case.get("name"))
-          if required:
-              sys.exit("Missing signed checks: " + ", ".join(sorted(required)))
-          PY
+        run: bash mac/scripts/verify-computer-use.sh signed

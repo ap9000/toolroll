@@ -238,11 +238,21 @@ func diffDraftSurvivesRestart() throws {
 @Test("Drafts belong to one pairing: another Mac reads none, and forgetting a pairing deletes only its drafts for good")
 func diffDraftsPerPairing() throws {
     let store = draftStore()
+    var book = store.load(machineId: "m-a", deviceId: "d-a")
+    let live = AnswerDraftID(task: "t-1", run: 1, kind: .live, id: 7, digest: "first")
+    let decision = AnswerDraftID(task: "t-1", run: 1, kind: .decision, id: 7)
+    let another = AnswerDraftID(task: "t-1", run: 2, kind: .live, id: 7, digest: "first")
+    book.answers = [live: "Keep it.", decision: "Review the diff.", another: "Check permissions."]
+    try store.save(book)
+    #expect(store.load(machineId: "m-a", deviceId: "d-a").answers == book.answers)
+    #expect(store.load(machineId: "m-b", deviceId: "d-b").answers == nil)
     try store.update(machineId: "m-a", deviceId: "d-a", task: "t-1", run: 1, entry: sampleEntry("for A only"))
     try store.update(machineId: "m-b", deviceId: "d-b", task: "t-1", run: 1, entry: sampleEntry("for B only"))
     #expect(store.entry(machineId: "m-a", deviceId: "d-a", task: "t-1", run: 1)?.comments.first?.note == "for A only")
     #expect(store.entry(machineId: "m-a", deviceId: "d-b", task: "t-1", run: 1) == nil)
+    #expect(store.load(machineId: "m-a", deviceId: "d-a").answers == book.answers)
     store.delete(machineId: "m-a", deviceId: "d-a")
+    #expect(store.load(machineId: "m-a", deviceId: "d-a").answers == nil)
     #expect(store.entry(machineId: "m-a", deviceId: "d-a", task: "t-1", run: 1) == nil)
     #expect(store.entry(machineId: "m-b", deviceId: "d-b", task: "t-1", run: 1)?.comments.first?.note == "for B only")
     // A save that lands after the pairing was forgotten never brings its drafts back.
@@ -261,6 +271,56 @@ func diffDraftsAreCapped() {
     #expect(book.entries.count == CompanionDiffDraftBook.maxEntries)
     #expect(book.entry(task: "t-0", run: 1) == nil)
     #expect(book.entry(task: "t-\(CompanionDiffDraftBook.maxEntries + 2)", run: 1) != nil)
+}
+
+@Test("Draft edits write through across open reviews and retry a failed save without overwriting another result")
+@MainActor
+func reviewWriteThrough() throws {
+    let store = draftStore()
+    let writer = CompanionDiffDraftWriter(store: store)
+    let directory = store.directory
+    let backup = directory.deletingLastPathComponent().appendingPathComponent("review-backup-\(UUID().uuidString)", isDirectory: true)
+    defer {
+        try? FileManager.default.removeItem(at: directory)
+        try? FileManager.default.removeItem(at: backup)
+    }
+    let a = sampleEntry("First review", at: 1)
+    var b = sampleEntry("Second review", at: 2)
+    b.pending = TaskReviseRequest(task: "t", run: 2, source: "digest", comments: [], note: b.note, idempotencyKey: "retry")
+    try writer.update(machineId: "m", deviceId: "d", task: "t", run: 1, entry: a)
+    #expect(store.entry(machineId: "m", deviceId: "d", task: "t", run: 1) == a)
+
+    // Make the directory unavailable without relying on file permissions or a device lock.
+    try FileManager.default.moveItem(at: directory, to: backup)
+    let blocked = URL(fileURLWithPath: directory.path, isDirectory: false)
+    try Data([1]).write(to: blocked)
+    #expect(throws: (any Error).self) {
+        try writer.update(machineId: "m", deviceId: "d", task: "t", run: 2, entry: b)
+    }
+    writer.releaseSavedBooks()
+    #expect(try writer.entry(machineId: "m", deviceId: "d", task: "t", run: 2) == b)
+    try FileManager.default.removeItem(at: blocked)
+    try FileManager.default.moveItem(at: backup, to: directory)
+    writer.flushAll()
+    #expect(store.entry(machineId: "m", deviceId: "d", task: "t", run: 1) == a)
+    #expect(store.entry(machineId: "m", deviceId: "d", task: "t", run: 2) == b)
+
+    try writer.update(machineId: "m", deviceId: "other", task: "t", run: 1, entry: b)
+    writer.forget(machineId: "m", deviceId: "d")
+    #expect(throws: CompanionMacRoutingError.notActive) {
+        try writer.update(machineId: "m", deviceId: "d", task: "t", run: 1, entry: a)
+    }
+    #expect(store.entry(machineId: "m", deviceId: "d", task: "t", run: 1) == nil)
+    #expect(store.entry(machineId: "m", deviceId: "other", task: "t", run: 1) == b)
+
+    let file = directory.appendingPathComponent(CompanionDiffDraftStore.fileName(machineId: "m", deviceId: "other"))
+    let corrupt = Data("unreadable".utf8)
+    try corrupt.write(to: file)
+    writer.releaseSavedBooks()
+    #expect(throws: (any Error).self) {
+        try writer.update(machineId: "m", deviceId: "other", task: "t", run: 2, entry: a)
+    }
+    #expect(try Data(contentsOf: file) == corrupt)
 }
 
 @Test("A sleeping Mac releases the picture slot and backgrounding stops the next attempt")

@@ -42,7 +42,7 @@ type Stream = { s: number; depth: number; parent: string | null; via?: number; d
   /** The steps this stream's recorder wrote for the event in hand: provider call id → our id and its target as written. */
   noted: Map<string, { id: string; target: string | null }> };
 /** A delegation: who made it, and where its subagent's events go once it speaks. */
-type Delegation = { depth: number; parent: string | null; via?: number; desc: string | null; stream?: Stream; ended?: true };
+type Delegation = { background: boolean; task?: string; depth: number; parent: string | null; via?: number; desc: string | null; stream?: Stream; ended?: true };
 
 const object = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -75,10 +75,10 @@ export function createChildRecorder(options: Omit<LiveRecorderOptions, "keyState
   let overWritten = false;
 
   /** Register a delegation call; a repeated id (whoever repeats it) makes the id ambiguous: counted, never routed. */
-  const delegate = (id: string, depth: number, noted: { id: string; target: string | null } | undefined, via?: number): void => {
+  const delegate = (id: string, block: Record<string, unknown>, depth: number, noted: { id: string; target: string | null } | undefined, via?: number): void => {
     if (delegations.has(id)) { delegations.set(id, "ambiguous"); dropped += 1; return; }
     if (delegations.size >= CHILD_DELEGATIONS_CAP || depth > CHILD_DEPTH_CAP) { dropped += 1; return; }
-    delegations.set(id, { depth, parent: noted?.id ?? null, ...(via === undefined ? {} : { via }), desc: noted?.target ?? null });
+    delegations.set(id, { background: object(block["input"])?.["run_in_background"] === true, depth, parent: noted?.id ?? null, ...(via === undefined ? {} : { via }), desc: noted?.target ?? null });
   };
   const checkpoint = (at: string): ChildRecord => ({ k: "ckpt", at, dropped, streams: streams.map(one => ({
     s: one.s, parent: one.parent, ...(one.via === undefined ? {} : { via: one.via }), open: [...one.open], inKey: one.keys.inKey,
@@ -132,6 +132,57 @@ export function createChildRecorder(options: Omit<LiveRecorderOptions, "keyState
     stream.ok = ok;
     return [...records, { k: "end", s: stream.s, at, ok }];
   };
+  // A background tool result only acknowledges launch. Claude sends the outcome to the caller later.
+  const replies = (event: Record<string, unknown>, at: string, via?: number): ChildRecord[] => {
+    const active = (entry: Delegation | "ambiguous" | undefined): entry is Delegation =>
+      !!entry && entry !== "ambiguous" && !entry.ended && !entry.stream?.ended;
+    const finish = (entry: Delegation, ok: boolean | null) => {
+      if (entry.stream) return endStream(entry.stream, at, ok);
+      entry.ended = true;
+      return [];
+    };
+    const lookup = (id: unknown) => {
+      const entry = delegations.get(callId(id) ?? "");
+      return active(entry) && (entry.via === via || (via === undefined && event["type"] === "system")) ? entry : undefined;
+    };
+    if (event["type"] === "system") {
+      const task = callId(event["task_id"]);
+      if (event["task_id"] != null && !task) return [];
+      let entry = lookup(event["tool_use_id"]);
+      if (event["subtype"] === "task_started" && entry && task) entry.task ??= task;
+      if (event["subtype"] !== "task_notification") return [];
+      if (task) {
+        const matches = [...delegations.values()].filter(active).filter(one => one.task === task);
+        if (event["tool_use_id"] == null && matches.length === 1) entry = matches[0];
+        if (matches.length && (!entry || !matches.includes(entry))) return [];
+      }
+      if (!entry || (via !== undefined && entry.via !== via) || (task && entry.task && entry.task !== task)) return [];
+      const status = event["status"];
+      if (status !== "completed" && status !== "failed" && status !== "stopped") return [];
+      return finish(entry, status === "stopped" ? null : status === "completed");
+    }
+    const content = object(event["message"])?.["content"];
+    if (event["type"] !== "user" || !Array.isArray(content)) return [];
+    const blocks = content.map(object).filter((block): block is Record<string, unknown> => block?.["type"] === "tool_result");
+    const result = blocks.length === 1 ? object(event["tool_use_result"]) : null;
+    return blocks.flatMap(block => {
+      const entry = lookup(block["tool_use_id"]);
+      if (!entry) return [];
+      if (block["is_error"] === true) return finish(entry, false);
+      if (blocks.length > 1 && event["tool_use_result"] != null) return [];
+      const status = result?.["status"];
+      if (status === "async_launched") {
+        const task = callId(result?.["agentId"]);
+        if (task) entry.task ??= task;
+        entry.background = true;
+        return [];
+      }
+      if (status === "failed") return finish(entry, false);
+      if (status === "stopped") return finish(entry, null);
+      if (status !== "completed" && (!entry.stream || entry.background || status !== undefined)) return [];
+      return finish(entry, true);
+    });
+  };
   /** The main query ended: every subagent still speaking ends, and one that never spoke never will. */
   const endAll = (at: string): ChildRecord[] => {
     for (const entry of delegations.values()) if (entry !== "ambiguous" && entry.stream === undefined) entry.ended = true;
@@ -160,12 +211,15 @@ export function createChildRecorder(options: Omit<LiveRecorderOptions, "keyState
         const content = event["type"] === "assistant" ? object(event["message"])?.["content"] : undefined;
         if (topLevelEvent(event)) {
           // The parent's delegations, each named by the step the parent's recorder actually wrote for that call.
-          for (const block of delegationCalls(content)) { const id = callId(block["id"]); if (id !== null) delegate(id, 1, noted.get(id)); }
-          return primaryResultEvent(event) ? endAll(at) : [];
+          for (const block of delegationCalls(content)) { const id = callId(block["id"]); if (id !== null) delegate(id, block, 1, noted.get(id)); }
+          return primaryResultEvent(event) ? endAll(at) : replies(event, at);
         }
         const reference = callId(event["parent_tool_use_id"]);
         const into = reference === null ? undefined : delegations.get(reference);
         if (into === undefined || into === "ambiguous" || into.ended === true) { dropped += 1; return []; } // unknown, ambiguous or over
+        if (event["type"] === "system" && (event["subtype"] === "task_started" || event["subtype"] === "task_notification")) {
+          return into.stream ? replies(event, at, into.stream.s) : [];
+        }
         let stream = into.stream;
         const records: ChildRecord[] = [];
         if (stream === undefined) {
@@ -191,12 +245,12 @@ export function createChildRecorder(options: Omit<LiveRecorderOptions, "keyState
         // A subagent's init starts its own redaction afresh, the half-seen marker included.
         if (event["type"] === "system" && event["subtype"] === "init") { stream.keys.inKey = false; stream.keys.tail = ""; }
         stream.noted.clear();
-        records.push(...own(stream, stream.recorder.observe(mine), at));
+        records.push(...own(stream, stream.recorder.observe(mine), at), ...replies(event, at, stream.s));
         // Its own delegations nest under it, one level more, named by the steps its recorder wrote.
         for (const block of delegationCalls(object(mine["message"])?.["content"])) {
           const id = callId(block["id"]);
           const step = id === null ? undefined : stream.noted.get(id);
-          if (id !== null) delegate(id, stream.depth + 1, step === undefined ? undefined : { id: `c${stream.s}${step.id}`, target: step.target }, stream.s);
+          if (id !== null) delegate(id, block, stream.depth + 1, step === undefined ? undefined : { id: `c${stream.s}${step.id}`, target: step.target }, stream.s);
         }
         if (event["type"] === "result") records.push(...endStream(stream, at, event["is_error"] === true ? false : event["is_error"] === false ? true : null));
         if (records.some(record => record.k === "child")) records.push(checkpoint(at));

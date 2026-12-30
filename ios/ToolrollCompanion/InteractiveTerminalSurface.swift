@@ -1309,9 +1309,11 @@ final class InteractiveGhosttyView: UITerminalView,
             surfaceController?.isKeyboardVisible = visible
             surfaceController?.keyboardBottomPadding = nextPadding
         }
-        if visible && isWritable && surfaceController?.isScrolledUp != true {
+        if changed && visible && isWritable && surfaceController?.isScrolledUp != true {
             DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
+                guard let self, self.isFirstResponder, self.isWritable,
+                      self.surfaceController?.view === self, self.surfaceController?.isKeyboardVisible == true,
+                      self.surfaceController?.isScrolledUp == false else { return }
                 self.fitToSize()
                 _ = self.performBindingAction("scroll_to_bottom")
             }

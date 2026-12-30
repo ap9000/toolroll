@@ -1132,13 +1132,12 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     /// persisted — no pattern list can prove a free-form message holds no password (`mysql -p…`, `redis-cli -a …`), so
     /// tails live only in the in-memory preview cache and are re-read from the Mac.
     public func persisted() -> CompanionThreadSnapshot {
-        let clean = sanitized()
-        return CompanionThreadSnapshot(
-            machineId: clean.machineId,
-            deviceId: clean.deviceId,
-            savedAt: clean.savedAt,
-            directListSavedAt: clean.directListSavedAt,
-            directThreads: clean.directThreads,
+        CompanionThreadSnapshot(
+            machineId: machineId,
+            deviceId: deviceId,
+            savedAt: savedAt,
+            directListSavedAt: directListSavedAt,
+            directThreads: directThreads.prefix(Self.maxDirectThreads).map { $0.sanitized() },
             leadTails: [:],
             directTails: [:]
         )

@@ -1,53 +1,96 @@
-/**
- * A project's "Show commands in the live view" (docs/plans/live-conversation.md):
- * whether a running agent's command text and command output are written to
- * its live conversation. Off unless an approver turned it on for the
- * project with their password; turning it off is one step. Every change is
- * an action-ledger line.
- *
- * Each run captures its answer once, before its live file opens
- * (run_live_detail, v136): what is off never reaches disk, a change applies
- * from the next run, and every reader withholds commands unless that run's
- * own captured answer is on (never the transcript's say, never the setting now).
- */
 import { createHash } from "node:crypto";
-import { captureRunLiveDetail, type Store } from "./store.js";
+import { liveInstallOwner } from "./owner-mode.js";
+import type { Store } from "./store.js";
 
-/** The consent a "Show commands" form carries: a single-use nonce minted for this person and these exact terms. */
 export const LIVE_VIEW_CONSENT = "live-view";
-export function liveViewConsentDigest(repo: string): string {
-  return createHash("sha256").update(JSON.stringify(["live-view", repo, "commands-on"])).digest("hex");
+// Project paths are absolute, so the empty key cannot collide with a project.
+const INSTALLATION = "";
+
+// The first private capture since access was last shared. Ledger IDs order even simultaneous changes.
+export const PRIVATE_COMMANDS = "live-commands:first-private";
+
+export function canSetCommandDefault(store: Store, name: string, now?: Date): boolean {
+  const owner = liveInstallOwner(store, now, "commands");
+  return owner.ok && owner.owner === name && !store.isDemo();
 }
 
+const noticeKey = (name: string) => "command-notice:" + createHash("sha256").update(name).digest("hex");
 
-/** Whether this project's live conversations show commands. Unknown or absent is off. */
-export function liveCommandsShown(store: Store, repo: string | null): boolean {
-  if (repo === null) return false;
+export function enabledBy(store: Store): string | null {
+  const row = store.handle.prepare("SELECT updated_by FROM live_detail_setting WHERE repo = ? AND commands = 1").get(INSTALLATION);
+  return row ? String(row["updated_by"]) : null;
+}
+
+export function commandDefaultOn(store: Store, now?: Date): boolean {
+  const by = enabledBy(store);
+  return by !== null && canSetCommandDefault(store, by, now);
+}
+
+// Run inside the access change, even if nobody opens Settings or starts a run before access ends.
+export function stopSharedCommands(store: Store, now: Date): void {
+  const by = enabledBy(store);
+  const first = store.serviceCursor(PRIVATE_COMMANDS);
+  const owner = by ?? (first ? store.handle.prepare("SELECT actor FROM action_ledger WHERE id = ?").get(first)?.["actor"] : null);
+  if (typeof owner === "string" && canSetCommandDefault(store, owner, now)) return;
+  if (first) store.setServiceCursor(PRIVATE_COMMANDS, 0, now);
+  if (by === null) return;
+  store.handle.prepare("UPDATE live_detail_setting SET commands = 0, updated_at = ? WHERE repo = ?").run(now.toISOString(), INSTALLATION);
+  const id = store.recordAction({ at: now.toISOString(), actor: "Toolroll", repo: null, taskId: null, runId: null,
+    action: "live view commands", outcome: "off", source: "access", detail: "The installation is no longer private." });
+  store.setServiceCursor(noticeKey(by), id, now);
+}
+
+export function commandSettings(store: Store, name: string, now: Date) {
+  if (store.isDemo() || !store.isInstanceOperator(name)) return null;
+  const canEnable = canSetCommandDefault(store, name, now);
+  const notice = store.serviceCursor(noticeKey(name));
+  return { canEnable, on: canEnable && enabledBy(store) === name, notice: notice ? String(notice) : null };
+}
+
+export function dismissCommandNotice(store: Store, name: string, notice: string, now: Date): boolean {
+  if (commandSettings(store, name, now)?.notice !== notice) return false;
+  store.setServiceCursor(noticeKey(name), 0, now);
+  return true;
+}
+
+export function liveViewConsentDigest(repo: string | null, inherit = false): string {
+  return createHash("sha256").update(JSON.stringify(["live-view", repo, inherit ? "inherit-on" : "commands-on"])).digest("hex");
+}
+
+export function savedCommands(store: Store, repo: string | null): boolean | null {
+  const row = store.handle.prepare("SELECT commands FROM live_detail_setting WHERE repo = ?").get(repo ?? INSTALLATION);
+  return row === undefined ? null : Number(row["commands"]) === 1;
+}
+
+export function liveCommandsShown(store: Store, repo: string | null, now?: Date): boolean {
+  if (!repo) return false;
   try {
-    const row = store.handle.prepare("SELECT commands FROM live_detail_setting WHERE repo = ?").get(repo);
-    return row !== undefined && Number(row["commands"]) === 1;
+    return savedCommands(store, repo) ?? commandDefaultOn(store, now);
   } catch {
     return false;
   }
 }
 
-/** Save the setting and its ledger line in one transaction. The caller has proved who is asking (and, to turn it on, their password). */
-export function setLiveCommands(store: Store, change: { repo: string; commands: boolean; by: string; via: string }, now: Date): { said: string } {
+type CommandChange = { repo: string | null; commands: boolean | null; by: string; via: string };
+
+export function setLiveCommands(store: Store, change: CommandChange, now: Date): { said: string } {
+  const { repo, commands, by } = change;
+  if (repo === INSTALLATION || (repo === null && commands === null)) throw new Error("Invalid command setting.");
   store.transact(() => {
-    store.handle
+    if (repo === null) {
+      if (store.isDemo() || !store.isInstanceOperator(by) || (commands && !canSetCommandDefault(store, by, now))) {
+        throw new Error("You can’t change the command default.");
+      }
+      if (commands && store.serviceCursor(noticeKey(by))) store.setServiceCursor(noticeKey(by), 0, now);
+    }
+    if (commands === null) store.handle.prepare("DELETE FROM live_detail_setting WHERE repo = ?").run(repo);
+    else store.handle
       .prepare(`INSERT INTO live_detail_setting (repo, commands, updated_by, updated_at) VALUES (?,?,?,?)
         ON CONFLICT (repo) DO UPDATE SET commands = excluded.commands, updated_by = excluded.updated_by, updated_at = excluded.updated_at`)
-      .run(change.repo, change.commands ? 1 : 0, change.by, now.toISOString());
-    store.recordAction({ at: now.toISOString(), actor: change.by, repo: change.repo, taskId: null, runId: null,
-      action: "live view commands", outcome: change.commands ? "on" : "off", source: "request", detail: `via ${change.via}` });
+      .run(repo ?? INSTALLATION, commands ? 1 : 0, by, now.toISOString());
+    store.recordAction({ at: now.toISOString(), actor: by, repo, taskId: null, runId: null,
+      action: "live view commands", outcome: commands === null ? "default" : commands ? "on" : "off", source: "request", detail: `via ${change.via}` });
   });
-  return { said: change.commands ? "Commands now show in the live view for this project, from the next run." : "Commands are hidden in the live view for this project, from the next run." };
-}
-
-/** A run's trusted context for its live file: its own checkout, and its project's setting, captured for the run now —
- * before the file opens. The writer uses the captured answer: a capture that fails writes no commands. */
-export function liveLogContext(store: Store, runId: number, taskRef: number, worktree: string | null, now: Date): { base: string | null; commands: boolean } {
-  let repo: string | null = null;
-  try { repo = store.refForId(taskRef)?.repo ?? null; } catch { repo = null; }
-  return { base: worktree, commands: captureRunLiveDetail(store, runId, liveCommandsShown(store, repo), now) };
+  if (commands === null) return { said: "New runs use the default." };
+  return { said: commands ? "Commands now show for new runs." : "Commands are hidden for new runs." };
 }

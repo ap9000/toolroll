@@ -104,6 +104,19 @@ public struct CanvasPageDraft: Codable, Equatable, Sendable {
         try url.setResourceValues(values)
     }
 
+    // Another window may have continued the draft while this one was saving.
+    public func removeIfMatching(_ draft: CanvasPageDraft) {
+        guard !ended else { return }
+        let edit = draft.edit
+        let url = file(edit.owner, edit.project, edit.expectedDigest == nil ? nil : edit.slug)
+        _ = try? whileLive {
+            let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard info.isRegularFile == true, let size = info.fileSize, size <= 4 * 1024 * 1024,
+                  try JSONDecoder().decode(CanvasPageDraft.self, from: Data(contentsOf: url)) == draft else { return }
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
     public func remove(owner: String, project: String, slug: String?) {
         guard !ended else { return }
         _ = try? whileLive { try FileManager.default.removeItem(at: file(owner, project, slug)) }

@@ -70,6 +70,13 @@ struct TaskCommands: View {
         return nil
     }
 
+    private func controls(_ run: Int) -> LiveControls {
+        if let steps, steps.liveRun == run {
+            return LiveControls(run: run, steer: steps.steer)
+        }
+        return LiveControls(run: run, pause: liveTile?.pause, canSteer: liveTile?.canSteer, stopRun: liveTile?.stopRun)
+    }
+
     private var isPaused: Bool {
         liveTile?.isPaused == true || row.status.token.contains("paused")
     }
@@ -78,7 +85,8 @@ struct TaskCommands: View {
         if let runId = activeRunId, !appState.isOffline {
             Button("Watch live", systemImage: "waveform.path.ecg") { onWatchLive(runId) }
         }
-        if let runId = activeRunId, row.kind == .running || liveTile?.isActive == true, appState.canRunActions {
+        if let runId = activeRunId, row.kind == .running || liveTile?.isActive == true, appState.canRunActions,
+           controls(runId).pause {
             let resuming = isPaused
             Button(resuming ? "Resume" : "Pause", systemImage: resuming ? "play.fill" : "pause.fill") {
                 let scope = appState.canvasSession
@@ -98,8 +106,9 @@ struct TaskCommands: View {
                 }
             }
         }
-        if let runId = activeRunId, appState.canRunActions {
-            Button("Stop", systemImage: "stop.fill", role: .destructive) { stop(runId) }
+        if let runId = activeRunId, appState.canRunActions,
+           let target = controls(runId).stopRun {
+            Button(target == runId ? "Stop" : "Stop this attempt", systemImage: "stop.fill", role: .destructive) { stop(target) }
         }
         Button("Open", systemImage: "arrow.up.right.square", action: onOpen)
     }
@@ -184,6 +193,7 @@ struct ThreadSelectionBars: ViewModifier {
     @State private var watching: WorkInboxView.LiveWatchTarget?
     @State private var failure: String?
     @State private var actionScope: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View { dialogs(bars(content)) }
 
@@ -207,11 +217,16 @@ struct ThreadSelectionBars: ViewModifier {
                         }.disabled(visible.isEmpty)
                     }
                     ToolbarItemGroup(placement: .bottomBar) {
-                        Button("Archive (\(count))") {
+                        Button {
                             var remaining = selection.ids
                             let chosen = items.filter { remaining.remove($0.id) != nil }
                             selection.end()
                             app.archiveThreads(chosen)
+                        } label: {
+                            Text("Archive (\(count))")
+                                .monospacedDigit()
+                                .contentTransition(reduceMotion || app.scrollGate.isScrolling ? .identity : .numericText(value: Double(count)))
+                                .animation(ToolrollMotion.fast(reduceMotion: reduceMotion || app.scrollGate.isScrolling), value: count)
                         }
                         .disabled(!selection.canArchive || !app.canSelectThreads)
                         Spacer()
@@ -224,13 +239,15 @@ struct ThreadSelectionBars: ViewModifier {
             // Not as selecting starts: the rows it can pick are only listed from the next update.
             .onChange(of: visible) { selection.prune(visible) }
             .onChange(of: selection.active) {
-                editMode = selection.active ? .active : .inactive
+                withAnimation(ToolrollMotion.quick(reduceMotion: reduceMotion || app.scrollGate.isScrolling)) {
+                    editMode = selection.active ? .active : .inactive
+                }
                 if selection.active { started() }
             }
             .onChange(of: place) { selection.end() }
             .onChange(of: app.leadChat.tab) { selection.end() }
             .onChange(of: app.workProject?.id) { selection.end() }
-            .onChange(of: app.canvasSession) { selection.end(); deleting = nil; stopping = nil; failure = nil }
+            .onChange(of: app.canvasSession) { selection.end(); deleting = nil; stopping = nil; watching = nil; failure = nil }
             .onChange(of: app.canSelectThreads) { if !app.canSelectThreads { selection.end() } }
             .onDisappear { selection.end() }
     }
@@ -265,9 +282,9 @@ struct ThreadSelectionBars: ViewModifier {
             .alert("Couldn’t change this item", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: { Text(failure ?? "") }
+            .cancelAlertOnPresentation(watching != nil)
             .fullScreenCover(item: $watching) { target in
-                LiveWatchView(appState: app, taskId: target.taskId, run: target.run, title: target.title,
-                              steer: app.steps(target.taskId).value?.steer)
+                LiveWatchView(appState: app, taskId: target.taskId, run: target.run, title: target.title)
             }
     }
 

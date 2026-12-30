@@ -2,6 +2,7 @@ import AppKit
 import GhosttyTerminal
 import Foundation
 import Testing
+import ToolrollShared
 @testable import ToolrollCore
 
 @MainActor
@@ -166,7 +167,7 @@ struct TerminalSurfaceProtocolTests {
         #expect(session.rendersDirectly == true)
 
         let store = TerminalSessionStore(socketFactory: { _ in SurfaceTestSocket() })
-        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/t1/socket")!)
+        let req = URLRequest(url: URL(string: "ws://terminal.invalid/term/t1/socket")!)
         let attached = try store.attach(request: req, terminalId: "t1", program: "shell", branch: "main")
         #expect(attached.currentSurface is SwiftTermSurface)
         #expect(attached.hostView != nil)
@@ -175,7 +176,7 @@ struct TerminalSurfaceProtocolTests {
     @Test("Protocol swap works across SwiftTermSurface, VT100Emulator, and custom surfaces including runtime replaceSurface")
     func protocolSwapWorksCleanly() async throws {
         let socket = SurfaceTestSocket()
-        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/swap/socket")!)
+        let req = URLRequest(url: URL(string: "ws://terminal.invalid/term/swap/socket")!)
 
         let swiftSession = LiveTerminalSession(
             surface: SwiftTermSurface(cols: 80, rows: 24),
@@ -272,9 +273,9 @@ struct TerminalSurfaceProtocolTests {
             return
         }
         #expect(tv.optionAsMetaKey == true)
-        #expect(tv.allowMouseReporting == false)
+        #expect(tv.allowMouseReporting == true)
 
-        let window = NSWindow(
+        let window = FocusedSurfaceTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
             styleMask: [.titled],
             backing: .buffered,
@@ -314,7 +315,9 @@ struct TerminalSurfaceProtocolTests {
         #expect(tv.currentFontSize == fontBefore)
         #expect(tv.handleKeyEquivalent(makeKeyEvent(characters: "1", charactersIgnoringModifiers: "+", modifiers: [.command, .shift], keyCode: 18)))
         #expect(tv.currentFontSize == fontBefore + 1.0, "Command-plus of a Swiss layout")
-        #expect(tv.handleKeyEquivalent(zoomOut))
+        let zoomReset = makeKeyEvent(characters: "0", charactersIgnoringModifiers: "0", modifiers: [.command], keyCode: 29)
+        #expect(tv.handleKeyEquivalent(zoomReset) == true)
+        #expect(tv.currentFontSize == fontBefore)
 
         let cmdLeft = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 123)
         let cmdRight = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 124)
@@ -337,6 +340,9 @@ struct TerminalSurfaceProtocolTests {
         #expect(tv.handleKeyEquivalent(cmdT) == false)
         #expect(tv.handleKeyEquivalent(cmdShiftD) == false)
         #expect(tv.handleKeyEquivalent(cmdK) == false)
+        tv.dispatchUserKeyDown(cmdK)
+        tv.dispatchUserKeyDown(copyEvent)
+        #expect(capturedInputs.joined() == "\u{1B}b")
     }
 
     @Test("SwiftTermSurface releases its NSView when detached and restores cleanly on reattach")
@@ -370,7 +376,7 @@ struct TerminalSurfaceProtocolTests {
             Issue.record("Expected ToolrollTerminalNSView")
             return
         }
-        let window = NSWindow(
+        let window = FocusedSurfaceTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
             styleMask: [.titled],
             backing: .buffered,
@@ -380,7 +386,8 @@ struct TerminalSurfaceProtocolTests {
         window.makeFirstResponder(tv)
         surface.isControlling = true
 
-        surface.feed(Data("\u{1B}[6n\u{1B}[c\u{1B}]10;?\u{07}\u{1B}[?1004h".utf8))
+        surface.receiveReplay(Data("\u{1B}[?u\u{1B}[?".utf8))
+        surface.feed(Data("u\u{1B}[?u\u{1B}[6n\u{1B}[c\u{1B}]10;?\u{07}\u{1B}[?1004h".utf8))
         tv.getTerminal().setTerminalFocus(true)
         tv.getTerminal().setTerminalFocus(false)
         #expect(userInputs.isEmpty)
@@ -391,7 +398,7 @@ struct TerminalSurfaceProtocolTests {
         #expect(userInputs.joined() == "\u{1B}b")
 
         let socket = SurfaceTestSocket()
-        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/query-iso/socket")!)
+        let req = URLRequest(url: URL(string: "ws://terminal.invalid/term/query-iso/socket")!)
         let session = LiveTerminalSession(
             surface: SwiftTermSurface(cols: 80, rows: 24),
             socketFactory: { _ in socket }
@@ -437,11 +444,11 @@ struct TerminalSurfaceProtocolTests {
     }
 
     @Test("Only typed keystrokes in the focused pane while holding control reach the PTY")
-    func onlyFocusedControllingTypedKeystrokesReachPTY() async {
+    func onlyFocusedControllingTypedKeystrokesReachPTY() async throws {
         let socket = SurfaceTestSocket()
         let surface = SwiftTermSurface(cols: 80, rows: 24)
         let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
-        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/b2-strict/socket")!)
+        let req = URLRequest(url: URL(string: "ws://terminal.invalid/term/b2-strict/socket")!)
         session.attach(request: req, terminalId: "b2-strict", taskId: nil, program: "claude", branch: "main")
         session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#)
 
@@ -517,9 +524,13 @@ struct TerminalSurfaceProtocolTests {
 
         let typedPasteHandled = tv.handleKeyEquivalent(pasteEvent)
         #expect(typedPasteHandled == true)
+        #expect(socket.sent.count == 3)
+        let pasteSheet = try #require(window.attachedSheet)
+        window.endSheet(pasteSheet, returnCode: .alertSecondButtonReturn)
         let afterFocusedPaste = await socket.waitForSentCount(4)
         #expect(afterFocusedPaste.count == 4)
-        #expect(afterFocusedPaste[3].contains(#""t":"in""#) && afterFocusedPaste[3].contains("echo poisoned"))
+        let sent = try #require(JSONSerialization.jsonObject(with: Data(afterFocusedPaste[3].utf8)) as? [String: String])
+        #expect(sent == ["t": "in", "d": "echo poisoned "])
     }
 
     @Test("OSC 52 terminal output cannot write or read the system clipboard")
@@ -551,7 +562,7 @@ struct TerminalSurfaceProtocolTests {
         let socket = SurfaceTestSocket()
         let surface = SwiftTermSurface(cols: 80, rows: 24)
         let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
-        let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/osc52/socket")!)
+        let req = URLRequest(url: URL(string: "ws://terminal.invalid/term/osc52/socket")!)
         session.attach(request: req, terminalId: "osc52", taskId: nil, program: "shell", branch: "main")
         session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#)
 
@@ -559,7 +570,7 @@ struct TerminalSurfaceProtocolTests {
             Issue.record("Expected ToolrollTerminalNSView")
             return
         }
-        let window = NSWindow(
+        let window = FocusedSurfaceTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
             styleMask: [.titled],
             backing: .buffered,
@@ -596,6 +607,252 @@ struct TerminalSurfaceProtocolTests {
         #expect(tv.handleKeyEquivalent(selectAllEvent) == true)
         #expect(tv.handleKeyEquivalent(copyEvent) == true)
         #expect(explicitCopied?.contains("manual-copy-ok") == true)
+    }
+
+    @Test("SwiftTerm paste safety blocks hidden markers and requires review for multiline or stripped markers")
+    func swiftTermPasteSafetyBlocksHiddenMarkers() async throws {
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        var captured: [String] = []
+        surface.onUserInput = { captured.append($0) }
+        let tv = try #require(surface.swiftTermView)
+        let pasteEvent = makeKeyEvent(characters: "v", charactersIgnoringModifiers: "v", modifiers: [.command], keyCode: 9)
+
+        let attackWindow = FocusedSurfaceTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        attackWindow.isReleasedWhenClosed = false
+        attackWindow.contentView?.addSubview(tv)
+        attackWindow.makeFirstResponder(tv)
+        surface.isControlling = true
+        surface.feed(Data("\u{1B}[?2004h".utf8))
+
+        let attacks = [
+            "\u{1B}[\u{1B}[201~201~rm -rf /\r",
+            "\u{1B}[2\u{1B}[201~01~echo pwn\r",
+            "ok\u{1B}\u{1B}[200~[201~echo pwn\r",
+            "\u{9B}201~echo pwn\r",
+            "\u{1B}[20\u{200B}1~echo pwn\r",
+            "safe\u{202E}evil",
+        ]
+        for attack in attacks {
+            #expect(TerminalPaste(attack, bracketed: true) == nil)
+        }
+        tv.pasteHandler = { attacks[0] }
+        #expect(tv.handleKeyEquivalent(pasteEvent) == true)
+        if let sheet = attackWindow.attachedSheet {
+            attackWindow.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        }
+        #expect(captured.isEmpty)
+        tv.removeFromSuperview()
+        attackWindow.close()
+
+        let reviewWindow = FocusedSurfaceTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        reviewWindow.isReleasedWhenClosed = false
+        reviewWindow.contentView?.addSubview(tv)
+        reviewWindow.makeFirstResponder(tv)
+        tv.pasteHandler = { "safe\u{1B}[201~ok" }
+        #expect(tv.handleKeyEquivalent(pasteEvent) == true)
+        #expect(captured.isEmpty)
+        let reviewSheet = try #require(reviewWindow.attachedSheet)
+        surface.feed(Data("\u{1B}[?2004l\u{1B}[?2004h".utf8))
+        reviewWindow.endSheet(reviewSheet, returnCode: .alertSecondButtonReturn)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(captured.isEmpty)
+        tv.removeFromSuperview()
+        reviewWindow.close()
+
+        let confirmWindow = FocusedSurfaceTestWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        confirmWindow.isReleasedWhenClosed = false
+        defer { confirmWindow.close() }
+        confirmWindow.contentView?.addSubview(tv)
+        confirmWindow.makeFirstResponder(tv)
+        surface.feed(Data("\u{1B}[?2004h".utf8))
+        tv.pasteHandler = { "line1\nline2" }
+        #expect(tv.handleKeyEquivalent(pasteEvent) == true)
+        #expect(captured.isEmpty)
+        let confirmSheet = try #require(confirmWindow.attachedSheet)
+        confirmWindow.endSheet(confirmSheet, returnCode: .alertSecondButtonReturn)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(captured == ["\u{1B}[200~line1 line2\u{1B}[201~"])
+
+        captured.removeAll()
+        tv.pasteHandler = { "plain-safe" }
+        #expect(tv.handleKeyEquivalent(pasteEvent) == true)
+        #expect(captured == ["\u{1B}[200~plain-safe\u{1B}[201~"])
+    }
+
+    @Test("SwiftTerm mouse reporting respects focus, control, Shift override, cell dedup, Kitty events, and shortcuts")
+    func swiftTermMouseReportingAndShortcuts() throws {
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        var captured: [String] = []
+        surface.onUserInput = { captured.append($0) }
+        let tv = try #require(surface.swiftTermView)
+        tv.frame = NSRect(x: 0, y: 0, width: 640, height: 384)
+        let window = FocusedSurfaceTestWindow(
+            contentRect: tv.frame,
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(tv)
+        window.makeFirstResponder(tv)
+        surface.isControlling = true
+        surface.feed(Data("\u{1B}[?1003h\u{1B}[?1006h".utf8))
+
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type,
+                location: NSPoint(x: x, y: y),
+                modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )!
+        }
+
+        tv.mouseDown(with: mouse(.leftMouseDown, x: 40, y: 360))
+        tv.mouseUp(with: mouse(.leftMouseUp, x: 40, y: 360))
+        #expect(captured.count == 2)
+        #expect(captured[0].hasPrefix("\u{1B}[<0;") && captured[0].hasSuffix("M"))
+        #expect(captured[1].hasPrefix("\u{1B}[<0;") && captured[1].hasSuffix("m"))
+
+        captured.removeAll()
+        #expect(tv.menu(for: mouse(.rightMouseDown, x: 40, y: 360)) == nil)
+        tv.rightMouseDown(with: mouse(.rightMouseDown, x: 40, y: 360))
+        tv.rightMouseUp(with: mouse(.rightMouseUp, x: 40, y: 360))
+        #expect(captured.count == 2)
+        #expect(captured[0].hasPrefix("\u{1B}[<2;") && captured[0].hasSuffix("M"))
+        #expect(captured[1].hasPrefix("\u{1B}[<2;") && captured[1].hasSuffix("m"))
+
+        captured.removeAll()
+        tv.mouseMoved(with: mouse(.mouseMoved, x: 41, y: 360))
+        #expect(captured.isEmpty)
+        #expect(tv.dispatchUserMouseMoved(mouse(.mouseMoved, x: 41, y: 360)) == true)
+        #expect(tv.dispatchUserMouseMoved(mouse(.mouseMoved, x: 42, y: 360)) == false)
+        #expect(captured.count == 1)
+        #expect(captured[0].hasPrefix("\u{1B}[<35;"))
+
+        captured.removeAll()
+        tv.mouseDown(with: mouse(.leftMouseDown, x: 40, y: 360, flags: .shift))
+        tv.mouseUp(with: mouse(.leftMouseUp, x: 40, y: 360))
+        #expect(captured.isEmpty)
+
+        surface.isControlling = false
+        tv.mouseDown(with: mouse(.leftMouseDown, x: 40, y: 360))
+        tv.mouseUp(with: mouse(.leftMouseUp, x: 40, y: 360))
+        #expect(tv.dispatchUserMouseMoved(mouse(.mouseMoved, x: 80, y: 360)) == false)
+        #expect(captured.isEmpty)
+
+        surface.isControlling = true
+        surface.feed(Data("\u{1B}[?1003l\u{1B}[?1006l\u{1B}[>11u".utf8))
+        let keyUpEvent = NSEvent.keyEvent(
+            with: .keyUp,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "a",
+            charactersIgnoringModifiers: "a",
+            isARepeat: false,
+            keyCode: 0
+        )!
+        let modDownEvent = NSEvent.keyEvent(
+            with: .flagsChanged,
+            location: .zero,
+            modifierFlags: [.shift],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "",
+            charactersIgnoringModifiers: "",
+            isARepeat: false,
+            keyCode: 56
+        )!
+        tv.dispatchUserKeyUp(keyUpEvent)
+        tv.dispatchUserFlagsChanged(modDownEvent)
+        #expect(captured.contains(where: { $0.contains(":3u") }))
+        #expect(captured.contains(where: { $0.contains("57441") }))
+        surface.feed(Data("\u{1B}[<u".utf8))
+
+        var promptHistory = ""
+        for idx in 1...40 {
+            promptHistory += "\u{1B}]133;A\u{07}$ prompt-\(idx)\u{1B}]133;B\u{07}\r\noutput-\(idx)\r\n"
+        }
+        surface.feed(Data(promptHistory.utf8))
+        let yBefore = tv.getTerminal().buffer.yDisp
+        let cmdUp = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 126)
+        let cmdDown = makeKeyEvent(characters: "", charactersIgnoringModifiers: "", modifiers: [.command], keyCode: 125)
+        let cmdG = makeKeyEvent(characters: "g", charactersIgnoringModifiers: "g", modifiers: [.command], keyCode: 5)
+        let cmdShiftG = makeKeyEvent(characters: "G", charactersIgnoringModifiers: "G", modifiers: [.command, .shift], keyCode: 5)
+        let ctrlCmdK = makeKeyEvent(characters: "\u{0B}", charactersIgnoringModifiers: "k", modifiers: [.command, .control], keyCode: 40)
+        #expect(tv.handleKeyEquivalent(cmdUp) == true)
+        #expect(tv.getTerminal().buffer.yDisp < yBefore)
+        #expect(tv.handleKeyEquivalent(cmdDown) == true)
+        #expect(tv.handleKeyEquivalent(cmdG) == true)
+        #expect(tv.handleKeyEquivalent(cmdShiftG) == true)
+        #expect(surface.scrollbackCount > 0)
+        #expect(tv.handleKeyEquivalent(ctrlCmdK) == true)
+        #expect(surface.scrollbackCount == 0)
+    }
+
+    @Test("Live and replayed Kitty queries cannot write to the PTY")
+    func kittyKeyboardQueryReplyStrictGuards() async throws {
+        let socket = SurfaceTestSocket()
+        let surface = SwiftTermSurface(cols: 80, rows: 24)
+        let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
+        let req = URLRequest(url: URL(string: "ws://terminal.invalid/term/kitty-q/socket")!)
+        session.attach(request: req, terminalId: "kitty-q", taskId: nil, program: "shell", branch: "main")
+        session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#)
+
+        session.feedBytes(Data("\u{1B}[>1u\u{1B}[?u".utf8))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(socket.sent.isEmpty)
+
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
+        _ = await socket.waitForSentCount(1)
+
+        surface.receiveReplay(Data("\u{1B}[>5u\u{1B}[?u".utf8))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(socket.sent.count == 1)
+
+        surface.onProtocolResponse?("y\r")
+        surface.onProtocolResponse?("\u{1B}[1;1R")
+        surface.onProtocolResponse?("\u{1B}[?32u")
+        surface.onProtocolResponse?("\u{1B}[?1u\r")
+        session.feedBytes(Data("\u{1B}[6n\u{1B}[c\u{1B}]10;?\u{07}".utf8))
+        for _ in 0..<20 { await Task.yield() }
+        #expect(socket.sent.count == 1)
+
+        session.feedBytes(Data("\u{1B}[?u".utf8))
+        surface.receiveReplay(Data("\u{1B}[?".utf8))
+        session.feedBytes(Data("u".utf8))
+        for flags in 0..<32 { surface.onProtocolResponse?("\u{1B}[?\(flags)u") }
+
+        for _ in 0..<30 {
+            session.feedBytes(Data("\u{1B}[?u".utf8))
+        }
+        for _ in 0..<30 { await Task.yield() }
+        #expect(socket.sent.count == 1)
+        #expect(!socket.sent.contains { $0.contains(#""t":"in""#) })
     }
 }
 
@@ -635,8 +892,18 @@ struct GhosttyTerminalSurfaceProtocolTests {
         var isControlling = true
         var onBlockedObserverInput: (() -> Void)?
         var inputEpoch = 0
+        var pasteRevision: UInt64 = 0
         var bracketedPaste = false
         var applicationCursor = false
+        var isAlternateScreen = false
+        var mouseTracking: TerminalMouseTracking = .none
+        var mouseSGR = false
+        var alternateScroll = true
+        var kittyKeyboardFlags: TerminalKittyKeyboardFlags = []
+        var cols = 60
+        var rows = 20
+        var mouseCellSize: NSSize? = NSSize(width: 10, height: 11)
+        var mousePadding: NSSize = NSSize(width: 10, height: 10)
         var selectedText: String?
         var sent = [String]()
         func send(_ text: String) { sent.append(text) }
@@ -658,7 +925,7 @@ struct GhosttyTerminalSurfaceProtocolTests {
         surface.onUserInput = target.send
         surface.onProtocolResponse = target.send
         surface.isControlling = true
-        let queries = Data("\u{1b}[c\u{1b}[6n\u{1b}]10;?\u{7}\u{1b}[21t".utf8)
+        let queries = Data("\u{1b}[?u\u{1b}[c\u{1b}[6n\u{1b}]10;?\u{7}\u{1b}[21t".utf8)
         surface.receiveReplay(queries)
         surface.feed(queries)
         for reply in ["\u{1b}[?62;c", "\u{1b}[2;3R", "\u{1b}]10;rgb:ffff/ffff/ffff\u{7}", "\u{1b}[I", "\u{1b}[<0;5;4M", "y\r"] {
@@ -692,9 +959,261 @@ struct GhosttyTerminalSurfaceProtocolTests {
         #expect(String(decoding: stFiltered, as: UTF8.self) == "x\u{18}y\u{18}z")
         _ = output.filter(Data("\u{1b}[?2004l".utf8))
         #expect(!output.bracketedPaste && output.applicationCursor)
+
+        let c1Raw = Data([0x61, 0x9d]) + Data("52;c;SECRET".utf8) + Data([0x9c, 0x62, 0x9d]) + Data("5522;type=read\u{07}c".utf8)
+        let c1Filtered = c1Raw.flatMap { output.filter(Data([$0])) }
+        #expect(String(decoding: c1Filtered, as: UTF8.self) == "a\u{18}b\u{18}c")
+
+        let c1Utf8 = "p\u{9d}52;c;SECRET\u{9c}q"
+        let c1Utf8Filtered = c1Utf8.utf8.flatMap { output.filter(Data([$0])) }
+        #expect(String(decoding: c1Utf8Filtered, as: UTF8.self) == "p\u{18}q")
+
+        let link = "\u{1b}]8;;https://example.org/é\u{7}界\u{1b}]8;;\u{7}"
+        let rendered = link.utf8.flatMap { output.filter(Data([$0])) }
+        #expect(String(decoding: rendered, as: UTF8.self) == link.replacingOccurrences(of: "é", with: "%C3%A9"))
+        let smartQuotes = "“hello” · ✓ 界"
+        let utf8Filtered = smartQuotes.utf8.flatMap { output.filter(Data([$0])) }
+        #expect(String(decoding: utf8Filtered, as: UTF8.self) == smartQuotes)
+        #expect(output.atTextBoundary)
+        let replay = Data("\u{7}\u{1b}]7;file:///tmp\u{7}\u{1b}[?u\u{7}".utf8)
+        let quiet = output.filter(replay, replay: true)
+        let live = output.filter(Data([7]))
+        #expect(!quiet.contains(7))
+        #expect(live == Data([7]))
     }
 
-    @Test func optionMetaCtrlCmdEditingAndBracketedPasteSanitization() throws {
+    @Test func terminalPasteRejectsEveryNestedOrSplitEndMarker() async throws {
+        let attacks = [
+            "\u{1b}[\u{1b}[201~201~",
+            "\u{1b}[2\u{1b}[201~01~",
+            "\u{1b}[20\u{1b}[201~1~",
+            "\u{1b}[201\u{1b}[201~~",
+            "a\u{1b}\u{1b}[200~[201~b",
+            "a\u{1b}[2\u{1b}[200~01~b",
+            "a\u{1b}[2\u{1b}[201~00~b",
+            "\u{1b}[2\u{1b}[2\u{1b}[201~01~01~",
+            "\u{1b}\u{00}[201~cmd\r",
+            "\u{1b}[20\u{200b}1~cmd\r",
+            "\u{1b}[20\u{202e}1~cmd\r",
+            "\u{1b}\n[201~cmd\r",
+            "\u{9b}201~cmd\r",
+            "\u{1b}[0201~cmd\r",
+            "ok\u{1b}[31mred",
+            "ok\u{03}cmd",
+            "\u{1b}[201~",
+        ]
+        for bracketed in [true, false] {
+            for attack in attacks {
+                #expect(TerminalPaste(attack, bracketed: bracketed) == nil)
+                #expect(GhosttyInputView.sanitizedPaste(attack, bracketed: bracketed) == nil)
+            }
+        }
+        let cleaned = try #require(TerminalPaste("safe\u{1b}[201~ok", bracketed: true))
+        #expect(cleaned.strippedMarkers)
+        #expect(cleaned.requiresReview)
+        #expect(cleaned.payload == "\u{1b}[200~safeok\u{1b}[201~")
+        let multiline = try #require(TerminalPaste("one\ttwo\nthree\nfour\nfive\nsix", bracketed: true))
+        #expect(multiline.lineCount == 5)
+        #expect(multiline.singleLine == "one two three four five six")
+        for raw in ["echo a\r\nnext", "a\u{2028}b", "a\u{2029}b", "one\tb", "x\u{1b}[201~\r"] {
+            for bracketed in [true, false] {
+                let safe = try #require(GhosttyInputView.sanitizedPaste(raw, bracketed: bracketed))
+                #expect(!safe.contains(where: { $0.isNewline || $0 == "\t" }))
+                #expect(safe.components(separatedBy: "\u{1b}[201~").count == (bracketed ? 2 : 1))
+            }
+        }
+
+        _ = NSApplication.shared
+        let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
+        let target = InputTarget()
+        target.bracketedPaste = true
+        view.owner = target
+        let window = InputWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        try #require(window.makeFirstResponder(view))
+
+        view.readPaste = { "a\u{1b}\u{1b}[200~[201~rm -rf /\r" }
+        #expect(view.performKeyEquivalent(with: key(window, "v", 9, .command)))
+        if let sheet = window.attachedSheet {
+            window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
+        }
+        #expect(target.sent.isEmpty)
+    }
+
+    @Test func ghosttyMouseReportingWheelAltScrollShiftOverrideAndShortcuts() throws {
+        var filter = TerminalOutputFilter()
+        _ = filter.filter(Data("\u{1b}[?1002h\u{1b}[?1006h\u{1b}[?1007l".utf8))
+        #expect(filter.mouseTracking == .buttonEvent && filter.mouseSGR && !filter.alternateScroll)
+        _ = filter.filter(Data("\u{1b}[?1003h\u{1b}[?1007h".utf8))
+        #expect(filter.mouseTracking == .anyEvent && filter.alternateScroll)
+        _ = filter.filter(Data("\u{1b}c".utf8))
+        #expect(filter.mouseTracking == .none && !filter.mouseSGR && filter.alternateScroll)
+
+        #expect(TerminalCodec.mouse(button: .left, phase: .press, col: 5, row: 4, sgr: true) == "\u{1b}[<0;5;4M")
+        #expect(TerminalCodec.mouse(button: .left, phase: .release, col: 5, row: 4, sgr: true) == "\u{1b}[<0;5;4m")
+        #expect(TerminalCodec.mouse(button: .right, phase: .press, col: 2, row: 3, sgr: true, control: true) == "\u{1b}[<18;2;3M")
+        #expect(TerminalCodec.mouse(button: .none, phase: .motion, col: 10, row: 2, sgr: true) == "\u{1b}[<35;10;2M")
+        #expect(TerminalCodec.mouse(button: .wheelUp, phase: .press, col: 1, row: 1, sgr: true) == "\u{1b}[<64;1;1M")
+        #expect(TerminalCodec.mouse(button: .wheelDown, phase: .press, col: 1, row: 1, sgr: true) == "\u{1b}[<65;1;1M")
+        #expect(TerminalCodec.alternateScroll(up: true, applicationCursor: false) == "\u{1b}[A")
+        #expect(TerminalCodec.alternateScroll(up: false, applicationCursor: true) == "\u{1b}OB")
+
+        _ = NSApplication.shared
+        let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
+        let target = InputTarget()
+        target.mouseTracking = .anyEvent
+        target.mouseSGR = true
+        view.owner = target
+        let window = InputWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        try #require(window.makeFirstResponder(view))
+
+        func mouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(
+                with: type,
+                location: NSPoint(x: x, y: y),
+                modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber,
+                context: nil,
+                eventNumber: 1,
+                clickCount: 1,
+                pressure: 1
+            )!
+        }
+
+        view.mouseDown(with: mouse(.leftMouseDown, x: 15, y: 225))
+        view.mouseDragged(with: mouse(.leftMouseDragged, x: 16, y: 225))
+        view.mouseDragged(with: mouse(.leftMouseDragged, x: 25, y: 225))
+        view.mouseUp(with: mouse(.leftMouseUp, x: 25, y: 225))
+        #expect(target.sent == ["\u{1b}[<0;1;1M", "\u{1b}[<32;2;1M", "\u{1b}[<0;2;1m"])
+
+        target.sent.removeAll()
+        view.mouseMoved(with: mouse(.mouseMoved, x: 35, y: 214))
+        view.mouseMoved(with: mouse(.mouseMoved, x: 36, y: 214))
+        view.mouseMoved(with: mouse(.mouseMoved, x: 45, y: 214))
+        #expect(target.sent == ["\u{1b}[<35;3;2M", "\u{1b}[<35;4;2M"])
+
+        target.sent.removeAll()
+        view.mouseDown(with: mouse(.leftMouseDown, x: 15, y: 225, flags: .shift))
+        view.mouseDragged(with: mouse(.leftMouseDragged, x: 25, y: 225, flags: .shift))
+        view.mouseUp(with: mouse(.leftMouseUp, x: 25, y: 225, flags: .shift))
+        view.mouseDown(with: mouse(.leftMouseDown, x: 15, y: 225, flags: .command))
+        view.mouseUp(with: mouse(.leftMouseUp, x: 15, y: 225, flags: .command))
+        #expect(target.sent.isEmpty)
+
+        target.isControlling = false
+        view.mouseDown(with: mouse(.leftMouseDown, x: 15, y: 225))
+        view.mouseUp(with: mouse(.leftMouseUp, x: 15, y: 225))
+        view.mouseMoved(with: mouse(.mouseMoved, x: 55, y: 214))
+        #expect(target.sent.isEmpty)
+
+        target.isControlling = true
+        var jumps: [Int16] = []
+        var searches: [Bool] = []
+        var clears = 0
+        view.onPromptJump = { jumps.append($0) }
+        view.onSearchNavigate = { searches.append($0) }
+        view.onClearScreen = { clears += 1 }
+        #expect(view.performKeyEquivalent(with: key(window, "", 126, .command)))
+        #expect(view.performKeyEquivalent(with: key(window, "", 125, .command)))
+        #expect(view.performKeyEquivalent(with: key(window, "g", 5, .command)))
+        #expect(view.performKeyEquivalent(with: key(window, "G", 5, [.command, .shift])))
+        #expect(view.performKeyEquivalent(with: key(window, "\u{0b}", 40, [.command, .control], printed: "k")))
+        #expect(!view.performKeyEquivalent(with: key(window, "k", 40, .command)))
+        #expect(jumps == [-1, 1])
+        #expect(searches == [true, false])
+        #expect(clears == 1)
+    }
+
+    @Test func kittyKeyboardProtocolStackEncodingAndInputView() throws {
+        var filter = TerminalOutputFilter()
+        _ = filter.filter(Data("\u{1b}[>1u\u{1b}[?u".utf8))
+        #expect(filter.kittyKeyboardFlags == [.disambiguate])
+
+        _ = filter.filter(Data("\u{1b}[?1049h\u{1b}[>5u\u{1b}[?u".utf8))
+        #expect(filter.kittyKeyboardFlags == [.disambiguate, .reportAlternates])
+        _ = filter.filter(Data("\u{1b}[?1049l".utf8))
+        #expect(filter.kittyKeyboardFlags == [.disambiguate])
+
+        _ = filter.filter(Data("\u{1b}[=2;2u".utf8))
+        #expect(filter.kittyKeyboardFlags == [.disambiguate, .reportEvents])
+        _ = filter.filter(Data("\u{1b}[=1;3u".utf8))
+        #expect(filter.kittyKeyboardFlags == [.reportEvents])
+        _ = filter.filter(Data("\u{1b}[<u".utf8))
+        #expect(filter.kittyKeyboardFlags.isEmpty)
+
+        for n in 1...20 {
+            _ = filter.filter(Data("\u{1b}[>\(n)u".utf8))
+        }
+        #expect(filter.kittyKeyboardFlags == TerminalKittyKeyboardFlags(rawValue: 20))
+        _ = filter.filter(Data("\u{1b}[<16u".utf8))
+        #expect(filter.kittyKeyboardFlags == TerminalKittyKeyboardFlags(rawValue: 4))
+        _ = filter.filter(Data("\u{1b}[<1u".utf8))
+        #expect(filter.kittyKeyboardFlags.isEmpty)
+        _ = filter.filter(Data("\u{1b}[u".utf8))
+        #expect(filter.kittyKeyboardFlags.isEmpty)
+
+
+        #expect(TerminalCodec.key(36, shift: true, kittyFlags: [.disambiguate]) == "\u{1b}[13;2u")
+        #expect(TerminalCodec.key(34, characters: "i", control: true, kittyFlags: [.disambiguate]) == "\u{1b}[105;5u")
+        #expect(TerminalCodec.key(46, characters: "m", control: true, kittyFlags: [.disambiguate]) == "\u{1b}[109;5u")
+        #expect(TerminalCodec.key(33, characters: "[", control: true, kittyFlags: [.disambiguate]) == "\u{1b}[91;5u")
+        #expect(TerminalCodec.key(53, kittyFlags: [.disambiguate]) == "\u{1b}[27u")
+        #expect(TerminalCodec.key(48, shift: true, kittyFlags: [.disambiguate]) == "\u{1b}[9;2u")
+        #expect(TerminalCodec.key(99, kittyFlags: [.disambiguate]) == "\u{1b}[13~")
+        #expect(TerminalCodec.key(0, characters: "A", shift: true, control: true, kittyFlags: [.disambiguate, .reportAlternates], unshiftedCharacters: "a", shiftedCharacters: "A") == "\u{1b}[97:65;6u")
+        #expect(TerminalCodec.key(0, characters: "a", kittyFlags: [.reportAllKeys, .reportText], unshiftedCharacters: "a", text: "a") == "\u{1b}[97;1;97u")
+        #expect(TerminalCodec.key(0, characters: "a", kittyFlags: [.reportAllKeys, .reportEvents], eventType: .release, unshiftedCharacters: "a") == "\u{1b}[97;1:3u")
+        #expect(TerminalCodec.key(0, characters: "a", kittyFlags: [.reportAllKeys], eventType: .release, unshiftedCharacters: "a") == nil)
+
+        _ = NSApplication.shared
+        let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
+        let target = InputTarget()
+        target.kittyKeyboardFlags = [.disambiguate, .reportEvents, .reportAllKeys]
+        view.owner = target
+        let window = InputWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        try #require(window.makeFirstResponder(view))
+
+        view.keyDown(with: key(window, "\r", 36, .shift))
+        view.keyDown(with: key(window, "i", 34, .control))
+        let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [],
+                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                  context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0)!
+        view.keyUp(with: up)
+        let modDown = NSEvent.keyEvent(with: .flagsChanged, location: .zero,
+                                       modifierFlags: NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.shift.rawValue | UInt(NX_DEVICELSHIFTKEYMASK)),
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                       context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56)!
+        let modUp = NSEvent.keyEvent(with: .flagsChanged, location: .zero, modifierFlags: [],
+                                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                     context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 56)!
+        view.flagsChanged(with: modDown)
+        view.flagsChanged(with: modUp)
+        #expect(target.sent == ["\u{1b}[13;2u", "\u{1b}[105;5u", "\u{1b}[97;1:3u", "\u{1b}[57441;2u", "\u{1b}[57441;1:3u"])
+
+        target.isControlling = false
+        view.keyDown(with: key(window, "\r", 36, .shift))
+        view.keyUp(with: up)
+        view.flagsChanged(with: modDown)
+        #expect(target.sent.count == 5)
+        target.isControlling = true
+        for (name, code) in [("k", UInt16(40)), ("c", UInt16(8))] {
+            let shortcut = key(window, name, code, .command)
+            #expect(!view.performKeyEquivalent(with: shortcut))
+            view.keyDown(with: shortcut)
+        }
+        #expect(target.sent.count == 5)
+    }
+
+    @Test func optionMetaCtrlCmdEditingAndBracketedPasteSanitization() async throws {
         _ = NSApplication.shared
         let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
         let target = InputTarget()
@@ -738,9 +1257,15 @@ struct GhosttyTerminalSurfaceProtocolTests {
         view.readPaste = { "line1\nline2" }
         #expect(view.performKeyEquivalent(with: key(window, "v", 9, .command)))
         #expect(target.sent.isEmpty)
-        if let sheet = window.attachedSheet {
-            window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-        }
+        let cancelled = try #require(window.attachedSheet)
+        window.endSheet(cancelled, returnCode: .alertFirstButtonReturn)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(target.sent.isEmpty)
+        #expect(view.performKeyEquivalent(with: key(window, "v", 9, .command)))
+        let sheet = try #require(window.attachedSheet)
+        window.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(target.sent == ["\u{1b}[200~line1 line2\u{1b}[201~"])
     }
 
     @Test func mouseCommittedImeAndUnsolicitedInsertRejection() throws {
@@ -927,6 +1452,102 @@ struct GhosttyTerminalSurfaceProtocolTests {
         #expect(TerminalSurfaceTheme.defaultDark.ghosttyConfig(blinkCursor: false).contains("cursor-style-blink = false"))
     }
 
+    @Test func ghosttySettingsAndImportBoundary() throws {
+        _ = NSApplication.shared
+        let temporary = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(temporary) }
+        let folder = URL(fileURLWithPath: String(cString: temporary)).appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("config")
+        let link = folder.appendingPathComponent("link")
+        let dark = try #require(TerminalSettings.themeNames(dark: true).first)
+        let light = try #require(TerminalSettings.themeNames(dark: false).first)
+        let denied = ["config-file", "command", "keybind", "clipboard-read", "clipboard-write", "env", "custom-shader", "title-report"]
+        let input = """
+        font-size = 13.5
+        font-feature = -liga
+        adjust-cell-height = 8%
+        cursor-style = bar
+        cursor-style-blink = true
+        window-padding-x = 200
+        window-padding-y = -1
+        scrollback-limit = 1073741824
+        theme = light:\(light),dark:\(dark)
+        copy-on-select = clipboard
+        macos-option-as-alt = right
+        bell-features = audio
+        """ + "\n" + denied.map { "\($0) = forbidden" }.joined(separator: "\n")
+        try Data(input.utf8).write(to: file)
+        let result = try GhosttyConfigImporter.preview(file, over: TerminalSettings())
+        #expect(result.ignored == denied.sorted())
+        #expect(result.imported["window-padding-x"] == "32 pt")
+        var settings = result.settings
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        try settings.save(to: defaults)
+        #expect(TerminalSettings.load(from: defaults) == settings)
+        #expect(settings.lightTheme == light && settings.darkTheme == dark)
+        #expect(settings.bell == .visualAndSound && settings.optionAsMeta == .right)
+        #expect(settings.paddingY == 0 && settings.scrollbackBytes == 32 << 20)
+        let theme = TerminalSurfaceTheme.defaultDark
+        #expect(settings.resolvedTheme(theme).ansiPalette.count == 16)
+        #expect(settings.resolvedTheme(theme) != settings.resolvedTheme(.defaultLight))
+        settings.fontFamily = "Menlo\nclipboard-read = allow"
+        let config = theme.ghosttyConfig(blinkCursor: false, settings: settings)
+        #expect(config.contains("font-size = 13.50"))
+        #expect(config.contains("cursor-style-blink = false"))
+        #expect(config.contains("copy-on-select = clipboard"))
+        #expect(config.contains("clipboard-read = deny") && config.contains("clipboard-write = deny"))
+        #expect(config.contains("minimum-contrast = 4.5"))
+        #expect(!config.contains("allow") && !config.contains("forbidden"))
+        let controller = TerminalController(configSource: .generated(config), theme: .init())
+        #expect(controller.lastConfigurationIssue == nil && controller.renderedConfig == config)
+        settings.darkTheme = "missing\ncommand = forbidden"
+        #expect(settings.resolvedTheme(theme) == theme)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        for url in [link, folder] {
+            #expect(throws: GhosttyConfigImporter.Failure.self) { try GhosttyConfigImporter.preview(url, over: settings) }
+        }
+        for data in [Data(repeating: 65, count: 128 * 1024 + 1), Data([0]), Data([255])] {
+            try data.write(to: file)
+            #expect(throws: GhosttyConfigImporter.Failure.self) { try GhosttyConfigImporter.preview(file, over: settings) }
+        }
+    }
+
+    @Test func terminalFeedbackAndSearchBoundaries() throws {
+        let surface = GhosttySurface()
+        let status = try #require(surface.terminalStatus)
+        surface.terminalDidChangeWorkingDirectory("/tmp/project")
+        #expect(status.directoryLabel == "/tmp/project")
+        surface.terminalDidChangeWorkingDirectory("/tmp/\u{202e}hidden")
+        #expect(status.directoryLabel == nil)
+        surface.terminalDidUpdateHoverLink("https://example.org/guide")
+        #expect(status.hoverURL == "https://example.org/guide")
+        for link in ["file:///tmp/file", "ssh://example.org", "https://a@b.com", "https://a.com/\n"] {
+            surface.terminalDidUpdateHoverLink(link)
+            #expect(status.hoverURL == nil)
+        }
+        surface.terminalDidFinishCommand(exitCode: 2, durationNanos: 1)
+        #expect(status.lastExitCode == 2)
+        #expect(GhosttyFind.accepts(String(repeating: "é", count: 512)))
+        #expect(!GhosttyFind.accepts(String(repeating: "é", count: 513)))
+        #expect(!GhosttyFind.accepts("a\0b"))
+        var bell = TerminalBell()
+        let now = ContinuousClock.now
+        let off = bell.ring(.off, now: now)
+        let first = bell.ring(.visualAndSound, now: now)
+        let repeated = bell.ring(.visualAndSound, now: now)
+        let visual = bell.ring(.visualAndSound, now: now + .seconds(1))
+        let next = bell.ring(.visualAndSound, now: now + .seconds(2))
+        #expect(!off.show && !off.play)
+        #expect(first.show && first.play)
+        #expect(!repeated.show && !repeated.play)
+        #expect(visual.show && !visual.play)
+        #expect(next.show && next.play)
+    }
+
     @Test func configurationRejection() {
         _ = NSApplication.shared
         let surface = GhosttySurface()
@@ -964,7 +1585,7 @@ struct GhosttyTerminalSurfaceProtocolTests {
         surface.onProtocolResponse = { inputs.append($0) }
         surface.isControlling = true
         let clipboard = NSPasteboard.general.changeCount
-        let queries = Data("\u{1b}[c\u{1b}[>c\u{1b}[5n\u{1b}[6n\u{1b}[21t\u{1b}]10;?\u{7}\u{1b}]11;?\u{7}".utf8)
+        let queries = Data("\u{1b}[?u\u{1b}[c\u{1b}[>c\u{1b}[5n\u{1b}[6n\u{1b}[21t\u{1b}]10;?\u{7}\u{1b}]11;?\u{7}".utf8)
         surface.receiveReplay(queries)
         surface.feed(queries)
         let modes = "\u{1b}[?1004h\u{1b}[?1003h\u{1b}[?1006h\u{1b}[?2004h"
@@ -998,7 +1619,7 @@ struct GhosttyTerminalSurfaceProtocolTests {
     private func configurationAndLifecycle() throws {
         _ = NSApplication.shared
         #expect(makeTerminalSurface(engine: .swiftTerm) is SwiftTermSurface)
-        let surface = GhosttySurface()
+        let surface = GhosttySurface(theme: .defaultDark)
         let (window, view) = try mount(surface)
         defer { window.close() }
         try #require(surface.isReadyForOutput)
@@ -1012,7 +1633,15 @@ struct GhosttyTerminalSurfaceProtocolTests {
         for byte in data { surface.receiveReplay(Data([byte])) }
         try #require(session.waitForPendingOutput())
         #expect(surface.plainText().contains("界"))
+        #expect(view.performBindingAction("increase_font_size:1"))
+        let zoomed = try #require(view.fontSize)
+        let resizeDeadline = ContinuousClock.now + .seconds(5)
+        while !surface.plainText().contains("界"), ContinuousClock.now < resizeDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        }
+        #expect(surface.plainText().contains("界"))
         surface.applyTheme(.defaultLight)
+        #expect(view.fontSize == zoomed)
         #expect(surface.configurationIssue == nil)
         surface.feed(Data("\u{1b}[?1049h\u{1b}[2J\u{1b}[Hediting".utf8))
         try #require(session.waitForPendingOutput())

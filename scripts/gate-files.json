@@ -10,6 +10,7 @@
     { "path": "scripts/gate-changes.mjs", "why": "the script that reads this list and the trailers" },
     { "path": "scripts/guard-checks.mjs", "why": "the deterministic source guards run from the base revision" },
     { "path": ".github/workflows/**", "why": "what CI runs, and how" },
+    { "path": "src/companion/phone-complete.test.ts", "why": "phone handoff guard and reviewed exceptions" },
     { "path": "src/ci-workflow.test.ts", "why": "holds the workflows to the release's check lists" },
     { "path": "src/release.ts", "why": "the checks a release waits for and the ones it leaves out (the whole file)" },
     { "path": "src/release-files.ts", "why": "when a release may skip the Mac build and shards" },

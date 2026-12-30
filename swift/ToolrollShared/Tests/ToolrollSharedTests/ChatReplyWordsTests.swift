@@ -87,3 +87,72 @@ import ToolrollShared
     let onlyFailed = [LeadWorkCall(id: "c4", label: "Had trouble reading a task", state: "failed", reason: "Not found")]
     #expect(!ChatReplyWords.workGroupIsExpandable(summary: "Read something", calls: onlyFailed))
 }
+
+@Test func leadTaskMentionsFollowVisibleReplyOrder() throws {
+    let cards = #"""
+    [
+        {"id":90,"kind":"task","state":"confirmed","label":"Refunds","taskHeadline":"Needs you","lines":[],"links":[],"data":false,"dismissable":false},
+        {"id":11,"kind":"control","state":"pending","label":"Orders","taskHeadline":"Working","lines":[],"links":[],"data":false,"dismissable":false},
+        {"id":12,"kind":"control","state":"pending","label":"Refunds","taskHeadline":"Needs you","lines":[],"links":[],"data":false,"dismissable":false,
+         "taskNeed":{"sentence":"Round each item?","action":"Answer the question"}},
+        {"id":13,"kind":"control","state":"pending","label":"Receipts","taskHeadline":"Needs you","lines":[],"links":[],"data":false,"dismissable":false}
+    ]
+    """#
+    let decoded = try JSONDecoder().decode([LeadChatCard].self, from: Data(cards.utf8))
+    let items = decoded.map { LeadTaskMention(id: $0.id, task: $0.label, title: $0.label, headline: $0.taskHeadline ?? "", need: $0.taskNeed) }
+    let newest = LeadTaskMention.newest(items)
+    #expect(!items[0].needsAttention(in: newest))
+    #expect(items[2].needsAttention(in: newest))
+    #expect(LeadTaskMention.ordered(items, newest: newest).map(\.id) == [12, 13, 90, 11])
+    #expect(items[2].spokenLabel == "Needs you, Refunds, Round each item?")
+    #expect(items[2].action == "Answer the question")
+    #expect(items[3].spokenLabel == "Needs you, Receipts")
+    #expect(items[3].action == "Review")
+    let order = LeadTaskMention.ordered(items, newest: newest).map(\.id)
+    let quiet = LeadTaskMention(id: 12, task: "Refunds", title: "Refunds", headline: "Building", need: nil)
+    let refreshed = [items[0], items[1], quiet, items[3]]
+    let kept = LeadTaskMention.ordered(refreshed, newest: newest, keeping: order)
+    #expect(kept.map(\.id) == order)
+    #expect(kept.first?.spokenLabel == "Building, Refunds")
+    let file = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../test/fixtures/lead-needs.json")
+    let routes = try JSONDecoder().decode([String: [String]].self, from: Data(contentsOf: file))
+    let screens: [String: LeadTaskMention.Destination] = [
+        "sign-in": .signIn, "select-agent": .agents, "start-worker": .builders, "waiting": .waiting,
+        "inspect-decisions": .questions, "answer-decision": .question(77), "inspect-findings": .finding(7),
+        "open-result": .result(8), "approve-scope": .task, "inspect-task": .task,
+        "recheck-stopped": .page("/t/t#recheck-stopped"), "inspect-hold": .page("/t/t#holds"),
+        "unhold": .page("/t/t#task-actions"), "place-task": .page("/t/t"), "write-scope": .page("/t/t#scope"),
+        "repair-dependency": .page("/t/t#run-status"), "repair-capability": .page("/t/t"), "reconcile-run": .page("/r/8"),
+        "retry-task": .page("/t/t"), "task-page": .page("/t/t")
+    ]
+    func mention(_ need: LeadTaskNeed?, _ href: String, phone: Bool) -> LeadTaskMention {
+        LeadTaskMention(id: 1, task: "t", title: "Refunds", headline: "Needs you", need: need, href: href,
+                        tab: href.hasSuffix("/diff") ? "diff" : nil, phone: phone)
+    }
+    for (key, pair) in routes {
+        try #require(pair.count == 2)
+        for (index, code) in pair.enumerated() {
+            let phone = index == 1
+            let need = LeadTaskNeed(sentence: "Waiting for a decision.", action: code == "waiting" ? "" : "Review",
+                                    destination: code, run: 8, decision: 77, finding: 7)
+            let target = try #require(screens[code])
+            for href in ["/t/t?run=5", "/t/t#findings", "/t/t/diff"] {
+                let item = mention(need, href, phone: phone)
+                #expect(item.destination == target, "Incorrect destination for \(key)")
+                #expect(item.showsAction == (code != "waiting"))
+                if !item.showsAction {
+                    #expect(item.action == "Open task")
+                    #expect(item.spokenLabel == "Needs you, Refunds, Waiting for a decision.")
+                }
+                if phone && key == "sign-in" { #expect(item.action == "Check again") }
+            }
+        }
+    }
+    for phone in [true, false] {
+        #expect(mention(nil, "/t/t?run=5", phone: phone).destination == .record(5))
+        #expect(mention(nil, "/t/t#findings", phone: phone).destination == .finding(nil))
+        #expect(mention(nil, "/t/t/diff", phone: phone).destination == .diff(nil))
+        let legacy = LeadTaskNeed(sentence: "Round each item?", action: "Answer")
+        #expect(mention(legacy, "/t/t?run=5", phone: phone).destination == .task)
+    }
+}

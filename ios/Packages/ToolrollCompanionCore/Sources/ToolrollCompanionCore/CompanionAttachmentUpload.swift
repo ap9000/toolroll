@@ -456,7 +456,7 @@ public final class AttachmentReads {
         }
         return await withTaskCancellationHandler {
             let result = await flight.task.value
-            return Task.isCancelled ? nil : result
+            return Task.isCancelled || flight.task.isCancelled ? nil : result
         } onCancel: {
             Task { @MainActor in
                 guard self.flights[key]?.id == flight.id else { return }
@@ -467,6 +467,10 @@ public final class AttachmentReads {
                 }
             }
         }
+    }
+
+    public func cancel(_ key: String) {
+        flights.removeValue(forKey: key)?.task.cancel()
     }
 
     public func cancelAll() {

@@ -58,6 +58,7 @@ import { writeOrWait } from "./busy-retry.js";
 import { cardTaskArchived } from "./task-archive.js";
 import { replyInChannel } from "./chat-inbox.js";
 import { recordSent, threadOf } from "./flow-replies.js";
+import { hiddenText, HIDDEN_QUESTION } from "./helper-question.js";
 import { ASKED, subagentReady, subagentTurn, type SubagentOutcome } from "./subagent-work.js";
 import type { TurnRunner } from "./subagents.js";
 import type { ToolLister } from "./subagent-tools.js";
@@ -314,8 +315,10 @@ async function subagentStep(store: Store, flow: FlowRow, definition: FlowDefinit
     outcome = { state: "retry", said: whyNot(error, "It couldn't take its turn.") };
   }
   const ended = clock();
-  const kept = { log: outcome.log === undefined ? null : keptLog(outcome.log), durationMs: ended.getTime() - now.getTime(), ...(outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
-  const came = outcome;
+  const hidden = hiddenText(outcome.said, outcome.log, outcome.decisionJson);
+  const kept = { log: hidden ? HIDDEN_QUESTION : outcome.log === undefined ? null : keptLog(outcome.log),
+    durationMs: ended.getTime() - now.getTime(), ...(hidden || outcome.decisionJson === undefined ? {} : { decisionJson: outcome.decisionJson }) };
+  const came = hidden ? { ...outcome, said: HIDDEN_QUESTION } : outcome;
   const again = await writeOrWait(store, () => store.transact((): string | null => {
     let outcome = came;
     if (outcome.state === "retry") {

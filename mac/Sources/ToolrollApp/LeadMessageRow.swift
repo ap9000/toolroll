@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
-import struct ToolrollSharedUI.LeadInformationView
+import ToolrollSharedUI
+import struct ToolrollShared.LeadTaskMention
 import enum ToolrollShared.ChatReplyWords
 import enum ToolrollShared.RelativeTime
 
@@ -99,10 +100,6 @@ private struct LocalAttachmentThumbnail: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(inkColor.opacity(0.22), lineWidth: 1)
-        )
         .onAppear {
             if nsImage == nil, FileManager.default.fileExists(atPath: item.path) {
                 nsImage = NSImage(contentsOfFile: item.path)
@@ -114,6 +111,7 @@ private struct LocalAttachmentThumbnail: View {
 struct LocalAttachmentLightbox: View {
     let images: [ParsedMessageAttachment]
     @State private var currentIndex: Int
+    @FocusState private var lightboxFocused: Bool
     @Environment(\.dismiss) private var dismiss
 
     init(images: [ParsedMessageAttachment], initialIndex: Int) {
@@ -152,6 +150,7 @@ struct LocalAttachmentLightbox: View {
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(currentIndex == 0)
+                    .accessibilityLabel("Previous image")
 
                     Button { step(1) } label: {
                         Image(systemName: "chevron.right")
@@ -159,10 +158,11 @@ struct LocalAttachmentLightbox: View {
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                     .disabled(currentIndex >= images.count - 1)
+                    .accessibilityLabel("Next image")
                 }
                 Button("Close") { dismiss() }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                    .keyboardShortcut(.escape, modifiers: [])
+                    .keyboardShortcut(.cancelAction)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
@@ -187,6 +187,11 @@ struct LocalAttachmentLightbox: View {
         .frame(minWidth: 640, idealWidth: 820, minHeight: 460, idealHeight: 580)
         .background(ToolrollPalette.ground)
         .focusable()
+        .focused($lightboxFocused)
+        .focusEffectDisabled()
+        .onAppear {
+            lightboxFocused = true
+        }
         .onKeyPress(.leftArrow) {
             step(-1)
             return .handled
@@ -287,6 +292,15 @@ struct LeadOperatorBubble: View {
     }
 }
 
+extension LeadChatCard {
+    var taskMention: LeadTaskMention? {
+        guard !data, let headline = taskHeadline, state == "confirmed" || (kind == "control" && state == "pending"),
+              let link = links.first(where: { $0.task != nil }), let task = link.task, !task.isEmpty else { return nil }
+        let title = taskCurrent == nil && taskNeed == nil && ["task", "task_action"].contains(kind) ? lines.first ?? label : label
+        return LeadTaskMention(id: id, task: taskCurrent ?? task, title: title, headline: headline, need: taskNeed, href: link.href, tab: link.tab)
+    }
+}
+
 struct LeadMessageRow: View {
     let message: LeadMessage
     let memory: LeadThreadMemory
@@ -304,7 +318,9 @@ struct LeadMessageRow: View {
     var onConfirmProposal: ((LeadChatCard) -> Void)? = nil
     var onDismissProposal: ((LeadChatCard) -> Void)? = nil
     var onOpenLink: ((LeadChatLink) -> Void)? = nil
+    var onOpenTask: ((LeadTaskMention, Bool) -> Void)? = nil
     var askedAt: String? = nil
+    @Environment(\.newestLeadTasks) private var newest
 
     @State private var previewGallery: LocalImageGallerySelection? = nil
     @State private var detailsOpen = false
@@ -319,10 +335,10 @@ struct LeadMessageRow: View {
     private var sentAt: Date? { RelativeTime.date(message.at) }
 
     var body: some View {
-        if let fold = message.work?.fold {
+        if let fold = message.work?.fold, message.cards.isEmpty {
             foldedUpdate(fold)
         } else if message.earlierUpdate == true, !memory.seen.contains(message.id) {
-            DisclosureGroup("Earlier updates") { content }
+            DisclosureGroup("Earlier updates", isExpanded: memory.isOpen("earlier/\(message.id)")) { content }
                 .font(.callout)
         } else {
             content.onAppear {
@@ -344,7 +360,7 @@ struct LeadMessageRow: View {
     }
 
     @ViewBuilder private var cardsAndQuestion: some View {
-        ForEach(message.cards) { card in
+        ForEach(message.cards.filter { $0.taskMention == nil }) { card in
             if let view = card.card {
                 LeadInformationView(card: view) { button in
                     let link = card.links.first { $0.href == button.path }
@@ -354,17 +370,23 @@ struct LeadMessageRow: View {
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             } else if card.workflow == true, card.state == "pending", let workflowLabel {
                 workflowLabel(card)
-            } else if card.kind == "control", let headline = card.taskHeadline, let link = card.links.first {
-                Button { onOpenLink?(link) } label: {
-                    HStack(spacing: 12) {
-                        Text(verbatim: card.label).fontWeight(.medium).multilineTextAlignment(.leading)
-                        Spacer(minLength: 0)
-                        Text(verbatim: headline).foregroundStyle(.secondary).fixedSize()
-                    }
-                    .padding(.horizontal, 14).frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityHint("Open task")
             } else {
                 leadCardView(card)
+            }
+        }
+        let mentions = message.cards.compactMap(\.taskMention)
+        if !mentions.isEmpty {
+            LeadTaskRows(mentions, open: { item, prominent in
+                if let onOpenTask {
+                    onOpenTask(item, prominent)
+                } else if let link = message.cards.first(where: { $0.id == item.id })?.links.first(where: { $0.task == item.task }) {
+                    onOpenLink?(link)
+                }
+            }) { _ in EmptyView() }
+            .background {
+                if mentions.count > 1 || mentions.first?.needsAttention(in: newest) == true {
+                    RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous).fill(ToolrollPalette.raised)
+                }
             }
         }
 
@@ -474,6 +496,7 @@ struct LeadMessageRow: View {
         let isConfirmPrimary = card.primary?.kind == "confirm"
         let isApprovalPending = isPending && isConfirmPrimary
         let showPrimary = isPending && card.primary != nil
+        let details = card.lines.dropFirst(isApprovalPending && card.lines.first == card.label ? 1 : 0)
         let filteredLinks: [LeadChatLink] = card.links.filter { link in
             guard showPrimary, let primary = card.primary else { return true }
             if let primaryHref = primary.href, !primaryHref.isEmpty, link.href == primaryHref {
@@ -486,9 +509,10 @@ struct LeadMessageRow: View {
         }
 
         return VStack(alignment: .leading, spacing: 8) {
+            if isApprovalPending { LeadNeedHeading() }
             HStack(spacing: 7) {
-                if !card.data && !(card.taskHeadline != nil && (card.kind == "control" || isConfirmed)) {
-                    StatusGlyph(tone: cardTone(state: card.state, isApprovalPending: isApprovalPending))
+                if !card.data && !isApprovalPending && !(card.taskHeadline != nil && (card.kind == "control" || isConfirmed)) {
+                    StatusGlyph(tone: cardTone(state: card.state))
                 }
                 Text(card.label.isEmpty ? card.kind.capitalized : card.label)
                     .font(.system(size: 12, weight: .semibold))
@@ -503,9 +527,9 @@ struct LeadMessageRow: View {
                 }
             }
 
-            if !card.lines.isEmpty {
+            if !details.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(card.lines.enumerated()), id: \.offset) { idx, line in
+                    ForEach(Array(details.enumerated()), id: \.offset) { idx, line in
                         Text(line)
                             .font(.system(size: idx == 0 ? 13 : 12, weight: idx == 0 ? .medium : .regular))
                             .foregroundStyle(idx == 0 ? ToolrollPalette.ink : ToolrollPalette.muted)
@@ -635,9 +659,8 @@ struct LeadMessageRow: View {
         .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
     }
 
-    private func cardTone(state: String, isApprovalPending: Bool) -> TaskStatusTone {
+    private func cardTone(state: String) -> TaskStatusTone {
         switch state {
-        case "pending" where isApprovalPending: .needs
         case "confirmed": .finished
         case "refused": .failed
         default: .unknown

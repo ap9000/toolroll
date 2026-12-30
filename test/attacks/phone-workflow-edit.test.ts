@@ -114,11 +114,11 @@ test("a phone cannot borrow another project or hide restricted settings in the d
     expect(() => preview(edit)).toThrow();
   }
   const id = create(repo, { kind: "check", script: "inspect" });
-  expect(open(String(id)).readOnly).toMatch(/Mac/);
+  expect(open(String(id)).readOnly).toBe("This workflow needs a full review.");
   expect(() => preview({ ...input, id: String(id) })).toThrow();
   const delivery = create(repo, { kind: "inbox" });
   expect(addFlowTriggerTo(store, store.getFlow(delivery)!, { kind: "webhook" }, "sam", now, tmpdir(), { widening: "proved" }).ok).toBe(true);
-  expect(open(String(delivery)).readOnly).toMatch(/Mac/);
+  expect(open(String(delivery)).readOnly).toBe("This workflow needs a full review.");
   expect(() => preview({ ...input, id: String(delivery) })).toThrow();
   expect(store.listFlows([repo]).every(f => f.revision === 1)).toBe(true);
 });
@@ -156,7 +156,7 @@ test.each(disguises)("a phone neither opens nor saves a step holding %s", (_name
     // Saved on a computer: the phone sees that it is there, and nothing it holds.
     const id = store.createFlow({ repo, name: "Send orders", by: "sam", definitionJson: JSON.stringify({ version: 1, start: saved.start, stages }) }, now);
     const shown = open(String(id));
-    expect(shown.readOnly).toMatch(/Mac/);
+    expect(shown.readOnly).toBe("This workflow needs a full review.");
     expect(JSON.stringify(shown)).not.toContain(hidden);
     const input = selection(saved);
     for (const workflow of [
@@ -164,7 +164,7 @@ test.each(disguises)("a phone neither opens nor saves a step holding %s", (_name
       { ...input, id: String(id) }, // written over a workflow that holds it
     ]) {
       const said = refusal(() => actions.workflowPreview(phone, { workflow }));
-      expect(said).toMatch(/Mac/);
+      expect(said).toBe("This workflow needs a full review.");
       expect(said).not.toContain(hidden);
     }
   }
@@ -177,7 +177,7 @@ test("a phone can't save a sensitive key inside a setting, or a workflow too dee
   for (const extra of [{ login: { password: hidden } }, { login: { "\u202epassword": hidden } }, deep]) {
     const workflow = structuredClone(input);
     Object.assign(workflow.edit.stages.find(step => step.id === "build")!, { extra });
-    expect(() => actions.workflowPreview(phone, { workflow })).toThrow(/Mac/);
+    expect(() => actions.workflowPreview(phone, { workflow })).toThrow("This workflow needs a full review.");
   }
   // Ordinary words about signing in are still work a phone can ask for.
   const plain = structuredClone(input);
@@ -347,7 +347,7 @@ test("only a full session can save and a changed drawing ends both kinds of appr
   store.handle.prepare(`INSERT INTO flow_unattended_grant (flow, repo, flow_revision, terms_json, digest, signed_by, signed_at, absolute_expiry)
     VALUES (?, ?, 1, '{}', ?, 'sam', ?, ?)`).run(id, repo, "b".repeat(64), now.toISOString(), "2027-01-01T00:00:00Z");
   const end = () => store.handle.prepare("SELECT revoke_reason FROM flow_unattended_grant WHERE flow=?").get(id)?.["revoke_reason"];
-  expect(open(String(id)).readOnly).toMatch(/Mac/);
+  expect(open(String(id)).readOnly).toBe("This workflow needs a full review.");
   expect(() => actions.workflowPreview(phone, { workflow: input })).toThrow();
   expect(matchRoute("POST", path)?.callers).toEqual(["cookie"]);
   for (const caller of ["lead", "bearer"]) expect((await consoleCall(caller, path, input)).status).toBe(403);
@@ -632,7 +632,7 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   const id = upkeep({ script: true });
   expect(addFlowTriggerTo(store, store.getFlow(id)!, { kind: "schedule", schedule: "weekly:1:09:00", title: "Ring the vault desk", description: "Ask for Priya" }, "sam", now, null).ok).toBe(true);
   const shown = open(String(id));
-  expect(shown).toMatchObject({ readOnly: expect.stringMatching(/Mac/) as string, kinds: [], intent: {
+  expect(shown).toMatchObject({ readOnly: "This workflow needs a full review.", kinds: [], intent: {
     brief: "Every Monday at 9:00 UTC, this looks into it, builds the change, opens a pull request and more. It goes on to “Tell the desk” once checks pass, without waiting for a merge, with Depth set to Quick.",
     when: { editable: false, pausable: true, said: "Change this on your Mac." }, approval: { editable: false } } });
   expect(shown.intent!.steps.map(step => [step.title, step.name, step.symbol])).toContainEqual(["Tell the desk", "Run a script", "gearshape.fill"]);
@@ -648,7 +648,7 @@ test("a workflow whose settings stay on the Mac shows what it is for, takes flip
   await actions.workflowChange(phone, phoneParams("workflow.change", { phoneAct }));
   expect(intentOf(id).brief).toContain("with Security audit on and Depth set to Quick");
   const { revision, intent } = open(String(id));
-  for (const change of [{ act: "schedule", schedule: "daily:09:00" }, { act: "merge" }]) expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change } })).toThrow(/Mac/);
+  for (const change of [{ act: "schedule", schedule: "daily:09:00" }, { act: "merge" }]) expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(id), revision, stamp: intent!.stamp, change } })).toThrow("This workflow needs a full review.");
   expect(await tap({ id: String(id), revision, act: "pause", stamp: intent!.stamp })).toMatchObject({ intent: { when: { label: "When you start it", paused: true } } });
 });
 
@@ -674,7 +674,7 @@ test("leaving merging to a person is a tap only while nothing runs after the pul
   const desk = upkeep({ merge: true, script: true }), shown = open(String(desk)), stamp = shown.intent!.stamp;
   expect(shown).toMatchObject({ kinds: [], intent: { approval: { editable: false, after: "“Tell the desk”" } } });
   await expect(tap({ id: String(desk), revision: 1, act: "wait-to-merge", stamp })).rejects.toThrow(/without a merge/);
-  expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(desk), revision: 1, stamp, change: { act: "wait-to-merge" } } })).toThrow(/Mac/);
+  expect(() => actions.workflowPreview(phone, { workflow: { project, id: String(desk), revision: 1, stamp, change: { act: "wait-to-merge" } } })).toThrow("This workflow needs a full review.");
   expect(store.getFlow(desk)!.definitionJson).toContain('"merge":"squash"');
 });
 

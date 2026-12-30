@@ -58,6 +58,7 @@ public final class MacSession {
     /// This Mac's keys for task controls and card acts (answer, unhold, retry, steer, stop, card confirm): a request
     /// kept for a retry here is only ever re-sent to this Mac.
     public let workKeys = ActionKeyLedger<WorkAction>()
+    public let submissions = SignedSubmissions()
     /// This Mac's approvals window may be open: the lock is sent over this session at the next chance. A new session
     /// starts owing one: this process can't know whether the last one left a window open (killed or crashed before its
     /// leave-time lock), so its first contact with the Mac closes it. An unlock asks after that lock, never before.

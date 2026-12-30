@@ -1,5 +1,7 @@
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
+import struct ToolrollShared.LeadTaskMention
 
 struct LeadConversationMenu: View {
     @Bindable var store: WorkbenchStore
@@ -80,11 +82,13 @@ struct PastLeadConversationView: View {
                                 account: store.activeProfile.account,
                                 leadName: chat.leadName,
                                 wide: true,
-                                onOpenLink: { link in Task { await store.openLeadLink(link) } }
+                                onOpenLink: { link in Task { await store.openLeadLink(link) } },
+                                onOpenTask: { item, active in store.act { await store.openLeadTask(item, active: active) } }
                             )
                         }
                         Color.clear.frame(height: 1).id("past-bottom")
                     }
+                    .environment(\.newestLeadTasks, memory.newestTasks(visible))
                     .padding(.horizontal, 28)
                     .padding(.top, 20)
                     .padding(.bottom, 18)

@@ -1,5 +1,30 @@
 import XCTest
 
+@MainActor
+struct CountedTaps {
+    let app: XCUIApplication
+    private(set) var count = 0
+
+    func checkScreen() {
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Open on your Mac")).firstMatch.exists)
+    }
+
+    mutating func typeTitle(_ title: String, in field: XCUIElement) {
+        if !field.wait(for: \.hasFocus, toEqual: true, timeout: 5) { tap(field) }
+        XCTAssertTrue(field.hasFocus)
+        app.typeText(title)
+        XCTAssertEqual(field.value as? String, title)
+    }
+
+    mutating func tap(_ target: XCUIElement) {
+        XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        XCTAssertTrue(target.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+        checkScreen()
+        count += 1
+        target.tap()
+    }
+}
+
 /// What every journey shares: launching the app with its DEBUG test hooks, waiting for words on screen, and keeping a
 /// screenshot (and the accessibility tree) of each step. `E2E_OUT` (from `TEST_RUNNER_E2E_OUT`) names a folder on this
 /// Mac to write them to as well; the result bundle keeps them either way.
@@ -157,7 +182,7 @@ class JourneyCase: XCTestCase {
     /// lead's settings). The title is the bar's one button that isn't a toolbar control.
     /// `expect`: an item the open menu shows (iOS 26 lists some menu items as buttons, not menu items).
     func openTitleMenu(expect: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
-        let toolbar = ["Activity", "Conversations", "More", "Settings", "Back", "Done", "Cancel", "Open on your Mac"]
+        let toolbar = ["Activity", "Conversations", "More", "Settings", "Back", "Done", "Cancel"]
         let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
         // A title menu opened through accessibility sometimes needs a press rather than a tap.

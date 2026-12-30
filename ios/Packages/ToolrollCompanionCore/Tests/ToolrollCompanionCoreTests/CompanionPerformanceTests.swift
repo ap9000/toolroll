@@ -434,6 +434,134 @@ struct LiveWatchFeedBuilderTests {
         #expect(helper.groups == expectedSub)
     }
 
+    @Test("Scrolling holds both logs until idle or an urgent record and preserves arrival order")
+    @MainActor
+    func liveWatchDelivery() {
+        let gate = ScrollPauseGate(scope: "studio")
+        var announced: [LiveRecord] = []
+        let watch = LiveWatchStreamBuffer { announced.append($0) }
+        watch.start(run: 41, gate: gate, scope: gate.scope)
+        let first = LiveRecord(kind: .say, text: ["Opening the project"])
+        let helper = LiveRecord(kind: .say, text: ["Reading the plan"], stream: 3)
+        let progress = LiveRecord(kind: .say, text: ["Checking the changes"])
+        let question = LiveRecord(kind: .you, text: ["Keep the screenshots?"])
+        watch.replace(main: [first], sub: [])
+        let initialID = watch.output.id
+        let offset = watch.output.offset
+
+        gate.setScrolling(true, surface: "live")
+        let changed = triggersObservation({
+            (watch.feed.lastEntryId, watch.helpers.groups, watch.output.offset)
+        }) {
+            watch.append(helper, file: .sub)
+            watch.append(progress, file: .main)
+            watch.append(progress, file: .main)
+        }
+        #expect(!changed)
+        #expect(announced.isEmpty)
+        #expect(gate.pendingCount == 1)
+
+        watch.append(question, file: .main)
+        #expect(gate.isScrolling)
+        #expect(gate.pendingCount == 0)
+        #expect(watch.feed.blocks == LiveWatchFeedBuilder.buildBlocks(from: [
+            LiveWatchEntry(id: 0, record: first),
+            LiveWatchEntry(id: 2, record: progress),
+            LiveWatchEntry(id: 3, record: progress),
+            LiveWatchEntry(id: 4, record: question)
+        ]))
+        #expect(watch.helpers.groups == LiveWatchHelperBuilder.buildHelperGroups(from: [
+            LiveWatchEntry(id: 1, record: helper)
+        ]))
+        #expect(watch.output.id == initialID)
+        #expect(watch.output.replay(after: offset) == WatchOutput([progress, progress, question]).replay(after: 0))
+        #expect(announced == [progress, progress, question])
+
+        let end = LiveRecord(kind: .end, ok: false, stream: 3)
+        watch.append(progress, file: .main)
+        watch.append(end, file: .sub)
+        #expect(watch.helpers.groups.first?.status == .failed)
+        #expect(watch.feed.recordCount == 5)
+        #expect(gate.pendingCount == 0)
+
+        let next = LiveRecord(kind: .say, text: ["Saving the report"])
+        watch.append(next, file: .main)
+        #expect(watch.feed.recordCount == 5)
+        gate.setScrolling(false, surface: "live")
+        #expect(watch.feed.recordCount == 6)
+        #expect(watch.output.replay(after: offset) == WatchOutput([progress, progress, question, progress, next]).replay(after: 0))
+
+        watch.setDragging(true)
+        watch.append(progress, file: .main)
+        #expect(watch.feed.recordCount == 6)
+        watch.setDragging(false)
+        #expect(watch.feed.recordCount == 7)
+        let over = LiveRecord(kind: .over, ok: true)
+        gate.setScrolling(true, surface: "live")
+        watch.append(next, file: .main)
+        watch.append(over, file: .main)
+        #expect(watch.feed.recordCount == 9)
+        watch.finish { Issue.record("The end record already announced completion") }
+        gate.setScrolling(false, surface: "live")
+        #expect(announced == [progress, progress, question, progress, next, progress, next, over])
+        #expect(watch.output.offset == 9)
+    }
+
+    @Test("Replacement windows, cancellation and a new watch cannot replay a stale backlog")
+    @MainActor
+    func liveWatchLifetime() {
+        let gate = ScrollPauseGate(scope: "studio")
+        let watch = LiveWatchStreamBuffer()
+        watch.start(run: 41, gate: gate, scope: gate.scope)
+        gate.setScrolling(true, surface: "live")
+        let old = LiveRecord(kind: .say, text: ["Earlier changes"])
+        let main = LiveRecord(kind: .say, text: ["Reviewing the diff"])
+        let sub = LiveRecord(kind: .say, text: ["Reviewing tests"], stream: 1)
+        watch.append(old, file: .main)
+        watch.append(sub, file: .sub)
+        watch.replace(main: [main])
+        #expect(watch.output.replay(after: 0) == WatchOutput([main]).replay(after: 0))
+        #expect(watch.helpers.recordCount == 1)
+
+        let id = watch.output.id
+        watch.append(main, file: .main)
+        watch.append(sub, file: .sub)
+        watch.replace(sub: [])
+        #expect(watch.helpers.groups.isEmpty)
+        #expect(watch.output.id == id)
+        #expect(watch.output.offset == 2)
+        watch.append(old, file: .main)
+        watch.append(sub, file: .sub)
+        watch.replace(main: [main], sub: [])
+        #expect(watch.output.id != id)
+        #expect(watch.output.offset == 1)
+        #expect(watch.helpers.groups.isEmpty)
+
+        watch.append(old, file: .main)
+        watch.append(sub, file: .sub)
+        watch.stop()
+        watch.append(.init(kind: .over), file: .main)
+        #expect(gate.pendingCount == 0)
+        #expect(watch.output.offset == 1)
+        watch.start(run: 42, gate: gate, scope: gate.scope)
+        watch.replace(main: [])
+        watch.append(main, file: .main)
+        var finished = false
+        watch.finish { finished = true }
+        #expect(finished)
+        #expect(watch.output.replay(after: 0) == WatchOutput([main]).replay(after: 0))
+        #expect(watch.helpers.groups.isEmpty)
+        #expect(gate.pendingCount == 0)
+
+        watch.start(run: 43, gate: gate, scope: gate.scope)
+        watch.replace(main: [])
+        watch.append(old, file: .main)
+        gate.reset(scope: "other", clearSurfaces: true)
+        watch.append(.init(kind: .over), file: .main)
+        watch.flush()
+        #expect(watch.output.offset == 0)
+    }
+
     @Test("LiveWatchPendingBuffer bounds scroll queues at 500 and emits explicit cut records on drain")
     func pendingBufferBoundsQueuesAndRecordsDrops() {
         var buffer = LiveWatchPendingBuffer(limit: LiveWatchFeedBuilder.defaultKeep)
@@ -1088,6 +1216,7 @@ struct CompanionOrderingAndSafetyTests {
     }
 
     @Test("Skipped-records note survives draining a full 500-record window in both main and helper builders")
+    @MainActor
     func skippedRecordsNoteSurvivesFullWindow() {
         var buffer = LiveWatchPendingBuffer(limit: LiveWatchFeedBuilder.defaultKeep)
         for i in 0..<700 {
@@ -1114,6 +1243,34 @@ struct CompanionOrderingAndSafetyTests {
             return false
         } == true
         #expect(helperHasSkip, "Helper skipped-records banner must survive draining 500 retained records")
+
+        let gate = ScrollPauseGate()
+        let watch = LiveWatchStreamBuffer()
+        watch.start(run: 41, gate: gate, scope: gate.scope)
+        watch.replace(main: [.init(kind: .say, text: ["Starting"])], sub: [])
+        let before = watch.output.offset
+        gate.setScrolling(true, surface: "live")
+        for i in 0..<700 {
+            watch.append(.init(kind: .say, text: ["main \(i)"]), file: .main)
+            watch.append(.init(kind: .say, text: ["helper \(i)"], stream: i % 2), file: .sub)
+        }
+        #expect(watch.feed.recordCount == 1)
+        #expect(watch.helpers.recordCount == 0)
+        gate.setScrolling(false, surface: "live")
+        #expect(watch.feed.recordCount == 500)
+        #expect(watch.feed.skippedBeforeWindow == 200)
+        #expect(watch.helpers.recordCount == 500)
+        #expect(watch.helpers.groups.count == 2)
+        for group in watch.helpers.groups {
+            #expect(group.blocks.count == 251)
+            #expect(group.blocks.first?.id == "note-\(LiveWatchFeedBuilder.skippedNoteId)")
+            if case .note(let note)? = group.blocks.first { #expect(note.text.contains("100")) }
+        }
+        let replay = String(decoding: watch.output.replay(after: before), as: UTF8.self)
+        let lines = replay.components(separatedBy: "\r\n")
+        #expect(lines.first?.contains("200") == true)
+        #expect(Array(lines.dropFirst().dropLast()) == (200..<700).map { "main \($0)" })
+        #expect(watch.output.replay(after: watch.output.offset).isEmpty)
     }
 
     @Test("Task-page scroll bench emits task-room events and mutates shown review task non-urgently")

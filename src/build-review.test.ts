@@ -1,3 +1,11 @@
+import { checkEngineResponse, liveSessionWindowSchema } from "./contracts/engine-api.js";
+import { runActivityOf } from "./task-activity.js";
+import { agentsLiveOf } from "./agents-live.js";
+import { stepCardsOf } from "./engine-reads.js";
+import { setLiveCommands } from "./live-detail.js";
+import { liveLogPath, liveDir } from "./live.js";
+import { readMainWindow } from "./live-main-read.js";
+import { liveWindowOf } from "./engine-service.js";
 import { childHosts } from "../test/child-host.js";
 import * as gateway from "./invoke.js";
 import * as hosts from "./run-host.js";
@@ -19,7 +27,7 @@ import { SettingsAreaPageView } from "./browser/views/settings-pages-view.js";
 import { buildChecksSections } from "./server/settings.js";
 import { execFileSync } from "node:child_process";
 import { HANDOFF_HOLD } from "./checkout-hold.js";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -27,17 +35,19 @@ import { CONTROL_WRITER_WAIT_MS, openStore, type Store } from "./store.js";
 import { awaitWriter, writerRecentlyBusy } from "./loop-yield.js";
 import { addApprover, approve, propose } from "./scope.js";
 import { readDisplayArtifact, readVerifiedArtifact, storeEvidence } from "./evidence.js";
-import { buildReviewLines } from "./review-switch.js";
+import { reviewPartOf, buildReviewLines } from "./review-switch.js";
 import { backfillReviewFindings, attachFindings, candidateReviewStanding, closeFinding, findingsOfTask, saveFindingAnswer, sendFinding, settleFindingAnswers } from "./findings.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { maybeRequestAutoReview } from "./dispose.js";
 import { captureReviewContext, sealedReviewContext } from "./review-context.js";
-import { reviewBrief, adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
+import { builtInReadTools } from "./review-broker.js";
+import { createRunReviewCheckTool } from "./review-checks.js";
+import { canRetryBuildReview, retryBuildReview, reviewBrief, reviewLimitRecorder, adoptReviewHost, buildReviewOf, buildReviewPass, fileReviewFollowUp, revisionNoteOf, splitReviewDiff, startReviewSlots, type BuildReviewReport } from "./build-review.js";
 import { handoffBytes } from "../test/handoff-fixture.js";
 import { createRunHostDir, runHostExitPath, writeRunHostRecord, writeRunHostSpec, type RunHostExitRecord, type RunHostRecord } from "./run-host.js";
 import { parseBuildFindings, type BuildFinding } from "./reviewer.js";
 import { assignmentOf } from "./assignment.js";
-import { register } from "./runner.js";
+import { DEFAULT_LIVENESS_MS, register } from "./runner.js";
 import { runOperate } from "./operate.js";
 import { presetTerms, modeTermsJson, modeDigestOf, modeWords } from "./modes.js";
 import { createDecisionServer } from "./serve.js";
@@ -966,6 +976,25 @@ describe("MEDIUM and LOW never block (c3)", () => {
   });
 });
 
+test("a resumed review counts only distinct completed parts from this input", () => {
+  fileTask("repeat");
+  const id = finishedBuild("repeat");
+  let sequence = 0;
+  const part = (capture: string) => storeEvidence(store, root, id, capture.endsWith(".json") ? "structured-output" : "terminal-diff",
+    "attempt-" + ++sequence, Buffer.from(capture), capture, now(), { captureStatus: "ok" });
+  part("review-part-0001.patch");
+  part("review-part-0001.patch");
+  part("review-part-0002.patch");
+  part("review-part-0003.patch");
+  part("review-part-result-0001.json");
+  part("review-part-result-0001.json");
+  part("review-part-result-0099.json");
+  expect(reviewPartOf(store, id)).toBe("part 2 of 3");
+  part("review-part-result-0002.json");
+  part("review-part-result-0003.json");
+  expect(reviewPartOf(store, id)).toBe("part 3 of 3");
+});
+
 describe("a failed review never blocks (c4)", () => {
   test("transport loss preserves the review checkout until the live reviewer stops", async () => {
     fileTask("work");
@@ -1035,6 +1064,21 @@ describe("a failed review never blocks (c4)", () => {
     const admitted = store.admitReview(request.id, { runner: "builder-1", token: "tok-builder-1", provider: "claude", model: "opus" }, now());
     if (!admitted.ok) throw new Error(admitted.reason);
     store.handle.prepare("UPDATE build_review SET reviewer_run = ? WHERE run = ?").run(admitted.reviewerRunId, run);
+    const id = admitted.reviewerRunId;
+    const access = { principal: "operator" as const, repos: [REPO] };
+    const read = (time: Date) => stepCardsOf({ store, family: store.taskFamilyOf("work", null, true)!, now: time, access, evidenceRoot: root });
+    expect(read(now()).liveRun).toBe(id);
+    const missing = runActivityOf(store, { id, runner: "missing", startedAt: now().toISOString() }, now());
+    expect(missing.worker).toBe("offline");
+    const later = new Date(now().getTime() + DEFAULT_LIVENESS_MS);
+    const offline = read(later);
+    expect(offline.liveRun).toBeNull();
+    expect(offline.steer).toBeUndefined();
+    expect(offline.headline).toBe("Waiting");
+    expect(agentsLiveOf(store, later, { canSee: r => r.id === id, localRunner: "builder-1" })).toEqual([]);
+    expect(offline.cards?.find(card => card.key === "review")).toMatchObject({ state: "stuck", sentence: expect.stringMatching(/offline.*recover/i) });
+    expect(assignmentOf(store, "work", later, access, root)?.detail).toMatch(/offline.*recover/i);
+    expect(store.getRun(id)?.outcome).toBeNull();
     store.finishRun(admitted.reviewerRunId, { outcome: "failed", reason: "interrupted", now: now() });
     expect(await pass(reviewer([]))).toEqual([]);
     expect(buildReviewOf(store, run)).toMatchObject({ state: "not-reviewed", reason: "the review was interrupted" });
@@ -1412,6 +1456,22 @@ describe("a deploy reads the candidate's code over the installed file", () => {
 });
 
 describe("BLOCKER 7 — bounded explicit retry for failed automatic reviews", () => {
+  test("settling an already queued retry preserves the send-back in either review record", async () => {
+    fileTask("sent-before-retry");
+    const run = finishedBuild("sent-before-retry");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    store.handle.prepare("UPDATE build_review SET sent_back_as = 'revision' WHERE run = ?").run(run);
+    store.handle.prepare("UPDATE review_pass SET sent_back_as = 'revision' WHERE source_run = ?").run(run);
+    expect(await pass(reviewer(() => ({ code: 1, timedOut: true })))).toMatchObject([{ outcome: "not-reviewed" }]);
+    expect(buildReviewOf(store, run)?.sentBackAs).toBe("revision");
+    expect(store.handle.prepare("SELECT sent_back_as FROM review_pass WHERE source_run = ?").get(run)?.["sent_back_as"]).toBe("revision");
+    store.handle.prepare("UPDATE build_review SET sent_back_as = NULL WHERE run = ?").run(run);
+    expect(canRetryBuildReview(store, run)).toBeNull();
+    store.handle.prepare("UPDATE build_review SET sent_back_as = 'revision' WHERE run = ?").run(run);
+    store.handle.prepare("UPDATE review_pass SET sent_back_as = NULL WHERE source_run = ?").run(run);
+    expect(canRetryBuildReview(store, run)).toBeNull();
+  });
+
   test("a failed automatic review offers Retry review via Result UI, POST /t/<task>/retry-review, and CLI --retry, recovers on retry, and stops advertising retry once exhausted", async () => {
     store.setReviewSwitch(REPO, true, "alex", now());
     fileTask("retry-auto");
@@ -1597,6 +1657,115 @@ test("A1 buildReviewPass reuses one remote-main read per repo across multiple qu
 });
 
 
+test.each([1, 2, 4, 6, 14, 16])("check calls stay bounded and every one of %i parts has a share", async total => {
+  const task = "review-allowance";
+  fileTask(task);
+  const run = finishedBuild(task);
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  const request = store.openReviewRequests().find(one => one.run === run)!;
+  const admitted = store.admitReview(request.id, { runner: "builder-1", token: "tok-builder-1", provider: "claude", model: "opus" }, now());
+  if (!admitted.ok) throw Error(admitted.reason);
+  const expected = Math.max(6, total);
+  let used = 0;
+  for (let index = 0; index < total; index++) {
+    const check = createRunReviewCheckTool({
+      store, repo: REPO, checkout: dir, poolRoot: dir, head: HEAD, reviewerRunId: admitted.reviewerRunId,
+      sourceRunId: run, clock: now, part: { index, total },
+    });
+    const results = await Promise.all(Array.from({ length: 7 }, () => Promise.resolve(check.call({ commandId: "missing" }))));
+    const allowed = results.filter(one => !one.isError).length;
+    expect(allowed).toBeGreaterThan(0);
+    used += allowed;
+    const refusal = JSON.parse(results[allowed]!.content[0]!.text);
+    expect(refusal.reason).toContain(`${allowed} check call`);
+    expect(refusal.reason).toContain(`${expected} for the whole review`);
+  }
+  expect(used).toBe(expected);
+});
+
+test.each(["file", "database"])("a transient %s failure preserves the first limit through adoption without duplicating the record", failure => {
+  fileTask("limited");
+  const run = finishedBuild("limited");
+  const recorder = reviewLimitRecorder(store, root, run, 0, now);
+  if (failure === "file") writeFileSync(join(root, String(run), "review-part-1-reads-exhausted.json"), "{");
+  else store.handle.exec("PRAGMA query_only = ON");
+  try {
+    recorder.onLimit("reads");
+    expect(recorder.result()).toBe("reads");
+    expect(reviewLimitRecorder(store, root, run, 0, now).result()).toBeUndefined();
+  } finally {
+    if (failure === "database") store.handle.exec("PRAGMA query_only = OFF");
+  }
+  recorder.onLimit("checks");
+  recorder.onLimit("reads");
+  expect(reviewLimitRecorder(store, root, run, 0, now).result()).toBe("reads");
+  const markers = store.artifactsFor(run).filter(one => one.capture.endsWith("-exhausted.json"));
+  expect(markers).toHaveLength(1);
+  const saved = readVerifiedArtifact(root, markers[0]!);
+  expect(saved.ok && JSON.parse(saved.content.toString())).toEqual({ part: 1, kind: "reads" });
+});
+
+test.each(["unknown", "violation", "finding", "checks"] as const)("an exhausted review part keeps real findings and leaves the rest unreviewed (%s)", async kind => {
+  signHandsOff();
+  const task = "large-payouts";
+  fileTask(task);
+  const section = (file: string) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,401 @@\n ${file}\n` + ("+" + "x".repeat(220) + "\n").repeat(400);
+  const patch = section("a.ts") + section("b.ts");
+  const run = finishedBuild(task, 0, patch);
+  maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  let index = 0;
+  const reports = await pass(async (_file, args, options) => {
+    const part = index++;
+    options?.onSpawn?.(fakePid(index));
+    const reviewerRunId = reviewers(task)[0]!.id;
+    const { onLimit } = reviewLimitRecorder(store, root, reviewerRunId, part, now);
+    const read = builtInReadTools(dir, patch, undefined, onLimit).find(tool => tool.name === "read_review_patch")!;
+    expect((await read.call({ maxLines: 10 })).isError).toBeUndefined();
+    if (part === 0 && kind === "checks") {
+      const check = createRunReviewCheckTool({
+        store, repo: REPO, checkout: dir, poolRoot: dir, head: HEAD, reviewerRunId, sourceRunId: run,
+        clock: now, part: { index: part, total: 2 }, onLimit,
+      });
+      for (let i = 0; i < 3; i++) await check.call({ commandId: "missing" });
+      expect((await check.call({ commandId: "missing" })).isError).toBe(true);
+    } else if (part === 0) {
+      for (let i = 0; i < 34; i++) await read.call({ maxLines: 400 });
+      expect((await read.call({ maxLines: 400 })).isError).toBe(true);
+    }
+    const findings = part === 0 && kind === "finding"
+      ? [{ severity: "HIGH", file: "a.ts", line: 2, scenario: "Payouts of 101 still pass.", invariantClass: "functional" }] : [];
+    const invariants = invariantsFromBrief(args, options?.stdin).map(one => part === 0 && one.id === "acc:c1"
+      ? { ...one, status: kind === "violation" ? "violated" : "cannot-tell", note: "The payout limit needs checking." } : one);
+    return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings, invariants }, session_id: `payouts-${part}` }) };
+  });
+  expect(index, reports[0]?.detail).toBe(2);
+  const real = kind === "violation" || kind === "finding";
+  expect(reports[0]?.outcome).toBe(real ? "sent-back" : "not-reviewed");
+  const view = buildReviewOf(store, run)!;
+  expect(view.state).toBe("not-reviewed");
+  expect(view.sentBackAs !== null).toBe(real);
+  expect(view.high).toHaveLength(real ? 1 : 0);
+  expect(buildReviewLines(view)[0]).toContain(`Part 1 of 2 reached Toolroll’s ${kind === "checks" ? "check" : "reading"} limit`);
+  expect(candidateReviewStanding(store, run, HEAD, store.getScope(task)!.digest)).toMatchObject({
+    passed: false, reviewState: "not-reviewed", unconfirmed: null,
+  });
+  if (real) {
+    expect(canRetryBuildReview(store, run)).toBeNull();
+    expect(retryBuildReview(store, { runId: run, taskId: task, by: "alex", now: now() })).toMatchObject({ ok: false, reason: "already-reviewed" });
+    expect(buildReviewOf(store, run)?.sentBackAs).toBe(view.sentBackAs);
+    expect(store.openReviewRequests().some(one => one.run === run)).toBe(false);
+  } else {
+    expect(canRetryBuildReview(store, run)).toMatchObject({ passKind: "primary" });
+  }
+  const artifacts = store.artifactsFor(reviewers(task)[0]!.id);
+  expect(artifacts.filter(one => one.capture.endsWith("-exhausted.json"))).toHaveLength(1);
+  const coverage = readVerifiedArtifact(root, artifacts.find(one => one.capture === "review-coverage.json")!);
+  expect(coverage.ok && JSON.parse(coverage.content.toString())).toMatchObject({
+    complete: false, covered: [expect.stringContaining("0002")],
+    parts: [{ state: "not-reviewed" }, { state: "reviewed" }],
+  });
+});
+
 test("A47 large diffs run across machine-enforced parts and fail as incomplete when any later part fails", async () => {
   fileTask("large-change");
   const bigLine = "+export const line = '" + "x".repeat(200) + "';\n";
@@ -1640,7 +1809,10 @@ test("A47 large diffs run across machine-enforced parts and fail as incomplete w
   }
 });
 
-test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, preserves HIGH across parts, and saves complete coverage", async () => {
+test.each(["claude", "codex", "openrouter", "log unavailable"])("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, preserves HIGH across parts, and saves complete coverage (%s)", async mode => {
+  const codex = mode === "codex" || mode === "openrouter";
+  if (mode === "openrouter") store.setPhaseConfig("installation", "review", "openrouter", "openai/gpt-5", "alex", now());
+  if (mode === "codex") store.setPhaseConfig("installation", "review", "codex", "gpt-5.4", "alex", now());
   fileTask("covered-change");
   const emojiLines = Array.from({ length: 300 }, (_, i) => `+export const e${i} = "${"😀".repeat(120)}";\n`).join("");
   const fileA = `diff --git a/src/emoji.ts b/src/emoji.ts\n--- a/src/emoji.ts\n+++ b/src/emoji.ts\n@@ -1,1 +1,301 @@\n export const start = 0;\n${emojiLines}`;
@@ -1653,13 +1825,31 @@ test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, pres
   expect(split.parts[1]).toMatch(/^diff --git a\/src\/emoji\.ts b\/src\/emoji\.ts\n--- a\/src\/emoji\.ts\n\+\+\+ b\/src\/emoji\.ts\n@@ -\d+,\d+ \+\d+,\d+ @@\n/);
   expect(split.parts[1]).not.toContain("@@ -1,1 +1,301 @@");
 
+  const commands = mode === "codex";
+  if (commands) setLiveCommands(store, { repo: REPO, commands, by: "alex", via: "fixture" }, now());
   const run = finishedBuild("covered-change", 0, patch);
   maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+  if (mode === "log unavailable") writeFileSync(liveDir(root), "blocked");
+  const secret = "ghp_" + "A".repeat(40);
+  const progress: { cards: ReturnType<typeof stepCardsOf>; lead?: string | undefined; tile?: string | null | undefined; output: string }[] = [];
   const seenBriefs: string[] = [];
   const reports = await pass(async (_file, args, options) => {
     const idx = seenBriefs.length + 1;
     options?.onSpawn?.(fakePid(idx));
-    const brief = args[args.indexOf("-p") + 1] ?? "";
+    options?.onStreamEvent?.(codex ? { type: "item.started", item: { type: "command_execution", id: "c1", command: "npm test" } }
+      : { type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", id: "c1", input: { command: "npm test" } }] } });
+    options?.onStreamEvent?.(codex ? { type: "item.completed", item: { type: "command_execution", id: "c1", command: "npm test", exit_code: 0, aggregated_output: "Checked totals" } }
+      : { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "c1", content: "Checked totals" }] } });
+    const text = "Inspecting section " + idx + "\n0 possible problems so far\n" + secret;
+    options?.onStreamEvent?.(codex ? { type: "item.completed", item: { type: "agent_message", text } }
+      : { type: "assistant", message: { content: [{ type: "text", text }] } });
+    const access = { principal: "operator" as const, repos: [REPO] };
+    const cards = stepCardsOf({ store, family: store.taskFamilyOf("covered-change", null, true)!, now: now(), access, evidenceRoot: root });
+    const page = liveWindowOf(readMainWindow(root, cards.liveRun!, null, { key: Buffer.alloc(32), commands: false }));
+    progress.push({ cards: checkEngineResponse("stepCards", cards), output: JSON.stringify(page),
+      lead: assignmentOf(store, "covered-change", now(), access, root)?.detail,
+      tile: agentsLiveOf(store, now(), { canSee: r => r.id === cards.liveRun, localRunner: "builder-1" })[0]?.now });
+    const brief = options?.stdin ?? args[args.indexOf("-p") + 1] ?? "";
     seenBriefs.push(brief);
     // Part 1 emits 40 MEDIUM findings; the final part (holding src/auth.ts) emits 1 HIGH finding.
     const findings: BuildFinding[] = idx === 1
@@ -1668,6 +1858,12 @@ test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, pres
         ? [{ severity: "HIGH", file: "src/auth.ts", line: 2, scenario: "Authentication bypass flag is unconditionally enabled." }]
         : [];
     const invariants = invariantsFromBrief(args, options?.stdin);
+    const answer = JSON.stringify({ version: 1, findings, invariants });
+    options?.onStreamEvent?.(codex ? { type: "item.completed", item: { type: "agent_message", text: answer } }
+      : { type: "assistant", message: { content: [{ type: "text", text: answer }] } });
+    if (codex) return { ...OK, stdout: JSON.stringify({ type: "item.completed", item: {
+      type: "agent_message", text: JSON.stringify({ version: 1, findings, invariants }),
+    } }) + "\n" };
     return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings, invariants }, session_id: `covered-part-${idx}` }) };
   });
   expect(seenBriefs.length).toBeGreaterThanOrEqual(2);
@@ -1677,6 +1873,43 @@ test("A47 complete multi-part review delivers UTF-8/hunk-safe parts inline, pres
   expect(reports[0]).toMatchObject({ outcome: "sent-back" });
   expect(buildReviewOf(store, run)?.high).toHaveLength(1);
   expect(buildReviewOf(store, run)?.high[0]).toMatchObject({ file: "src/auth.ts", severity: "HIGH" });
+  const id = reviewers("covered-change")[0]!.id;
+  const window = liveWindowOf(readMainWindow(root, id, null, { key: Buffer.alloc(32), commands: false }));
+  if (mode === "log unavailable") expect(window.ok).toBe(false);
+  else {
+    const phone = liveSessionWindowSchema.parse({
+      version: 1, session: { kind: "run", id, task: null }, room: "run:" + id, live: false, file: "main", window,
+    });
+    const transcript = JSON.stringify(phone.window);
+    const raw = readFileSync(liveLogPath(root, id), "utf8");
+    expect(raw.includes("Authentication bypass flag")).toBe(false);
+    expect(raw.includes("Medium issue #")).toBe(false);
+    expect(raw.includes('"k":"say"')).toBe(false);
+    expect(raw.includes(secret)).toBe(false);
+    expect(raw.includes("npm test")).toBe(commands);
+    expect(raw.includes("Checked totals")).toBe(commands);
+    expect(phone.window.ok && phone.window.records).toEqual(expect.arrayContaining([
+      expect.objectContaining({ k: "progress", t: ["41 possible problems so far"] }),
+      expect.objectContaining({ k: "reviewer", t: expect.arrayContaining(["0 possible problems so far"]) }),
+    ]));
+    expect(transcript).not.toContain(secret);
+    expect(transcript).not.toContain("npm test");
+    expect(transcript).not.toContain("Checked totals");
+    expect(transcript).toContain("Running a check");
+    expect(transcript).toContain("Writing findings");
+    expect(transcript).toContain("emoji.ts");
+    expect(transcript).toContain("41 possible problems so far");
+    for (const [index, { cards: steps, tile, lead, output }] of progress.entries()) {
+      const part = "part " + (index + 1) + " of " + progress.length;
+      expect(output).toContain("Inspecting section " + (index + 1));
+      expect(tile).toBe("Reviewing, " + part);
+      expect(lead).toBe(tile);
+      expect(steps.liveProgress?.title).toBe("Reviewing · " + part);
+      expect(steps.steer).toMatchObject({ pause: false, canSteer: false, stopRun: id });
+      expect(steps.cards?.find(card => card.key === "checks")).toMatchObject({ state: "done", sentence: expect.stringMatching(/passed/i) });
+      expect(steps.cards?.find(card => card.key === "review")?.sentence).toBe("Reviewing, " + part);
+    }
+  }
   const covArtifact = store.artifactsFor(reviewers("covered-change")[0]!.id).find(one => one.capture === "review-coverage.json")!;
   const covRead = readVerifiedArtifact(root, covArtifact);
   expect(covRead.ok).toBe(true);
@@ -1915,6 +2148,31 @@ test("rm-126 adoptReviewHost validates diff completeness the same way a fresh re
   });
   expect(multiReport).toMatchObject({ run: multiRun, outcome: "not-reviewed", detail: expect.stringContaining("multiple review parts") });
   expect(candidateReviewStanding(store, multiRun, HEAD, store.getScope("adopt-needs-multipart")!.digest).passed).toBe(false);
+
+  fileTask("adopt-middle");
+  const middle = finishedBuild("adopt-middle", 0, multiPatch);
+  const host = makeAdoptedHost("adopt-middle", middle);
+  const reviewer = host.record.runId;
+  const parts = splitReviewDiff(multiPatch, 100 * 1024).parts.map((text, index) => {
+    const id = `review-part-000${index + 1}.patch`;
+    const saved = storeEvidence(store, root, reviewer, "terminal-diff", id, Buffer.from(text), id, now());
+    return { id, index, bytes: Buffer.byteLength(text), sha256: store.getArtifact(saved)!.sha256 };
+  });
+  expect(parts).toHaveLength(2);
+  const save = (name: string, data: unknown) => storeEvidence(store, root, reviewer, "structured-output", name, Buffer.from(JSON.stringify(data)), name, now());
+  save("review-input.json", { head: HEAD, base: BASE, skipped: [], parts });
+  save("review-part-result-0001.json", { ...parts[0], findings: [], invariants: [{ id: "acc:c1", status: "cannot-tell", note: "Need more context." }] });
+  reviewLimitRecorder(store, root, reviewer, 0, now).onLimit("reads");
+  const adopted = await adoptReviewHost(store, {
+    record: host.record, context: { ...host.context, reviewer: { ...host.context.reviewer, partIndex: 1, partTotal: 2 } },
+  }, {
+    runner: "builder-1", token: "tok-builder-1", root, clock: now,
+    remotes: { read: async () => ({ ok: false, why: NO_RECORDED_REMOTE }), close: async () => {} },
+  });
+  expect(adopted).toMatchObject({ outcome: "not-reviewed", detail: expect.stringContaining("Part 1 of 2") });
+  const coverage = store.artifactsFor(reviewer).find(one => one.capture === "review-coverage.json")!;
+  const read = readVerifiedArtifact(root, coverage);
+  expect(read.ok && JSON.parse(read.content.toString()).parts).toMatchObject([{ state: "not-reviewed" }, { state: "reviewed" }]);
 
   // 5. Project with a recorded remote fails closed on adoption when remote main cannot be read.
   store.upsertProject(REPO, "repo", now(), { remoteUrl: "https://example.com/repo.git" });

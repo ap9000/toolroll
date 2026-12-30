@@ -385,6 +385,13 @@ function swift(themes) {
       const weight = style.weight === 700 ? ".bold()" : style.weight === 600 ? ".weight(.semibold)" : "";
       return "    public static let " + camel("type-"+key) + " = Font." + style.apple + weight + (style.mono ? ".monospaced()" : "");
     }),
+    "    public enum Radius {", "        #if os(macOS)",
+    ...Object.entries(tokens.appleRadii.mac).map(([key,size]) => `        public static let ${key}: CGFloat = ${size}`),
+    "        #else",
+    ...Object.entries(tokens.appleRadii.ios).map(([key,size]) => `        public static let ${key}: CGFloat = ${size}`),
+    "        #endif",
+    "        public static func inset(_ outer: CGFloat, by padding: CGFloat) -> CGFloat { max(small, outer - padding) }",
+    "    }",
     ...Object.entries(tokens.sizes).map(([key,size]) => `    public static let ${camel(key)}: CGFloat = ${size}`),
     ...Object.entries(tokens.motion).map(([key,ms]) => `    public static let ${camel("motion-"+key)}: TimeInterval = ${ms/1000}`),
     "}", "",

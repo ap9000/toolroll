@@ -12,6 +12,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { serverRequest } from "../test/server-request.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore, openReleaseAuthority, releaseAuthorityOfTask, type Store } from "./store.js";
+import { planApprovalFor } from "./plan-approval.js";
 import { approve, approvalOf, freshFacts, hashPassword, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
 import { releaseTermsFor } from "./release-carry.js";
 import { recordReleaseCi, releaseApprovalCard, noteReleaseReady, releasePushOf } from "./release-approval.js";
@@ -286,8 +287,17 @@ describe("Release approval passkey enforcement on every surface (B4)", () => {
       expect(approvalOf(store.getScope("release-1.2.3")).approved).toBe(false);
 
       // Live exact-action passkey on console release sheet succeeds (303)!
+      // A tap that names only the scope, not the plan and terms shown with it, is refused.
+      const loose = await readSheet();
+      const looseAttempt = await serverRequest(server, "/t/release-1.2.3/approve", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
+        method: "POST",
+        body: new URLSearchParams({ csrf: loose.csrf, sheet: "release", nonce: loose.nonce, digest: loose.digest, token: "", passkey: JSON.stringify(passkey.issueExactApproveProof("release-1.2.3", scopeDigest, NOW)) }).toString(),
+      });
+      expect(looseAttempt.status).toBe(403);
+      expect(approvalOf(store.getScope("release-1.2.3")).approved).toBe(false);
+
       const second = await readSheet();
-      const proof = passkey.issueExactApproveProof("release-1.2.3", scopeDigest, NOW);
+      const proof = passkey.issueExactApproveProof("release-1.2.3", planApprovalFor(store, join(dir, "evidence"), "release-1.2.3", NOW)!.digest, NOW);
       const pkAttempt = await serverRequest(server, "/t/release-1.2.3/approve", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
         method: "POST",
         body: new URLSearchParams({ csrf: second.csrf, sheet: "release", nonce: second.nonce, digest: second.digest, token: "", passkey: JSON.stringify(proof) }).toString(),

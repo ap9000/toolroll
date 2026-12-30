@@ -9,7 +9,7 @@ import Testing
     ("\u{FEFF}" + String(repeating: "🌱", count: 2_000) + " ", 4_000, true),
     (String(repeating: "a", count: 3_999) + "🌱", 4_001, false),
     (String(repeating: "e\u{301}", count: 2_000), 4_000, true)
-])
+] as [(String, Int, Bool)])
 func feedbackBoundary(draft: String, units: Int, allowed: Bool) {
     let feedback = FeedbackNote(draft)
     #expect(feedback.count == units)
@@ -89,4 +89,91 @@ func quoteSides() {
     #expect(DiffReviewEngine.mentions("src/a.swift", in: "See `src/a.swift:3`."))
     #expect(!DiffReviewEngine.mentions("a.swift", in: "See src/a.swift."))
     #expect(!DiffReviewEngine.mentions("src/a.swift", in: "See src/a.swift.old"))
+}
+
+@Test("Long insertions preserve later pairings and UTF-16 word ranges")
+func diffWordsAcrossInsertions() {
+    let before = ["🍎 total = old", "return first", "a + x + b"]
+    let after = ["🍎 total = updated", "return second", "a + y + b"]
+    let inserted = (0..<20).map { DiffLine(kind: .addition, text: "unrelated\($0)") }
+    let lines = before.map { DiffLine(kind: .deletion, text: $0) } + inserted
+        + after.map { DiffLine(kind: .addition, text: $0) }
+    let highlights = DiffWords.highlights(lines)
+    #expect(highlights == [0: [11..<14], 1: [7..<12], 2: [4..<5], 23: [11..<18], 24: [7..<13], 25: [4..<5]])
+    #expect(DiffWords.compare(removed: "x", added: "x plus many more characters") == nil)
+    let decomposed = "e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}e\u{301}"
+    let equivalent = DiffWords.compare(removed: decomposed + " abcdefghijk", added: "éééééé!")
+    #expect(equivalent == DiffWords.Pair(removed: [12..<24], added: [6..<7]))
+}
+
+@Test("DiffReviewLayout tracks one-sided block comments across context and folded runs")
+func diffReviewLayoutBlockCommentTracking() {
+    var lines: [DiffLine] = [
+        DiffLine(kind: .deletion, text: "/* old-only comment", oldLine: 1, newLine: nil),
+        DiffLine(kind: .addition, text: "let active = true", oldLine: nil, newLine: 1),
+    ]
+    for i in 0..<12 {
+        let text = i == 5 ? "close old */ let middle = \(i)" : "let middle\(i) = \(i)"
+        lines.append(DiffLine(kind: .context, text: text, oldLine: 2 + i, newLine: 2 + i))
+    }
+    lines.append(DiffLine(kind: .deletion, text: "let afterOld = 1", oldLine: 14, newLine: nil))
+    lines.append(DiffLine(kind: .addition, text: "let afterNew = 2", oldLine: nil, newLine: 14))
+
+    let body = ResultDiffFileBody(
+        file: 0,
+        path: "App.swift",
+        hunks: [DiffHunk(header: "@@ -1,14 +1,14 @@", lines: lines)],
+        lineCount: 14
+    )
+    let rows = DiffReviewLayout.rows(body: body, complete: true)
+    #expect(rows.contains { if case .fold = $0 { return true } else { return false } })
+    let afterOld = rows.compactMap { row -> DiffRowLine? in
+        if case .line(let line) = row, line.text == "let afterOld = 1" { return line }
+        return nil
+    }.first
+    #expect(afterOld?.tokens.first?.kind == .keyword)
+}
+
+@Test("Side-by-side layout pairs edits, targetLine isolates old vs new sides, and find/hunk helpers locate rows")
+func sideBySideAndSideMatching() {
+    let lines = [
+        DiffLine(kind: .context, text: "let base = 1", oldLine: 9, newLine: 9),
+        DiffLine(kind: .deletion, text: "return oldTotal", oldLine: 10, newLine: nil),
+        DiffLine(kind: .deletion, text: "let extra = 2", oldLine: 11, newLine: nil),
+        DiffLine(kind: .addition, text: "return newTotal", oldLine: nil, newLine: 10),
+        DiffLine(kind: .context, text: "print(done)", oldLine: 12, newLine: 11),
+    ]
+    let body = ResultDiffFileBody(file: 0, path: "Sources/Price.swift", hunks: [
+        DiffHunk(header: "@@ -9,4 +9,3 @@ func compute()", lines: lines)
+    ])
+    let unified = DiffReviewLayout.rows(body: body, complete: false)
+    let rowLines = unified.compactMap { row -> DiffRowLine? in
+        if case .line(let l) = row { return l }
+        return nil
+    }
+    let deleted10 = rowLines.first { $0.kind == .deletion && $0.oldLine == 10 }!
+    let added10 = rowLines.first { $0.kind == .addition && $0.newLine == 10 }!
+    let context12 = rowLines.first { $0.kind == .context && $0.oldLine == 12 }!
+    #expect(deleted10.targetLine(forOldSide: true) == 10)
+    #expect(deleted10.targetLine(forOldSide: false) == nil)
+    #expect(added10.targetLine(forOldSide: true) == nil)
+    #expect(added10.targetLine(forOldSide: false) == 10)
+    #expect(context12.targetLine(forOldSide: true) == 12)
+    #expect(context12.targetLine(forOldSide: false) == 11)
+
+    let sbs = DiffReviewLayout.sideBySideRows(from: unified)
+    let pairs = sbs.compactMap { row -> (DiffRowLine?, DiffRowLine?)? in
+        if case .pair(_, let l, let r) = row { return (l, r) }
+        return nil
+    }
+    #expect(pairs.count == 4)
+    #expect(pairs[0].0?.text == "let base = 1" && pairs[0].1?.text == "let base = 1")
+    #expect(pairs[1].0?.text == "return oldTotal" && pairs[1].1?.text == "return newTotal")
+    #expect(pairs[2].0?.text == "let extra = 2" && pairs[2].1 == nil)
+    #expect(pairs[3].0?.text == "print(done)" && pairs[3].1?.text == "print(done)")
+
+    #expect(DiffReviewLayout.matchingRowIDs(in: unified, query: "total").count == 2)
+    #expect(DiffReviewLayout.matchingRowIDs(in: sbs, query: "total").count == 1)
+    #expect(DiffReviewLayout.hunkAnchorIDs(in: unified).count == 1)
+    #expect(DiffReviewLayout.hunkAnchorIDs(in: sbs).count == 1)
 }

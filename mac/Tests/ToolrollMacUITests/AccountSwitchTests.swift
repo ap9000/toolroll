@@ -21,7 +21,8 @@ final class AccountEngine: URLProtocol, @unchecked Sendable {
         let url = request.url!, account = request.value(forHTTPHeaderField: "Cookie")?.components(separatedBy: "tr_s=").last ?? "", raw = body()
         let reply = Self.with { $0.replies[url.path] }
         let finish = { [self] in
-            let data = (reply?["html"] as? String).map { Data($0.utf8) } ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
+            let data = reply?["data"] as? Data ?? (reply?["html"] as? String).map { Data($0.utf8) }
+                ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : reply?["status"] as? Int ?? 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
@@ -146,6 +147,90 @@ struct AccountSwitchTests {
         #expect(SavedLogin(preferences: prefs).wasRefused(target))
     }
 
+    @Test("Evidence from an earlier connection cannot fill the current cache", arguments: ["alice", "sam"])
+    func evidenceScope(account: String) async throws {
+        let path = "/r/7/evidence/1"
+        let artifact = try #require(DemoFixtures.directChatThreads.flatMap(\.messages).flatMap(\.artifacts).first)
+        func image(width: CGFloat) throws -> Data {
+            let picture = NSImage(size: NSSize(width: width, height: 4), flipped: false) { rect in
+                NSColor.blue.setFill()
+                rect.fill()
+                return true
+            }
+            return try #require(picture.tiffRepresentation)
+        }
+        let screenshot = try image(width: 6), preview = try image(width: 4)
+        let store = opened([path: ["data": screenshot], artifact.url: ["data": preview]])
+        let attachment = await store.loadDirectChatArtifactData(for: artifact)
+        #expect(attachment == preview)
+        let first = await store.loadTaskEvidenceImage(urlPath: path)
+        #expect(first == screenshot)
+        connect(store, as: account)
+        try #require(store.taskEvidenceImages.isEmpty && store.chatArtifactImages.isEmpty)
+        AccountEngine.with { $0.holds = path }
+        defer { AccountEngine.letGo() }
+        let reading = Task { await store.loadTaskEvidenceImage(urlPath: path) }
+        try await until("evidence request") { AccountEngine.with { !$0.waiting.isEmpty } }
+        connect(store, as: account, database: install + ".other")
+        AccountEngine.letGo()
+        let late = await reading.value
+        #expect(late == nil && store.taskEvidenceImages.isEmpty)
+    }
+
+    @Test("A push during a run read continues from its cursor and another workspace starts empty")
+    func overlappingRunReads() async throws {
+        let path = "/agents/live/run/7"
+        func window(_ line: String) -> [String: Any] {
+            ["cursor": line, "records": [["k": "text", "t": [line]]]]
+        }
+        let store = opened([path: window("First")])
+        store.selectedLiveRunId = 7
+        AccountEngine.with { $0.holds = path }
+        defer { AccountEngine.letGo() }
+        let first = Task { await store.pollLiveRunIncremental(runId: 7, includeDiff: false) }
+        try await until("run windows") { AccountEngine.with { $0.waiting.count == 2 } }
+        AccountEngine.with { $0.replies[path] = window("Last") }
+        AccountEngine.letGo()
+        await store.pollLiveRunIncremental(runId: 7, includeDiff: false)
+        await first.value
+        #expect(store.liveRunRecords.flatMap(\.textLines) == ["First", "Last"])
+        #expect(store.liveRunSubRecords.flatMap(\.textLines) == ["First", "Last"])
+        connect(store, as: "sam")
+        #expect(store.liveRunRecords.isEmpty && store.liveRunSubRecords.isEmpty)
+    }
+
+    @Test("A slower chat read cannot undo a newer reply", arguments: [false, true])
+    func chatReadOrder(fromAlert: Bool) async throws {
+        func detail(_ title: String) -> [String: Any] {
+            ["version": 1, "room": "direct-chat:" + chat, "attachments": [], "ships": [], "turns": [],
+             "diff": ["changedFiles": [], "diffText": "", "dirty": false],
+             "thread": ["id": chat, "title": title, "project": "Shop", "branch": "tax", "provider": "claude",
+                        "modelId": "sonnet", "posture": ["summary": "Local", "detail": "Shop", "sandboxed": true],
+                        "running": false, "changedFilesCount": 0, "mainDirtyFiles": [],
+                        "createdAt": "2026-12-01T10:00:00Z", "updatedAt": "2026-12-01T10:00:01Z"]]
+        }
+        let store = opened([chatPath: detail("First")])
+        if fromAlert {
+            store.notifier = DesktopNotifier()
+            await store.notifier.receive(["scope": store.bannerScope, "chatThreadId": chat])
+            store.notifier.active = true
+        }
+        AccountEngine.with { $0.holds = chatPath }
+        defer { AccountEngine.letGo() }
+        let earlier = Task {
+            if fromAlert { return await store.openNotification(.chat(chat)) }
+            return await store.refreshDirectChatDetail(threadId: chat)
+        }
+        try await until("the earlier read") { AccountEngine.with { !$0.waiting.isEmpty } }
+        AccountEngine.with { $0.holds = nil; $0.replies[chatPath] = detail("Latest") }
+        let applied = await store.refreshDirectChatDetail(threadId: chat)
+        AccountEngine.letGo()
+        let opened = await earlier.value
+        #expect(applied && opened == fromAlert)
+        #expect(store.selectedChatThreadId == (fromAlert ? chat : nil))
+        #expect(store.chatThreads.first?.title == "Latest")
+    }
+
     @Test("Only a connected local workspace can manage this Mac’s background service")
     func localService() {
         let store = opened()
@@ -194,7 +279,7 @@ struct AccountSwitchTests {
         #expect(sentBy("/settings/project/network").isEmpty && !passwordSent)
     }
 
-    @Test("An answer or a note from a card goes only where it was pressed", arguments: ["alice", "sam", "same"], ["answer", "send back"])
+    @Test("An answer or a note from a card goes only where it was pressed", arguments: ["alice", "sam", "same"], ["answer", "send back", "changed result"])
     func card(account: String, kind: String) async throws {
         let option: [String: Any] = ["id": "yes", "label": "Yes", "consequence": "", "recommended": true, "reversible": true]
         var steps: [String: Any] = ["version": 1, "task": ["id": "tax", "title": "Tax", "state": "running", "root": "tax"], "cards": []]
@@ -202,7 +287,13 @@ struct AccountSwitchTests {
         else { steps["review"] = ["run": 7, "receipt": "r", "source": "build", "accept": ["blockers": [String]()]] }
         let store = opened(["/t/tax/steps": steps, "/d/4/answer": ["ok": true], "/r/7/comment": ["ok": true]])
         AccountEngine.with { $0.holds = "/t/tax/steps" }
-        let acting = kind == "answer" ? store.answerFromCard("tax", questionId: 4, optionId: "yes") : store.sendBackFromCard("tax", note: "Alice's note")
+        let acting: Task<Void, Never>
+        if kind == "answer" {
+            acting = store.answerFromCard("tax", questionId: 4, optionId: "yes")
+        } else {
+            let review = TaskReview(run: kind == "changed result" ? 6 : 7, receipt: "r", source: "build")
+            acting = store.sendBackFromCard("tax", review: review, note: "Alice's note")
+        }
         try await until("the task") { AccountEngine.with { !$0.waiting.isEmpty } }
         if account != "same" {
             connect(store, as: account)
@@ -213,7 +304,8 @@ struct AccountSwitchTests {
         }
         AccountEngine.letGo()
         await acting.value
-        #expect(sentBy(kind == "answer" ? "/d/4/answer" : "/r/7/comment") == (account == "same" ? ["alice"] : []))
+        #expect(sentBy(kind == "answer" ? "/d/4/answer" : "/r/7/comment") == (account == "same" && kind != "changed result" ? ["alice"] : []))
+        #expect(sentBy("/r/6/comment").isEmpty)
     }
 
     @Test("Switching accounts closes open confirmations, and signing in again as the same person doesn't", arguments: ["alice", "sam"])

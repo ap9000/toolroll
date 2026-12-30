@@ -21,6 +21,15 @@ public enum CompanionDemoFixtures {
     }
 
     public static func steps(task: String) throws -> StepCards {
+        if task == SharedDemoFixtures.questionTask {
+            return StepCards(task: .init(id: task, root: task, title: SharedDemoFixtures.questionTitle, state: "running"),
+                             chain: .planFirst, headline: "Needs you",
+                             question: .init(id: 77, text: SharedDemoFixtures.question.sentence,
+                                             recap: "Rounding each item can change the total by a cent.", agent: "Codex", options: [
+                                                .init(id: "order", label: "Whole order", consequence: "Matches the receipt.", recommended: true, reversible: true),
+                                                .init(id: "item", label: "Each item", consequence: "Matches individual prices.", recommended: false, reversible: true),
+                                             ]))
+        }
         let allowed = Set([decideTask, reviewTask, runningTask, doneTask])
         guard allowed.contains(task) else {
             throw CompanionRPCError(code: CompanionRPCError.notFound, message: "No such task")

@@ -366,11 +366,11 @@ private struct LiveFleetCard: View {
                 Spacer(minLength: 0)
             }
 
-            if tile.isActive {
+            if tile.isActive, tile.canSteer != false || tile.pause != false {
                 HairlineDivider()
 
                 HStack(spacing: 7) {
-                    if let runId = tile.runId, !tile.taskId.isEmpty {
+                    if tile.pause != false, let runId = tile.runId, !tile.taskId.isEmpty {
                         Button {
                             Task { [sender = store.sender] in
                                 if isPaused {
@@ -397,35 +397,37 @@ private struct LiveFleetCard: View {
                         .buttonStyle(.plain)
                     }
 
-                    HStack(spacing: 5) {
-                        TextField("Steer…", text: $steerDraft)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .onSubmit {
-                                onSubmitSteer(steerDraft)
-                            }
+                    if tile.canSteer != false {
+                        HStack(spacing: 5) {
+                            TextField("Steer…", text: $steerDraft)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ToolrollPalette.ink)
+                                .onSubmit {
+                                    onSubmitSteer(steerDraft)
+                                }
 
-                        let canSend = !steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        Button {
-                            onSubmitSteer(steerDraft)
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 9.5, weight: .bold))
-                                .foregroundStyle(canSend ? ToolrollPalette.onTint : ToolrollPalette.muted)
-                                .frame(width: 20, height: 20)
-                                .background(
-                                    canSend ? ToolrollPalette.tint : ToolrollPalette.raised,
-                                    in: Circle()
-                                )
+                            let canSend = !steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            Button {
+                                onSubmitSteer(steerDraft)
+                            } label: {
+                                Image(systemName: "arrow.up")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(canSend ? ToolrollPalette.onTint : ToolrollPalette.muted)
+                                    .frame(width: 20, height: 20)
+                                    .background(
+                                        canSend ? ToolrollPalette.tint : ToolrollPalette.raised,
+                                        in: Circle()
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(!canSend)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(!canSend)
+                        .padding(.leading, 9)
+                        .padding(.trailing, 4)
+                        .frame(height: 26)
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                     }
-                    .padding(.leading, 9)
-                    .padding(.trailing, 4)
-                    .frame(height: 26)
-                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
             }
         }

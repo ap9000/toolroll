@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "fd1cc073e2ef05027404c75784579586986c64c32397a0a26e041605004be84a";
+    "649bbed819557e0f7c3bda9da9d4325baf8ba8d3a7515d56220d5d356cbc4933";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -211,6 +211,18 @@ pub enum LiveRecord {
     },
     Start {
         at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        s: Option<i64>,
+    },
+    Progress {
+        at: String,
+        t: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        s: Option<i64>,
+    },
+    Reviewer {
+        at: String,
+        t: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         s: Option<i64>,
     },
@@ -768,12 +780,54 @@ pub struct StepRecovery {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct StepDecisionOption {
+    pub id: String,
+    pub label: String,
+    pub consequence: String,
+    pub recommended: bool,
+    pub reversible: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepDecision {
+    pub id: i64,
+    pub text: String,
+    pub recap: String,
+    pub agent: Option<String>,
+    pub options: Vec<StepDecisionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepTask {
     pub id: String,
     pub root: String,
     pub title: String,
     pub state: String,
     pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StepLiveProgress {
+    pub title: String,
+    pub detail: String,
+    pub started_at: Option<String>,
+    pub changes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StepSteer {
+    pub can_steer: bool,
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -792,6 +846,71 @@ pub struct Agent {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_change: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanBenefit {
+    pub title: String,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanCheckName {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanBrief {
+    pub title: String,
+    pub lead: String,
+    pub gains: Vec<PlanBenefit>,
+    pub keeps: Vec<PlanBenefit>,
+    pub checks: Vec<PlanCheckName>,
+    pub steps: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlanCheck {
+    pub id: String,
+    pub statement: String,
+    pub evidence: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct PlanReading {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broad_files: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usual_label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risky: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub differs: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planned_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub planner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimate_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brief: Option<PlanBrief>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    pub milestones: Vec<String>,
+    pub risks: Vec<String>,
+    pub protected_paths: Vec<String>,
+    pub changes: Vec<String>,
+    pub checks: Vec<PlanCheck>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -852,6 +971,8 @@ pub struct UsualTerm {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct StepTerms {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<PlanReading>,
     pub key: String,
     pub revision: Option<String>,
     pub rows: Vec<TermsRow>,
@@ -1055,6 +1176,8 @@ pub struct StepCards {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovery: Option<StepRecovery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<StepDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_overlap: Option<String>,
@@ -1063,6 +1186,10 @@ pub struct StepCards {
     pub chain: String,
     pub headline: Option<String>,
     pub live_run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_progress: Option<StepLiveProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer: Option<StepSteer>,
     #[serde(default)]
     pub latest_run: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1119,6 +1246,8 @@ pub struct Term {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ApprovalCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<PlanReading>,
     pub version: u32,
     pub task: String,
     pub key: Option<String>,
@@ -1630,6 +1759,21 @@ pub struct LeadWork {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LeadTaskNeed {
+    pub sentence: String,
+    pub action: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finding: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CardUnblock {
     pub line: String,
     pub title: String,
@@ -1786,6 +1930,10 @@ pub struct LeadCard {
     pub workflow: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_headline: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_current: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_need: Option<LeadTaskNeed>,
     pub id: i64,
     pub kind: String,
     pub label: String,

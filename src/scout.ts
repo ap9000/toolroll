@@ -47,7 +47,7 @@ import {
 } from "./evidence.js";
 import { gitFailureWords, type Runner } from "./builder.js";
 import { MARKER as LEASE_MARKER } from "./worktree.js";
-import { liveLogContext } from "./live-detail.js";
+import { liveLogContext } from "./live-log-context.js";
 import { taskLog } from "./agent-pulse.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { hiddenByAny, scanForSecrets } from "./evidence.js";

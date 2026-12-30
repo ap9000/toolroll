@@ -55,7 +55,7 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
     }
 
     private var animation: Animation? {
-        reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion
+        reduceMotion || WorkspaceThemeEngine.shared.reducedMotion
             ? nil
             : .easeOut(duration: DesignTokens.motionFast)
     }
@@ -88,7 +88,7 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
                 } else {
                     Image(systemName: symbol)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(isFocused ? ToolrollPalette.ink : DesignTokens.textTertiary)
+                        .foregroundStyle(isFocused ? ToolrollPalette.ink : ToolrollPalette.muted)
                         .frame(width: 15)
                         .accessibilityHidden(true)
                 }
@@ -96,7 +96,7 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
                 if let folder, !folder.isEmpty {
                     Text(folder)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(isFocused ? ToolrollPalette.muted : DesignTokens.textTertiary)
+                        .foregroundStyle(ToolrollPalette.muted)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Image(systemName: "chevron.right")
@@ -107,7 +107,7 @@ public struct ThreadPaneCard<Content: View, ExtraActions: View>: View {
 
                 Text(name)
                     .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(isFocused ? ToolrollPalette.ink : DesignTokens.textTertiary)
+                    .foregroundStyle(isFocused ? ToolrollPalette.ink : ToolrollPalette.muted)
                     .lineLimit(1)
                     .truncationMode(.tail)
 

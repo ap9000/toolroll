@@ -1,3 +1,4 @@
+import { watchCheck } from "./check-display.js";
 import { createHash } from "node:crypto";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { canonicalJson } from "./canonical-json.js";
@@ -45,7 +46,9 @@ export function witnessedRunner(store: Store, runId: number, clock: () => Date, 
     const witnesses: number[] = [];
     let unknown = false;
     let native = false;
-    const result = await runner(file, args, {
+    const execute = options.onStdout && options.onStderr && options.env?.["TOOLROLL_TASK_BASE"] !== undefined
+      ? watchCheck(store, runId, clock, runner) : runner;
+    const result = await execute(file, args, {
       ...options,
       onDescendant: (pid, group) => {
         store.recordRunProcess(runId, pid, clock(), group);

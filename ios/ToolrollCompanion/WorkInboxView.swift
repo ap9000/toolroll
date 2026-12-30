@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import ToolrollCompanionCore
 import enum ToolrollShared.HostBadgePolicy
 import class ToolrollShared.LiveRead
@@ -63,8 +64,6 @@ struct WorkInboxView: View {
     @State private var showCanvas = false
     @State private var showBrowser = false
     @State private var showWorkflows = false
-    @State private var workflowOnMac = false
-    @State private var workflowHandoff = false
     @State private var showNewTask = false
     /// A workflow just started, opened once the New task sheet is gone.
     @State private var startedRun: String?
@@ -78,6 +77,8 @@ struct WorkInboxView: View {
     @State private var activity: [WorkRow]?
     @State private var activityFailure: String?
     @State private var activityRetry = 0
+    @State private var activityCached = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var deck: [DecideCard] = []
     @State private var deckScope: String?
     /// DEBUG `--screen canvas:<project id>:<name>[:<screen id>[@dark][@pin]]` opens that project's screens (and one of them).
@@ -140,6 +141,7 @@ struct WorkInboxView: View {
                 if !appState.isOffline || filter == .archived { filterControl }
             }
         }
+        .background { DisableListPrefetch().allowsHitTesting(false).accessibilityHidden(true) }
         .buttonStyle(.borderless)
         .listRowSeparator(.hidden)
         .listRowInsets(EdgeInsets())
@@ -325,18 +327,9 @@ struct WorkInboxView: View {
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
-            .sheet(isPresented: $showWorkflows, onDismiss: {
-                if workflowOnMac { (workflowOnMac, workflowHandoff) = (false, true) }
-            }) {
-                PhoneWorkflowSheet(app: appState, onMac: { workflowOnMac = true }, onOpenRun: openWorkflowRun)
+            .sheet(isPresented: $showWorkflows) {
+                PhoneWorkflowSheet(app: appState, onOpenRun: openWorkflowRun)
             }
-            .confirmationDialog("Open on your Mac", isPresented: $workflowHandoff, titleVisibility: .visible) {
-                if let base = CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: .lead),
-                   let link = URL(string: "/flows", relativeTo: base)?.absoluteURL {
-                    Button("Copy link") { UIPasteboard.general.url = link }
-                }
-                Button("OK", role: .cancel) {}
-            } message: { Text("Open Toolroll → Workflows.") }
             .fullScreenCover(isPresented: $showDeck) {
                 NavigationStack {
                     DecideDeckView(
@@ -386,8 +379,7 @@ struct WorkInboxView: View {
                     appState: appState,
                     taskId: target.taskId,
                     run: target.run,
-                    title: target.title,
-                    steer: appState.steps(target.taskId).value?.steer
+                    title: target.title
                 )
             }
             .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
@@ -484,6 +476,10 @@ struct WorkInboxView: View {
                     }.padding()
                 } else if let activity {
                     activityList(activity)
+                        .disabled(activityCached)
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            if activityCached { StaleDataBanner(lastUpdated: nil) }
+                        }
                 } else {
                     ProgressView()
                 }
@@ -500,7 +496,11 @@ struct WorkInboxView: View {
         .themedSheetBackground()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
-        .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
+        .task(id: scenePhase == .active ? "\(activityRetry)-\(appState.refreshTick)-\(appState.liveWorkTick)" : nil) {
+            guard scenePhase == .active else {
+                activityCached = activity != nil
+                return
+            }
             let scope = appState.chatScope
             activityFailure = nil
             do {
@@ -509,6 +509,7 @@ struct WorkInboxView: View {
                 }
                 guard !Task.isCancelled, appState.chatScope == scope else { return }
                 activity = response.rows
+                activityCached = false
             } catch {
                 guard !Task.isCancelled, appState.chatScope == scope else { return }
                 activityFailure = loadFailureMessage(error)
@@ -682,7 +683,12 @@ struct WorkInboxView: View {
         if !appState.isTerminal && !appState.isOffline {
             ToolbarItem(placement: .topBarLeading) {
                 Button("Activity", systemImage: "waveform.path.ecg") {
-                    activity = nil
+                    if activity == nil, appState.workProject == nil, appState.needsOrder == .newest,
+                       let page = appState.latestInbox(.all).value, !page.firstPageIds.isEmpty {
+                        let firstPage = Set(page.firstPageIds)
+                        activity = page.rows.filter { firstPage.contains($0.id) }
+                    }
+                    activityCached = activity != nil
                     activityFailure = nil
                     promptFocused = false
                     showActivity.toggle()
@@ -1000,12 +1006,13 @@ struct WorkInboxView: View {
         let sectionTitle = section.title(below: groups)
         let hasHeader = !sectionTitle.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
         let expanded = hasHeader ? sectionExpansionBinding(for: sectionTitle) : .constant(true)
+        let rowSurface = ToolrollTheme.surface
         return Section {
             if expanded.wrappedValue {
                 ForEach(entries, id: \.filingKey) { entry in
                     switch entry {
                     case .task(let row):
-                        if selection.active { selectionRow(row) } else { rowLink(row) }
+                        if selection.active { selectionRow(row) } else { rowLink(row, surface: rowSurface) }
                     case .ask(let need):
                         if let id = need.turboThread {
                             turboLink(need, id: id).disabled(selection.active).selectionDisabled(selection.active)
@@ -1325,7 +1332,7 @@ struct WorkInboxView: View {
         .opacity(eligible ? 1 : 0.5)
     }
 
-    private func rowLink(_ row: WorkRow) -> some View {
+    private func rowLink(_ row: WorkRow, surface: Color) -> some View {
         ForYouTaskRow(
             appState: appState,
             taskBox: appState.taskBox(row.id),
@@ -1340,7 +1347,7 @@ struct WorkInboxView: View {
             onSelect: { id in selection.enter(id) }
         )
         .listRowInsets(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
-        .listRowBackground(ToolrollTheme.surface)
+        .listRowBackground(surface)
         .accessibilityIdentifier("work.task.\(row.id)")
     }
 
@@ -1647,7 +1654,7 @@ private struct ForYouTaskRow: View {
         let steps = taskBox.steps.value
         let tile = taskBox.liveTile
         let state = taskBox.listState
-        HStack {
+        HStack(spacing: 8) {
             if let waits = row.waitsFor, filter != .archived {
                 WaitingRow(row: row, waits: waits, steps: steps, tile: tile, offline: appState.isOffline, open: openTask)
             } else if row.kind == .running && filter != .archived {
@@ -1657,20 +1664,19 @@ private struct ForYouTaskRow: View {
                 .equatable()
             } else {
                 Button { openTask(row.id) } label: {
-                    HStack {
+                    HStack(spacing: 10) {
                         WorkRowCard(row: row, steps: steps, diff: taskBox.diff.value, liveTile: tile,
                                     defaultHost: appState.workspaceLabel,
                                     offline: appState.isOffline, archived: filter == .archived,
                                     notificationPreferences: appState.notificationPreferences)
                             .equatable()
-                        Spacer(minLength: 0)
                         Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             RowPin(filter != .archived && state == .pinned)
         }
-        .modifier(WorkRowPeekContextMenu(
+        .modifier(WorkRowHostedActions(
             appState: appState,
             row: row,
             steps: steps,
@@ -1683,6 +1689,47 @@ private struct ForYouTaskRow: View {
             },
             select: allowsSelection ? { onSelect("task:" + row.id) } : nil
         ))
+    }
+}
+
+/// Stops UIKit's `UICollectionView` idle prefetching from batch-creating and self-sizing offscreen
+/// SwiftUI rows in one main-thread turn mid-scroll; rows instead materialize as they enter view.
+private struct DisableListPrefetch: UIViewRepresentable {
+    final class ProbeView: UIView {
+        override func didMoveToSuperview() {
+            super.didMoveToSuperview()
+            disablePrefetch()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            disablePrefetch()
+        }
+
+        func disablePrefetch() {
+            var ancestor = superview
+            while let view = ancestor {
+                if let collectionView = view as? UICollectionView {
+                    if collectionView.isPrefetchingEnabled {
+                        collectionView.isPrefetchingEnabled = false
+                    }
+                    return
+                }
+                ancestor = view.superview
+            }
+        }
+    }
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView(frame: .zero)
+        view.isUserInteractionEnabled = false
+        view.isAccessibilityElement = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ uiView: ProbeView, context: Context) {
+        uiView.disablePrefetch()
     }
 }
 
@@ -1872,13 +1919,15 @@ struct WorkRowCard: View, Equatable {
             DebugScrollBenchMetrics.recordRedraw("WorkRowCard")
             #endif
         }()
-        let tone = paused || ((offline || liveTile?.isQuietOrOffline == true) && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
+        let workStatus = row.workStatus(steps: steps)
+        let tone = paused || ((offline || liveTile?.isQuietOrOffline == true) && row.kind == .running) ? WorkTone.neutral : workStatus
         let badgeTone = (tone == .done && row.kind.isNeedsYou) ? WorkTone.needs : tone
         let showsGlyph = !isArchived && badgeTone != .neutral && notificationPreferences.showsListBadge(for: badgeTone)
         let compactAge = offline ? "" : RepoPill.compactAge(row.age)
         let hostBadge = HostBadgePolicy.nonDefaultHost(host: host, defaultHost: defaultHost)
         let unread = !isArchived && row.isUnread
-        let preview = isArchived ? "Archived" : (liveTile?.fileOverlap ?? row.fileOverlap ?? summary)
+        let summaryText = summary
+        let preview = isArchived ? "Archived" : (liveTile?.fileOverlap ?? row.fileOverlap ?? summaryText)
 
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .center, spacing: 6) {
@@ -1902,9 +1951,10 @@ struct WorkRowCard: View, Equatable {
 
             HStack(alignment: .center, spacing: 6) {
                 RepoPillView(project: row.project, size: .compact)
+                    .equatable()
                 Text(verbatim: preview)
                     .font(.footnote)
-                    .foregroundStyle(row.workStatus(steps: steps) == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)
+                    .foregroundStyle(workStatus == .failed ? ToolrollTheme.danger : ToolrollTheme.muted)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                     .truncationMode(.tail)
                 if let hostBadge {
@@ -1917,7 +1967,7 @@ struct WorkRowCard: View, Equatable {
         .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityValue([unread ? "Unread" : nil, accessibilityDetails].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityValue([unread ? "Unread" : nil, accessibilityDetails(summary: summaryText)].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint("Opens the task")
     }
 
@@ -1931,8 +1981,7 @@ struct WorkRowCard: View, Equatable {
         }
     }
 
-    private var accessibilityDetails: String {
-        let text = summary
+    private func accessibilityDetails(summary text: String) -> String {
         let action = !isArchived && row.kind.isNeedsYou ? row.kind.word(for: row) : nil
         return [action, row.project, liveTile?.agentLabel].compactMap { $0 }
             .filter { !$0.isEmpty && !text.contains($0) }
@@ -2220,6 +2269,57 @@ struct NeedOnlyRow: View {
 
 }
 
+/// Zero-`@State` row actions for `ForYouTaskRow` when the enclosing list owns `RowActionDialogs`.
+private struct WorkRowHostedActions: ViewModifier {
+    let appState: CompanionAppState
+    let row: WorkRow
+    let steps: StepCards?
+    let liveTile: LiveFleetTile?
+    let listState: ListState
+    let dialogs: RowActionDialogs
+    let onOpen: () -> Void
+    let onWatchLive: (Int) -> Void
+    var select: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        let id = "task:" + row.id
+        let archived = row.archived != nil || (appState.usesDemoData && listState.hidden)
+        content.modifier(HostedListActions(
+            app: appState,
+            id: id,
+            title: row.title,
+            link: appState.handoffURL(task: row.id),
+            archived: archived,
+            pinnedOverride: listState == .pinned,
+            canPin: true,
+            canFile: appState.supportsLists && (row.familyStamp?.isEmpty == false || appState.usesDemoData),
+            select: select,
+            deleteDetail: "Moves all versions to Archived for everyone. You can restore the task there.",
+            dialogs: dialogs,
+            file: { operation, _ in
+                try await appState.fileTask(row.id, stamp: row.familyStamp, operation: operation)
+            }
+        ) {
+            TaskCommands(
+                appState: appState,
+                row: row,
+                steps: steps,
+                liveTile: liveTile,
+                onOpen: onOpen,
+                onWatchLive: onWatchLive,
+                stop: { run in
+                    dialogs.requestStop(taskId: row.id, title: row.title, run: run)
+                },
+                failed: { title, message in
+                    dialogs.reportFailure(title: title, message: message)
+                }
+            )
+        } preview: {
+            PeekSummaryPreviewCard(row: row, steps: steps, liveTile: liveTile)
+        })
+    }
+}
+
 /// Long-press Peek preview + quick actions (`Watch live`, `Pause`/`Resume`, `Stop`, `Open`).
 struct WorkRowPeekContextMenu: ViewModifier {
     let appState: CompanionAppState
@@ -2404,27 +2504,12 @@ struct PeekSummaryPreviewCard: View {
 }
 
 
-/// The check that draws itself in when the last thing waiting on you is done.
 private struct CaughtUpMark: View {
-    @State private var shown = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
-        Group {
-            if #available(iOS 26.0, *), !reduceMotion {
-                Image(systemName: "checkmark.circle.fill")
-                    .symbolEffect(.drawOn, isActive: !shown)
-            } else {
-                Image(systemName: "checkmark.circle.fill")
-                    .symbolEffect(.bounce, value: shown)
-            }
-        }
-        .font(.system(size: 44))
-        .foregroundStyle(ToolrollTheme.success)
-        .accessibilityHidden(true)
-        .onAppear {
-            withAnimation(.smooth(duration: 0.6)) { shown = true }
-        }
+        Image(systemName: "checkmark.circle.fill")
+            .font(.system(size: 44))
+            .foregroundStyle(ToolrollTheme.success)
+            .accessibilityHidden(true)
     }
 }
 
@@ -2494,12 +2579,13 @@ private struct InboxActions: View {
                 Button(steps.waitingTerms == nil ? "Answer" : "Review plan") { expanded = true }
                     .buttonStyle(ThemeButtonStyle())
             } else if let terms = steps.waitingTerms {
-                HomePlanTerms(version: terms.key, rows: planRows(terms),
-                              usual: terms.usual.map { .init(label: $0.label, words: $0.words) })
-                if let reason = steps.approveAlwaysAsks {
-                    Text(reason.caption).font(.footnote)
+                let notice = appState.notice(for: row.id)
+                let changed = notice?.shownTerms.map { ApprovalTermsChange.changedLabels(old: $0, new: terms) } ?? []
+                if let notice, notice.kind != .confirmed {
+                    Text(verbatim: notice.text).font(.subheadline).foregroundStyle(ToolrollTheme.danger)
                 }
-                Button("Approve and build") {
+                TaskPlanView(terms: terms, cards: steps, changed: changed)
+                Button(steps.task.state == "done" ? "Approve plan" : "Approve and build") {
                     submit(version: "Version \(terms.key.prefix(12))") {
                         await appState.approveAndBuild(taskId: row.id, terms: terms, note: nil)
                     }
@@ -2516,19 +2602,6 @@ private struct InboxActions: View {
             }
         }
         .disabled(sending || appState.actionInFlight)
-    }
-
-    private func planRows(_ terms: ApprovalTerms) -> [ApprovalTerm] {
-        let consent = terms.consentSurface(decision: terms.decision)
-        var rows = consent.warnings.map { ApprovalTerm(label: "", words: $0) }
-        if let revision = consent.revision { rows.append(.init(label: "Revision", words: revision)) }
-        for risk in terms.decision?.risk.notable ?? [] {
-            rows.append(.init(label: risk.label, words: risk.level.spokenWord.capitalized))
-        }
-        for row in terms.rows {
-            rows.append(.init(label: row.label, words: ([row.words] + row.lines).joined(separator: "\n")))
-        }
-        return rows
     }
 
     private func submit(version: String?, action: @escaping @MainActor () async -> Bool) {

@@ -16,9 +16,9 @@ export function cutOff(run: { outcome: unknown; reason?: unknown }): boolean {
 }
 
 /** Ended before its work could be handed in, though nothing went wrong with the work: the agent stopped without a result,
- * or something on this computer stopped it. Its changes stay in the checkout, and the next attempt continues from them. */
+ * its sign-in expired, or something on this computer stopped it. Its changes stay in the checkout, and the next attempt continues from them. */
 export function leftItsWork(run: { outcome: unknown; reason?: unknown }): boolean {
-  return run.outcome === "failed" && (run.reason === "no-handoff" || run.reason === "environment-blocked");
+  return run.outcome === "failed" && (run.reason === "no-handoff" || run.reason === "environment-blocked" || run.reason === "auth-expired");
 }
 
 /**

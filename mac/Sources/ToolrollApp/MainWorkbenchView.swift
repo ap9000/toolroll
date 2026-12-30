@@ -6,6 +6,7 @@ import ToolrollSharedUI
 public struct MainWorkbenchView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var setupWasOpen = false
     @Bindable var store: WorkbenchStore
 
@@ -35,15 +36,21 @@ public struct MainWorkbenchView: View {
                 .navigationSplitViewStyle(.balanced)
             }
 
-            if store.isCommandPaletteOpen {
-                CommandPaletteView(store: store)
+            ZStack {
+                if store.isCommandPaletteOpen {
+                    CommandPaletteView(store: store)
+                        .transition(.asymmetric(insertion: .opacity, removal: .identity))
+                }
             }
+            .animation(reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion
+                       ? nil : .spring(response: DesignTokens.motionArrive, dampingFraction: 1),
+                       value: store.isCommandPaletteOpen)
         }
 
-        .sheet(isPresented: $store.isQueueOpen) { QueuedTasksSheet(store: store).dismissSheetOnOutsideClick() }
+        .sheet(isPresented: $store.isQueueOpen) { QueuedTasksSheet(store: store).id(store.accountMark).dismissSheetOnOutsideClick() }
         .sheet(isPresented: $store.isNewTaskSheetOpen) {
             NewTaskSheet(store: store)
-                .dismissSheetOnOutsideClick()
+                .id(store.accountMark)
         }
         .sheet(isPresented: $store.isWorkflowListOpen) {
             MacWorkflowSheet(store: store, project: store.activeProject ?? store.selectedProject ?? store.allProjects.first)
@@ -61,7 +68,7 @@ public struct MainWorkbenchView: View {
                 .workspaceBackground()
             } else {
                 AddProjectSheet(store: store)
-                    .dismissSheetOnOutsideClick()
+                    .id(store.accountMark)
             }
         }
         .sheet(item: $store.flowDecision) { session in
@@ -70,7 +77,7 @@ public struct MainWorkbenchView: View {
         }
         .sheet(isPresented: $store.isForkSheetOpen) {
             ForkTaskSheet(store: store)
-                .dismissSheetOnOutsideClick()
+                .id(store.accountMark)
         }
         .sheet(isPresented: $store.isProjectSettingsOpen) {
             ProjectSettingsSheet(store: store)
@@ -78,11 +85,11 @@ public struct MainWorkbenchView: View {
         }
         .sheet(isPresented: $store.isSetPasswordOpen) {
             SetPasswordSheet(store: store)
-                .dismissSheetOnOutsideClick()
+                .id(store.accountMark)
         }
         .sheet(isPresented: $store.isSignInSheetOpen) {
             SignInPasswordSheet(store: store)
-                .dismissSheetOnOutsideClick()
+                .id(store.accountMark)
         }
         .sheet(isPresented: $store.isChatShipSheetOpen) {
             DirectChatShipSheet(store: store)
@@ -239,7 +246,7 @@ public struct MainWorkbenchView: View {
                     .id(store.accountMark)
                 } else if store.workspaceMode == .decide {
                     DecideDeckMacView(
-                        controller: store.decideController, proofClient: store.client,
+                        controller: store.decideController, proofClient: store.client, still: WorkspaceThemeEngine.shared.config.reducedMotion,
                         onOpenCard: { card in
                             if let itemId = card.roadmapItemId {
                                 store.openRoadmap(itemId: itemId)
@@ -265,6 +272,7 @@ public struct MainWorkbenchView: View {
                         if let chatThread = store.selectedChatThread {
                             AgentChatView(store: store, thread: chatThread, paneFocused: store.paneWorkspace.isSplit ? store.paneWorkspace.isPrimaryWorkFocused : nil)
                                 .id(chatThread.id)
+                                .id(store.accountMark)
                         } else if store.showingStandaloneTerminal {
                             StandaloneTerminalThreadView(store: store, terminalId: store.selectedTerminalId)
                                 .id(store.selectedTerminalId)

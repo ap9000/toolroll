@@ -7,9 +7,10 @@
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { storeEvidence } from "./evidence.js";
 import { createTuiSource } from "./tui-source.js";
 import { runAsLocalOwner } from "./local-owner.js";
 import { runOperate } from "./operate.js";
@@ -40,6 +41,39 @@ beforeEach(async () => {
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
 describe("the terminal UI on a laptop database", () => {
+  test("a saved plan is shown whole before a yes covers it, and one that can't be read takes no yes", async () => {
+    const store = openStore(file), evidence = join(root, "evidence");
+    let sha = "", kept = "";
+    try {
+      const ref = store.lookupRef("one")!.id;
+      store.handle.prepare(`INSERT INTO run (task_ref, lease_id, runner, role, branch, worktree, started_at, planning_generation)
+        VALUES (?, 'lease', 'worker', 'planner', 'toolroll-plan/one', ?, ?, (SELECT planning_generation FROM task_ref WHERE id = ?))`).run(ref, join(root, "plan"), now.toISOString(), ref);
+      const run = Number(store.handle.prepare("SELECT max(id) AS id FROM run").get()!["id"]);
+      storeEvidence(store, evidence, run, "plan", "plan.md", Buffer.from("# Plan\nPoint the footer link at the help page.\n"), "Plan", now);
+      const artifact = store.latestPlanArtifact(ref)!;
+      sha = artifact.sha256;
+      kept = readdirSync(evidence, { recursive: true, encoding: "utf8" }).map(name => join(evidence, name)).find(name => statSync(name).isFile() && readFileSync(name, "utf8").includes("help page"))!;
+    } finally { store.close(); }
+    const source = createTuiSource({ databaseFile: file, operate: { now }, check });
+    try {
+      const shown = (await source.task("one"))!.plan!;
+      expect(sha).not.toBe("");
+      expect(shown.lines).toContain("Point the footer link at the help page.");
+      writeFileSync(kept, "changed on disk");
+      const lost = (await source.task("one"))!.plan!;
+      expect(lost.terms).toBeUndefined();
+      expect(lost.lines).toContain("The saved plan could not be verified. Ask for a new plan.");
+      expect(await source.act({ kind: "approve", id: "one", digest: shown.digest, terms: shown.terms! })).toMatchObject({ ok: false });
+    } finally { source.close(); }
+  });
+
+  test("while a new plan is being written there is nothing to approve", async () => {
+    const store = openStore(file);
+    try { expect(store.requestPlan(store.lookupRef("one")!.id, now)).toMatchObject({ ok: true }); } finally { store.close(); }
+    const source = createTuiSource({ databaseFile: file, operate: { now }, check });
+    try { expect((await source.task("one"))!.plan).toBeNull(); } finally { source.close(); }
+  });
+
   test("a: the whole plan, then y approves exactly it, as the local owner from the terminal", async () => {
     const source = createTuiSource({ databaseFile: file, operate: { now }, check });
     try {

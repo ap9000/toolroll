@@ -14,6 +14,7 @@ struct CanvasPageCards: View {
     @Environment(\.scenePhase) private var phase
     @State private var list: CanvasPageList?
     @State private var refresh = 0
+    @State private var showingLibrary = false
 
     private var supported: Bool { app.usesDemoData || CanvasFeature.supportsPages(app.macFeatures) }
 
@@ -31,28 +32,23 @@ struct CanvasPageCards: View {
                     card(page, in: list)
                 }
                 if list.total > 3 {
-                    let label = "\(list.total - 3) more in Library"
-                    if let url = app.listURL("/library?kind=page&project=" + list.project.id) {
-                        Link(label, destination: url).frame(minHeight: 44)
-                            .environment(\.openURL, OpenURLAction { _ in .systemAction })
-                    } else {
-                        NavigationLink(label) {
-                            ScrollView {
-                                LazyVStack(spacing: 12) {
-                                    ForEach(list.pages.dropFirst(3)) { page in
-                                        card(page, in: list)
-                                    }
-                                }.padding()
-                            }.navigationTitle("Library")
-                        }
+                    Button("\(list.total - 3) more in Library") {
+                        showingLibrary = true
                     }
+                    .frame(minHeight: DesignTokens.targetTouch)
                 }
             }
         }
+        .sheet(isPresented: $showingLibrary) {
+            CanvasProjectPages(app: app, place: place, readOnly: readOnly, onApplied: { refresh += 1 })
+                .id(app.canvasSession)
+        }
+        .onChange(of: app.canvasSession) { showingLibrary = false; list = nil }
+        .onChange(of: place) { showingLibrary = false; list = nil }
         .onChange(of: running) { wasRunning, active in
             if wasRunning && !active { refresh += 1 }
         }
-        .task(id: "\(phase)-\(supported)-\(app.canRunActions)-\(refresh)") {
+        .task(id: "\(app.canvasSession)-\(place)-\(phase)-\(supported)-\(app.canRunActions)-\(refresh)") {
             guard phase == .active, supported, app.canRunActions else { return }
             let session = app.canvasSession
             do {
@@ -90,6 +86,28 @@ private struct PageOptions: View {
 
 private let pageChanged = "This page changed. Check it and apply again."
 private let pageApplied = "Send the message when you’re ready."
+
+@MainActor private func openPageThread(_ id: String, in chat: LeadChatModel) {
+    if chat.usesTabs { chat.openThread(.direct(id), from: chat.tab) }
+    else { chat.tab = .lead; chat.direct.id = id }
+}
+
+@MainActor private func appendPage(_ page: CanvasPageDetail, choice: CanvasPageOption?, to target: CanvasPagePlace,
+                                   app: CompanionAppState) {
+    let chat = app.leadChat
+    let line = CanvasPageApply.line(slug: page.page.slug, title: page.page.frontmatter.title, option: choice)
+    func appending(to draft: String) -> String {
+        draft + (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + line
+    }
+    switch target {
+    case .thread(let id):
+        chat.setDirectDraft(appending(to: chat.book.drafts["direct:" + id] ?? ""), thread: id)
+    case .task(let id):
+        chat.open(.task(id), title: app.row(id)?.title)
+        chat.draft = appending(to: chat.draft)
+        chat.canvasDraftReady()
+    }
+}
 
 private struct CanvasPageCard: View {
     let app: CompanionAppState
@@ -259,6 +277,7 @@ private struct CanvasPageCard: View {
     private func apply() {
         guard !saving, canEdit, app.canRunActions else { return }
         let session = app.canvasSession, target = place, picked = option, opened = detail, fromReader = presented
+        app.leadChat.prepareHomeDraft()
         let directAccess = app.leadChat.directAccessGeneration
         let chat = app.leadChat, ticket = app.leadChat.ticket()
         func stillHere() -> Bool {
@@ -271,6 +290,7 @@ private struct CanvasPageCard: View {
         message = nil
         Task {
             defer { saving = false }
+            guard stillHere(), app.canRunActions else { return }
             do {
                 let current: CanvasPageDetail
                 if let opened { current = opened }
@@ -304,25 +324,19 @@ private struct CanvasPageCard: View {
                                             expectedDigest: digest, idempotencyKey: key)
                     }
                     guard stillHere(), saved.project.id == project.id, saved.page.slug == summary.slug,
-                          saved.page.frontmatter.chosenOption == picked.key else { return }
+                          saved.page.frontmatter.chosenOption == picked.key,
+                          saved.returns.contains(where: { $0.visible && $0.kind == target.kind && $0.id == target.id }) else {
+                        message = "Reopen this page to check access."
+                        return
+                    }
                     detail = saved
                     retry = nil
                 }
-                let line = CanvasPageApply.line(slug: summary.slug, title: current.page.frontmatter.title, option: picked)
-                func appending(to draft: String) -> String {
-                    draft + (draft.isEmpty || draft.hasSuffix("\n") ? "" : "\n") + line
-                }
                 selected = picked?.key
                 message = pageApplied
-                switch target {
-                case .thread(let id):
-                    let draft = chat.book.drafts["direct:" + id] ?? ""
-                    chat.setDirectDraft(appending(to: draft), thread: id)
+                appendPage(current, choice: picked, to: target, app: app)
+                if case .thread = target {
                     if presented { restoreComposer = true } else { focusComposer() }
-                case .task(let id):
-                    chat.open(.task(id), title: app.row(id)?.title)
-                    chat.draft = appending(to: chat.draft)
-                    chat.canvasDraftReady()
                 }
                 presented = false
                 refresh()
@@ -354,6 +368,8 @@ private struct PageDocument<Footer: View>: View {
     let sendImage: ((PreparedAttachment) -> Void)?
     var editable = true
     var refresh: () -> Void = {}
+    var leaveDirectory: (() -> Void)?
+    @State private var choiceRetry: (digest: String, key: String, id: String)?
     @Environment(\.toolrollThemeColors) private var colors
     private struct Citation: Hashable {
         let index: Int
@@ -361,6 +377,7 @@ private struct PageDocument<Footer: View>: View {
     }
     @State private var citation: Citation?
     @State private var history = false
+    @State private var presentingDeck = false
     @State private var activity = PageActivity.reading
     private var ticking: Bool { activity == .ticking }
     @ViewBuilder let footer: () -> Footer
@@ -426,10 +443,6 @@ private struct PageDocument<Footer: View>: View {
                             PageChanges(detail: detail, option: option)
                         } else {
                             Text(verbatim: pageTitle).font(DesignTokens.typeTitle2)
-                            if detail.page.frontmatter.genre == "deck" {
-                                CanvasPresenter(page: detail.page) { PagePreview(markdown: $0) }
-                                    .id(detail.page.digest)
-                            }
                             document(detail, session: app.canvasSession)
                                 .environment(\.openURL, OpenURLAction { url in
                                     if let index = PageCitations.index(url) {
@@ -464,6 +477,9 @@ private struct PageDocument<Footer: View>: View {
                         Text("Preview").tag(false)
                         Text("Changes").tag(true)
                     }.pickerStyle(.segmented)
+                    if let detail, let leaveDirectory {
+                        directoryActions(detail, leave: leaveDirectory)
+                    }
                     footer()
                 }
                 .padding(.horizontal)
@@ -479,6 +495,14 @@ private struct PageDocument<Footer: View>: View {
                     .keyboardShortcut(.cancelAction).disabled(ticking)
             }
             if let detail, failure == nil, !loading {
+                if detail.page.frontmatter.genre == "deck" && !changes {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Present", systemImage: "play") {
+                            presentingDeck = true
+                        }
+                        .disabled(ticking)
+                    }
+                }
                 if editable, detail.canEdit == true, detail.draftScope != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button("Edit") {
@@ -549,8 +573,8 @@ private struct PageDocument<Footer: View>: View {
             if let current = detail, current.page.digest == target.digest, target.session == app.canvasSession {
                 PageEvidenceView(index: target.index, openTask: { task in
                     guard citation == target, current == detail, target.session == app.canvasSession else { return }
-                    close()
-                    openRoute(.task(task))
+                    if leaveDirectory != nil { linkedTask = task }
+                    else { close(); openRoute(.task(task)) }
                 }) { reference in
                     try await guardedRead(current, session: target.session, visible: { citation == target }) {
                         try await $0.pageEvidence(current, reference: reference)
@@ -558,22 +582,127 @@ private struct PageDocument<Footer: View>: View {
                 }
             } else { Text("This item is unavailable.") }
         }
-        .onChange(of: app.canvasSession) { history = false; citation = nil; linkedTask = nil }
-        .onChange(of: slug) { history = false; citation = nil; linkedTask = nil }
+        .onChange(of: app.canvasSession) { history = false; presentingDeck = false; citation = nil; linkedTask = nil }
+        .onChange(of: slug) { history = false; presentingDeck = false; citation = nil; linkedTask = nil }
+        .fullScreenCover(isPresented: $presentingDeck) {
+            if let current = detail {
+                CanvasDeckPresentation(page: current.page, dismiss: { presentingDeck = false }) {
+                    PagePreview(markdown: $0)
+                }
+                .id(current.page.digest)
+            }
+        }
         .navigationDestination(item: $linkedTask) { id in
             TaskDetailView(appState: app, taskId: id)
         }
         .navigationDestination(item: $link) { target in
             if target.range(of: #"^rm-[1-9][0-9]{0,9}$"#, options: .regularExpression) != nil {
                 RoadmapDetailView(appState: app, itemId: target, onOpenTask: { id in
-                    close()
-                    openRoute(.task(id))
+                    if leaveDirectory != nil { linkedTask = id }
+                    else { close(); openRoute(.task(id)) }
                 })
             } else {
                 LinkedPage(app: app, project: project, slug: target, close: close, editable: editable)
             }
         }
         .task(id: "\(reload)-\(retry)-\(changes)") { await load() }
+    }
+
+    @ViewBuilder private func directoryActions(_ current: CanvasPageDetail, leave: @escaping () -> Void) -> some View {
+        let links = current.returns.filter { $0.visible && ["task", "thread"].contains($0.kind) }
+        let choice = current.options.first { $0.key == selection }
+        ViewThatFits(in: .horizontal) {
+            HStack { pageActions(current, links: links, choice: choice, leave: leave) }.fixedSize()
+            VStack { pageActions(current, links: links, choice: choice, leave: leave) }
+        }
+    }
+
+    @ViewBuilder private func pageActions(_ current: CanvasPageDetail, links: [CanvasPageReturn],
+                                         choice: CanvasPageOption?, leave: @escaping () -> Void) -> some View {
+        if !links.isEmpty {
+            Menu("Open linked item", systemImage: "link") {
+                ForEach(links, id: \.self) { item in
+                    Button(item.kind.capitalized + " · " + (item.title ?? item.id)) {
+                        guard detail == current, activity == .reading else { return }
+                        let chat = app.leadChat
+                        if item.kind == "task" { linkedTask = item.id }
+                        else { leave(); openPageThread(item.id, in: chat) }
+                    }
+                }
+            }.frame(minHeight: DesignTokens.targetTouch)
+        }
+        if editable, current.canEdit == true, current.page.frontmatter.genre == "ab-decision", let choice {
+            if choice.key == current.page.frontmatter.chosenOption {
+                Label("Chose \(choice.key)", systemImage: "checkmark")
+            } else {
+                Group {
+                    if links.isEmpty {
+                        Button("Apply \(choice.key)") { choose(choice, in: current, target: nil, leave: leave) }
+                    } else {
+                        Menu("Apply \(choice.key)") {
+                            ForEach(links, id: \.self) { item in
+                                Button("Add to \(item.kind) draft · \(item.title ?? item.id)") {
+                                    let target: CanvasPagePlace = item.kind == "task" ? .task(item.id) : .thread(item.id)
+                                    choose(choice, in: current, target: target, leave: leave)
+                                }
+                            }
+                        }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!app.canRunActions)
+            }
+        }
+    }
+
+    private func choose(_ choice: CanvasPageOption, in current: CanvasPageDetail, target: CanvasPagePlace?, leave: @escaping () -> Void) {
+        app.leadChat.prepareHomeDraft()
+        let chat = app.leadChat, ticket = chat.ticket(), access = chat.directAccessGeneration
+        func valid(_ page: CanvasPageDetail) -> Bool {
+            guard let target else { return true }
+            if case .thread = target, chat.directAccessGeneration != access { return false }
+            return chat.admits(ticket) && page.returns.contains { $0.visible && $0.kind == target.kind && $0.id == target.id }
+        }
+        guard detail == current, current.project.id == project.id, current.page.slug == slug,
+              current.canEdit == true, editable, app.canRunActions, selection == choice.key,
+              current.options.contains(choice), activity.begin(.ticking) else { return }
+        let session = app.canvasSession, digest = current.page.digest
+        let key: String
+        if let choiceRetry, choiceRetry.digest == digest, choiceRetry.key == choice.key { key = choiceRetry.id }
+        else { key = UUID().uuidString }
+        choiceRetry = (digest, choice.key, key)
+        message = nil
+        Task {
+            defer { activity = .reading }
+            guard valid(current), app.canRunActions else { message = "Reopen this page to check access."; return }
+            do {
+                let saved = try await guardedRead(current, session: session, visible: { ticking }) { [project, slug] in
+                    try await $0.choose(project: project.id, slug: slug, option: choice.key,
+                                        expectedDigest: digest, idempotencyKey: key)
+                }
+                guard saved.project.id == project.id, saved.page.slug == slug,
+                      saved.page.frontmatter.chosenOption == choice.key else { throw CancellationError() }
+                detail = saved
+                choiceRetry = nil
+                refresh()
+                if let target {
+                    guard valid(saved) else { message = "Choice saved. The linked draft is unavailable."; return }
+                    appendPage(saved, choice: choice, to: target, app: app)
+                    leave()
+                    if case .thread(let id) = target { openPageThread(id, in: chat) }
+                }
+            } catch {
+                guard session == app.canvasSession, detail == current else { return }
+                if (error as? CompanionRPCError)?.code == "stale" {
+                    message = pageChanged
+                    choiceRetry = nil
+                    detail = nil
+                    retry += 1
+                } else {
+                    message = "Couldn’t apply the choice. Try again."
+                }
+            }
+        }
     }
 
     private func screens(_ current: CanvasPageDetail, session: String, scope: String?) -> some View {
@@ -613,9 +742,9 @@ private struct PageDocument<Footer: View>: View {
     @ViewBuilder private func document(_ current: CanvasPageDetail, session: String) -> some View {
         let checks = PageChecklist(current.page.body)
         if current.page.body.contains("[[live:") || current.page.body.contains("roadmap:") {
-            PageBlocksView(detail: current, option: option, active: !history && citation == nil && link == nil && linkedTask == nil,
+            PageBlocksView(detail: current, option: option, active: !presentingDeck && !history && citation == nil && link == nil && linkedTask == nil,
                 read: { reference in
-                    try await guardedRead(current, session: session, visible: { !changes && activity == .reading }) {
+                    try await guardedRead(current, session: session, visible: { !presentingDeck && !changes && activity == .reading }) {
                         try await $0.pageBlocks(current, reference: reference)
                     }
                 }, openTask: { id in
@@ -790,6 +919,9 @@ private struct PageStart: Identifiable {
 struct CanvasProjectPages: View {
     let app: CompanionAppState
     var canvas: String?
+    var place: CanvasPagePlace? = nil
+    var readOnly = false
+    var onApplied: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var list: RecentPages?
@@ -797,18 +929,24 @@ struct CanvasProjectPages: View {
     @State private var legacyID: String?
     @State private var request = 0
     @State private var projectID: String?
+    @State private var filterProjectID: String?
+    @State private var filterStatus: String?
     @State private var genres = true
     @State private var failed = false
     @State private var query = ""
     @State private var creating = false
     @State private var start: PageStart?
+    @State private var routes: [Route] = []
     @State private var selected: RecentPages.Row?
     @State private var detail: CanvasPageDetail?
     @State private var selection = ""
     @State private var message: String?
     @State private var revision = 0
 
-    private var writable: [RecentPages.Project] { list?.projects.filter { $0.draftScope != nil } ?? [] }
+    private var writable: [RecentPages.Project] {
+        guard !readOnly else { return [] }
+        return list?.projects.filter { $0.draftScope != nil } ?? []
+    }
 
     private func back() {
         selected = nil
@@ -819,52 +957,71 @@ struct CanvasProjectPages: View {
     }
 
     var body: some View {
-        NavigationStack {
-            if creating, let project = writable.first(where: { $0.id == projectID }), let owner = project.draftScope {
-                if let start {
-                    PhonePageWriting(app: app, project: project.id, owner: owner, original: nil,
-                                     genre: genres ? start.id : nil, outline: start.outline,
-                                     cancel: { creating = false }) { value in
-                        detail = value
-                        selected = .init(project: project.id, slug: value.page.slug, title: value.page.frontmatter.title)
-                        creating = false
-                        query = ""
-                    }
-                } else {
-                    newPage(project, owner: owner)
-                }
-            } else if let selected, let project = list?.projects.first(where: { $0.id == selected.project }) {
-                PageDocument(app: app, project: .init(id: project.id, name: project.name), slug: selected.slug, title: selected.title,
-                             selection: $selection, detail: $detail, message: $message, reload: 0, close: back, sendImage: nil,
-                             editable: project.draftScope != nil) { EmptyView() }
-            } else {
-                directory.navigationTitle("Pages").navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            if legacyID != nil {
-                                Button("Projects") { legacyID = nil; list = nil; query = ""; revision += 1 }
-                            } else { Button("Done") { dismiss() } }
-                        }
-                        if !writable.isEmpty {
-                            ToolbarItem(placement: .primaryAction) {
-                                Button("New page") {
-                                    let preferred: String?
-                                    if app.leadChat.tab == .lead, case .project(let id) = app.leadChat.thread { preferred = id }
-                                    else { preferred = app.workProject?.id }
-                                    projectID = preferred.flatMap { id in writable.first { $0.chat == id }?.id } ?? writable.first?.id
-                                    start = nil
-                                    creating = true
-                                }.disabled(!app.canRunActions || failed)
-                            }
-                        }
-                    }
-                    .task(id: "\(phase)-\(app.canRunActions)-\(revision)") {
-                        if phase == .active { await load() }
-                    }
-            }
+        NavigationStack(path: $routes) {
+            libraryContent
+                .navigationDestination(for: Route.self) { RouteScreen(appState: app, route: $0) }
         }
+        .environment(\.openRoute, { route in
+            if case .diff = routes.last { routes.removeLast() }
+            routes.append(route)
+        })
+        .environment(\.replaceTaskRoute, { id in
+            if case .task = routes.last { routes.removeLast() }
+            routes.append(.task(id))
+        })
         .presentationDetents([.large])
         .onChange(of: app.canvasSession) { dismiss() }
+    }
+
+    @ViewBuilder private var libraryContent: some View {
+        if creating, let project = writable.first(where: { $0.id == projectID }), let owner = project.draftScope {
+            if let start {
+                PhonePageWriting(app: app, project: project.id, owner: owner, original: nil,
+                                 genre: genres ? start.id : nil, outline: start.outline,
+                                 cancel: { creating = false }) { value in
+                    detail = value
+                    selected = .init(project: project.id, slug: value.page.slug, title: value.page.frontmatter.title,
+                                     status: value.page.frontmatter.status)
+                    creating = false
+                    query = ""
+                }
+            } else {
+                newPage(project, owner: owner)
+            }
+        } else if let selected, let project = list?.projects.first(where: { $0.id == selected.project }) {
+            let canEditPage = !readOnly && project.draftScope != nil
+            PageDocument(app: app, project: .init(id: project.id, name: project.name), slug: selected.slug, title: selected.title,
+                         selection: $selection, detail: $detail, message: $message, reload: 0, close: back, sendImage: nil,
+                         editable: canEditPage, refresh: { revision += 1; onApplied?() },
+                         leaveDirectory: { dismiss() }) { EmptyView() }
+                .id(selected.id)
+        } else {
+            directory.navigationTitle(place == nil ? "Pages" : "Library").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        if legacyID != nil {
+                            Button("Projects") { legacyID = nil; list = nil; query = ""; filterProjectID = nil; filterStatus = nil; revision += 1 }
+                        } else { Button("Done") { dismiss() } }
+                    }
+                    if place == nil && !writable.isEmpty {
+                        ToolbarItem(placement: .primaryAction) {
+                            Button("New page") {
+                                let preferred: String?
+                                if app.leadChat.tab == .lead, case .project(let id) = app.leadChat.thread { preferred = id }
+                                else { preferred = app.workProject?.id }
+                                projectID = filterProjectID.flatMap { id in writable.first { $0.id == id }?.id }
+                                    ?? preferred.flatMap { id in writable.first { $0.chat == id }?.id }
+                                    ?? writable.first?.id
+                                start = nil
+                                creating = true
+                            }.disabled(!app.canRunActions || failed)
+                        }
+                    }
+                }
+                .task(id: "\(phase)-\(app.canRunActions)-\(revision)") {
+                    if phase == .active { await load() }
+                }
+        }
     }
 
     private func newPage(_ project: RecentPages.Project, owner: String) -> some View {
@@ -917,23 +1074,55 @@ struct CanvasProjectPages: View {
             } else if failed {
                 Text("Couldn’t load pages.")
                 Button("Try again") { revision += 1 }
+                    .frame(minHeight: DesignTokens.targetTouch)
             }
             if let list {
                 let names = list.projects.reduce(into: [String: String]()) { $0[$1.id] = $1.name }
-                let rows = list.pages.filter { row in
-                    query.isEmpty || row.title.localizedStandardContains(query) || names[row.project]?.localizedStandardContains(query) == true
+                let statuses = list.availableStatuses
+                if list.projects.count > 1 || statuses.count > 1 {
+                    Section {
+                        if list.projects.count > 1 {
+                            Picker("Project", selection: $filterProjectID) {
+                                Text("All projects").tag(String?.none)
+                                ForEach(list.projects) { Text(verbatim: $0.name).tag(Optional($0.id)) }
+                            }
+                        }
+                        if statuses.count > 1 {
+                            Picker("Status", selection: $filterStatus) {
+                                Text("All statuses").tag(String?.none)
+                                ForEach(statuses, id: \.self) { Text($0.capitalized).tag(Optional($0)) }
+                            }
+                        }
+                    }
                 }
+                let rows = list.filtered(query: query, project: filterProjectID, status: filterStatus)
                 if list.truncated { Text("Some pages couldn’t be listed.").foregroundStyle(.secondary) }
                 if rows.isEmpty && !failed && !list.truncated {
-                    if query.isEmpty { ContentUnavailableView("No pages yet", systemImage: "doc") }
-                    else { ContentUnavailableView.search(text: query) }
+                    if !query.isEmpty {
+                        ContentUnavailableView.search(text: query)
+                    } else if filterProjectID != nil || filterStatus != nil {
+                        ContentUnavailableView {
+                            Label("No matching pages", systemImage: "doc")
+                        } actions: {
+                            Button("Clear filters") {
+                                filterProjectID = nil
+                                filterStatus = nil
+                            }
+                            .frame(minHeight: DesignTokens.targetTouch)
+                        }
+                    } else {
+                        ContentUnavailableView("No pages yet", systemImage: "doc")
+                    }
                 }
                 ForEach(rows) { page in
                     Button { selected = page } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(verbatim: page.title).font(.headline)
-                            Text(verbatim: names[page.project] ?? "").font(.subheadline).foregroundStyle(.secondary)
-                        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                            let meta = [names[page.project], page.status?.capitalized].compactMap { $0 }.joined(separator: " · ")
+                            if !meta.isEmpty {
+                                Text(verbatim: meta).font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(!app.canRunActions)
                 }
             } else if let legacy, legacyID == nil {
@@ -953,24 +1142,29 @@ struct CanvasProjectPages: View {
         request += 1
         let ticket = request, session = app.canvasSession
         let canvas = self.canvas ?? legacyID
+        let attachedPlace = self.place
         func current() -> Bool {
             !Task.isCancelled && ticket == request && session == app.canvasSession && selected == nil && !creating
         }
         if app.isOffline {
-            if canvas == nil, app.lastPages?.session == session { list = app.lastPages?.list }
+            if canvas == nil, attachedPlace == nil, app.lastPages?.session == session { list = app.lastPages?.list }
             return
         }
         do {
             let value: RecentPages
-            if let canvas {
-                let one = try await app.canvasFetch { try await $0.pages(canvas: canvas) }
+            if attachedPlace != nil || canvas != nil {
+                let one = try await app.canvasFetch { source in
+                    if let attachedPlace { return try await source.pages(at: attachedPlace) }
+                    guard let canvas else { throw CancellationError() }
+                    return try await source.pages(canvas: canvas)
+                }
                 guard current() else { return }
                 genres = one.genres == true
                 let project = RecentPages.Project(id: one.project.id, name: one.project.name, chat: canvas,
-                                                  draftScope: one.canEdit ? one.draftScope : nil)
+                                                  draftScope: one.canEdit && !readOnly ? one.draftScope : nil)
                 value = RecentPages(projects: [project], pages: one.pages.map {
-                    .init(project: project.id, slug: $0.slug, title: $0.title)
-                }, truncated: !one.invalid.isEmpty || one.total > one.pages.count)
+                    .init(project: project.id, slug: $0.slug, title: $0.title, status: $0.status)
+                }, truncated: one.truncated == true || !one.invalid.isEmpty || one.total > one.pages.count)
             } else {
                 do { value = try await app.canvasFetch { try await $0.recentPages() } }
                 catch let error as CompanionRPCError where ["invalid_params", "unsupported"].contains(error.code) {
@@ -984,7 +1178,13 @@ struct CanvasProjectPages: View {
                 }
             }
             guard current() else { return }
-            if canvas == nil { app.lastPages = (session, value) }
+            if canvas == nil && attachedPlace == nil { app.lastPages = (session, value) }
+            if let currentProject = filterProjectID, value.projects.count < 2 || !value.projects.contains(where: { $0.id == currentProject }) {
+                filterProjectID = nil
+            }
+            if let currentStatus = filterStatus, value.availableStatuses.count < 2 || !value.availableStatuses.contains(currentStatus) {
+                filterStatus = nil
+            }
             list = value
             failed = false
         } catch {
@@ -993,7 +1193,7 @@ struct CanvasProjectPages: View {
                 list = nil
                 legacy = nil
                 app.lastPages = nil
-            } else if canvas == nil, legacy == nil, app.lastPages?.session == session {
+            } else if canvas == nil, attachedPlace == nil, legacy == nil, app.lastPages?.session == session {
                 list = app.lastPages?.list
             }
             failed = true
@@ -1382,7 +1582,7 @@ struct PhoneWorkflowSheet: View {
     var project: String? = nil
     var proposal: Int? = nil
     var workflowID: String? = nil
-    let onMac: (() -> Void)?
+    @Environment(\.openURL) private var openURL
     var dismissDraft: (() -> Void)? = nil
     var onOpenRun: ((String) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -1390,13 +1590,12 @@ struct PhoneWorkflowSheet: View {
     @State private var say: WorkflowSay
     @State private var adjust: WorkflowAdjusting
 
-    init(app: CompanionAppState, project: String? = nil, proposal: Int? = nil, workflowID: String? = nil, onMac: (() -> Void)?,
+    init(app: CompanionAppState, project: String? = nil, proposal: Int? = nil, workflowID: String? = nil,
          dismissDraft: (() -> Void)? = nil, onOpenRun: ((String) -> Void)? = nil) {
         self.app = app
         self.project = project
         self.proposal = proposal
         self.workflowID = workflowID
-        self.onMac = onMac
         self.dismissDraft = dismissDraft
         self.onOpenRun = onOpenRun
         let voice = VoiceInputController()
@@ -1413,7 +1612,22 @@ struct PhoneWorkflowSheet: View {
         WorkflowSheet(project: project ?? app.workProject?.id, proposal: proposal, offline: app.isOffline,
                       load: { try await app.workflowList($0, $1) },
                       preview: { try await app.workflowPreview($0) },
-                      confirm: { try await app.workflowConfirm($0, $1) }, onMac: onMac,
+                      confirm: { try await app.workflowConfirm($0, $1) },
+                      fullEditor: app.listURL("/flows").map { base in
+                          { (id: String?, project: String?) in
+                              let url: URL
+                              if let id, id.hasPrefix("t-"), let project {
+                                  url = base.appendingPathComponent("new").appending(queryItems: [
+                                      .init(name: "edit", value: id), .init(name: "project", value: project)
+                                  ])
+                              } else {
+                                  let flow = id?.split(separator: "-").first.flatMap { Int($0) }
+                                  url = flow.map { base.appendingPathComponent(String($0)) } ?? base
+                              }
+                              if app.phoneURL("/flows") != nil { openURL(url) }
+                              else { UIPasteboard.general.url = url }
+                          }
+                      },
                       openEdit: app.editsWorkflows ? { try await app.workflowOpen($0, $1) } : nil,
                       tap: app.changesWorkflows ? { try await app.workflowChange($0, $1) } : nil, session: { app.canvasSession }, say: app.saysWorkflows ? say : nil,
                       adjust: app.adjustsWorkflows ? adjust : nil,
@@ -1429,6 +1643,7 @@ struct PhoneWorkflowSheet: View {
                               }
                           }
                       })
+            .environment(\.workflowEditorLabel, app.phoneURL("/flows") == nil ? "Copy workflow link" : "Open full editor")
             .onChange(of: app.canvasSession) { _, _ in
                 // The next account or Mac never hears what was being said to this one.
                 adjust.reset()

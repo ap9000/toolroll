@@ -24,14 +24,27 @@ import ToolrollSharedUI
 
     /// A line as styled text: its syntax colours, then its changed words on a stronger fill.
     static func styled(_ line: DiffRowLine) -> AttributedString {
-        let text = line.text.isEmpty ? " " : line.text
+        let raw = line.text.isEmpty ? " " : line.text
+        let text = raw.replacingOccurrences(of: "\t", with: "    ")
         var out = AttributedString(text)
         out.foregroundColor = line.kind == .meta ? ToolrollTheme.muted : ToolrollTheme.ink
         let units = text.utf16
+        // Highlight offsets refer to the original UTF-16, even after tabs expand.
+        var offsets = [Int]()
+        if text != raw {
+            offsets.append(0)
+            var position = 0
+            for unit in raw.utf16 {
+                position += unit == 9 ? 4 : 1
+                offsets.append(position)
+            }
+        }
         func range(_ start: Int, _ length: Int) -> Range<AttributedString.Index>? {
-            guard start >= 0, length > 0, start + length <= units.count,
-                  let lower = units.index(units.startIndex, offsetBy: start, limitedBy: units.endIndex),
-                  let upper = units.index(lower, offsetBy: length, limitedBy: units.endIndex),
+            guard start >= 0, length > 0, start <= raw.utf16.count - length else { return nil }
+            let lo = offsets.isEmpty ? start : offsets[start]
+            let hi = offsets.isEmpty ? start + length : offsets[start + length]
+            guard let lower = units.index(units.startIndex, offsetBy: lo, limitedBy: units.endIndex),
+                  let upper = units.index(lower, offsetBy: hi - lo, limitedBy: units.endIndex),
                   let from = AttributedString.Index(lower, within: out), let to = AttributedString.Index(upper, within: out) else { return nil }
             return from..<to
         }
@@ -44,6 +57,58 @@ import ToolrollSharedUI
             out[r].backgroundColor = line.kind == .addition ? addedWords : removedWords
         }
         return out
+    }
+}
+
+/// Per-screen memory cache for styled diff lines and widest-line width; freed when `DiffFileView` closes.
+@MainActor
+final class DiffFileRenderCache {
+    private final class StyledEntry {
+        let line: DiffRowLine
+        let attributed: AttributedString
+        init(line: DiffRowLine, attributed: AttributedString) {
+            self.line = line
+            self.attributed = attributed
+        }
+    }
+
+    private weak var owner: DiffReview?
+    private var file: Int?
+    private var version: Int?
+    private var widestValue = 0
+    private var lastThemeID: String?
+    private let styledCache: NSCache<NSString, StyledEntry> = {
+        let cache = NSCache<NSString, StyledEntry>()
+        cache.countLimit = 256
+        return cache
+    }()
+
+    func widest(for rows: [DiffRow], review: DiffReview, file: Int, version: Int) -> Int {
+        if owner === review, self.file == file, self.version == version { return widestValue }
+        let computed = rows.reduce(0) { widest, row in
+            if case .line(let line) = row { return max(widest, DiffReview.displayWidth(line.text)) }
+            return widest
+        }
+        owner = review
+        self.file = file
+        self.version = version
+        widestValue = computed
+        return computed
+    }
+
+    func styled(_ line: DiffRowLine) -> AttributedString {
+        let themeID = ToolrollAppearance.current.value.theme
+        if lastThemeID != themeID {
+            styledCache.removeAllObjects()
+            lastThemeID = themeID
+        }
+        let key = line.id as NSString
+        if let hit = styledCache.object(forKey: key), hit.line == line, hit.line.text.utf8.elementsEqual(line.text.utf8) {
+            return hit.attributed
+        }
+        let built = DiffCodeColors.styled(line)
+        styledCache.setObject(StyledEntry(line: line, attributed: built), forKey: key)
+        return built
     }
 }
 
@@ -60,11 +125,21 @@ struct DiffFileView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.inThreadsTab) private var inThreadsTab
     @Environment(\.openRoute) private var openRoute
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+    @State private var session: String
+    @State private var liveReview: DiffReview?
+    private var closeWatch: (() -> Void)?
+    @State private var reload = 0
     @State private var commenting: CommentTarget?
     @State private var showFiles = false
     @State private var sendBackSource: String?
     @State private var sent = 0
-    @State private var showOpenOnMac = false
+    @State private var renderCache = DiffFileRenderCache()
+    @State private var quoteSelection: QuoteRange?
+    @State private var appliedDebugComment = false
+    @State private var quoted = false
+    @State private var quotedCount = 0
 
     struct CommentTarget: Identifiable {
         let key: DiffLineKey
@@ -73,8 +148,20 @@ struct DiffFileView: View {
         var id: DiffLineKey { key }
     }
 
-    init(appState: CompanionAppState, route: DiffRoute) {
+    private struct QuoteRange: Equatable {
+        let old: Bool
+        let anchor: Int
+        var end: Int
+        var range: ClosedRange<Int> { min(anchor, end)...max(anchor, end) }
+    }
+
+    init(appState: CompanionAppState, route: DiffRoute, closeWatch: (() -> Void)? = nil) {
+        self.closeWatch = closeWatch
         self.appState = appState
+        _session = State(initialValue: appState.canvasSession)
+        if route.isLiveRun {
+            _liveReview = State(initialValue: DiffReview(task: route.task, run: route.run, scope: appState.chatScope, file: nil))
+        }
         _route = State(initialValue: route)
     }
 
@@ -82,11 +169,11 @@ struct DiffFileView: View {
 
     var addToThread: ((String, String) -> Bool)?
     var reviewMessage: (() -> Void)?
-    @State private var addedToMessage = false
     @State private var addFailed = false
 
     init(appState: CompanionAppState, direct: ResultDiffFileBody,
          addToThread: ((String, String) -> Bool)?, reviewMessage: @escaping () -> Void) {
+        _session = State(initialValue: appState.canvasSession)
         self.addToThread = addToThread
         self.reviewMessage = reviewMessage
         self.appState = appState
@@ -97,13 +184,11 @@ struct DiffFileView: View {
         _preview = State(initialValue: DiffReview(preview: direct))
     }
 
-    private var review: DiffReview { preview ?? DiffReviews.shared.review(task: route.task, run: route.run, app: appState) }
+    private var review: DiffReview { preview ?? liveReview ?? DiffReviews.shared.review(task: route.task, run: route.run, app: appState) }
     private var state: DiffReview.FileState { review.state(route.file) }
     private var list: ResultDiff? {
         if preview != nil { return nil }
-        if route.isLiveRun, let live = appState.liveRunDiff(route.run).value {
-            return live.asResultDiff
-        }
+        if route.isLiveRun { return appState.liveRunDiff(route.run).value?.asResultDiff }
         guard let value = appState.diff(route.task).value, value.run == route.run else { return nil }
         return value
     }
@@ -115,6 +200,12 @@ struct DiffFileView: View {
         return appState.macFeatures?.contains(WorkFeature.flag) == true
     }
 
+    private var canQuote: Bool {
+        session == appState.canvasSession && commenting == nil && sendBackSource == nil &&
+            state.failure == nil && !(route.isLiveRun && state.loading) &&
+            (preview != nil ? addToThread != nil : !route.task.isEmpty && appState.chatScope != nil)
+    }
+
     private var siblings: [DiffRoute] {
         guard let value = list, let run = value.run else { return [route] }
         let routes = value.files.filter { !$0.binary }.map {
@@ -124,6 +215,14 @@ struct DiffFileView: View {
     }
 
     var body: some View {
+        Group {
+            if session == appState.canvasSession { fileView }
+            else { ContentUnavailableView("Reopen Changes", systemImage: "doc") }
+        }
+        .onChange(of: appState.canvasSession) { dismiss() }
+    }
+
+    private var fileView: some View {
         VStack(spacing: 0) {
             pinnedFileHeader
             Divider().overlay(ToolrollTheme.hairline)
@@ -176,14 +275,16 @@ struct DiffFileView: View {
         .composerBar {
             if let target = commenting {
                 LineCommentComposer(key: target.key, quote: target.quote, initial: review.draft(for: target.key)?.note ?? "",
+                                    atLimit: preview == nil && !review.canAddComment(for: target.key),
                                     cancel: { commenting = nil }) { note in
+                    guard session == appState.canvasSession else { return }
                     if preview != nil {
                         let quote = DiffReviewEngine.messageQuote(path: target.key.path, start: target.key.line,
                                                                   old: target.key.side == "old", lines: [target.quote])
                         guard addToThread?(quote, note) == true else { addFailed = true; return }
-                        addedToMessage = true
+                        confirmQuote()
                     } else {
-                        review.setComment(note, for: target.key, quote: target.quote)
+                        guard review.setComment(note, for: target.key, quote: target.quote) else { return }
                     }
                     commenting = nil
                 }
@@ -191,25 +292,31 @@ struct DiffFileView: View {
             } else if let source = sendBackSource {
                 SendBackComposer(review: review, current: list?.current == true && list?.source == source,
                                  cancel: { sendBackSource = nil }) { await send(source: source) }
-            } else if preview == nil {
-                bottomBar
-            } else if addedToMessage, let reviewMessage {
-                Button("Review message", action: reviewMessage).frame(minHeight: 44)
-            } else if canComment {
-                Text("Tap a line to comment.").font(.footnote).foregroundStyle(.secondary).padding(12)
+            } else if let selection = quoteSelection {
+                quoteSelectionBar(selection)
+            } else {
+                if quoted {
+                    quoteBar
+                } else if preview == nil {
+                    bottomBar
+                } else if canComment {
+                    Text("Tap a line to comment.").font(.footnote).foregroundStyle(.secondary).padding(12)
+                }
             }
         }
-        .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)#\(route.isLiveRun)") {
-            guard preview == nil else { return }
+        .onChange(of: route) { quoteSelection = nil; quoted = false }
+        .task(id: "\(phase)-\(appState.refreshTick)-\(route.file)-\(reload)-\(showFiles)") {
+            guard phase == .active, !showFiles, preview == nil, session == appState.canvasSession else { return }
+            let opened = route
             if route.isLiveRun {
-                if appState.liveRunDiff(route.run).value == nil {
-                    await appState.loadLiveRunDiff(runId: route.run, taskId: route.task, quiet: true)
-                }
-                await review.load(file: route.file, app: appState, liveRun: true)
-            } else {
-                if list == nil { await appState.loadDiff(route.task, quiet: true) }
-                await review.load(file: route.file, app: appState)
-            }
+                if list == nil { await appState.loadLiveRunDiff(runId: route.run, taskId: route.task, quiet: true) }
+            } else if list == nil { await appState.loadDiff(route.task, quiet: true) }
+            guard !Task.isCancelled, route == opened, session == appState.canvasSession else { return }
+            let old = state.assembly
+            await review.load(opened, app: appState)
+            guard !Task.isCancelled, route == opened, session == appState.canvasSession else { return }
+            if route.isLiveRun, old != state.assembly { quoteSelection = nil }
+            await applyDebugComment()
         }
         .navigationDestination(isPresented: $showFiles) {
             DiffFilesView(files: (list?.files ?? []).filter { !$0.binary }, current: route.file,
@@ -221,6 +328,7 @@ struct DiffFileView: View {
             Button("OK", role: .cancel) {}
         }
         .sensoryFeedback(.success, trigger: sent)
+        .sensoryFeedback(.success, trigger: quotedCount)
         .userActivity(TaskDetailView.handoffActivity, isActive: handoffURL != nil) { activity in
             activity.title = (route.path as NSString).lastPathComponent
             activity.webpageURL = handoffURL
@@ -228,34 +336,25 @@ struct DiffFileView: View {
             activity.isEligibleForSearch = false
             activity.isEligibleForPublicIndexing = false
         }
-        .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
-            if let url = handoffURL {
-                Button("Copy link") { UIPasteboard.general.url = url }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Your Mac shows this task in its Dock as a Handoff icon. Click it to open the task in Toolroll, or copy the link.")
-        }
-        .onAppear(perform: applyDebugComment)
     }
 
     private func send(source: String) async {
-        guard list?.current == true, list?.source == source else { return }
-        if let result = await review.sendBack(source: source, app: appState) {
+        guard session == appState.canvasSession, list?.current == true, list?.source == source else { return }
+        if let result = await review.sendBack(source: source, app: appState), session == appState.canvasSession {
             sendBackSource = nil
             sent += 1
             await appState.loadTask(route.task, quiet: true)
-            openRoute(.task(result.task))
+            if session == appState.canvasSession { openRoute(.task(result.task)) }
         }
     }
 
     // DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
     // the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
-    private func applyDebugComment() {
+    private func applyDebugComment() async {
         #if DEBUG
         guard preview == nil, ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
-        Task {
-            while review.state(route.file).assembly.body == nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+        if !appliedDebugComment, state.assembly.body != nil, !route.isLiveRun {
+            appliedDebugComment = true
             let first = review.rows(route.file).compactMap { row -> DiffRowLine? in
                 if case .line(let line) = row, line.kind == .addition { return line }
                 return nil
@@ -265,8 +364,9 @@ struct DiffFileView: View {
             }
             let args = ProcessInfo.processInfo.arguments
             if args.contains("--debug-expand"), let gap = review.rows(route.file).compactMap({ row -> DiffGap? in if case .gap(let gap) = row { return gap } else { return nil } }).first {
-                await review.expand(gap, file: route.file, app: appState)
+                await review.expand(gap, file: route.file, app: appState, liveRun: route.isLiveRun)
             }
+            guard !Task.isCancelled, session == appState.canvasSession else { return }
             if args.contains("--debug-send-back") { sendBackSource = list?.source }
             if args.contains("--debug-send-back-now") {
                 review.overallNote = "Also add a test for the rounding."
@@ -315,14 +415,13 @@ struct DiffFileView: View {
     private func content(viewport: CGFloat) -> some View {
         let state = self.state
         LazyVStack(alignment: .leading, spacing: 0) {
-            if let body = state.assembly.body {
+            if let failure = state.failure, route.isLiveRun {
+                failureView(failure, viewport: viewport)
+            } else if let body = state.assembly.body {
                 let rows = review.rows(route.file)
-                let widest = rows.reduce(0) { widest, row in
-                    if case .line(let line) = row { return max(widest, line.text.count) }
-                    return widest
-                }
-                let lineWidth = max(viewport, CGFloat(widest) * charWidth * 1.12 + gutterWidth * 2 + 52)
-                let width = wrapLines ? viewport : lineWidth
+                let width = wrapLines ? viewport : max(viewport,
+                    CGFloat(renderCache.widest(for: rows, review: review, file: route.file, version: state.version))
+                        * charWidth * 1.12 + gutterWidth * 2 + 52)
                 if body.hunks.isEmpty {
                     Text(body.meta.isEmpty ? "No line changes to show." : body.meta.joined(separator: "\n"))
                         .font(.footnote.monospaced())
@@ -341,10 +440,9 @@ struct DiffFileView: View {
                     partStatus(state, viewport: viewport)
                 }
                 if let problem = state.contextProblem ?? state.gapProblem {
-                    macNote(DiffPhoneCopy.problem(problem), viewport: viewport)
-                }
-                if state.assembly.linesTruncated {
-                    macNote("Some of this file is too long to show here. Open it on your Mac to see the rest.", viewport: viewport)
+                    fileNotice(DiffPhoneCopy.problem(problem), viewport: viewport)
+                } else if state.assembly.linesTruncated {
+                    fileNotice("Some lines are too long to show here.", viewport: viewport)
                 }
             } else if let failure = state.failure {
                 failureView(failure, viewport: viewport)
@@ -357,20 +455,14 @@ struct DiffFileView: View {
         .padding(.bottom, 16)
     }
 
-    /// What the phone can't show, and the way to the Mac: the task's Handoff (the same dialog as the task page's).
-    private func macNote(_ words: String, viewport: CGFloat) -> some View {
+    private func fileNotice(_ words: String, viewport: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(words)
                 .font(.footnote)
                 .foregroundStyle(ToolrollTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
-            if handoffURL != nil {
-                Button { showOpenOnMac = true } label: {
-                    Label("Open on your Mac", systemImage: "laptopcomputer")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .frame(minHeight: 44)
-                }
+            if preview == nil {
+                FullDiffButton(app: appState, task: route.isLiveRun ? nil : route.task, run: route.run, file: route.file)
             }
         }
         .padding(.horizontal, 16)
@@ -404,7 +496,7 @@ struct DiffFileView: View {
             Text(failure)
                 .font(.subheadline)
                 .foregroundStyle(ToolrollTheme.muted)
-            Button("Try again") { Task { await review.retry(file: route.file, app: appState, liveRun: route.isLiveRun) } }
+            Button("Try again") { reload += 1 }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .frame(minHeight: 44)
@@ -451,7 +543,11 @@ struct DiffFileView: View {
         case .gap(let gap):
             let loading = state.gapLoading.contains(gap.id)
             expander(label: gapLabel(gap), icon: gap.newRange == nil ? "arrow.down" : "arrow.up.and.down", loading: loading) {
-                Task { await review.expand(gap, file: route.file, app: appState) }
+                let opened = route
+                Task {
+                    guard session == appState.canvasSession, route == opened else { return }
+                    await review.expand(gap, file: opened.file, app: appState, liveRun: opened.isLiveRun)
+                }
             }
         }
     }
@@ -479,7 +575,7 @@ struct DiffFileView: View {
             }
             .foregroundStyle(ToolrollTheme.muted)
             .padding(.horizontal, 14)
-            .frame(minHeight: 34)
+            .frame(minHeight: DesignTokens.targetTouch)
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
@@ -489,6 +585,8 @@ struct DiffFileView: View {
 
     private func lineView(_ line: DiffRowLine) -> some View {
         let commented = line.key.flatMap { review.draft(for: $0) } != nil
+        let number = quoteSelection?.old == true ? line.oldLine : line.newLine
+        let selectedForQuote = number.map { quoteSelection?.range.contains($0) == true } ?? false
         return HStack(alignment: .firstTextBaseline, spacing: 6) {
             if dynamicTypeSize.isAccessibilitySize {
                 Text((line.newLine ?? line.oldLine).map(String.init) ?? "")
@@ -504,15 +602,15 @@ struct DiffFileView: View {
             }
 
             Rectangle()
-                .fill(commented ? ToolrollTheme.ink : ToolrollTheme.hairline)
-                .frame(width: commented ? 2 : 1)
+                .fill(selectedForQuote ? DesignTokens.selection : (commented ? ToolrollTheme.ink : ToolrollTheme.hairline))
+                .frame(width: 2)
                 .padding(.vertical, -2)
 
             Text(marker(line.kind))
                 .foregroundStyle(markerColor(line.kind))
                 .fontWeight(.bold)
 
-            Text(DiffCodeColors.styled(line))
+            Text(renderCache.styled(line))
                 .fixedSize(horizontal: !wrapLines, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -521,31 +619,112 @@ struct DiffFileView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 2.5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Rectangle().fill(background(line.kind)))
+        .background(Rectangle().fill(selectedForQuote ? ToolrollTheme.changedMark : background(line.kind)))
         .contentShape(Rectangle())
-        .contextMenu {
-            if preview == nil || canComment, let n = line.newLine ?? line.oldLine {
-                Button("Quote in message") {
-                    let quote = DiffReviewEngine.messageQuote(path: route.path, start: n, old: line.newLine == nil, lines: [line.text])
-                    if preview != nil {
-                        guard addToThread?(quote, "") == true else { addFailed = true; return }
-                        addedToMessage = true
-                        return
-                    }
-                    let chat = appState.leadChat
-                    chat.open(.task(route.task))
-                    chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + quote
-                }
-            }
+        .contextMenu { quoteActions(line) }
+        .onTapGesture {
+            if quoteSelection != nil { select(line) }
+            else { comment(on: line) }
         }
-        .onTapGesture { comment(on: line) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText(line) + (commented ? ", has your comment" : ""))
+        .accessibilityAddTraits(selectedForQuote ? .isSelected : [])
         .accessibilityActions {
-            if canComment, line.key != nil {
+            if canComment, line.key != nil, quoteSelection == nil {
                 Button(commented ? "Edit comment" : "Comment") { comment(on: line) }
             }
+            quoteActions(line)
         }
+    }
+
+    @ViewBuilder private func quoteActions(_ line: DiffRowLine) -> some View {
+        if canQuote, let key = line.key {
+            Button("Quote in message") {
+                appendQuote(DiffReviewEngine.messageQuote(path: key.path, start: key.line,
+                                                           old: key.side == "old", lines: [line.text]))
+            }
+            Button(quoteSelection == nil ? "Select lines to quote" : "Extend selection") { select(line) }
+        }
+    }
+
+    private func select(_ line: DiffRowLine) {
+        guard canQuote, let key = line.key else { return }
+        if var range = quoteSelection, let end = range.old ? line.oldLine : line.newLine {
+            range.end = end
+            quoteSelection = range
+        } else {
+            quoteSelection = QuoteRange(old: key.side == "old", anchor: key.line, end: key.line)
+        }
+    }
+
+    private func appendQuote(_ text: String) {
+        guard canQuote else { return }
+        if preview != nil {
+            guard addToThread?(text, "") == true else { addFailed = true; return }
+        } else {
+            appState.leadChat.appendQuote(text, task: route.task)
+        }
+        confirmQuote()
+    }
+
+    private func confirmQuote() {
+        quoteSelection = nil
+        quoted = true
+        quotedCount += 1
+        AccessibilityNotification.Announcement("Added to draft").post()
+    }
+
+    private func openQuotedMessage() {
+        guard session == appState.canvasSession else { return }
+        quoted = false
+        if let reviewMessage { reviewMessage(); return }
+        let chat = appState.leadChat
+        closeWatch?()
+        chat.open(.task(route.task), title: appState.row(route.task)?.title)
+        chat.canvasFocusTarget = chat.thread
+    }
+
+    private func quoteSelectionBar(_ selection: QuoteRange) -> some View {
+        let lines = review.rows(route.file).compactMap { row -> DiffLine? in
+            guard case .line(let line) = row, let n = selection.old ? line.oldLine : line.newLine,
+                  selection.range.contains(n) else { return nil }
+            return DiffLine(kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine)
+        }
+        let quote = DiffReviewEngine.messageQuote(path: route.path, range: selection.range, old: selection.old, lines: lines)
+        return quoteControls {
+            Button { quoteSelection = nil } label: {
+                Label("Cancel", systemImage: "xmark").labelStyle(.iconOnly)
+                    .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+            }.keyboardShortcut(.cancelAction)
+            Text(quote == nil ? "Show hidden lines first" : "\(selection.range.count) selected")
+                .monospacedDigit().foregroundStyle(.secondary)
+            Button { if let quote { appendQuote(quote) } } label: {
+                Text("Quote").frame(minHeight: DesignTokens.targetTouch)
+            }
+            .keyboardShortcut("'", modifiers: .command)
+            .accessibilityLabel("Quote in message")
+            .disabled(quote == nil || !canQuote)
+        }
+    }
+
+    private var quoteBar: some View {
+        quoteControls {
+            Text("Added to draft").foregroundStyle(.secondary)
+            Button(action: openQuotedMessage) { Text("Open message").frame(minHeight: DesignTokens.targetTouch) }
+            Button { quoted = false } label: {
+                Image(systemName: "xmark").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
+            }
+            .accessibilityLabel("Dismiss")
+        }
+    }
+
+    private func quoteControls<Controls: View>(@ViewBuilder content: () -> Controls) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 16) { content() }.fixedSize()
+            VStack(spacing: 2) { content() }
+        }
+        .font(.callout)
+        .padding(.horizontal)
     }
 
     private func comment(on line: DiffRowLine) {
@@ -555,7 +734,7 @@ struct DiffFileView: View {
 
     private func commentCard(_ draft: DiffReview.Draft, line: DiffRowLine) -> some View {
         Button {
-            guard commenting == nil, sendBackSource == nil else { return }
+            guard commenting == nil, sendBackSource == nil, quoteSelection == nil else { return }
             commenting = CommentTarget(key: draft.key, quote: draft.quote, kind: line.kind)
         } label: {
             HStack(alignment: .top, spacing: 10) {
@@ -602,7 +781,7 @@ struct DiffFileView: View {
                             .foregroundStyle(ToolrollTheme.ink)
                         Spacer(minLength: 8)
                         Button("Send back") { sendBackSource = list?.source }
-                            .buttonStyle(SignalButtonStyle(compact: true))
+                            .buttonStyle(.borderedProminent)
                             .frame(maxWidth: 170)
                             .disabled(list?.source == nil)
                     }
@@ -710,5 +889,73 @@ struct DiffFileView: View {
         case .deletion: return "Removed, line \(line.oldLine ?? 0): \(text)"
         default: return "Line \(line.newLine ?? line.oldLine ?? 0): \(text)"
         }
+    }
+}
+
+struct FullDiffButton: View {
+    let app: CompanionAppState
+    let task: String?
+    let run: Int
+    let file: Int?
+    @State private var presenting = false
+    @State private var cursors = [""]
+    @State private var page: DiffTextPage?
+    @State private var failure: String?
+
+    var body: some View {
+        Button("Read full changes") {
+            cursors = [""]
+            page = nil
+            failure = nil
+            presenting = true
+        }
+        .frame(minHeight: DesignTokens.targetTouch)
+        .sheet(isPresented: $presenting) {
+            NavigationStack {
+                VStack {
+                    if let page {
+                        if page.truncated { Text("Only part of these changes was captured.").font(DesignTokens.typeFootnote) }
+                        ScrollView {
+                            Text(verbatim: page.text)
+                                .font(DesignTokens.typeFootnote.monospaced()).textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .id(cursors.count)
+                    } else if let failure {
+                        Text(failure)
+                        Button("Reload") { self.failure = nil; cursors = [""] }
+                    } else { ProgressView() }
+                    HStack {
+                        if cursors.count > 1 {
+                            Button("Previous") { self.page = nil; failure = nil; cursors.removeLast() }
+                        }
+                        Spacer()
+                        if let next = page?.next {
+                            Button("Next") { self.page = nil; cursors.append(next) }
+                        }
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    if let url = app.listURL("/r/\(run)?tab=changes") {
+                        Button("Copy result link") { UIPasteboard.general.url = url }.frame(minHeight: DesignTokens.targetTouch)
+                    }
+                }
+                .padding()
+                .navigationTitle("Changes")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Done") { presenting = false } }
+                .task(id: [cursors.last ?? "", failure ?? ""]) {
+                    guard failure == nil, let cursor = cursors.last else { return }
+                    do {
+                        let result = try await app.chatFetch(scope: app.chatScope) { [task, run, file] in
+                            try await $0.diffPage(task: task, run: run, file: file, cursor: cursor)
+                        }
+                        if !Task.isCancelled { page = result }
+                    } catch {
+                        if !Task.isCancelled { failure = (error as? CompanionRPCError)?.message ?? "Couldn’t load these changes." }
+                    }
+                }
+            }
+        }
+        .onChange(of: app.chatScope) { presenting = false; page = nil }
     }
 }

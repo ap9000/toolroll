@@ -70,6 +70,7 @@ public final class ChatMarkdownCache: @unchecked Sendable {
 
     private let lock = NSLock()
     private let capacity: Int
+    private let parse: @Sendable (String) -> [ParsedBlock]
     private let nodeCounter = NodeCounter()
     private var nodes: [Key: Node] = [:]
     private var head: Node?
@@ -79,8 +80,14 @@ public final class ChatMarkdownCache: @unchecked Sendable {
     private var hits = 0
     private var misses = 0
 
-    public init(capacity: Int = defaultCapacity) {
+    public convenience init(capacity: Int = defaultCapacity) {
+        self.init(capacity: capacity, parse: Self.parseBlocks)
+    }
+
+    /// `parse` is every parse this cache makes, so a test can count them.
+    init(capacity: Int, parse: @escaping @Sendable (String) -> [ParsedBlock]) {
         self.capacity = max(1, capacity)
+        self.parse = parse
     }
 
     deinit {
@@ -152,8 +159,8 @@ public final class ChatMarkdownCache: @unchecked Sendable {
                 return running
             }
             let startedGen = generation
-            let created = Task.detached(priority: .userInitiated) { [weak self] in
-                let parsed = Self.parseBlocks(text)
+            let created = Task.detached(priority: .userInitiated) { [weak self, parse] in
+                let parsed = parse(text)
                 self?.finishParse(key: key, text: text, blocks: parsed, generation: startedGen)
                 return parsed
             }
@@ -185,7 +192,7 @@ public final class ChatMarkdownCache: @unchecked Sendable {
                     return true
                 }
                 guard shouldParse else { continue }
-                let parsed = Self.parseBlocks(entry.text)
+                let parsed = self.parse(entry.text)
                 if Task.isCancelled { return }
                 self.insertIfGeneration(key: key, text: entry.text, blocks: parsed, generation: startedGen)
             }

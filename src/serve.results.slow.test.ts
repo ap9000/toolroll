@@ -1545,7 +1545,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     expect(sealed.status).toBe(303);
     expect(store.allDiffComments(run).map(one => one.note)).toContain(`${generated}\n\nUse exponential backoff.`);
     const child = store.revisionsFromRun(run)[0]!.id;
-    plannerKeptTerms(store, child);
+    plannerKeptTerms(store, child, evidenceRoot);
     const agreed = approve(store, child, "alex", T0, store.getScope(child)!.digest, approverToken);
     if (!agreed.ok) throw new Error(agreed.reason);
     // A note to the agent typed on the task page counts; one the CLI or a lead's chat card filed (same store road) doesn't.
@@ -1869,7 +1869,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
       expect(sealed.headers.get("location")).toBe(`/chat?task=${root}&revision=${child}`);
       expect(store.revisionLineageOf(child, T0)).toMatchObject({ root, sourceTask: source, sourceRun: run });
       expect((await post(cookie, `/r/${run}/revise`, body)).headers.get("location")).toBe(sealed.headers.get("location"));
-      plannerKeptTerms(store, child);
+      plannerKeptTerms(store, child, evidenceRoot);
       const chat = await read(`/chat?task=${root}`);
       expect(chat).toContain(`data-task="${root}" data-execution="${child}"`);
       expect(chat).toContain(`data-execution="${child}"`);
@@ -1999,7 +1999,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     expect(store.liveDiffComments(run).map(one => one.note)).toEqual(["A later note, not in this revision."]);
     expect(approvalOf(store.getScope(child)).approved).toBe(false);
     expect(await read(`/chat?task=${root}`)).not.toContain(`action="/t/${child}/approve"`);
-    plannerKeptTerms(store, child);
+    plannerKeptTerms(store, child, evidenceRoot);
     expect(await read(`/chat?task=${root}`)).toContain(`action="/t/${child}/approve"`);
     expect(workListOf(workspaceOf(await read("/"))).rows.some(row => row.id === root)).toBe(true);
     await post(cookie, `/chat/proposal/${revise.id}/confirm`, { csrf });
@@ -2152,7 +2152,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     const after = await read(`/r/${run}`);
     expect(after).toMatch(new RegExp(`<img[^>]*src="/r/${run}/evidence/`));
     expect(after).not.toContain(`action="/r/${run}/revise"`);
-    plannerKeptTerms(store, revisionId);
+    plannerKeptTerms(store, revisionId, evidenceRoot);
     const revisionTask = await read(`/t/${revisionId}`);
     expect(revisionTask.replace(/<!-- -->/g, "")).toContain(`href="/r/${run}">build #${run}</a>`);
     expect(revisionTask).toContain(feedbackNote);
@@ -2662,7 +2662,7 @@ describe("the review cockpit (Priority 5): a ranked, verified projection of comp
     // Planned first: nothing to approve until the plan is updated (this fixture's worker is stale, and it says so).
     // The revision's standing is its shared headline (task-status.ts).
     expect((await line())?.[3]).toBe("Needs you");
-    plannerKeptTerms(store, child);
+    plannerKeptTerms(store, child, evidenceRoot);
     // Unapproved: the exact revision names approval; the root names the decision.
     const unapproved = await line();
     expect(unapproved?.[1]).toBe("0");

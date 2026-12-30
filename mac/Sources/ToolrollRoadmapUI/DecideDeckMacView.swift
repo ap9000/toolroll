@@ -11,13 +11,18 @@ public struct DecideDeckMacView: View {
     @ObservedObject public var controller: DecideDeckController
     public var onOpenCard: ((DecideCard) -> Void)?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    private let still: Bool
+    private var reduceMotion: Bool { systemReduceMotion || still }
+    @State private var swipe = TrackpadSwipeAccumulator()
     @State private var noteDraft: String = ""
+    @FocusState private var noteFocused: Bool
 
     private let proofClient: ToolrollClient?
 
-    public init(controller: DecideDeckController, proofClient: ToolrollClient? = nil, onOpenCard: ((DecideCard) -> Void)? = nil) {
+    public init(controller: DecideDeckController, proofClient: ToolrollClient? = nil, still: Bool = false, onOpenCard: ((DecideCard) -> Void)? = nil) {
         self.controller = controller
+        self.still = still
         self.proofClient = proofClient
         self.onOpenCard = onOpenCard
     }
@@ -27,7 +32,7 @@ public struct DecideDeckMacView: View {
         return DecideCardPresentation.resolve(
             card: card,
             activeBanner: controller.reasonBanner,
-            dragDirection: controller.swipeAccumulator.candidateDirection
+            dragDirection: swipe.candidateDirection
         )
     }
 
@@ -40,6 +45,9 @@ public struct DecideDeckMacView: View {
             headerBar
             Divider().overlay(RoadmapColors.line)
 
+            if let error = controller.loadError, !controller.cards.isEmpty {
+                inlineReasonBanner(error, dismissible: false)
+            }
             if let reason = bannerText {
                 inlineReasonBanner(reason, dismissible: bannerDismissible)
             }
@@ -53,7 +61,14 @@ public struct DecideDeckMacView: View {
             }
 
             if let card = controller.currentCard, let presentation {
-                deckStage(card, presentation: presentation)
+                GeometryReader { bounds in
+                    ScrollView {
+                        deckStage(card, presentation: presentation)
+                            .frame(minHeight: bounds.size.height)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .id(card.id)
+                }
             } else {
                 emptyDeckView
             }
@@ -70,14 +85,16 @@ public struct DecideDeckMacView: View {
             )
             .frame(width: 0, height: 0)
         )
-        .onAppear {
-            if controller.deck == nil {
-                Task { await controller.reload() }
-            }
+        .task(id: controller.sessionGeneration) {
+            noteDraft = ""
+            if controller.deck == nil && !controller.isLoading { await controller.reload() }
         }
+        .onChange(of: controller.currentCard) { swipe.reset() }
+        .onChange(of: controller.sessionGeneration) { swipe.reset() }
+        .onChange(of: controller.notePrompt) { swipe.reset() }
+        .onDisappear { swipe.reset() }
         .sheet(item: $controller.notePrompt) { prompt in
             notePromptSheet(prompt)
-                .onAppear { noteDraft = controller.draft(for: prompt) }
                 .background { if themed { colors.surfaceWindow } }
         }
     }
@@ -85,8 +102,9 @@ public struct DecideDeckMacView: View {
     private var headerBar: some View {
         HStack(spacing: 10) {
             Text("Swipe to decide")
-                .font(.system(size: 15, weight: .semibold))
+                .font(DesignTokens.typeTitle2)
                 .foregroundStyle(RoadmapColors.ink)
+                .accessibilityAddTraits(.isHeader)
 
             if !controller.cards.isEmpty {
                 Menu("\(controller.currentIndex + 1) / \(controller.cards.count)") {
@@ -105,6 +123,8 @@ public struct DecideDeckMacView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .font(.system(size: 12))
+                .monospacedDigit()
+                .accessibilityLabel("Card \(controller.currentIndex + 1) of \(controller.cards.count)")
             }
 
             if let pageLabel = controller.paginationLabel {
@@ -129,6 +149,7 @@ public struct DecideDeckMacView: View {
                 }
                 .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
                 .disabled(controller.cards.count < 2)
+                .accessibilityLabel("Previous card")
                 .help("Previous card ([)")
 
                 Button { controller.stepNext() } label: {
@@ -136,6 +157,7 @@ public struct DecideDeckMacView: View {
                 }
                 .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
                 .disabled(controller.cards.count < 2 && !controller.hasMoreCursor)
+                .accessibilityLabel("Next card")
                 .help("Next card (])")
             }
 
@@ -145,6 +167,7 @@ public struct DecideDeckMacView: View {
                 Image(systemName: "arrow.clockwise")
             }
             .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
+            .accessibilityLabel("Refresh deck")
             .help("Refresh deck")
         }
         .padding(.horizontal, 16)
@@ -167,6 +190,7 @@ public struct DecideDeckMacView: View {
                         .foregroundStyle(muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss notice")
             }
         }
         .padding(.horizontal, 16)
@@ -183,6 +207,7 @@ public struct DecideDeckMacView: View {
                     let secs = max(1, Int(ceil(item.remainingSeconds(at: context.date))))
                     HStack(spacing: 8) {
                         Text("\(item.choice.label) · \(item.card.title) · Sending in \(secs)s")
+                            .monospacedDigit()
                             .font(.system(size: 12))
                             .foregroundStyle(RoadmapColors.ink)
                             .lineLimit(1)
@@ -217,6 +242,7 @@ public struct DecideDeckMacView: View {
                         .foregroundStyle(muted)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss status")
             }
         }
         .padding(.horizontal, 16)
@@ -236,11 +262,12 @@ public struct DecideDeckMacView: View {
     }
 
     private func deckStage(_ card: DecideCard, presentation: DecideCardPresentation) -> some View {
-        let offset = reduceMotion ? 0 : controller.swipeAccumulator.clampedOffset
-        let progress = controller.swipeAccumulator.progress
-        let dir = controller.swipeAccumulator.candidateDirection
+        let offset = reduceMotion ? 0 : swipe.clampedOffset
+        let progress = swipe.progress
+        let dir = swipe.candidateDirection
         let verdict = dir.map { DecideDeckPolicy.evaluate(card: card, direction: $0) }
         let committed = progress >= 1.0 && (verdict?.allowed ?? false)
+        let displayedOffset = offset * ((verdict?.allowed ?? true) ? 1.0 : 0.25)
 
         return VStack(spacing: 16) {
             Spacer(minLength: 8)
@@ -253,13 +280,22 @@ public struct DecideDeckMacView: View {
 
                 cardSurface(card, presentation: presentation)
                     .frame(maxWidth: 560)
-                    .offset(x: offset * ((verdict?.allowed ?? true) ? 1.0 : 0.25))
+                    .offset(x: displayedOffset)
                     .overlay(
                         TrackpadSwipeCaptureView { phase, dx, dy, isMomentum in
-                            if let fired = controller.swipeAccumulator.record(phase: phase, deltaX: dx, deltaY: dy, isMomentum: isMomentum) {
-                                _ = controller.triggerSwipe(fired)
+                            guard !isMomentum, controller.currentCard == card, controller.notePrompt == nil else { return }
+                            var next = swipe
+                            let fired = next.record(card: card, session: controller.sessionGeneration, phase: phase,
+                                                    deltaX: dx, deltaY: dy, isMomentum: isMomentum)
+                            let returning = phase == .ended || phase == .cancelled
+                            if returning && !reduceMotion && fired == nil {
+                                withAnimation(.spring(response: DesignTokens.motionQuick, dampingFraction: 1)) { swipe = next }
+                            } else if next != swipe {
+                                swipe = next
                             }
+                            if let fired { _ = controller.triggerSwipe(fired) }
                         }
+                        .allowsHitTesting(false)
                     )
             }
 
@@ -275,7 +311,7 @@ public struct DecideDeckMacView: View {
                 Text("→ \(presentation.rightVerdict.allowed ? primaryLabel(card) : "Open card")")
                     .font(.system(size: 11.5))
                     .foregroundStyle(muted)
-                Text("⌘Z Undo (4s)")
+                Text("⌘Z Undo (\(Int(ceil(controller.undoWindowSeconds)))s)")
                     .font(.system(size: 11.5))
                     .foregroundStyle(muted)
             }
@@ -302,8 +338,7 @@ public struct DecideDeckMacView: View {
                 .foregroundStyle(committed ? RoadmapColors.inverseInk : RoadmapColors.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(committed ? RoadmapColors.ink : colors.surfaceCell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapColors.ink, lineWidth: 1.2))
+                .background(committed ? RoadmapColors.ink : colors.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
             if direction == .right { Spacer() }
         }
         .padding(.horizontal, 16)
@@ -447,28 +482,26 @@ public struct DecideDeckMacView: View {
             }
         }
         .padding(20)
-        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(card.chipTone == "needs" ? RoadmapColors.ink : RoadmapColors.line, lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.08), radius: 12, y: 3)
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
     }
 
     private func notePromptSheet(_ prompt: DecideNotePrompt) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(prompt.choice.label)
-                .font(.system(size: 14.5, weight: .semibold))
+                .font(DesignTokens.typeTitle2)
                 .foregroundStyle(RoadmapColors.ink)
+                .accessibilityAddTraits(.isHeader)
             Text("Tell the agent what should change on \(prompt.card.title).")
-                .font(.system(size: 12))
+                .font(DesignTokens.typeCallout)
                 .foregroundStyle(muted)
             TextEditor(text: $noteDraft)
+                .accessibilityLabel("Feedback note")
+                .focused($noteFocused)
                 .scrollContentBackground(themed ? .hidden : .automatic)
-                .font(.system(size: 12.5))
+                .font(DesignTokens.typeCallout)
                 .frame(height: 92)
                 .padding(6)
-                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous))
             let feedback = FeedbackNote(noteDraft)
             FeedbackCount(feedback)
             if let reason = controller.reasonBanner {
@@ -481,6 +514,7 @@ public struct DecideDeckMacView: View {
                     controller.cancelNote()
                 }
                 .buttonStyle(RoadmapButtonStyle(.ghost, compact: true))
+                .keyboardShortcut(.cancelAction)
                 Button("Send back") {
                     controller.submitNotePrompt(note: noteDraft)
                     if controller.notePrompt == nil { noteDraft = "" }
@@ -492,23 +526,30 @@ public struct DecideDeckMacView: View {
         }
         .padding(18)
         .frame(width: 420)
+        .onAppear {
+            noteDraft = controller.draft(for: prompt)
+            noteFocused = true
+        }
     }
 
     private var emptyDeckView: some View {
-        VStack(spacing: 8) {
-            if controller.isLoadingMore {
-                Text("Loading more decisions…")
-                    .font(.system(size: 13))
-                    .foregroundStyle(muted)
+        Group {
+            if controller.isLoading || controller.isLoadingMore || (controller.deck == nil && controller.loadError == nil) {
+                ProgressView("Loading decisions…")
+            } else if let error = controller.loadError {
+                ContentUnavailableView {
+                    Label("Couldn’t load decisions", systemImage: "exclamationmark.triangle")
+                } description: {
+                    Text(error)
+                } actions: {
+                    Button("Retry") { Task { await controller.reload() } }
+                }
+            } else if !controller.pendingCommits.isEmpty || !controller.sendingLabels.isEmpty {
+                ProgressView("Finishing decisions…")
+            } else if controller.hasMoreCursor {
+                Button("Load more decisions") { Task { await controller.loadMore() } }
             } else {
-                Text("Nothing waiting on you")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(RoadmapColors.ink)
-                Text(!controller.pendingCommits.isEmpty || !controller.sendingLabels.isEmpty
-                     ? "Waiting to finish your recent swipes."
-                     : "You're caught up across approvals, results, and Roadmap Inbox.")
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(muted)
+                ContentUnavailableView("Nothing waiting on you", systemImage: "checkmark.circle")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -540,6 +581,7 @@ struct TrackpadSwipeCaptureView: NSViewRepresentable {
     final class Coordinator {
         var onScroll: @MainActor (TrackpadSwipeAccumulator.Phase, Double, Double, Bool) -> Void
         private var monitor: Any?
+        private var tracking = false
         private weak var hostView: NSView?
 
         init(onScroll: @escaping @MainActor (TrackpadSwipeAccumulator.Phase, Double, Double, Bool) -> Void) {
@@ -566,7 +608,13 @@ struct TrackpadSwipeCaptureView: NSViewRepresentable {
                 let dy = Double(event.scrollingDeltaY)
                 let isMomentum = !event.momentumPhase.isEmpty
                 MainActor.assumeIsolated {
-                    guard let hostWindow = self.hostView?.window, hostWindow.windowNumber == windowNumber else { return }
+                    guard let view = self.hostView, let hostWindow = view.window, hostWindow.windowNumber == windowNumber,
+                          hostWindow.attachedSheet == nil, !view.isHiddenOrHasHiddenAncestor else { return }
+                    if phase == .began {
+                        self.tracking = view.visibleRect.contains(view.convert(event.locationInWindow, from: nil))
+                    }
+                    guard self.tracking else { return }
+                    if phase == .ended || phase == .cancelled { self.tracking = false }
                     self.onScroll(phase, dx, dy, isMomentum)
                 }
                 return event
@@ -646,7 +694,8 @@ struct DecideDeckKeyMonitorView: NSViewRepresentable {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self else { return event }
                 let handled = MainActor.assumeIsolated {
-                    Self.dispatch(
+                    guard self.hostView?.isHiddenOrHasHiddenAncestor == false else { return false }
+                    return Self.dispatch(
                         event: event,
                         hostWindow: self.hostView?.window,
                         onLeft: self.onLeft,
@@ -678,7 +727,7 @@ struct DecideDeckKeyMonitorView: NSViewRepresentable {
             onNext: @MainActor () -> Void,
             onUndo: @MainActor () -> Bool
         ) -> Bool {
-            guard let hostWindow, hostWindow.windowNumber == event.windowNumber else { return false }
+            guard let hostWindow, hostWindow.windowNumber == event.windowNumber, hostWindow.attachedSheet == nil else { return false }
             if hostWindow.firstResponder is NSTextView || hostWindow.firstResponder is NSTextField {
                 return false
             }

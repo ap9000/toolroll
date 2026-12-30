@@ -18,18 +18,16 @@ import type { InlineButton } from "./telegram-api.js";
 import { answerSubagentQuestion } from "./subagent-work.js";
 import { labelOf } from "./subagent-admin.js";
 import { telegramButton } from "./contracts/telegram-callback.js";
+import { noticeQuestion } from "./helper-question.js";
 
-/** The key notifyPeople gives a subagent's question: flow-card:<card>:teammate-q:<question>:<person>. */
-const SUBAGENT_Q_KEY = /^flow-card:[1-9][0-9]{0,14}:teammate-q:([1-9][0-9]{0,14}):/;
 const IN_WORDS = "Answer in words";
 const PROMPT_MS = 30 * 60_000;
 const ANSWER_CHARS = 2000;
 
 /** The question a notice is about, while it is still open. */
 export function openQuestionOf(store: Store, dedupeKey: string): SubagentQuestionRow | null {
-  const match = SUBAGENT_Q_KEY.exec(dedupeKey);
-  const question = match === null ? null : store.subagentQuestion(Number(match[1]));
-  return question !== null && question.state === "open" ? question : null;
+  const question = noticeQuestion(store, dedupeKey);
+  return question?.state === "open" ? question : null;
 }
 
 const who = (store: Store, question: SubagentQuestionRow) => { const mate = store.getSubagent(question.subagent); return mate === null ? "Your subagent" : labelOf(mate).split(" · ")[0]!; };

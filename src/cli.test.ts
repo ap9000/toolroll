@@ -168,9 +168,11 @@ describe("missing paths", () => {
       store.close();
 
       const { writeFileSync } = await import("node:fs");
+      const words = JSON.parse(readFileSync(new URL("../test/fixtures/live-words.json", import.meta.url), "utf8")) as { k: string; t: string[] }[];
       writeFileSync(
         join(evidenceLiveDir, `${runId}.jsonl`),
         [
+          ...words.map(one => JSON.stringify(one)),
           JSON.stringify({ k: "say", at: now.toISOString(), t: ["First line", "Second line"] }),
           JSON.stringify({ k: "step", at: now.toISOString(), id: "s1", kind: "edit", target: "src/app.ts" }),
         ].join("\n") + "\n",
@@ -178,7 +180,8 @@ describe("missing paths", () => {
       );
       writeFileSync(
         join(evidenceLiveDir, `${runId}.sub.jsonl`),
-        JSON.stringify({ k: "child", s: 1, t: "Helper checked tests" }) + "\n",
+        JSON.stringify({ k: "child", s: 1, parent: null, desc: "Helper checked tests" }) + "\n" +
+          JSON.stringify({ ...words.find(one => one.k === "reviewer"), s: 1 }) + "\n",
         "utf8",
       );
 
@@ -189,12 +192,20 @@ describe("missing paths", () => {
       expect(logPayload).toMatchObject({ ok: true, command: "task log", task: "t-cli-1", runId, sub: false });
       expect(logPayload.lines).toEqual(["Second line", "[edit] src/app.ts"]);
 
+      const plain: string[] = [];
+      expect(await main(["task", "log", "t-cli-1", "--db", dbFile], line => plain.push(line))).toBe(0);
+      expect(plain.join("\n").split("\n")).toEqual([
+        "Reading the tests", "Toolroll · Part 4 of 14", "Reviewer · Part 4 of 14", "Reviewer · Checking totals",
+        "First line", "Second line", "[edit] src/app.ts",
+      ]);
+
       // 2. task log --sub --json
       const subLines: string[] = [];
       expect(await main(["task", "log", "t-cli-1", "--sub", "--json", "--db", dbFile], l => subLines.push(l))).toBe(0);
       const subPayload = JSON.parse(subLines.join("\n"));
       expect(subPayload.sub).toBe(true);
       expect(subPayload.lines[0]).toContain("Helper checked tests");
+      expect(subPayload.lines.slice(1)).toEqual(["[sub#1] Reviewer · Part 4 of 14", "[sub#1] Reviewer · Checking totals"]);
 
       // 3. task send <id> "<note>" --json
       const sendLines: string[] = [];

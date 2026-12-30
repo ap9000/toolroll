@@ -7,15 +7,16 @@
  *   sandbox) and no project tools (chat-tools.ts).
  *
  * A new Gemini chat, and a chat switched or handed to Gemini, take the first when its check stands here and the second
- * otherwise, and the models a picker offers for Gemini are that way's. A chat keeps the id it was stored with (ids are
- * lossless), every picker lists one Gemini under `gemini`, and both ids are shown as Gemini. Builders are untouched:
+ * otherwise, and the models a picker offers for Gemini are that way's. An existing chat with project tools can
+ * move to the checked model on its next turn. Both ids are shown as Gemini. Builders are untouched:
  * `gemini` (Gemini CLI) and `antigravity` stay distinct build ids.
  */
 import type { AcpProviderId } from "../acp-agents.js";
 import { localServicesRefusal } from "../egress.js";
+import { agentRefusal, toolRefusal } from "../policy.js";
 import type { Store } from "../store.js";
 import { acpChatModels } from "./acp-chat.js";
-import { defaultModelForProvider, geminiAgyModels, sanitizeLine, type DirectChatModelOption, type DirectChatProvider } from "./providers.js";
+import { defaultModelForProvider, geminiAgyModels, resolveAgyModelForEffort, sanitizeLine, type DirectChatEffort, type DirectChatModelOption, type DirectChatProvider } from "./providers.js";
 
 type AcpModels = (provider: AcpProviderId) => readonly string[] | null;
 
@@ -28,6 +29,26 @@ export const directChatPickerProvider = (p: DirectChatProvider): DirectChatProvi
 
 /** agy -p's model ids carry the effort at the end (gemini-4-neon-high); the catalogue lists the base id. */
 const baseOf = (id: string): string => /^(.+)-(low|medium|high|xhigh|max)$/.exec(id)?.[1] ?? id;
+
+function checkedModel(offered: readonly string[], asked: string): string | null {
+  return offered.includes(asked) ? asked : offered.includes(baseOf(asked)) ? baseOf(asked) : null;
+}
+
+// Keep the resumable session unless the project has tools and the check covers this same model.
+export function geminiToolModel(store: Store, repo: string, model: string, effort: DirectChatEffort | null = null): string | null {
+  if (!geminiChatAllowed(store, repo)) return null;
+  const offered = acpChatModels(store)("antigravity") ?? [];
+  if (offered.length === 0) return null;
+  // ACP takes only a model id. A base id alone cannot preserve an explicit effort.
+  const chosen = effort === null ? checkedModel(offered, model) : resolveAgyModelForEffort(model, effort, store);
+  if (!chosen || !offered.includes(chosen) || (effort !== null && !chosen.endsWith("-" + effort))) return null;
+  const policy = store.orgPolicy();
+  if (agentRefusal(policy, "antigravity", chosen) !== null) return null;
+  const allowed = policy.tools === null ? null : JSON.stringify(policy.tools);
+  const tool = store.handle.prepare(`SELECT name FROM project_tool WHERE repo = ? AND state = 'active'
+    AND (? IS NULL OR name IN (SELECT value FROM json_each(?))) LIMIT 1`).get(repo, allowed, allowed);
+  return tool && toolRefusal(policy, String(tool["name"])) === null ? chosen : null;
+}
 
 /** A picker's models with one Gemini: Gemini's are the way a new chat runs (its check's, labelled as agy names them, or
  * agy's own list), and none are listed under `antigravity`. */
@@ -70,7 +91,7 @@ export function directChatTargetOf(store: Store, provider: DirectChatProvider, m
   const keepAgy = provider === "gemini" && current === "gemini" && (asked === "" || agyKnows(asked));
   if (!keepAgy && allowed && (provider === "antigravity" || geminiChatRouteOf(models, allowed) === "antigravity")) {
     if (offered.length === 0) return { ok: true, provider: "antigravity", modelId: asked };
-    const chosen = asked === "" ? offered[0]! : offered.includes(asked) ? asked : offered.includes(baseOf(asked)) ? baseOf(asked) : null;
+    const chosen = asked === "" ? offered[0]! : checkedModel(offered, asked);
     if (chosen === null) return { ok: false, error: `Gemini doesn't offer ${said} in this chat. Choose one of its models: ${choices(offered)}.` };
     return { ok: true, provider: "antigravity", modelId: chosen };
   }

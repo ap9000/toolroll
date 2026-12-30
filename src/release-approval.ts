@@ -1,3 +1,4 @@
+import { planApprovalFor, PLAN_UNAVAILABLE } from "./plan-approval.js";
 /**
  * One-tap release approval (docs/plans/trusted-release-reports.md, slice A v3): the plane's side of one push, one
  * screen and one proof for a release a person must approve.
@@ -70,6 +71,7 @@ function ciBinding(ci: ReleaseCiSnapshot | null): unknown {
 // ---- the card --------------------------------------------------------------------------------------------------
 
 export type ReleaseApprovalCard = {
+  approvalDigest: string;
   taskId: string;
   taskRef: number;
   repo: string;
@@ -100,20 +102,21 @@ export function releaseTaskOf(store: Store, taskId: string): { ref: { id: number
 }
 
 /** The authoritative card for a release task waiting for its person, or why there is none. Reads only. */
-export function releaseApprovalCard(store: Store, taskId: string, options: { read?: PullRequestReader } = {}): { ok: true; card: ReleaseApprovalCard } | { ok: false; why: string } {
+export function releaseApprovalCard(store: Store, taskId: string, options: { read?: PullRequestReader; evidenceRoot?: string; now?: Date } = {}): { ok: true; card: ReleaseApprovalCard } | { ok: false; why: string } {
   const found = releaseTaskOf(store, taskId);
   if (found === null) return { ok: false, why: "This isn't a release waiting for approval." };
   const { ref, scope, seal } = found;
+  const approvalDigest = planApprovalFor(store, options.evidenceRoot, taskId, options.now ?? new Date(scope.proposedAt))?.digest;
   const terms = approvalTermsOf(store, scope, { profile: permissionPlainWords });
-  const card = releaseCardOf(store, scope, scope.digest, { profile: permissionPlainWords }, options.read);
+  const card = releaseCardOf(store, scope, approvalDigest ?? "", { profile: permissionPlainWords }, options.read);
   const ci = releaseCiOf(store, taskId, scope.candidate!);
   const approval = approvalOf(scope);
   const approved = approval.approved ? { by: approval.by, at: approval.at } : null;
-  const refusal = approved === null ? refusalOf(store, taskId, scope, ci) : null;
+  const refusal = !approvalDigest ? PLAN_UNAVAILABLE : approved === null ? refusalOf(store, taskId, scope, ci) : null;
   const progress = releaseProgressFor(store, taskId);
   const stopped = progress?.stopped == null ? null : { step: progress.stopped.step, message: cleanTerminalLine(progress.stopped.message).slice(0, 300) };
   const digest = sha256(`release-sheet:v1:${JSON.stringify([card.digest, scope.digest, ciBinding(ci), refusal, approved])}`);
-  return { ok: true, card: { taskId, taskRef: ref.id, repo: ref.repo, scope, seal, card, terms, ci, refusal, approved, stopped, digest } };
+  return { ok: true, card: { approvalDigest: approvalDigest ?? "", taskId, taskRef: ref.id, repo: ref.repo, scope, seal, card, terms, ci, refusal, approved, stopped, digest } };
 }
 
 /** What approving does, in the sheet's and the CLI's words: the consequence, the check's access, and whether later
@@ -136,10 +139,10 @@ export type ReleaseCardRefusal = { ok: false; reason: "not-release" | "changed" 
  * and refuse on any change; then hand THAT snapshot's scope digest to `approveNow`, the caller's unchanged
  * transactional `approve()`, which proves the person and seals. Nothing here proves anyone.
  */
-export function approveReleaseCard(store: Store, input: { taskId: string; cardDigest: string; read?: PullRequestReader; approveNow: (scopeDigest: string) => ApproveResult }):
+export function approveReleaseCard(store: Store, input: { taskId: string; cardDigest: string; read?: PullRequestReader; evidenceRoot?: string; now?: Date; approveNow: (scopeDigest: string, approvalDigest: string) => ApproveResult }):
   { ok: true; scope: Scope } | ReleaseCardRefusal {
   if (!DIGEST.test(input.cardDigest)) return { ok: false, reason: "changed", message: "This release changed while you were reading it. Read it again." };
-  const built = releaseApprovalCard(store, input.taskId, input.read === undefined ? {} : { read: input.read });
+  const built = releaseApprovalCard(store, input.taskId, input);
   if (!built.ok) return { ok: false, reason: "not-release", message: built.why };
   const card = built.card;
   if (card.digest !== input.cardDigest) return { ok: false, reason: "changed", message: "This release changed while you were reading it. Read it again." };
@@ -148,12 +151,15 @@ export function approveReleaseCard(store: Store, input: { taskId: string; cardDi
   return store.transact(() => {
     const scope = store.getScope(input.taskId);
     if (scope === null || scope.digest !== card.scope.digest || approvalOf(scope).approved) return { ok: false as const, reason: "changed" as const, message: "This release changed while you were reading it. Read it again." };
+    const current = planApprovalFor(store, input.evidenceRoot, input.taskId, input.now ?? new Date(scope.proposedAt));
+    if (!current || current.digest !== card.approvalDigest) return { ok: false as const, reason: "changed" as const,
+      message: current ? "This release changed while you were reading it. Read it again." : PLAN_UNAVAILABLE };
     const ci = releaseCiOf(store, input.taskId, card.scope.candidate!);
     const refusal = refusalOf(store, input.taskId, scope, ci);
     if (JSON.stringify(ciBinding(ci)) !== JSON.stringify(ciBinding(card.ci)) || refusal !== card.refusal) {
       return { ok: false as const, reason: "changed" as const, message: "This release changed while you were reading it. Read it again." };
     }
-    const result = input.approveNow(card.scope.digest);
+    const result = input.approveNow(card.scope.digest, current.digest);
     return result.ok ? { ok: true as const, scope: result.scope } : { ok: false as const, reason: "approve" as const, result };
   });
 }

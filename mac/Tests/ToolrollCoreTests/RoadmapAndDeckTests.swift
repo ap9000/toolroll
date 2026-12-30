@@ -258,7 +258,7 @@ struct RoadmapAndDeckTests {
         #expect(moveBodiesAfterRedo[2]["columnId"] as? String == "next_up")
     }
 
-    @Test("Mac matches the web Roadmap shortcuts except for the period reserved for Activity")
+    @Test("Mac matches web Roadmap shortcuts while preserving Mac app and window menu shortcuts")
     func roadmapKeymapParityWithWeb() throws {
         let thisFile = URL(fileURLWithPath: #filePath)
         let repoRoot = thisFile
@@ -275,26 +275,47 @@ struct RoadmapAndDeckTests {
         #expect(matches.count >= 35)
 
         let swiftByKey = Dictionary(uniqueKeysWithValues: RoadmapKeymap.allBindings.map { ($0.keys, $0.resolution) })
-        var webKeys = Set<String>()
+        var expectedMacKeys = Set<String>()
         for m in matches {
             let webKey = String(source[Range(m.range(at: 1), in: source)!])
             let kind = String(source[Range(m.range(at: 2), in: source)!])
             let action = m.range(at: 3).location != NSNotFound ? String(source[Range(m.range(at: 3), in: source)!]) : nil
-            if action == "copy-id" { #expect(webKey == "Cmd+.") }
-            let key = action == "copy-id" ? "Shift+Cmd+." : webKey
-            webKeys.insert(key)
+            if kind == "search" {
+                #expect(webKey == "Cmd+K")
+                continue
+            }
+            if action == "toggle-inspector" {
+                #expect(webKey == "Cmd+I")
+                continue
+            }
+            let key: String
+            switch action {
+            case "copy-id":
+                #expect(webKey == "Cmd+.")
+                key = "Shift+Cmd+."
+            case "toggle-layout":
+                #expect(webKey == "Cmd+B")
+                key = "v"
+            case "due":
+                #expect(webKey == "Cmd+D")
+                key = "Shift+D"
+            case "comment":
+                #expect(webKey == "Cmd+M")
+                key = "Shift+C"
+            default:
+                key = webKey
+            }
+            expectedMacKeys.insert(key)
 
             let swiftRes = swiftByKey[key]
             #expect(swiftRes != nil, "Mac keymap missing key '\(key)' from src/keymap-roadmap.ts")
-            if kind == "search" {
-                #expect(swiftRes == .commandMenu)
-            } else if kind == "help" {
+            if kind == "help" {
                 #expect(swiftRes == .help)
             } else if let action {
                 #expect(swiftRes == .action(RoadmapShortcutAction(rawValue: action)!))
             }
         }
-        #expect(Set(swiftByKey.keys) == webKeys)
+        #expect(Set(swiftByKey.keys) == expectedMacKeys)
 
         var state = RoadmapKeymap.State()
         #expect(state.resolve(RoadmapKeyInput(key: "g")) == .pendingChord("g"))
@@ -303,11 +324,70 @@ struct RoadmapAndDeckTests {
         #expect(state.resolve(RoadmapKeyInput(key: "b")) == .action(.depBlockedBy))
         #expect(state.resolve(RoadmapKeyInput(key: "f", shift: true)) == .action(.filterClearLast))
         #expect(state.resolve(RoadmapKeyInput(key: "f", shift: true, option: true)) == .action(.filterClearAll))
-        #expect(state.resolve(RoadmapKeyInput(key: "b", command: true)) == .action(.toggleLayout))
+        #expect(state.resolve(RoadmapKeyInput(key: "v")) == .action(.toggleLayout))
+        #expect(state.resolve(RoadmapKeyInput(key: "c", shift: true)) == .action(.comment))
+        #expect(state.resolve(RoadmapKeyInput(key: "d", shift: true)) == .action(.due))
+        #expect(state.resolve(RoadmapKeyInput(key: "b", command: true)) == .unhandled)
+        #expect(state.resolve(RoadmapKeyInput(key: "i", command: true)) == .unhandled)
+        #expect(state.resolve(RoadmapKeyInput(key: "k", command: true)) == .unhandled)
+        #expect(state.resolve(RoadmapKeyInput(key: "m", command: true)) == .unhandled)
+        #expect(state.resolve(RoadmapKeyInput(key: "d", command: true)) == .unhandled)
         #expect(state.resolve(RoadmapKeyInput(key: ".", command: true)) == .unhandled)
         #expect(state.resolve(RoadmapKeyInput(key: ".", command: true, shift: true)) == .action(.copyId))
         #expect(state.resolve(RoadmapKeyInput(key: ">", command: true, shift: true)) == .action(.copyId))
         #expect(state.resolve(RoadmapKeyInput(key: ",", command: true, shift: true)) == .action(.copyUrl))
+    }
+
+    @Test("RoadmapController persists layout, view, query, collapsed groups, and selection per workspace")
+    @MainActor
+    func roadmapPersistsViewStatePerWorkspace() throws {
+        let suiteName = "com.toolroll.tests.roadmap.persist.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let first = RoadmapController(defaults: defaults)
+        first.configure(client: nil, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:4100", workspaceId: "ws-1")
+        first.layout = .list
+        first.activeViewId = "view-priority"
+        var customQuery = RoadmapBoardQuery(boardId: "proj:alpha")
+        customQuery.priorities = [3]
+        customQuery.sort = "due"
+        customQuery.groupBy = "priority"
+        customQuery.showEmptyGroups = false
+        customQuery.limit = 1
+        first.query = customQuery
+        first.toggleCollapsedGroup("done")
+        first.selectedItemId = "rm-2"
+
+        let reopened = RoadmapController(defaults: defaults)
+        reopened.configure(client: nil, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:4100", workspaceId: "ws-1")
+        #expect(reopened.layout == .list)
+        #expect(reopened.activeViewId == "view-priority")
+        #expect(reopened.query.boardId == "proj:alpha")
+        #expect(reopened.query.limit == nil)
+        #expect(reopened.query.priorities == [3])
+        #expect(reopened.query.sort == "due")
+        #expect(reopened.query.groupBy == "priority")
+        #expect(reopened.query.showEmptyGroups == false)
+        #expect(reopened.collapsedGroups == ["done"])
+        #expect(reopened.selectedItemId == "rm-2")
+        #expect(reopened.focusedItemId == "rm-2")
+
+        for (account, workspace) in [("sam", "ws-1"), ("alex", "ws-2")] {
+            reopened.configure(client: nil, isDemo: false, viewerName: account, originURL: "http://127.0.0.1:4100", workspaceId: workspace)
+            #expect(reopened.selectedItemId == nil && reopened.layout == .board)
+        }
+        reopened.configure(client: nil, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:4100")
+        reopened.layout = .list
+        let unknown = RoadmapController(defaults: defaults)
+        unknown.configure(client: nil, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:4100")
+        #expect(unknown.layout == .board)
+        reopened.configure(client: nil, isDemo: false, viewerName: "sam", originURL: "http://127.0.0.1:4100", workspaceId: "ws-2")
+        #expect(reopened.layout == .board)
+        #expect(reopened.activeViewId == nil)
+        #expect(reopened.query.boardId == "global")
+        #expect(reopened.collapsedGroups.isEmpty)
+        #expect(reopened.selectedItemId == nil)
     }
 
     @Test("Decide Deck enforces every never-by-swipe-alone rule, defaults opt-in off, ignores trackpad momentum, and holds 4s for ⌘Z undo")
@@ -394,6 +474,16 @@ struct RoadmapAndDeckTests {
         #expect(swipe.horizontalDelta == 30)
         #expect(swipe.record(phase: .changed, deltaX: 110, deltaY: 2, isMomentum: false) == nil)
         #expect(swipe.record(phase: .ended, deltaX: 0, deltaY: 0, isMomentum: false) == .right)
+
+        let endings: [(DecideCard, UInt64, DecideSwipeDirection?)] = [
+            (okCard, 1, .right), (card(isPaid: true), 1, nil), (okCard, 2, nil)
+        ]
+        for (finish, session, expected) in endings {
+            _ = swipe.record(card: okCard, session: 1, phase: .began, deltaX: 150, deltaY: 0, isMomentum: false)
+            let action = swipe.record(card: finish, session: session, phase: .ended, deltaX: 0, deltaY: 0, isMomentum: false)
+            #expect(action == expected)
+            #expect(!swipe.active)
+        }
     }
 
     @Test("DecideUndoHoldBuffer retains independent Undo windows across multiple swipes (LIFO and targeted undo)")
@@ -464,15 +554,15 @@ struct RoadmapAndDeckTests {
         let clientA = ToolrollClient(localSession: .stub(port: portA, account: "alex"), session: StubURLProtocol.session())
         let clientB = ToolrollClient(localSession: .stub(port: portB, account: "sam"), session: StubURLProtocol.session())
 
-        let roadmap = RoadmapController()
+        let suiteName = "com.toolroll.tests.switch.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let roadmap = RoadmapController(defaults: defaults)
         roadmap.configure(client: clientA, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(portA)", workspaceId: "ws-a")
         await roadmap.reloadBoard()
         #expect(await roadmap.moveItem(itemId: "rm-1", toColumnId: "next_up") == true)
         #expect(roadmap.undoCoordinator.canUndo == true)
 
-        let suiteName = "com.toolroll.tests.switch.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
-        defer { defaults.removePersistentDomain(forName: suiteName) }
         let decide = DecideDeckController(defaults: defaults)
         decide.configure(client: clientA, isDemo: false, viewerName: "alex", originURL: "http://127.0.0.1:\(portA)", workspaceId: "ws-a")
         await decide.reload()
@@ -561,6 +651,9 @@ struct RoadmapAndDeckTests {
         #expect(deck.pendingCommits.first?.note == note)
         #expect(deck.undoHeldCommit())
         #expect(deck.draft(for: prompt) == note)
+
+        deck.resetSessionState()
+        #expect(deck.draft(for: prompt).isEmpty)
 
         let res = try await client.executeDecideChoice(card: resultCard, choice: sendBack, note: "\u{FEFF} Add timeout coverage ")
         #expect(res.ok == true)

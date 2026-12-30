@@ -1,5 +1,6 @@
 import AppKit
 import GhosttyTerminal
+import ToolrollShared
 
 public enum TerminalEngine: String, CaseIterable, Sendable {
     case ghostty, swiftTerm
@@ -54,6 +55,11 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     public var pendingOutputByteCount: Int { session?.pendingOutputByteCount ?? 0 }
     public private(set) var configurationIssue: String?
 
+    private let status = TerminalSurfaceStatus()
+    public var terminalStatus: TerminalSurfaceStatus? { status }
+    private var settings = TerminalSettings.load()
+    private var zoom: Float?
+    private var bell = TerminalBell()
     private var theme: TerminalSurfaceTheme
     private var renderedBlinkCursor: Bool
     private var view: GhosttyInputView?
@@ -72,18 +78,38 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     private(set) var finished = false
     var selectedText: String? { attached?.readSelection() }
     var bracketedPaste: Bool { output.bracketedPaste }
+    var pasteRevision: UInt64 { output.pasteRevision }
+    var mouseTracking: TerminalMouseTracking { output.mouseTracking }
+    var mouseSGR: Bool { output.mouseSGR }
+    var alternateScroll: Bool { output.alternateScroll }
+    var kittyKeyboardFlags: TerminalKittyKeyboardFlags { output.kittyKeyboardFlags }
+    var mouseCellSize: NSSize? { cellSize }
+    var mousePadding: NSSize { NSSize(width: CGFloat(settings.paddingX), height: CGFloat(settings.paddingY)) }
     var applicationCursor: Bool { output.applicationCursor }
 
     public init(theme: TerminalSurfaceTheme = .currentSystemTheme) {
         self.theme = theme
         self.renderedBlinkCursor = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         super.init()
+        NotificationCenter.default.addObserver(self, selector: #selector(reloadSettings(_:)), name: TerminalSettings.changed, object: UserDefaults.standard)
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(reloadSettings(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         resumeRendering()
+    }
+
+    @objc private func reloadSettings(_ notification: Notification) {
+        let next = TerminalSettings.load()
+        let changed = settings != next
+        let resetSize = settings.fontSize != next.fontSize
+        settings = next
+        if resetSize { zoom = nil }
+        updateTheme(theme, force: changed)
+        if resetSize { view?.performBindingAction("reset_font_size") }
     }
 
     private func currentGhosttyConfig() -> String {
         renderedBlinkCursor = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        return theme.ghosttyConfig(blinkCursor: renderedBlinkCursor)
+        return theme.ghosttyConfig(blinkCursor: renderedBlinkCursor, settings: settings)
     }
 
     func send(_ text: String) {
@@ -101,12 +127,12 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
         let grid = requestedGrid
         requestedGrid = nil
         if let grid, let view, let cellSize, isReadyForOutput, grid != (cols, rows) {
-            let padX = CGFloat(TerminalSurfaceTheme.ghosttyPaddingX * 2)
-            let padY = CGFloat(TerminalSurfaceTheme.ghosttyPaddingY * 2)
+            let padX = mousePadding.width * 2
+            let padY = mousePadding.height * 2
             view.setBoundsSize(NSSize(width: CGFloat(grid.0) * cellSize.width + padX,
                                       height: CGFloat(grid.1) * cellSize.height + padY))
             view.fitToSize()
-            session.receiveReplay(output.filter(data))
+            session.receiveReplay(output.filter(data, replay: true))
             Task { [weak self, weak view] in
                 _ = await Task.detached { session.waitForPendingOutput() }.value
                 guard let self, let view, self.session === session else { return }
@@ -114,7 +140,7 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
                 view.fitToSize()
             }
         } else {
-            session.receiveReplay(output.filter(data))
+            session.receiveReplay(output.filter(data, replay: true))
         }
     }
 
@@ -150,6 +176,7 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     private func resetSession(in view: GhosttyInputView) {
         generation &+= 1
         inputEpoch &+= 1
+        status.clear()
         output = GhosttyOutput()
         requestedGrid = nil
         cellSize = nil
@@ -172,7 +199,7 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
         )
         self.session = session
         session.setOutputBacklogHandler(highWater: highWater, lowWater: lowWater, backlog)
-        view.configuration = TerminalSurfaceOptions(backend: .inMemory(session), waitAfterCommand: true)
+        view.configuration = TerminalSurfaceOptions(backend: .inMemory(session), fontSize: zoom, waitAfterCommand: true)
     }
 
     public func suspendRendering() {
@@ -189,6 +216,7 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
         view?.removeFromSuperview()
         view = nil
         attached = nil
+        status.clear()
         session = nil
         failure?.removeFromSuperview()
         failure = nil
@@ -235,14 +263,18 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     }
 
     private func recoveryLabel() -> NSTextField {
-        let text = NSTextField(wrappingLabelWithString: "Ghostty couldn’t start. Choose SwiftTerm in Appearance and reconnect.")
+        let text = NSTextField(wrappingLabelWithString: "Ghostty couldn’t start. Choose SwiftTerm in Settings → Terminal → Advanced and reconnect.")
         text.alignment = .center
         return text
     }
 
     public func applyTheme(_ theme: TerminalSurfaceTheme) {
+        updateTheme(theme, force: false)
+    }
+
+    private func updateTheme(_ theme: TerminalSurfaceTheme, force: Bool) {
         let blink = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        guard theme != self.theme || blink != renderedBlinkCursor else { return }
+        guard force || theme != self.theme || blink != renderedBlinkCursor else { return }
         self.theme = theme
         guard let controller = view?.controller else { return }
         let config = currentGhosttyConfig()
@@ -256,7 +288,7 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     public func showFindBar() {
         guard let view, isReadyForOutput else { return }
         if find == nil { find = GhosttyFind(view: view) }
-        find?.show()
+        find?.show(glass: theme.glass)
     }
 
     public func snapshotLines(includeScrollback: Bool) -> [TerminalRenderLine] {
@@ -301,7 +333,53 @@ extension GhosttySurface: TerminalSurfaceLifecycleDelegate, TerminalSurfaceScrol
     }
 
     public func terminalDidStartSearch(needle: String?) { find?.start(needle) }
-    public func terminalDidEndSearch() { find?.dismiss() }
+    public func terminalDidEndSearch() { find?.dismissFromEngine() }
     public func terminalDidUpdateSearchTotal(_ total: Int?) { find?.total = total }
     public func terminalDidUpdateSearchSelected(_ selected: Int?) { find?.selected = selected }
+}
+
+struct TerminalBell {
+    private var visual: ContinuousClock.Instant?
+    private var sound: ContinuousClock.Instant?
+
+    mutating func ring(_ mode: TerminalSettings.Bell, now: ContinuousClock.Instant) -> (show: Bool, play: Bool) {
+        guard mode != .off, visual.map({ now - $0 >= .seconds(1) }) ?? true else { return (false, false) }
+        visual = now
+        guard mode == .visualAndSound, sound.map({ now - $0 >= .seconds(2) }) ?? true else { return (true, false) }
+        sound = now
+        return (true, true)
+    }
+}
+
+extension GhosttySurface: TerminalSurfaceFontSizeDelegate, TerminalSurfaceCommandFinishedDelegate,
+    TerminalSurfacePwdDelegate, TerminalSurfaceHoverLinkDelegate, TerminalSurfaceMouseShapeDelegate, TerminalSurfaceBellDelegate {
+    public func terminalDidChangeFontSize(_ fontSize: Float) {
+        zoom = fontSize == Float(settings.fontSize) ? nil : fontSize
+    }
+
+    public func terminalDidFinishCommand(exitCode: Int?, durationNanos: UInt64) {
+        status.lastExitCode = exitCode
+    }
+
+    public func terminalDidChangeWorkingDirectory(_ path: String) {
+        status.directoryLabel = path.hasPrefix("/") && path.utf8.count <= 1024
+            && path.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil ? path : nil
+    }
+
+    public func terminalDidUpdateHoverLink(_ url: String?) {
+        status.hoverURL = url.flatMap(TerminalCodec.link)?.absoluteString
+    }
+
+    public func terminalDidChangeMouseShape(_ shape: TerminalMouseShape) {
+        guard let view, let window = view.window, window.isKeyWindow, window.attachedSheet == nil,
+              window.contentView?.hitTest(window.mouseLocationOutsideOfEventStream) === view else { return }
+        (shape == .pointer ? NSCursor.pointingHand : NSCursor.iBeam).set()
+    }
+
+    public func terminalDidRingBell() {
+        guard attached != nil, !finished else { return }
+        let cue = bell.ring(settings.bell, now: .now)
+        if cue.show { status.bellCount &+= 1 }
+        if cue.play { NSSound.beep() }
+    }
 }

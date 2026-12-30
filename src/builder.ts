@@ -113,7 +113,7 @@ import type { ProcessProbe } from "./runner-process.js";
 import { LEAD_TOKEN_ENVS, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { OPENROUTER_ENV_KEY, auditOf, ALL_CREDENTIAL_ENV } from "./provider.js";
 import { postBuildDebriefToTaskLead } from "./lead-debrief.js";
-import { liveLogContext } from "./live-detail.js";
+import { liveLogContext } from "./live-log-context.js";
 import { liveWindowLines, openLiveLog, readLiveWindow } from "./live.js";
 import { fence, fenceLines } from "./brief-fence.js";
 import { projectRulesInstructions } from "./project-rules.js";

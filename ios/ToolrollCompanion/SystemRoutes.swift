@@ -45,7 +45,7 @@ private struct RootSystemRoutes: ViewModifier {
                 SettingsView(appState: app, initialLink: link)
             }
             .sheet(isPresented: $workflows) {
-                PhoneWorkflowSheet(app: app, onMac: nil, onOpenRun: { href in
+                PhoneWorkflowSheet(app: app, onOpenRun: { href in
                     Task { if let error = await app.openFlowDecision(href: href) { app.notice = error } }
                 })
             }

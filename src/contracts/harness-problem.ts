@@ -106,17 +106,23 @@ export function harnessProblemIdentityText(problem: Pick<HarnessProblem, "target
  * markup is stripped, oversized fields are clipped, and duplicate entries within the same payload are collapsed.
  * Cumulative flood quotas across payloads/runs/projects are enforced transactionally in `recordHarnessProblems`.
  */
-export function sanitizeHarnessProblems(raw: unknown): HarnessProblem[] {
+export function sanitizeHarnessProblems(raw: unknown, onInvalid?: () => void): HarnessProblem[] {
   if (!Array.isArray(raw)) return [];
   const out: HarnessProblem[] = [];
   const seen = new Set<string>();
   for (const entry of raw) {
     if (out.length >= HARNESS_PROBLEMS_MAX) break;
-    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) continue;
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
+      onInvalid?.();
+      continue;
+    }
     const rec = entry as Record<string, unknown>;
     const kind = normalizeKind(rec["kind"]);
     const summary = cleanField(rec["summary"], HARNESS_PROBLEM_LIMITS.summary);
-    if (kind === null || summary === null) continue;
+    if (kind === null || summary === null) {
+      onInvalid?.();
+      continue;
+    }
     // Keep the MCP namespace unambiguous before stripping Markdown emphasis.
     const rawTarget = rec["target"];
     const target = cleanField(typeof rawTarget === "string" ? rawTarget.replace(/^mcp__toolroll__([a-z0-9_]+)$/, "toolroll.$1") : rawTarget, HARNESS_PROBLEM_LIMITS.target);

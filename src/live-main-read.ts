@@ -32,7 +32,7 @@ function unseal(cursor: string, key: Buffer, run: number, gen: string): MainStat
 function rawText(line: string): number {
   try {
     const record = JSON.parse(line) as Record<string, unknown>;
-    const lines = record["k"] === "say" ? record["t"] : record["k"] === "done" ? record["out"] : undefined;
+    const lines = record["k"] === "say" || record["k"] === "reviewer" ? record["t"] : record["k"] === "done" ? record["out"] : undefined;
     return Array.isArray(lines) ? lines.reduce((sum: number, one) => sum + (typeof one === "string" ? Buffer.byteLength(one, "utf8") : 0), 0) : 0;
   } catch { return 0; }
 }
@@ -69,7 +69,7 @@ export function readMainWindow(root: string, runId: number, cursor: string | nul
       state.inKey = keys.inKey ? observed.inKey : false;
       state.unknown = keys.inKey ? Math.max(0, state.unknown - rawText(line.text)) : 0;
       state.tail = keys.tail ?? "";
-      if (parsed.k === "say" && parsed.t.length === 0) continue; // all inside a key block
+      if ((parsed.k === "say" || parsed.k === "reviewer") && parsed.t.length === 0) continue; // all inside a key block
       records.push(...withholdCommands([parsed], options.commands));
     }
     state.off = read.next;

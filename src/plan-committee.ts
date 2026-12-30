@@ -17,6 +17,7 @@ import { OWNER_CHOICES_RULE } from "./owner-choices.js";
 import { z } from "zod";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import { fence } from "./brief-fence.js";
+import { BRIEF_INSTRUCTIONS } from "./contracts/plan-brief.js";
 import { readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import type { AuthMode } from "./keys.js";
 import { agentValueWithoutKeys, type Answer, answerOf, heldInFile } from "./structured-json.js";
@@ -274,6 +275,7 @@ function synthesizerPrompt(
     "Produce ONE valid plan JSON object (`version: 1`, `goal`, `outOfScope`, `touches`, `acceptance`, `plan`, `amendment`, `waitsOn`, `ownerQuestions`) PLUS a `disagreements` array:",
     '[{"topic":"...","drafterA":"...","drafterB":"...","resolution":"..."}]',
     OWNER_QUESTIONS_FIELD,
+    BRIEF_INSTRUCTIONS,
     "Keep every ownerQuestions entry either draft lists, unless both drafts show it is settled.",
     "Never hide substantive disagreements between Drafter A and Drafter B: surface every difference in architecture, files touched, scope, or risks so the person can review them before approving.",
     "",

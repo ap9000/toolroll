@@ -62,12 +62,41 @@ public struct DiffStatPips: View {
     }
 }
 
+public extension EnvironmentValues {
+    @Entry var toolrollScrolling = false
+}
+
+extension View {
+    @ViewBuilder func trackIndicatorVisibility(_ visible: Binding<Bool>) -> some View {
+        let indicator = onAppear { visible.wrappedValue = true }
+            .onDisappear { visible.wrappedValue = false }
+        if #available(iOS 18, macOS 15, *) {
+            indicator.onScrollVisibilityChange(threshold: 0.01) { visible.wrappedValue = $0 }
+        } else {
+            indicator
+        }
+    }
+
+    @ViewBuilder func trackScrollMotion(_ moving: Binding<Bool>) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            onScrollPhaseChange { _, phase in
+                moving.wrappedValue = phase.isScrolling && phase != .tracking
+            }
+            .onDisappear { moving.wrappedValue = false }
+        } else {
+            self
+        }
+    }
+}
+
 public struct LivePulseBars: View {
     public var color: Color
     public var height: CGFloat
     public var animate: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var pulse = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var visible = false
+    @Environment(\.toolrollScrolling) private var scrolling
 
     public init(
         color: Color = ToolrollColor.hex(0x8FB4F5),
@@ -80,20 +109,32 @@ public struct LivePulseBars: View {
     }
 
     public var body: some View {
-        let shouldAnimate = animate && !reduceMotion
-        HStack(alignment: .bottom, spacing: 2.5) {
-            bar(scale: shouldAnimate && pulse ? 0.62 : 1.0, opacity: shouldAnimate && pulse ? 0.55 : 1.0, delay: 0.0)
-            bar(scale: shouldAnimate && pulse ? 1.0 : 0.68, opacity: shouldAnimate && pulse ? 1.0 : 0.62, delay: 0.16)
-            bar(scale: shouldAnimate && pulse ? 0.70 : 0.96, opacity: shouldAnimate && pulse ? 0.58 : 0.95, delay: 0.32)
+        Group {
+            if animate && !reduceMotion && !scrolling && scenePhase == .active && visible {
+                PulsePattern(color: color, height: height, active: true)
+            } else {
+                PulsePattern(color: color, height: height, active: false)
+            }
         }
         .frame(height: height)
         .accessibilityHidden(true)
-        .onAppear {
-            guard shouldAnimate else { return }
-            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
-                pulse = true
-            }
+        .trackIndicatorVisibility($visible)
+    }
+}
+
+private struct PulsePattern: View {
+    let color: Color
+    let height: CGFloat
+    let active: Bool
+    @State private var pulse = false
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2.5) {
+            bar(scale: pulse ? 0.62 : 1.0, opacity: pulse ? 0.55 : 1.0, delay: 0.0)
+            bar(scale: pulse ? 1.0 : 0.68, opacity: pulse ? 1.0 : 0.62, delay: 0.16)
+            bar(scale: pulse ? 0.70 : 0.96, opacity: pulse ? 0.58 : 0.95, delay: 0.32)
         }
+        .onAppear { if active { pulse = true } }
     }
 
     private func bar(scale: CGFloat, opacity: Double, delay: Double) -> some View {
@@ -102,7 +143,7 @@ public struct LivePulseBars: View {
             .frame(width: 2.5, height: height)
             .scaleEffect(x: 1, y: scale, anchor: .bottom)
             .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.22, d: 1, tx: 1.5, ty: 0))
-            .animation(animate && !reduceMotion ? .easeInOut(duration: 0.95).repeatForever(autoreverses: true).delay(delay) : nil, value: pulse)
+            .animation(active ? .easeInOut(duration: 0.95).repeatForever(autoreverses: true).delay(delay) : nil, value: pulse)
     }
 }
 

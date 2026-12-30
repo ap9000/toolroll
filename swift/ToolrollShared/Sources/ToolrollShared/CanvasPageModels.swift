@@ -76,6 +76,7 @@ public struct CanvasPageList: Codable, Sendable, Hashable {
         public var message: String
     }
     public var invalid: [Invalid]
+    public var truncated: Bool?
 
     public init(repo: String? = nil, project: CanvasPageProject, canEdit: Bool, pages: [CanvasPageSummary],
                 total: Int, invalid: [Invalid] = []) {

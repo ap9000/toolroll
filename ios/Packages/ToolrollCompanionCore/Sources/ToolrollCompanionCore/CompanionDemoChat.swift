@@ -317,6 +317,16 @@ actor DemoChatBook {
         return (ChatEarlierConversation(id: 401, title: "Plan the release notes for 0.9.177", at: asked), ended, messages)
     }
 
+    func settleQuestion(_ decision: Int) {
+        guard decision == SharedDemoFixtures.question.decision, let messages = threads["lead"] else { return }
+        threads["lead"] = messages.map { message in
+            guard let card = message.cards.first, card.taskNeed?.decision == decision, message.cards.count == 1 else { return message }
+            let settled = PhoneChatCard(id: card.id, kind: card.kind, label: card.label, state: card.state,
+                                        task: card.task, taskHeadline: "Building")
+            return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, cards: [settled])
+        }
+    }
+
     private static func leadSeed() -> [PhoneChatMessage] {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--sample-project-card") {
@@ -332,6 +342,31 @@ actor DemoChatBook {
             return [PhoneChatMessage(id: 55, role: .operatorRole, text: "Show me project settings, Slack, how to name my lead and the message size result.",
                                      createdAt: now(), delivery: ChatDelivery(state: .answered)),
                     PhoneChatMessage(id: 56, role: .assistant, text: "", createdAt: now(), cards: [projects, slack, name, result])]
+        }
+        if ProcessInfo.processInfo.arguments.contains("--sample-needs") {
+            let examples = [
+                PhoneChatCard(id: 61, kind: "task", label: SharedDemoFixtures.questionTitle, state: "confirmed",
+                              task: SharedDemoFixtures.questionTask, taskHeadline: "Needs you", taskNeed: SharedDemoFixtures.question),
+                PhoneChatCard(id: 62, kind: "control", label: "Make the refresh cookie strict", state: "pending",
+                              task: SharedDemoFixtures.decideTask, taskHeadline: "Needs you", taskNeed: SharedDemoFixtures.approval),
+                PhoneChatCard(id: 63, kind: "task", label: "Cap message size and pace large replies", state: "confirmed",
+                              task: SharedDemoFixtures.reviewTask, taskHeadline: "Needs you", taskNeed: SharedDemoFixtures.result),
+            ]
+            if ProcessInfo.processInfo.arguments.contains("--sample-repeat") {
+                let old = PhoneChatCard(id: 60, kind: "task", label: "Earlier refund request", state: "confirmed",
+                                        task: "refund-v2", taskHeadline: "Needs you", taskCurrent: SharedDemoFixtures.questionTask,
+                                        taskNeed: SharedDemoFixtures.question)
+                return [PhoneChatMessage(id: 59, role: .assistant, text: "I filed the request.", createdAt: now(), cards: [old]),
+                        PhoneChatMessage(id: 60, role: .assistant, text: "There’s a rounding question.", createdAt: now(), cards: [examples[0]])]
+            }
+            if ProcessInfo.processInfo.arguments.contains("--sample-list") {
+                let running = PhoneChatCard(id: 64, kind: "control", label: "Show live output", state: "pending",
+                                            task: SharedDemoFixtures.runningTask, taskHeadline: "Building")
+                return [PhoneChatMessage(id: 60, role: .assistant, text: "Here’s where the tasks stand.", createdAt: now(),
+                                         cards: [running] + examples)]
+            }
+            return examples.filter { ProcessInfo.processInfo.arguments.contains("--sample-\($0.id)") }
+                .map { PhoneChatMessage(id: $0.id, role: .assistant, text: "Here’s the latest on your task.", createdAt: now(), cards: [$0]) }
         }
         let quiet = ProcessInfo.processInfo.arguments.contains("--sample-quiet")
         if quiet || ProcessInfo.processInfo.arguments.contains("--sample-builders"),

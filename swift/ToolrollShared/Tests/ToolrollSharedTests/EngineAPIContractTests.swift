@@ -17,6 +17,22 @@ func engineFixture(_ name: String, file: String = #filePath) throws -> Data {
 @Test("The test/fixtures/engine-api/*.json response fixtures decode cleanly")
 func allEngineAPIFixturesDecode() throws {
     let decoder = JSONDecoder()
+    let old = try decoder.decode(StepSteer.self, from: Data(#"{"canSteer":true,"reason":null}"#.utf8))
+    for steer in [old, nil] {
+        let controls = LiveControls(run: 7, steer: steer)
+        #expect(controls.pause && controls.canSteer && controls.changes)
+        #expect(controls.stopRun == 7)
+    }
+    let review = LiveControls(run: 7, steer: StepSteer(canSteer: false, pause: false), changes: false)
+    #expect(!review.pause && !review.canSteer && !review.changes)
+    #expect(review.stopRun == nil)
+    #expect(LiveControls(run: 7, pause: false, canSteer: false, stopRun: 5).stopRun == 5)
+    let unknown = try decoder.decode(LiveRecord.self, from: Data(#"{"k":"future","t":["Part 1 of 2"]}"#.utf8))
+    #expect(WatchActivity.rows([WatchEntry(unknown)], live: true).isEmpty)
+    let progress = LiveRecord(kind: .progress, text: ["Part 1 of 2"])
+    let reviewer = LiveRecord(kind: .reviewer, text: progress.text)
+    let rows = WatchActivity.rows([WatchEntry(progress), WatchEntry(reviewer)], live: true)
+    #expect(rows.map { $0.record.kind.author } == ["Toolroll", "Reviewer"])
 
     _ = try decoder.decode(AgentsReadResponse.self, from: engineFixture("agents-none-signed-in"))
     _ = try decoder.decode(AgentsReadResponse.self, from: engineFixture("agents"))

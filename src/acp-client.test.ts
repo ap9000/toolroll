@@ -238,6 +238,15 @@ describe("the ACP conversation fails closed", () => {
     conversation.receive(failWith(open!.id, { code: -32000, message: "Authentication required" }));
     expect(conversation.failure()).toMatchObject({ kind: "auth-required" });
     expect(acpParse(conversation.retained())).toMatchObject({ initObserved: false, terminal: { code: "auth-required" } });
+    const turn = ready();
+    turn.conversation.receive(failWith(turn.prompt.id, { code: -32000, message: "x" }));
+    expect(acpParse(turn.conversation.retained()).terminal?.code).toBe("auth-required");
+    for (const exit of [{ how: "error" }, { how: "kill", timedOut: true }, { how: "self", leftover: true }]) {
+      const ended = turn.conversation.retained() + JSON.stringify({ type: "acp.exit", ...exit });
+      expect(acpParse(ended).terminal?.code).not.toBe("auth-required");
+    }
+    const legacy = JSON.stringify({ type: "acp.failure", kind: "auth-required", text: "Authentication required" });
+    expect(acpParse(legacy).terminal?.code).toBe("auth-setup");
   });
 });
 
@@ -669,7 +678,7 @@ describe("ACP authenticate handshake (Antigravity oauth-personal)", () => {
     expect(omitted.failure()).toMatchObject({ kind: "model-unavailable" });
   });
 
-  test("authenticate failure or missing advertised method fails cleanly with auth-required", () => {
+  test("only the typed authenticate refusal asks for sign-in", () => {
     const failed = createAcpConversation({ cwd: "<work>", prompt: "x", model: "gemini-4-neon", expect: null, authMethod: "oauth-personal" });
     const [init1] = sent(failed.start());
     const [auth1] = sent(failed.receive(answer(init1!.id, AGY_INIT)).send);
@@ -680,7 +689,15 @@ describe("ACP authenticate handshake (Antigravity oauth-personal)", () => {
     const missing = createAcpConversation({ cwd: "<work>", prompt: "x", model: "gemini-4-neon", expect: null, authMethod: "oauth-business" });
     const [init2] = sent(missing.start());
     missing.receive(answer(init2!.id, AGY_INIT));
-    expect(missing.failure()).toMatchObject({ kind: "auth-required" });
+    expect(missing.failure()).toMatchObject({ kind: "auth-setup" });
+    expect(acpParse(missing.retained()).terminal?.code).toBe("auth-setup");
+    for (const [code, message] of [[-32603, "ENOTFOUND"], [429, "Rate limited"], [-32602, "Authentication required"]] as const) {
+      const other = createAcpConversation({ cwd: "<work>", prompt: "x", model: "gemini-4-neon", expect: null, authMethod: "oauth-personal" });
+      const [init] = sent(other.start());
+      const [auth] = sent(other.receive(answer(init!.id, AGY_INIT)).send);
+      other.receive(failWith(auth!.id, { code, message }));
+      expect(acpParse(other.retained()).terminal).toMatchObject({ failed: true, code: "auth-setup" });
+    }
   });
 
   test("authenticate accepting a null result still proceeds to session/new", () => {

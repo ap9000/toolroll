@@ -1,3 +1,4 @@
+import { PLAN_UNAVAILABLE, planApprovalFor, recoveryKey } from "./plan-approval.js";
 /**
  * "Swipe to decide" deck projection (`GET /engine/decide/deck`, Companion `decide.deck`).
  *
@@ -17,6 +18,7 @@
  *  6. Anything needing a password or passkey — opens the passkey prompt or card instead (`blockCode: "auth-required"`)
  */
 
+import { refArchived } from "./task-archive.js";
 import { isProtectedWork } from "./approval-policy.js";
 import { approvalPasswordField } from "./approval-password.js";
 import { acceptWindowCovers, assignmentOf, owedAcceptance } from "./assignment.js";
@@ -833,6 +835,7 @@ function buildPlanCard(input: {
   project: string | null;
   age: string;
   closedDoor?: BuildDecideDeckInput["closedDoor"];
+  evidenceRoot: string;
   planAuthPreview?: BuildDecideDeckInput["planAuthPreview"];
 }): DecideCard {
   const { store, item, now, viewer, surface, project, age } = input;
@@ -846,7 +849,9 @@ function buildPlanCard(input: {
   const hasSecurityFinding = secFindings.length > 0;
   const openQuestions = openDecisionsForTask(store, taskId);
   const hasUnansweredRequiredQuestion = openQuestions.length > 0;
-  const gate = scope !== null && canAct ? store.approvalGate(taskId, viewer.name, "person") : null;
+  const preview = surface !== "companion" && input.planAuthPreview ? input.planAuthPreview(taskId) : null;
+  const effectiveDigest = preview?.formDigest === undefined ? planApprovalFor(store, input.evidenceRoot, taskId, now)?.digest ?? null : preview.formDigest;
+  const gate = scope !== null && canAct ? store.approvalGate(taskId, viewer.name, "person", effectiveDigest ?? undefined) : null;
   const alreadyApproved = scope !== null && ref !== null && approvalOf(scope).approved && store.modeApprovalLive(ref.id, now);
   const alreadyVoted = gate?.verdict === "vote" && gate.already === true;
   const alreadyAnswered = alreadyApproved || alreadyVoted;
@@ -855,7 +860,6 @@ function buildPlanCard(input: {
   const protectedWork = rules !== null && scope !== null && isProtectedWork(rules, [...scope.touches]);
   const door = input.closedDoor ? input.closedDoor(taskId) : null;
 
-  const preview = surface !== "companion" && input.planAuthPreview ? input.planAuthPreview(taskId) : null;
   let swipeAllowed = false;
   let blockCode: DecideSwipeBlockCode | null = null;
   let reason: string | null = null;
@@ -873,6 +877,10 @@ function buildPlanCard(input: {
   } else if (scope === null || ref === null) {
     blockCode = "needs-review";
     reason = "This plan isn't ready to approve yet. Open the card.";
+    opensPrompt = "card";
+  } else if (effectiveDigest === null) {
+    blockCode = "needs-review";
+    reason = PLAN_UNAVAILABLE;
     opensPrompt = "card";
   } else if (hasSecurityFinding) {
     blockCode = "security-finding";
@@ -941,7 +949,6 @@ function buildPlanCard(input: {
     }
   }
 
-  const effectiveDigest = preview?.formDigest ?? scope?.digest ?? null;
 
   const mainChoice = makeChoice({
     id: "approve",
@@ -962,7 +969,7 @@ function buildPlanCard(input: {
 
   const sendBackChoice = makeChoice({
     id: "replan",
-    label: "Send back",
+    label: effectiveDigest === null ? "Plan again" : "Send back",
     consequence: "Opens a note to ask for changes to the plan.",
     tone: "neutral",
     destructive: false,
@@ -973,7 +980,7 @@ function buildPlanCard(input: {
     actKind: "replan",
     endpoint: `/t/${encodeURIComponent(taskId)}/plan`,
     taskId,
-    digest: effectiveDigest,
+    digest: effectiveDigest ?? recoveryKey(store, input.evidenceRoot, taskId),
   });
 
   const protectedInBanner = protectedWork && (blockCode === "auth-required" || alreadyVoted);
@@ -1337,7 +1344,10 @@ function buildFindingOrUnblockCard(input: {
   // Hold release (Companion requires unlocked passkey; web opens card or unholds).
   if (actionCode === "inspect-hold" || actionCode === "unhold") {
     const ref = store.lookupRef(taskId);
-    const hold = ref === null ? null : store.activeHolds(ref.id, now)[0] ?? null;
+    const holds = ref === null ? [] : store.activeHolds(ref.id, now);
+    const hold = (surface === "companion" ? holds.find(h => h.ownerKind === "operator") : null) ?? holds[0] ?? null;
+    const inspectOnly = surface === "companion" && (ref === null || refArchived(store, ref.id) || hold?.ownerKind !== "operator"
+      || holds.some(h => h.ownerKind === "operator" && h.ownerId !== String(ref.id)));
     const needsPasskey = surface === "companion" && viewer.passkeyUnlocked !== true;
     const swipeAllowed = canAct && hold !== null && !needsPasskey && !paid;
     const blockCode: DecideSwipeBlockCode | null = !canAct
@@ -1358,7 +1368,7 @@ function buildFindingOrUnblockCard(input: {
           : hold === null
             ? "Open the task to review the hold."
             : null;
-    const mainChoice = makeChoice({
+    const mainChoice = inspectOnly ? openChoice(href, "Review task", taskId) : makeChoice({
       id: "unhold",
       label: "Release hold",
       consequence: "Returns this task to the queue.",
@@ -1824,7 +1834,7 @@ export function buildDecideDeck(input: BuildDecideDeckInput): DecideDeckRead {
     // 3. Plan approvals
     if (action?.code === "approve-scope" || item.askGroup === "approve") {
       needsCards.push(buildPlanCard({
-        store,
+        store, evidenceRoot,
         item,
         now,
         viewer,

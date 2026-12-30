@@ -95,8 +95,14 @@ export function derivePasskeyUserHandle(workspaceId: string, accountName: string
 
 export type RepairPreview = { tier: string; clear: boolean; provider: string; model?: string };
 
+export type RuleBinding = {
+  verb: "policy"; action: "routing"; project: string; title: string; digest: string;
+  role: "accept" | "keep"; model: string; terms: string;
+};
+
 export type VerbChallengeBinding =
   | { verb: "terminal"; action: "access"; scopeDigest: string }
+  | RuleBinding
   | { verb: "terminal"; action: "control" | "start-and-control"; operation: string; terminal: string; scopeDigest: string }
   | { verb: "approve"; taskId: string; sawDigest: string }
   /** `destination`: only when publishing, the exact place the pull request opens (null: publishing isn't set up). */
@@ -112,6 +118,7 @@ export type VerbChallengeBinding =
   | { verb: "policy"; action: "agent-sign-in"; provider: "codex" | "claude" }
   /** Lift exactly one stop (task-control.ts resumeBindingOf): the task, its stopped attempt, and that stop as it stands. */
   | { verb: "resume"; taskId: string; runId: number; stopRequestedAt: string; stopSettledAt: string }
+  | { verb: "policy"; action: "commands"; project: string; title: string; inherit: boolean; on: boolean }
   /** Change the exact Fast settings shown to this owner. */
   | { verb: "policy"; action: "fast"; on: boolean; digest: string }
   /** Loosen this phone's approvals setting to exactly `minutes` (the device and account are bound by the challenge row). */
@@ -121,7 +128,7 @@ export type VerbChallengeBinding =
   | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; effort?: string; repairFollowed: RepairPreview[] }
   // A single-use challenge, covered by a change session except for protected waivers.
   | { verb: "flow"; action: "task.archive" | "task.scope" | "finding.close"; taskId: string; sawDigest: string; exception: boolean }
-  | { verb: "flow"; action: "task-reply" | "release-hold"; taskId: string; runId: number | null; target: number; sawDigest: string; noteHash: string }
+  | { verb: "flow"; action: "task-reply" | "release-hold" | "check-stop"; taskId: string; runId: number | null; target: number; sawDigest: string; noteHash: string }
   /** A workflow card decided from a paired iPhone (companion/flow-card.ts): the card exactly as shown (`sawDigest`, which
    * covers its visit), the decision, and the note and any edited draft by hash.
    * `title` and `flowName` are shown in the confirmation only. */
@@ -230,6 +237,8 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
         if (binding.action === "phone") return "Confirm this change on your iPhone";
         if (binding.action === "secret") return "Confirm this secret request";
         if (binding.action === "agent-sign-in") return `Sign in to ${binding.provider === "claude" ? "Claude" : "Codex"}`;
+        if (binding.action === "commands") return `${binding.title}: ${binding.inherit ? "use the default and show" : "show"} commands and output for new runs`;
+        if (binding.action === "routing") return `Turn on this rule for ${binding.title}\n${binding.terms}`;
         if (binding.action === "fast") return binding.on ? "Turn on Fast approvals" : "Restore previous approval settings";
         const choice = binding.provider === null
           ? `${binding.title}: reset ${binding.role} to defaults`
@@ -247,6 +256,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       if (binding.action === "task.scope") return `Edit request for ${binding.taskId}`;
       if (binding.action === "finding.close") return `Close ${binding.exception ? "protected " : ""}finding on ${binding.taskId}`;
       if (binding.action === "task-reply") return `Answer question #${binding.target} on ${binding.taskId}, build #${binding.runId}`;
+      if (binding.action === "check-stop") return `Check that build #${binding.target} stopped for ${binding.taskId}`;
       if (binding.action === "release-hold") return `Release hold #${binding.target} on ${binding.taskId}`;
       if (binding.action === "workflow") return binding.title;
       if (binding.action === "decide") {

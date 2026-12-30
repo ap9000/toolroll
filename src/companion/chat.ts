@@ -1,5 +1,6 @@
 import { visibleProposal } from "../chat-task-actions.js";
 import { authorizePhoneCard, authorizePhoneChange, taskNeedsLive, protectedProject } from "./phone-policy.js";
+import { planApprovalFor, PLAN_UNAVAILABLE } from "../plan-approval.js";
 /**
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): read a thread, send a message, watch a reply being written.
  *
@@ -56,7 +57,7 @@ import { chatSnapshot } from "../server/live.js";
 import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
-import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
+import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadProposal, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
 import { changeReadableOnPhone } from "../workflow-terms.js";
 import { chatDestinations, type PhoneDestination } from "./chat-destinations.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
@@ -264,7 +265,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { destination?: PhoneDestination; targets?: PhoneDestination[]; card?: import("../contracts/chat-card.js").ChatCard; data?: true; workflow?: boolean; taskHeadline?: string; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { destination?: PhoneDestination; targets?: PhoneDestination[]; card?: import("../contracts/chat-card.js").ChatCard; data?: true; workflow?: boolean; taskPath?: string; taskCurrent?: string; taskHeadline?: string; taskNeed?: LeadProposal["taskNeed"]; display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -295,7 +296,15 @@ export const CARD_UNAVAILABLE = "Too long to show here.";
 /** A card, bounded: every field capped. A card cut anywhere says so and loses its actions; a
  * card still too big after that is replaced whole by an unavailable card — never terms in part beside an action. */
 function boundedCard(card: PhoneCard): PhoneCard {
-  const head = { ...(card.destination ? { destination: card.destination } : {}), ...(card.taskHeadline ? { taskHeadline: clip(card.taskHeadline, 24) } : {}), id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
+  const head = {
+    ...(card.destination ? { destination: card.destination } : {}),
+    ...(card.taskPath && card.taskPath.length <= READ_LIMITS.detail ? { taskPath: card.taskPath } : {}),
+    ...(card.taskCurrent && card.taskCurrent.length <= READ_LIMITS.task ? { taskCurrent: card.taskCurrent } : {}),
+    ...(card.taskHeadline === "Needs you" && card.taskNeed ? {
+      taskNeed: { ...card.taskNeed, sentence: clip(card.taskNeed.sentence, 300), action: clip(card.taskNeed.action, 60) },
+    } : {}),
+    ...(card.taskHeadline ? { taskHeadline: clip(card.taskHeadline, 24) } : {}),
+    id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   // The engine already fitted the larger envelope. Never turn a view or its saved words into a task shortcut.
   if (card.data) {
@@ -509,9 +518,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     return enabled.ok ? null : chatRecovery(enabled.code, enabled.why, who.allProjects);
   }
 
-  function chatFingerprint(who: VerifiedApprover, scope: LeadThreadScope, thread: number | null) {
+  function chatFingerprint(principal: PairedDevicePrincipal, who: VerifiedApprover, scope: LeadThreadScope, thread: number | null) {
     const lead = leadConfigFor(store, scope.kind === "project" ? scope.key : null);
-    return JSON.stringify([thread === null ? null : threadFingerprint(thread, who.name), lead?.provider, lead?.model, who.ceilingDigest, sendProblem(who, scope)]);
+    const repos = who.repos.filter(repo => gate.canSee(principal, repo));
+    return JSON.stringify([thread === null ? null : threadFingerprint(thread, who.name, repos), lead?.provider, lead?.model, who.ceilingDigest, sendProblem(who, scope)]);
   }
 
   // ---- read --------------------------------------------------------------------------------------------------------
@@ -556,17 +566,17 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   }
 
   /** One earlier conversation, read only: its words and cards as they were, nothing to send or act on. */
-  function readPast(principal: PairedDevicePrincipal, id: number): Record<string, unknown> {
+  function readPast(principal: PairedDevicePrincipal, id: number, before?: number): Record<string, unknown> {
     const who = approverOf(principal);
     const thread = store.isDemo() ? null : store.pastLeadThreadFor(who.name, id);
     const place = thread === null ? false : pastPlace(principal, who, thread);
     if (thread === null || place === false) throw new CompanionChatError("not_found", "That conversation isn't available.");
     const head = { v: 1, key: `past:${thread.id}`, thread: { kind: "past", id: thread.id, title: place === null ? "Earlier conversation" : place, endedAt: thread.closedAt ?? "" },
       leadName: leadNameOf(store, who.name), canSend: false, problem: null, busy: false, conversations: earlierConversations(principal, who) };
-    return threadRead(principal, who, head, thread, null, `past:${thread.id}`, true);
+    return threadRead(principal, who, head, thread, null, `past:${thread.id}`, true, before);
   }
 
-  function readThread(principal: PairedDevicePrincipal, asked: ThreadAsked): Record<string, unknown> {
+  function readThread(principal: PairedDevicePrincipal, asked: ThreadAsked, before?: number): Record<string, unknown> {
     const who = approverOf(principal);
     const resolved = resolveThread(principal, asked);
     if (store.isDemo() && resolved.family === null) return demoRead(resolved, who);
@@ -577,12 +587,14 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (thread === null) return boundedRead({ ...threadHead(resolved, who, false), conversations }, [], false);
     const live = store.liveLeadTurnFor(who.name);
     const pending = live !== null && live.thread === thread.id ? live : null;
-    return threadRead(principal, who, { ...threadHead(resolved, who, pending !== null), conversations }, thread, pending, resolved.key);
+    return threadRead(principal, who, { ...threadHead(resolved, who, pending !== null), conversations }, thread, pending, resolved.key, before !== undefined, before);
   }
 
   /** A thread's messages and cards as the phone shows them, under `head`; `pending` is its running reply, if any. */
-  function threadRead(principal: PairedDevicePrincipal, who: VerifiedApprover, head: Record<string, unknown>, thread: LeadThread, pending: LeadTurn | null, room: string, readOnly = false): Record<string, unknown> {
-    const rows = store.listLeadMessages(thread.id, MESSAGES_READ + 1);
+  function threadRead(principal: PairedDevicePrincipal, who: VerifiedApprover, head: Record<string, unknown>, thread: LeadThread, pending: LeadTurn | null, room: string, readOnly = false, before?: number): Record<string, unknown> {
+    if (before !== undefined && !store.handle.prepare("SELECT 1 FROM lead_message WHERE thread=? AND id=?").get(thread.id, before))
+      throw new CompanionChatError("not_found", "This conversation changed. Reopen it.");
+    const rows = store.listLeadMessages(thread.id, MESSAGES_READ + 1, before);
     const earlier = rows.length > MESSAGES_READ;
     const messages = earlier ? rows.slice(1) : rows;
     const repos = who.repos.filter(repo => gate.canSee(principal, repo));
@@ -602,7 +614,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // A message removed while it waited has no words left: it leaves the conversation.
     const removed = (id: number, text: string): boolean => text === "" && queued.get(id)?.status === "cancelled";
     const destinations = chatDestinations(store, repos, run => asAccount(principal, () => runtime.runVisible?.(run) === true));
-    const headlineOf = replyTaskStatus(store, repos, runtime.clock(), deps.evidenceRoot);
+    const statusOf = replyTaskStatus(store, repos, runtime.clock(), deps.evidenceRoot, {
+      canCheckAgents: store.isInstanceOperator(who.name) && !store.isDemo(),
+    });
     const phoneMessages: PhoneMessage[] = projected.messages.filter(message => !removed(message.id, message.text)).map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
@@ -665,18 +679,32 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             checksOff: !!exact && !!visible && effectiveCheckLevel(store, visible.repo, exact.taskId).level === "off",
             result: act?.kind === "accept" && visible?.externalId === act.task ? resultSummary(principal, act.task, act.runId) : undefined,
           }) : undefined;
-          const taskHeadline = visible && task ? headlineOf(task) : undefined;
-          const label = card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label)
+          const { taskHeadline, taskNeed, taskCurrent, taskNeedTitle } = visible && task ? statusOf(task) ?? {} : {};
+          const taskPath = taskCurrent && card.kind === "control" && linked && link?.task === task ? link.href : undefined;
+          const receiptTitle = card.kind === "control" || card.state === "confirmed" ? taskNeedTitle : undefined;
+          const label = receiptTitle ? clip(receiptTitle, READ_LIMITS.label)
+            : card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label)
             : destination && "screen" in destination && destination.screen.name === "terminals" ? "Terminal access" : card.label;
-          const base = { ...(destination ? { destination } : {}), ...(taskHeadline ? { taskHeadline } : {}), ...(display ? { display } : {}),
-            id: card.id, kind: card.kind, label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
+          const base = {
+            ...(destination ? { destination } : {}),
+            ...(taskNeed ? { taskNeed } : {}), ...(taskHeadline ? { taskHeadline, taskCurrent } : {}), ...(taskPath ? { taskPath } : {}),
+            ...(display ? { display } : {}), id: card.id, kind: card.kind, label, state: card.state,
+            lines: card.lines, said: card.said, note: card.note, task,
+          };
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
             if (phoneCardSuperseded(store, act)) return { ...base, state: "expired", said: null, note: CARD_SUPERSEDED };
+            let offered: PhoneCardAct = act;
+            if (act.kind === "approve") {
+              const digest = proposal && sharedActionPayload(proposal.payload)?.state["approvalDigest"];
+              const live = exact && planApprovalFor(store, deps.evidenceRoot, act.task, runtime.clock());
+              if (!live || live.digest !== digest) return { ...base, state: "expired", said: null, note: live ? CARD_SUPERSEDED : PLAN_UNAVAILABLE };
+              offered = { ...act, digest: live.digest };
+            }
             const done = provedCardOf(store, act);
             if (done !== null) return { ...base, state: "confirmed", said: done, note: null };
-            return { ...base, ...(pending === null && !readOnly ? { act } : {}) };
+            return { ...base, ...(pending === null && !readOnly ? { act: offered } : {}) };
           }
           const canConfirm = !readOnly && card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
           // A control only opens a page: its words ("Open result") name the row the phone opens the task from.
@@ -942,7 +970,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const found = store.liveLeadThreadFor(who.name, resolved.scope);
       const thread = found !== null && who.acceptsHistory(found.ceilingDigest) ? found : null;
       // A settings change can enable or disable sending without adding a message, even in an empty conversation.
-      const now = chatFingerprint(who, resolved.scope, thread?.id ?? null);
+      const now = chatFingerprint(principal, who, resolved.scope, thread?.id ?? null);
       // The first tick closes the gap between chat.read and attaching this watch.
       // A write in that gap would otherwise become the silent baseline forever.
       if (now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });
@@ -993,9 +1021,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   const queueQuery = store.handle.prepare("SELECT message, status, revision FROM lead_queue WHERE thread = ? ORDER BY message");
 
   /** A reply card stays confirmed when its message leaves the queue or is held. */
-  function threadFingerprint(thread: number, approver: string): string {
+  function threadFingerprint(thread: number, approver: string, repos: readonly string[]): string {
     const { messages, cards } = replyWindow(thread);
-    const { proposals, ...window } = windowQuery.get(thread, messages, cards)!;
+    const { proposals, ...window } = windowQuery.get(thread, messages, cards, JSON.stringify(repos))!;
     const statuses = (JSON.parse(String(proposals)) as unknown[][]).flatMap(([, , chat, request]) =>
       typeof chat === "string" && typeof request === "string" ? [deps.directChat?.replyStatus(chat, request)] : []);
     const live = store.liveLeadTurnFor(approver);
@@ -1235,6 +1263,12 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const now = runtime.clock();
     const proposal = store.getLeadProposal(cardId);
     const act = proposal === null ? null : phoneCardActOf(proposal);
+    if (proposal && act?.kind === "approve") {
+      const repo = store.lookupRef(act.task)?.repo;
+      if (!repo || !who.repos.includes(repo) || !threadReadable(principal, who, proposal.thread)) refuse("not_found", "No such card.");
+      const live = planApprovalFor(store, deps.evidenceRoot, act.task, now);
+      if (!live || live.digest !== sharedActionPayload(proposal.payload)?.state["approvalDigest"]) refuse("refused", live ? CARD_SUPERSEDED : PLAN_UNAVAILABLE);
+    }
     // An approval card is never confirmed by a tap: its passkey verb did it (bound to the card's own terms), and this
     // only settles a card whose exact proof exists.
     const shared = proposal?.kind === "action" ? sharedActionPayload(proposal.payload) : null;
@@ -1276,7 +1310,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     chatRead: (principal, params) => {
       admit(principal);
       const past = pastParam(params);
-      const read = past === null ? readThread(principal, threadParam(params)) : readPast(principal, past);
+      const before = params["before"];
+      if (before !== undefined && (typeof before !== "number" || !Number.isSafeInteger(before) || before < 1))
+        throw new CompanionChatError("invalid_params", "Choose a message in this conversation.");
+      const read = past === null ? readThread(principal, threadParam(params), before) : readPast(principal, past, before);
       admit(principal);
       return read;
     },
@@ -1379,7 +1416,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         fingerprint: () => {
           if (store.isDemo() && resolved.family === null) return demoFingerprint(resolved.key);
           const found = store.liveLeadThreadFor(who.name, resolved.scope);
-          return chatFingerprint(who, resolved.scope, found && who.acceptsHistory(found.ceilingDigest) ? found.id : null);
+          return chatFingerprint(principal, who, resolved.scope, found && who.acceptsHistory(found.ceilingDigest) ? found.id : null);
         },
         valid: () => {
           try {

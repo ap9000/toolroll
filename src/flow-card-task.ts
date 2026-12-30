@@ -1,7 +1,7 @@
 /** The task behind an agent zone, read through the same status as its task page.
  * Only saved milestone progress belongs on the card; tool calls and logs do not. */
 import { machineChecked } from "./machine-check.js";
-import { assignmentOf } from "./assignment.js";
+import { assignmentOf, type AssignmentSnapshot } from "./assignment.js";
 import { scanForSecrets } from "./evidence.js";
 import { scrubIntegrationText } from "./integrations.js";
 import type { Store } from "./store.js";
@@ -11,18 +11,23 @@ import { buildProgressOf } from "./workspace-projection.js";
 
 /** Redact before shortening: a cut-off credential must never slip through a scanner.
  * Structured arguments, commands and credential assignments aren't card copy. */
-function cardReason(text: string | null, fallback: string, secrets: readonly string[]): string {
+export function safeCardText(text: string | null, fallback: string, secrets: readonly string[] = []): string {
   if (text === null) return fallback;
-  const raw = /[{}[\]`]|\b[\w.-]+\s*=|(?:^|\s)--[\w-]+|\b(?:arguments|tool_input|command|cmd|password|passwd|token|secret|api[_ -]?key|authorization)\s*:|\bcurl\s/i.test(text);
+  const raw = /[{}[\]`]|\b[\w.-]+\s*=|(?:^|\s)--[\w-]+|\b(?:arguments|tool_input|command|cmd|password|passwd|token|secret|api[_ -]?key|authorization)\s*:|\b(?:curl|bearer)\s/i.test(text);
   if (raw || secrets.some(secret => secret !== "" && text.includes(secret)) || scanForSecrets(text).length > 0) return fallback;
-  const clean = scrubIntegrationText(text, secrets).replace(/[\p{Cf}]/gu, "").replace(/[.\s]+$/, "");
-  if (clean === "" || clean.includes("[hidden]")) return fallback;
+  const clean = scrubIntegrationText(text, secrets).replace(/[\p{Cf}]/gu, "").trim();
+  if (clean === "" || clean.includes("[hidden]") || clean.includes("[sensitive text hidden]")) return fallback;
+  return clean;
+}
+
+function cardReason(text: string | null, fallback: string, secrets: readonly string[]): string {
+  const clean = safeCardText(text, fallback, secrets).replace(/[.\s]+$/, "");
   return clean.length > 100 ? `${clean.slice(0, 99).trimEnd()}…` : clean;
 }
 
 /** `root`: where results' saved evidence is. Without it the receipt is read without its saved checks, so a completion
  * (bound to the receipt read with them) doesn't read as one: a status that must say Complete passes it. */
-export function storedTaskStatus(store: Store, taskId: string, repo: string, now: Date, root?: string): { status: TaskStatus; activeTaskId: string; live: ReturnType<Store["getRun"]> } | null {
+export function storedTaskStatus(store: Store, taskId: string, repo: string, now: Date, root?: string): { status: TaskStatus; title: string; rootId: string; activeTaskId: string; primary: AssignmentSnapshot["primaryAction"]; result: number | null; live: ReturnType<Store["getRun"]> } | null {
   const access = { principal: "operator" as const, repos: [repo], dependencyRepos: [repo] };
   const assignment = assignmentOf(store, taskId, now, access, root);
   if (assignment === null) return null;
@@ -37,7 +42,7 @@ export function storedTaskStatus(store: Store, taskId: string, repo: string, now
     const check = assignment.receipt === null ? null : store.runCheckFor(assignment.receipt.runId);
     facts.checks = check === null ? null : { ...facts.checks, status: check.status, exitCode: check.exitCode };
   }
-  return { status: taskStatusOf(facts), activeTaskId: assignment.activeTaskId, live };
+  return { status: taskStatusOf(facts), title: assignment.title, rootId: assignment.rootId, primary: assignment.primaryAction, result: assignment.receipt?.runId ?? null, activeTaskId: assignment.activeTaskId, live };
 }
 
 export function flowCardTaskLine(store: Store, taskId: string, repo: string, now: Date, secrets: readonly string[] = []): string {

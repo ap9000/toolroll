@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Security
 import Testing
 @testable import ToolrollCompanionCore
 
@@ -32,11 +33,13 @@ final class MemorySettings: CompanionSettingsStore {
 final class MemoryLayout: CompanionLayoutStorage {
     let settings: MemorySettings
     var stored: CompanionLayoutRead = .absent
+    var writeCount = 0
     init(_ settings: MemorySettings) { self.settings = settings }
     func read() -> CompanionLayoutRead { stored }
     func write(_ data: Data) throws {
         guard settings.writesLeft > 0 else { return }
         settings.writesLeft -= 1
+        writeCount += 1
         stored = .data(data)
     }
 }
@@ -46,7 +49,11 @@ final class MemorySecrets: CompanionSecretStore, @unchecked Sendable {
     private var items: [String: Data] = [:]
     /// Accounts whose save fails (to test all-or-none writes).
     var failing: Set<String> = []
+    /// Per-account OSStatus failure override for reads (to test transient keychain unavailability).
+    var readFailures: [String: OSStatus] = [:]
+    private var sawMainThreadRead = false
     var accounts: Set<String> { lock.withLock { Set(items.keys) } }
+    var readOnMainThread: Bool { lock.withLock { sawMainThreadRead } }
 
     func save(_ data: Data, account: String) throws {
         if lock.withLock({ failing.contains(account) }) { throw NSError(domain: NSOSStatusErrorDomain, code: -25299) }
@@ -54,7 +61,12 @@ final class MemorySecrets: CompanionSecretStore, @unchecked Sendable {
     }
 
     func read(account: String) -> CompanionKeychain.ItemRead {
-        lock.withLock { items[account] }.map { .success($0) } ?? .failure(.init(errSecItemNotFound))
+        let onMain = Thread.isMainThread
+        return lock.withLock {
+            if onMain { sawMainThreadRead = true }
+            if let status = readFailures[account] { return .failure(.init(status)) }
+            return items[account].map { .success($0) } ?? .failure(.init(errSecItemNotFound))
+        }
     }
 
     func delete(account: String) { _ = lock.withLock { items.removeValue(forKey: account) } }
@@ -569,4 +581,50 @@ func receiptIsDurableWithTheLayout() throws {
     #expect(!moved.unreadable)
     #expect(dev.data(forKey: "paired.macs.v2") == nil)
     #expect(dev.layout.stored != .absent)
+}
+
+@Test("Re-activating the already-active Mac skips writing macs.json; switching to another Mac writes and updates lastUsedAt")
+@MainActor
+func setActiveSkipsUnchangedWrite() throws {
+    let settings = MemorySettings(), secrets = MemorySecrets()
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
+    let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+    let t1 = Date(timeIntervalSince1970: 1_800_000_100)
+    let t2 = Date(timeIntervalSince1970: 1_800_000_200)
+    let a = try store.add(keys(record(machine: "m-a", pub: Data(repeating: 0xA, count: 32)), 10), now: t0).mac
+    let b = try store.add(keys(record(machine: "m-b", pub: Data(repeating: 0xB, count: 32)), 20), now: t1).mac
+    #expect(store.activeId == b.id)
+
+    let writesBefore = settings.layout.writeCount
+    store.setActive(b.id, now: t2)
+    #expect(settings.layout.writeCount == writesBefore)
+    #expect(store.mac(b.id)?.lastUsedAt == t1)
+
+    store.setActive(a.id, now: t2)
+    #expect(settings.layout.writeCount == writesBefore + 1)
+    #expect(store.activeId == a.id)
+    #expect(store.mac(a.id)?.lastUsedAt == t2)
+}
+
+@Test("loadKeys reads keychain secrets off the main thread and preserves C1 classifications")
+@MainActor
+func loadKeysRunsOffMainThread() async throws {
+    let settings = MemorySettings(), secrets = MemorySecrets()
+    let store = CompanionPairingStore(settings: settings, layout: settings.layout, secrets: secrets, makeId: counterIds())
+    let mac = try store.add(keys(record(machine: "m-a", pub: Data(repeating: 0xA, count: 32)), 10)).mac
+
+    let present = await store.loadKeys(for: mac.id)
+    #expect(present == .present([Data(repeating: 10, count: 32), Data(repeating: 11, count: 32), Data(repeating: 12, count: 32)]))
+    #expect(!secrets.readOnMainThread)
+
+    secrets.readFailures[mac.keyAccounts[1]] = errSecInteractionNotAllowed
+    #expect(await store.loadKeys(for: mac.id) == .unavailable(errSecInteractionNotAllowed))
+    secrets.readFailures.removeAll()
+
+    secrets.delete(account: mac.keyAccounts[0])
+    #expect(await store.loadKeys(for: mac.id) == .partial)
+
+    for account in mac.keyAccounts { secrets.delete(account: account) }
+    #expect(await store.loadKeys(for: mac.id) == .missing)
+    #expect(await store.loadKeys(for: "unknown-mac") == .missing)
 }

@@ -211,6 +211,14 @@ struct WorkflowChain: View {
 
         private func shown(_ step: WorkflowValue, _ link: WorkflowOutline.Link, joined: Bool, last: Bool) -> Row.Shown {
             let editable = scene.actions.editable
+            #if os(iOS)
+            let movable = editable && scene.edit.canMove(step)
+            let canMoveUp = movable && scene.actions.canMoveUp(step.id)
+            let canMoveDown = movable && scene.actions.canMoveDown(step.id)
+            #else
+            let canMoveUp = false
+            let canMoveDown = false
+            #endif
             return .init(
                 step: step, said: scene.edit.sentence(of: step, in: scene.draft), revision: scene.edit.revision,
                 asides: link.asides.map { aside in
@@ -220,8 +228,8 @@ struct WorkflowChain: View {
                 begins: link.begins, notes: scene.notes[link.id] ?? [], spot: link.spot, joined: joined, narrow: !Self.wide || width < 340, tab: link.spot != nil && (!last || editable || chain.end != .open),
                 selected: scene.selected == step.id, editable: editable, untried: scene.actions.untried.contains(step.id),
                 says: link.spot != nil && scene.actions.slot?.spot == link.spot,
-                canMoveUp: editable && scene.actions.canMoveUp(step.id),
-                canMoveDown: editable && scene.actions.canMoveDown(step.id),
+                canMoveUp: canMoveUp,
+                canMoveDown: canMoveDown,
                 open: scene.words?.open.flatMap { $0.step == step.id ? $0 : nil })
         }
 

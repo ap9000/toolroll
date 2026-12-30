@@ -304,6 +304,21 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     expect(bodies.some(body => body.includes("waiting on CI token"))).toBe(showTitles);
     expect(bodies.join(" ")).not.toMatch(/Work (started|finished|in progress)/);
     expect(bodies.some(body => body.endsWith(" · just now"))).toBe(true);
+    store.enqueueNotification({ dedupeKey: "flow-card:3:teammate-q:9:owner", kind: "flow-card", subject: "Question",
+      body: "A prefix without its original", pushClass: "attention", source: { taskRef } }, new Date(++nowRef.value));
+    await coordinator.pass();
+    expect(bodies.join(" ")).not.toContain("A prefix without its original");
+    expect(bodies.some(body => body.includes("contents are hidden"))).toBe(showTitles);
+    const start = bodies.length;
+    store.enqueueNotification({ dedupeKey: "flow-card:3:legacy:owner", kind: "flow-card", subject: "Question",
+      body: "Refund receipt? Why: ghp_" + "fixture42".repeat(4), pushClass: "attention", source: { taskRef } }, new Date(++nowRef.value));
+    const legacy = "flow-card:3:legacy:owner";
+    expect(store.handle.prepare("SELECT body FROM notification WHERE dedupe_key=?").get(legacy)?.["body"]).toContain("contents are hidden");
+    store.handle.prepare("UPDATE notification SET body=? WHERE dedupe_key=?").run("Refund receipt? Why: [redacted: github-token]", legacy);
+    await coordinator.pass();
+    expect(bodies.length).toBeGreaterThan(start);
+    expect(bodies.slice(start).join(" ")).not.toMatch(/Refund receipt|ghp_/);
+    expect(bodies.slice(start).some(body => body.includes("contents are hidden"))).toBe(showTitles);
   });
 
   test("opening a shared ask withdraws only this person's copies and preserves later alerts across restart", async () => {

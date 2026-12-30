@@ -41,3 +41,16 @@ export function serverRequest(server: Server, path: string, headers: Record<stri
     request.complete = true;
   });
 }
+
+export async function planSession(server: Server, token: string) {
+  const host = "127.0.0.1:18767";
+  const form = { host, origin: "http://" + host, "content-type": "application/x-www-form-urlencoded" };
+  const answer = await serverRequest(server, "/login", form, { method: "POST", body: new URLSearchParams({ name: "alex", token }).toString() });
+  const cookie = answer.headers.getSetCookie().map(line => line.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
+  const get = (path: string) => serverRequest(server, path, { host, cookie });
+  const post = async (path: string, fields: Record<string, string>) => {
+    const csrf = /name="csrf" value="([^"]+)"/.exec((await get("/")).body)![1]!;
+    return serverRequest(server, path, { ...form, cookie }, { method: "POST", body: new URLSearchParams({ csrf, ...fields }).toString() });
+  };
+  return { get, post };
+}

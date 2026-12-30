@@ -80,8 +80,8 @@ func prewarmAndPurge() async {
     #expect(cache.cached(messageId: "lead:m3", text: "Third **reply**") == nil)
 }
 
-@Test("Long 120-message thread: cached render pass is orders of magnitude faster than synchronous reparsing")
-func longThreadMarkdownCacheTiming() async {
+@Test("Long 120-message thread: each reply is parsed once, away from the render pass, and drawing it parses nothing")
+func longThreadParsesEachReplyOnce() async {
     let messageCount = 120
     var assistantEntries: [(messageId: String, text: String)] = []
     assistantEntries.reserveCapacity(messageCount / 2)
@@ -107,64 +107,37 @@ func longThreadMarkdownCacheTiming() async {
         assistantEntries.append((messageId: "lead:m\(i)", text: text))
     }
 
-    func ms(_ duration: Duration) -> Double {
-        Double(duration.components.seconds) * 1000.0 + Double(duration.components.attoseconds) / 1e15
+    let parsed = Flag<[String]>([])
+    let cache = ChatMarkdownCache(capacity: 256) { text in
+        parsed.update { $0.append(text) }
+        return ChatMarkdownCache.parseBlocks(text)
     }
 
-    // BEFORE path: synchronous parse of all 60 assistant replies inside body on render.
-    let tBefore = ContinuousClock.now
-    var baselineBlocks = 0
-    for entry in assistantEntries {
-        baselineBlocks += ChatMarkdownCache.parseBlocks(entry.text).count
-    }
-    let beforeRenderPassMs = ms(ContinuousClock.now - tBefore)
-
-    // AFTER path: background prewarm, then O(1) lookup pass on main render thread.
-    let cache = ChatMarkdownCache(capacity: 256)
-    let tPrewarm = ContinuousClock.now
+    // Opening the thread parses each reply once, away from the render pass.
     await cache.prewarm(assistantEntries.reversed()).value
-    let prewarmMs = ms(ContinuousClock.now - tPrewarm)
+    #expect(parsed.value == assistantEntries.reversed().map(\.text))
 
-    let tAfterAll = ContinuousClock.now
-    var cachedBlocks = 0
-    for entry in assistantEntries {
-        cachedBlocks += cache.cached(messageId: entry.messageId, text: entry.text)?.count ?? 0
+    // Drawing all of it, and then the screenful a person sees, finds every reply ready and parses nothing.
+    for entry in assistantEntries + assistantEntries.suffix(5) {
+        #expect(cache.cached(messageId: entry.messageId, text: entry.text) == ChatMarkdownCache.parseBlocks(entry.text))
     }
-    let afterAllLookupMs = ms(ContinuousClock.now - tAfterAll)
+    #expect(parsed.value.count == assistantEntries.count)
+    #expect(cache.stats == .init(hits: assistantEntries.count + 5, misses: 0, count: assistantEntries.count))
 
-    // Typical LazyVStack visible viewport (10 messages = ~5 assistant replies).
-    let tAfterViewport = ContinuousClock.now
-    var viewportBlocks = 0
-    for entry in assistantEntries.suffix(5) {
-        viewportBlocks += cache.cached(messageId: entry.messageId, text: entry.text)?.count ?? 0
-    }
-    let afterViewportMs = ms(ContinuousClock.now - tAfterViewport)
-
-    // Streaming 40 tokens: BEFORE reparsed Markdown 40 times; AFTER renders plain text and parses once on settle.
-    let fullReply = assistantEntries.last!.text
-    let words = fullReply.split(separator: " ", omittingEmptySubsequences: false)
-    let tStreamBefore = ContinuousClock.now
-    var streamBlocksBefore = 0
+    // While a reply streams in, a lookup finds nothing and still parses nothing. Settled, it is parsed once, however many ask.
+    let reply = "Settled: " + assistantEntries[0].text
+    let words = reply.split(separator: " ", omittingEmptySubsequences: false)
     for step in 1...40 {
         let partial = words.prefix(max(1, (words.count * step) / 40)).joined(separator: " ")
-        streamBlocksBefore += ChatMarkdownCache.parseBlocks(partial).count
+        #expect(cache.cached(messageId: "lead:stream", text: partial) == nil)
     }
-    let streamBeforeMs = ms(ContinuousClock.now - tStreamBefore)
-
-    let tStreamAfter = ContinuousClock.now
-    let settled = await cache.parseAndCache(messageId: "lead:stream-settled", text: fullReply)
-    let streamAfterSettleMs = ms(ContinuousClock.now - tStreamAfter)
-
-    #expect(baselineBlocks == cachedBlocks)
-    #expect(viewportBlocks > 0)
-    #expect(streamBlocksBefore > 0)
-    #expect(!settled.isEmpty)
-    #expect(afterAllLookupMs < beforeRenderPassMs)
-    #expect(afterViewportMs < 5.0)
-    print(String(
-        format: "PERF_PR1_CORE: messages=%d before_sync_render_pass=%.2fms prewarm_bg=%.2fms after_all_lookup=%.3fms after_viewport5_lookup=%.4fms stream40_before=%.2fms stream40_after_settle=%.2fms",
-        messageCount, beforeRenderPassMs, prewarmMs, afterAllLookupMs, afterViewportMs, streamBeforeMs, streamAfterSettleMs
-    ))
+    #expect(parsed.value.count == assistantEntries.count)
+    async let row = cache.parseAndCache(messageId: "lead:stream", text: reply)
+    async let model = cache.parseAndCache(messageId: "lead:stream", text: reply)
+    let settled = await [row, model]
+    #expect(settled == Array(repeating: ChatMarkdownCache.parseBlocks(reply), count: 2))
+    #expect(cache.cached(messageId: "lead:stream", text: reply) == settled[0])
+    #expect(Array(parsed.value.dropFirst(assistantEntries.count)) == [reply])
 }
 
 @Test("Clearing and evicting the Markdown cache deallocates every linked-list node without retain cycles (M4)")

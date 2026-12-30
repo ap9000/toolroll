@@ -48,6 +48,7 @@ new binding only when the Mac offers `passkey.session.v1`. No setting or grant m
 | Session with confirmation | Open a pull request, merge, land or undo an ordinary landing |
 | None | Stop a running task or the Lead’s answer, on protected work too |
 | Live for one act | Release terms anywhere, protected plans or results, blocker and protected finding waivers, exception accepts, merge anyway, second votes |
+| Live for one act | In Secure mode, a landing that updates the project folder’s files, its undo and its recovery |
 | Live for one act | Secrets, keys, sign-in values, Toolroll updates and rollback, weaker rules, Fast approvals, passkey setup and pairing |
 
 The daemon maps phone methods and card operations in `src/companion/phone-policy.ts` to

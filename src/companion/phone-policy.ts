@@ -91,6 +91,9 @@ export function phoneAct(method: string, params: Params): Act {
     if (change && (change.act === "option" || change.act === "pause" || change.act === "wait-to-merge")) return "workflow.tap";
   }
   if (method === "browser.open" && typeof params.url === "string" && params.url.trim() !== "") return "browser";
+  if (method === "passkey.policy" && params.action === "commands") return "policy.commands";
+  if (method === "models.set.v1" && params.action === "routing") return "policy.routing";
+  if (method === "task.respond" && params.action === "check-stop") return "flow.check-stop";
   if (method === "passkey.policy" && params.action === "fast") return "policy.fast";
   if (method === "task.recover" && (params.action === "retry" || params.action === "recheck")) return "retry";
   if (method === "task.recover" && params.action === "route") return "policy.models";

@@ -161,6 +161,8 @@ impl LiveRecord {
         match self {
             LiveRecord::Open { s, .. }
             | LiveRecord::Start { s, .. }
+            | LiveRecord::Progress { s, .. }
+            | LiveRecord::Reviewer { s, .. }
             | LiveRecord::Say { s, .. }
             | LiveRecord::Step { s, .. }
             | LiveRecord::Done { s, .. }

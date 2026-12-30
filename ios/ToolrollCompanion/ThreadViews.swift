@@ -786,10 +786,12 @@ struct PhoneLiveShelf: View, Equatable {
 
     let app: CompanionAppState
     var decision = false
-    /// A page that asks for something keeps its own shelf, closed until it's opened here.
+    /// A page that asks for something keeps its own shelf, closed until it's opened here. So does every page at the
+    /// accessibility text sizes, where an open shelf leaves only a line or two of the page itself.
     var folded = false
     @State private var own = LiveShelfModel.Selection(expanded: false, resting: false)
     @Environment(\.liveShelfHeight) private var height
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var model: LiveShelfModel {
         if app.isDemoMode { return app.demoShelfSeen ? .sampleSeen : .sample }
@@ -799,7 +801,7 @@ struct PhoneLiveShelf: View, Equatable {
     }
 
     var body: some View {
-        LiveShelfView(app.shelfFeed.model { model }, selection: folded ? $own : Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
+        LiveShelfView(app.shelfFeed.model { model }, selection: folded || typeSize.isAccessibilitySize ? $own : Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
                       dismissInput: { dismissKeyboard() }, resizing: { app.shelfResizing = $0 }) { thread in
             let chat = app.leadChat
             switch thread {

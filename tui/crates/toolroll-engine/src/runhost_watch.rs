@@ -582,6 +582,10 @@ pub struct RunHostExitRecord {
     pub not_found: bool,
     pub stopped: bool,
     pub stopped_by_plane: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub containment: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transient_spawn_failure: Option<bool>,
     pub stdout: String,
     pub stderr: String,
     pub session_id: Option<String>,
@@ -3470,11 +3474,20 @@ mod tests {
             "v": 1, "runId": 91, "hostPid": 4911, "hostStarted": started,
             "specDigest": binding.spec_digest, "code": 0, "timedOut": false,
             "notFound": false, "stopped": false, "stoppedByPlane": false,
+            "containment": {"backend": "cgroup2", "id": "fixture", "empty": true},
+            "transientSpawnFailure": false,
             "stdout": "", "stderr": "", "sessionId": null, "lastSeq": 1,
             "finishedAt": "2026-12-08T12:00:01.000Z", "error": null,
         });
         host.write_atomic("exit.json", &serde_json::to_vec(&exit).unwrap())
             .expect("write exit");
+        let saved = read_bound_exit_for_run(&state_dir, 91, &binding)
+            .unwrap()
+            .unwrap();
+        let returned = serde_json::to_value(saved).unwrap();
+        for key in ["containment", "transientSpawnFailure"] {
+            assert_eq!(returned[key], exit[key]);
+        }
         let mut bindings = HashMap::new();
         bindings.insert(91, Ok(binding));
 

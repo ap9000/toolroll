@@ -242,6 +242,7 @@ func renderWindowsForReview() async throws {
             }.formStyle(.grouped))
         }, { _ in }),
         ("settings-general", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .general }),
+        ("settings-terminal", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .terminal }),
         ("settings-agents", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .agents }),
         ("settings-notifications", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .notifications }),
         ("thread-panes", CGSize(width: 1120, height: 760), { s in
@@ -260,8 +261,8 @@ func renderWindowsForReview() async throws {
             s.splitPaneDown()
         }),
         ("terminal-task", CGSize(width: 1440, height: 900), { AnyView(TaskCockpitView(store: $0)) }, { _ in }),
-        ("terminal-engine", CGSize(width: 440, height: 100), { store in
-            AnyView(VStack { TerminalEngineSettings(store: store) }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(ToolrollPalette.paper))
+        ("terminal-engine", CGSize(width: 440, height: 100), { _ in
+            AnyView(VStack { TerminalEngineSettings(engine: .constant(.preferred)) }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity).background(ToolrollPalette.paper))
         }, { _ in }),
         ("terminal-capacity", CGSize(width: 390, height: 844), { store in
             AnyView(StandaloneTerminalThreadView(store: store, terminalId: nil))
@@ -300,6 +301,20 @@ func renderWindowsForReview() async throws {
             s.splitPane(axis: .vertical, content: .terminal(program: "shell", project: nil))
         }),
     ]
+    if only == nil || only?.split(separator: ",").contains("settings-terminal-import") == true {
+        let review = try terminalReviewFixture(over: TerminalSettings().validated(), source: """
+        font-size = 14
+        adjust-cell-height = 15%
+        cursor-style = bar
+        copy-on-select = clipboard
+        macos-option-as-alt = left
+        keybind = ctrl+d=close_surface
+        command = /bin/zsh
+        """)
+        shots.append(("settings-terminal-import", CGSize(width: 460, height: 460), { _ in
+            AnyView(TerminalImportSheet(review: review, cancel: {}, apply: {}))
+        }, { _ in }))
+    }
     for chat in DemoFixtures.turboChats {
         let rules = try #require(chat.guardrails)
         let name = "turbo-" + (rules.governed ? rules.state : "codex")
@@ -363,6 +378,22 @@ func renderWindowsForReview() async throws {
             }.padding(16).frame(width: 300, alignment: .leading).background(ToolrollPalette.paper))
         }, { _ in }))
     }
+    shots.append(("watch-helpers", CGSize(width: 620, height: 360), { store in
+        let shelf = LiveSubagentGroup.build(from: store.liveRunSubRecords, isLive: true)
+        return AnyView(HelperShelfView(shelf, selection: .constant(.list)).padding(16).liveShelfBounds())
+    }, { $0.demoWatch = .working }))
+    for state in SessionPreview.allCases where state != .selection {
+        let name = "session-info-" + state.rawValue.lowercased().replacingOccurrences(of: " ", with: "-")
+        shots.append((name, CGSize(width: 320, height: 960), {
+            AnyView(SessionInfoPaneView(store: $0, preview: state).background(ToolrollPalette.paper))
+        }, { $0.toggleInspector(tab: .session) }))
+    }
+    shots.append(("session-info-beside-chat", CGSize(width: 1440, height: 900), { store in
+        AnyView(HStack(spacing: 0) {
+            AgentChatView(store: store, thread: DemoFixtures.turboChats[0])
+            InspectorView(store: store).frame(width: 360)
+        })
+    }, { $0.selectChatThread(DemoFixtures.turboChats[0].id); $0.toggleInspector(tab: .session) }))
     for state in DemoFixtures.WatchState.allCases {
         shots.append(("watch-task-" + state.rawValue, CGSize(width: state == .working ? 620 : 1440, height: 900),
                       { AnyView(TaskCockpitView(store: $0)) }, { $0.demoWatch = state }))

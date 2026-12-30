@@ -3,7 +3,7 @@ import { randomInt } from "node:crypto";
 import fc from "fast-check";
 import { afterAll, beforeAll, inject, test, vi } from "vitest";
 import { PROPERTY } from "../test/property.js";
-import { approveReleaseWithPasskey, mintReleasePasskeyAssertion, RELEASE_NOW } from "../test/release-fixture.js";
+import { approveReleaseWithPasskey, mintScopePasskeyAssertion, RELEASE_NOW } from "../test/release-fixture.js";
 import { presented } from "../test/route-fixture.js";
 import { acquire, acquireIfReady, currentClaim, finalize, heartbeat, reap, release } from "./claim.js";
 import { register } from "./runner.js";
@@ -111,7 +111,7 @@ test("only the approved plan starts a builder and retries leave every finished a
         }
       } else if (action === "approve" || action === "stale") {
         const seen = action === "approve" ? digest : previous;
-        const proof = mintReleasePasskeyAssertion(store, taskId, actor, now, seen);
+        const proof = mintScopePasskeyAssertion(store, taskId, actor, now, seen);
         const allowed = seen === digest && state !== "cancelled";
         decision(allowed, () => approve(store, taskId, actor, now, seen, "", {}, undefined, undefined, proof).ok);
         if (allowed) signed = seen;

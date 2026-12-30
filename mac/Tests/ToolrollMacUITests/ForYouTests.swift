@@ -165,7 +165,9 @@ func accountChangeForgetsWork() async throws {
     store.notifier.active = true
     await store.notifier.deliver()
     #expect(store.notifier.hasPendingTap)
+    #expect(store.isAutoConnectingLocal && store.workRowsResponse.rows.isEmpty)
     await join("one")
+    #expect(!store.isAutoConnectingLocal)
     #expect(store.flowDecision?.card.id == 6 && store.selectedTaskId == nil)
     store.flowDecision = nil
     await store.notifier.deliver()

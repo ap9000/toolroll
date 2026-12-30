@@ -6,6 +6,7 @@
  * A "Tell the team" zone still posts to everyone; that is what it is for.
  */
 import { scanForSecrets } from "./evidence.js";
+import { HIDDEN_QUESTION, hiddenText, noticeQuestion } from "./helper-question.js";
 import { flowCardHref, type FlowAct } from "./flow-engine.js";
 import type { FlowCardRow, Store } from "./store.js";
 
@@ -41,10 +42,13 @@ export function notifyPeople(store: Store, card: FlowCardRow, people: Iterable<s
   const sent: string[] = [];
   for (const person of new Set(people)) {
     if (person === actor || !store.accountCanAccess(person, flow.repo)) continue;
+    const dedupeKey = `flow-card:${card.id}:${event.key}:${person}`;
+    const hidden = noticeQuestion(store, dedupeKey) === null || hiddenText(event.subject, event.body);
     const queued = store.enqueueNotification({
-      dedupeKey: `flow-card:${card.id}:${event.key}:${person}`, kind: "flow-card", recipient: person,
+      dedupeKey, kind: "flow-card", recipient: person,
       ...(event.attention === true ? { pushClass: "attention" as const } : {}),
-      subject: `${flow.name}: ${event.subject}`.slice(0, 200), body: noticeBody(event.body), link: flowCardHref(flow.id, card.id), source: { project: flow.repo },
+      subject: hidden ? "Question hidden" : `${flow.name}: ${event.subject}`.slice(0, 200),
+      body: hidden ? HIDDEN_QUESTION : noticeBody(event.body), link: flowCardHref(flow.id, card.id), source: { project: flow.repo },
     }, now);
     if (queued) sent.push(person);
   }

@@ -1,17 +1,45 @@
-import { storedTaskStatus } from "./flow-card-task.js";
+import { publicChatText } from "./chat-display.js";
+import { leadNeedWords, NEEDS } from "./needs-you.js";
+import { safeCardText, storedTaskStatus } from "./flow-card-task.js";
 import { displayLeadMessages } from "./lead-display.js";
 import { WORKSPACE_REVISION_KEY, workspaceWrittenTables } from "./workspace-revision.js";
 import type { LeadMessage, LeadProposal, Store } from "./store.js";
 
 /** Resolve once per read, including tasks outside the visible Work window. */
-export function replyTaskStatus(store: Store, repos: readonly string[], now: Date, root?: string) {
-  const cache = new Map<string, string | undefined>();
+export function replyTaskStatus(store: Store, repos: readonly string[], now: Date, root?: string, phone?: { canCheckAgents: boolean }) {
+  type ReplyTask = Pick<LeadProposal, "taskHeadline" | "taskNeed" | "taskNeedTitle" | "taskCurrent">;
+  const cache = new Map<string, ReplyTask | undefined>();
   return (id: string) => {
     if (!cache.has(id)) {
       const ref = store.lookupRef(id);
-      const headline = ref?.repo && repos.includes(ref.repo)
-        ? storedTaskStatus(store, ref.externalId, ref.repo, now, root)?.status.headline : undefined;
-      cache.set(id, headline === "Complete" ? "Done" : headline);
+      const task = ref?.repo && repos.includes(ref.repo)
+        ? storedTaskStatus(store, ref.externalId, ref.repo, now, root) : null;
+      if (!task) {
+        cache.set(id, undefined);
+        return undefined;
+      }
+      const { headline, need, sentence } = task.status;
+      const reply: ReplyTask = {
+        taskCurrent: task.activeTaskId,
+        taskNeedTitle: publicChatText(safeCardText(task.title, "Task"), 300),
+        taskHeadline: headline === "Complete" ? "Done" : headline,
+      };
+      if (headline === "Needs you" && need) {
+        const fallback = NEEDS[need.key].sentence({});
+        const words = publicChatText(safeCardText(sentence, fallback), 300);
+        const target = task.primary?.target;
+        const finding = need.key === "finding" ? store.handle.prepare(
+          "SELECT id FROM finding WHERE family_root=? AND state='with-person' AND repo IS ? ORDER BY id DESC LIMIT 1"
+        ).get(task.rootId, ref?.repo ?? null)?.["id"] : undefined;
+        reply.taskNeed = {
+          ...leadNeedWords(need.key, words === "[sensitive text hidden]" ? fallback : words, phone),
+          ...(need.key === "answer" && target?.decisionId ? { decision: target.decisionId } : {}),
+          ...(need.key === "vanished" && target?.runId ? { run: target.runId } : {}),
+          ...(need.key === "review-result" && task.result ? { run: task.result } : {}),
+          ...(typeof finding === "number" ? { finding } : {}),
+        };
+      }
+      cache.set(id, reply);
     }
     return cache.get(id);
   };
@@ -19,10 +47,13 @@ export function replyTaskStatus(store: Store, repos: readonly string[], now: Dat
 
 export function taskHeadlines(proposals: LeadProposal[], read: ReturnType<typeof replyTaskStatus>) {
   for (const proposal of proposals) {
-    const id = proposal.outcome?.["taskId"] ?? proposal.payload["task"];
-    if (typeof id !== "string") continue;
-    const headline = read(id);
-    if (headline) proposal.taskHeadline = headline;
+    delete proposal.taskHeadline;
+    delete proposal.taskNeed;
+    delete proposal.taskNeedTitle;
+    delete proposal.taskCurrent;
+    const id = proposal.outcome?.["taskId"] ?? proposal.payload["task"]
+      ?? (proposal.kind === "action" ? (proposal.payload["state"] as { task?: unknown } | undefined)?.task : null);
+    if (typeof id === "string") Object.assign(proposal, read(id));
   }
 }
 
@@ -84,13 +115,47 @@ export const REPLY_CARDS = `visible AS MATERIALIZED (
     CROSS JOIN lead_proposal p ON p.id=ids.value AND p.thread=?1
   )`;
 
-export const REPLY_TASK_FINGERPRINT = `(SELECT group_concat(json_array(t.id, t.state, t.updated_at, r.repo, r.plan, s.approved_at,
-      (SELECT MAX(id) FROM task_act WHERE task_ref=r.id),
-      (SELECT MAX(id) FROM hold WHERE task_ref=r.id),
-      (SELECT json_array(b.id,b.outcome,c.status,c.final,
-          (SELECT MAX(id) FROM decision WHERE run=b.id AND state IN ('open','expired'))) FROM run b LEFT JOIN run_check c ON c.run=b.id
-        WHERE b.task_ref=r.id ORDER BY b.id DESC LIMIT 1)))
-    FROM (SELECT DISTINCT COALESCE(json_extract(outcome_json,'$.taskId'),json_extract(payload_json,'$.task'),
-        CASE WHEN kind='action' THEN json_extract(payload_json,'$.state.task') END) AS task FROM cards) ids
-    CROSS JOIN task t ON t.id=ids.task
-    CROSS JOIN task_ref r ON r.backend='built-in' AND r.external_id=t.id LEFT JOIN task_scope s ON s.task_id=t.id)`;
+// Bound every history probe. On overflow a write invalidates the read instead of hiding an older decision.
+function history(query: string, fields: string, limit: number, alias = "entries") {
+  return `(SELECT CASE WHEN count(*) > ${limit} THEN (SELECT value FROM service_cursor WHERE key='${WORKSPACE_REVISION_KEY}')
+    ELSE json_group_array(json_array(${fields})) END FROM (${query} LIMIT ${limit + 1}) ${alias})`;
+}
+
+const runs = history("SELECT id,outcome FROM run WHERE task_ref=r.id ORDER BY id DESC",
+  `id,outcome,
+   (SELECT json_array(status,final) FROM run_check WHERE run=b.id),
+   (SELECT json_array(verdict,decided_at) FROM proof_verdict WHERE run=b.id),
+   (SELECT accepted_at FROM proof_acceptance WHERE run=b.id),
+   (SELECT json_array(id,state) FROM decision WHERE run=b.id AND state IN ('open','expired') LIMIT 1)`, 16, "b");
+const holds = history("SELECT id,held_at,until,reason FROM hold WHERE task_ref=r.id ORDER BY id",
+  "id,held_at,until,substr(reason,1,300)", 8);
+const answers = history("SELECT id,state FROM finding_answer WHERE finding=f.id ORDER BY round,run", "id,state", 8);
+const findings = history("SELECT id,state,rounds FROM finding WHERE family_root=r.external_id AND repo=r.repo ORDER BY state,id",
+  `id,state,rounds,${answers}`, 16, "f");
+
+// Follow only same-project edges backed by the parent's revision brief, in either direction.
+// UNION visits each version once even when several replies refer to the same family.
+export const REPLY_TASK_FINGERPRINT = `(WITH RECURSIVE family(ref) AS (
+  SELECT r.id FROM (SELECT DISTINCT COALESCE(json_extract(outcome_json,'$.taskId'),json_extract(payload_json,'$.task'),
+      CASE WHEN kind='action' THEN json_extract(payload_json,'$.state.task') END) AS task FROM cards) ids
+    CROSS JOIN task_ref r ON r.backend='built-in' AND r.external_id=ids.task AND r.repo IN (SELECT value FROM json_each(?4))
+  UNION
+  SELECT p.id FROM family x CROSS JOIN task_ref c ON c.id=x.ref
+    CROSS JOIN task_ref p ON p.backend='built-in' AND p.external_id=c.revision_of AND p.repo=c.repo
+    CROSS JOIN artifact a ON a.id=c.revision_brief_artifact AND a.kind='revision-brief'
+    CROSS JOIN run b ON b.id=a.run AND b.task_ref=p.id
+  UNION
+  SELECT c.id FROM family x CROSS JOIN task_ref p ON p.id=x.ref
+    CROSS JOIN task_ref c ON c.id IN (
+      SELECT id FROM task_ref WHERE backend='built-in' AND revision_of=p.external_id AND repo=p.repo ORDER BY id LIMIT 65
+    )
+    CROSS JOIN artifact a ON a.id=c.revision_brief_artifact AND a.kind='revision-brief'
+    CROSS JOIN run b ON b.id=a.run AND b.task_ref=p.id
+  LIMIT 65
+)
+SELECT CASE WHEN count(*) > 64 THEN (SELECT value FROM service_cursor WHERE key='${WORKSPACE_REVISION_KEY}')
+  ELSE json_group_array(json_array(t.id,substr(t.title,1,300),t.state,t.updated_at,r.repo,r.plan,r.revision_of,s.digest,s.approved_at,
+    (SELECT MAX(id) FROM task_act WHERE task_ref=r.id), (SELECT 1 FROM task_archive WHERE task_ref=r.id),
+    ${holds},${runs},${findings})) END
+  FROM family x CROSS JOIN task_ref r ON r.id=x.ref CROSS JOIN task t ON t.id=r.external_id
+  LEFT JOIN task_scope s ON s.task_id=t.id)`;

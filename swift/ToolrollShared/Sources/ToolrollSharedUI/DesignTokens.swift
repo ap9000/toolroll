@@ -135,6 +135,22 @@ public enum DesignTokens {
     public static let typeMono = Font.footnote.monospaced()
     public static let typeLibraryBody = Font.body
     public static let typeTerminal = Font.callout.monospaced()
+    public enum Radius {
+        #if os(macOS)
+        public static let small: CGFloat = 6
+        public static let field: CGFloat = 10
+        public static let card: CGFloat = 14
+        public static let composer: CGFloat = 24
+        public static let shelf: CGFloat = 24
+        #else
+        public static let small: CGFloat = 8
+        public static let field: CGFloat = 18
+        public static let card: CGFloat = 20
+        public static let composer: CGFloat = 28
+        public static let shelf: CGFloat = 28
+        #endif
+        public static func inset(_ outer: CGFloat, by padding: CGFloat) -> CGFloat { max(small, outer - padding) }
+    }
     public static let phoneBlock: CGFloat = 14
     public static let phoneCard: CGFloat = 12
     public static let phoneGap: CGFloat = 12

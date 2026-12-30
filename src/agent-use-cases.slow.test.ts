@@ -1,8 +1,15 @@
-import { rmSync, writeFileSync } from "node:fs";
-import { join, sep } from "node:path";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, sep } from "node:path";
 import { expect, expectTypeOf, test, vi } from "vitest";
 import { agents, cases, leads, matrix, page, phases, roles, type Use } from "../test/agent-use-cases.js";
-import { answer, brief, done, file, now, output, plan, prompt, quote, wire, type Wire } from "../test/agent-wire.js";
+import { answer, brief, done, file, finishedHost, hostedRefusal, now, output, plan, prompt, quote, script, wire, type Wire } from "../test/agent-wire.js";
+import { acpParse } from "./acp-client.js";
+import { hostExitToExecResult } from "./run-host.js";
+import { OPEN_POLICY } from "./policy.js";
+import { recordAcpAgentSpawn, runAcpTurn } from "./agent-thread/acp-turn.js";
+import { geminiToolModel } from "./agent-thread/gemini-chat.js";
+import { geminiWorld } from "../test/gemini-world.js";
+import { cleanTempDirs } from "./agent-thread/_test-kit.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, buildsOnly, isAcpProvider } from "./acp-agents.js";
 import { agentUsesOf, detectAgents } from "./agent-detect.js";
 import { fenceFor, runFolders, taskBoundary } from "./agent-fence.js";
@@ -24,7 +31,7 @@ import { PROVIDER_ID_VALUES, providerEffort } from "./contracts/provider.js";
 import { composeLeadRequest, performLeadRequest } from "./converse.js";
 import { parseDecision, parseHandoff } from "./decision.js";
 import { V196_CHAT_PROVIDERS, V196_DIRECT_CHAT_AGENTS } from "./every-agent-schema.js";
-import { type RunOptions, run } from "./exec.js";
+import { type ExecResult, type RunOptions, run, runAcpSession } from "./exec.js";
 import { classifyTerminal } from "./exhaustion.js";
 import { outOfQuota } from "./fallback.js";
 import { invokeAgent } from "./invoke.js";
@@ -32,11 +39,11 @@ import { DEFAULTS } from "../scripts/fixtures/scripted-provider.mjs";
 import { isolatedCodexHome } from "./provider-home.js";
 import { readProviderKey, readAuthMode } from "./keys.js";
 import { createChildRecorder } from "./live-children.js";
-import { createLiveRecorder, type LiveRecord } from "./live-records.js";
+import { createLiveRecorder, HIDDEN_LINE, type LiveRecord } from "./live-records.js";
 import { phaseBar, phaseOfRole, PHASES } from "./phase-routing.js";
 import { parsePlan } from "./plan.js";
 import { PROVIDER_IDS, reportsCost, resolvedEffort, type Phase, type Invocation, type ProviderId } from "./provider.js";
-import { liftAuthPause, pauseForAuth, signInGate, signInNotices } from "./provider-auth.js";
+import { AUTH_TRIAL_MS, authWaitOf, providerName, signInGate, signInNotices } from "./provider-auth.js";
 import { createConnectionChecker } from "./provider-connection.js";
 import { claudeLimitsOf, codexLimitsOf, geminiLimitsOf } from "./provider-limits.js";
 import { parseBuildFindings } from "./reviewer.js";
@@ -110,7 +117,6 @@ function checkAccess(w: Wire, key: Use, readOnly: boolean) {
     expect(fence.some(parent => original === parent || original.startsWith(parent + sep))).toBe(true);
   }
   if (provider === "claude") expect(fenceGrants.guard?.keychain).toBe(!readOnly || key === "review");
-  return true;
 }
 
 function attempt(store: Store, w: Wire, task: string, role: "builder" | "planner" | "scout" = "builder", retryAt?: Date) {
@@ -211,6 +217,8 @@ async function build(store: Store, w: Wire, prove: Proof) {
   const opts = { base: cwd, commands: true, clock: now };
   const children = createChildRecorder(opts), recorder = createLiveRecorder({ ...opts, onStep: children.parentStep.bind(children) });
   const records: LiveRecord[] = [], helpers: unknown[] = [];
+  const hidden = createLiveRecorder({ ...opts, commands: false });
+  const privateRecords: LiveRecord[] = [];
   let mailed = false;
   const result = await taskTurn(store, w, a.id, invoke("build", w, brief), w.program("build"), event => {
     if (!mailed) {
@@ -218,6 +226,7 @@ async function build(store: Store, w: Wire, prove: Proof) {
       pulseSteerMailbox(store, mailbox, now(), true);
     }
     records.push(...recorder.observe(event));
+    privateRecords.push(...hidden.observe(event));
     helpers.push(...children.observe(event));
   });
   expect(mailed).toBe(true);
@@ -227,7 +236,7 @@ async function build(store: Store, w: Wire, prove: Proof) {
   closeSteerMailbox(store, mailbox, now());
   expect(store.listSteerNotes(a.taskRef)).toMatchObject([{ attachedRun: a.id, ackedAt: stamp }]);
   prove("steer");
-  expect(checkAccess(w, "build", false)).toBe(true);
+  checkAccess(w, "build", false);
   expect(result.sessionId).toBeTruthy();
   const path = join(cwd, done);
   expect(parseHandoff(file(path))).toMatchObject({ ok: true, handoff: { outcome: "succeeded" } });
@@ -260,10 +269,19 @@ async function build(store: Store, w: Wire, prove: Proof) {
   expect(paid.microusd).toBe(paid.billing === "subscription" ? 0 : price.microusd);
   prove("cost", price.microusd === null ? "not offered" : "works");
   const command = records.find(r => r.k === "step" && r.kind === "command");
-  const visible = command?.k === "step" && records.some(r => r.k === "done" && r.id === command.id && r.out?.includes("Tests passed"));
-  if (provider === "gemini") expect(command).toBeDefined();
-  if (provider === "pi") expect(records).toEqual([]);
-  prove("commands", visible ? "works" : "gap");
+  if (command?.k !== "step") throw Error("No command in the live log");
+  expect(command.target).toBe("npm test");
+  const completed = records.find(r => r.k === "done" && r.id === command.id);
+  expect(completed).toMatchObject({ ok: true, out: expect.arrayContaining(["Tests passed"]) });
+  if (provider === "gemini" || provider === "pi") {
+    if (completed?.k !== "done") throw Error("Command did not finish");
+    expect(completed.out).toHaveLength(20);
+    expect(completed.out?.slice(-2)).toEqual([HIDDEN_LINE, "Tests passed"]);
+    expect(JSON.stringify(records)).not.toContain("fixture-private");
+    expect(privateRecords.find(r => r.k === "step" && r.kind === "command")).not.toHaveProperty("target");
+    expect(privateRecords.filter(r => r.k === "done")).toEqual([{ k: "done", id: command.id, at: stamp, ok: true }]);
+  }
+  prove("commands");
   if (provider === "claude") expect(JSON.stringify(helpers)).toContain("Checked one example");
   prove("helpers", helpers.length ? "works" : "not offered");
 
@@ -280,7 +298,7 @@ async function build(store: Store, w: Wire, prove: Proof) {
   const fixed = await taskTurn(store, w, admitted.runId, correction, w.program("repair"));
   expect(fixed.sessionId).toBe(first.sessionId);
   expect(parseHandoff(file(path)).ok).toBe(true);
-  expect(checkAccess(w, "repair", false)).toBe(true);
+  checkAccess(w, "repair", false);
   if (w.acp) expect(file(w.log)).toContain("session/load");
   prove("repair");
 }
@@ -338,7 +356,8 @@ async function rolesOf(store: Store, w: Wire, prove: Proof) {
     expect(session).toBeTruthy();
     expect(parsePlan(file(join(cwd, plan))).ok).toBe(true);
     rmSync(join(cwd, plan));
-    prove(key, checkAccess(w, key, true) ? "works" : "gap");
+    checkAccess(w, key, true);
+    prove(key);
   }
   const scout = attempt(store, w, "scout", "scout");
   rmSync(join(cwd, done), { force: true });
@@ -349,7 +368,8 @@ async function rolesOf(store: Store, w: Wire, prove: Proof) {
     await taskTurn(store, w, scout.id, invoke("plan", w, brief), withResult(w, DEFAULTS.scout.report));
     expect(parseReport(file(join(cwd, done))).ok).toBe(true);
   }
-  prove("scout", checkAccess(w, "scout", true) ? "works" : "gap");
+  checkAccess(w, "scout", true);
+  prove("scout");
   if (provider === "gemini") return prove("review", "not offered");
   const isolated = provider === "claude" ? null : isolatedCodexHome(join(home, ".codex"), w.root,
     { signIn: provider === "codex", sessions: null });
@@ -362,9 +382,18 @@ async function rolesOf(store: Store, w: Wire, prove: Proof) {
     const { result, parsed } = await launch(w, review, loginCheck(w) + " || exit 81\n" + w.program("review"), { env });
     expect(result.code).toBe(0);
     expect(parseBuildFindings(parsed.finalMessage ?? "")).toMatchObject({ ok: true, findings: [] });
-    expect(checkAccess(w, "review", true)).toBe(true);
+    checkAccess(w, "review", true);
     prove("review");
   } finally { isolated?.cleanup(); }
+}
+
+// A saved exit exercises the gateway and its sign-in recovery without nesting a sandbox around the fixture.
+async function collect(store: Store, w: Wire, a: ReturnType<typeof attempt>, request: Invocation, result: ExecResult) {
+  const { provider, model } = w;
+  const { now: at, leaseId } = a.base;
+  return invokeAgent(store, a.id, { provider, model }, request, {
+    clock: () => at, keyHome: w.home, adoptHost: finishedHost(w, a.id, a.taskRef, leaseId, at, result),
+  });
 }
 
 async function failures(store: Store, w: Wire, prove: Proof) {
@@ -373,12 +402,33 @@ async function failures(store: Store, w: Wire, prove: Proof) {
   expect(missing.code).not.toBe(0);
   expect(w.adapter.parse(missing.stdout).sessionId).toBeNull();
   for (const key of ["offline", "crash", "auth"] as const) {
-    const { result, parsed } = await launch(w, request, w.program(key));
-    const terminal = parsed.structuralTerminal;
-    const outcome = classifyTerminal({ terminal, earlyExit: result.stderr });
     const failed = attempt(store, w, key);
+    const hosted = key === "auth" && w.acp ? await hostedRefusal(w, failed.id, failed.taskRef, failed.base.leaseId, {
+      prompt: request.brief, model, expect: { name: "FakeCode", version: "1.0.0" }, authMethod: w.acp.authMethod ?? null,
+    }) : null;
+    const result = hosted ? hostExitToExecResult(hosted.exit) : (await launch(w, request, w.program(key))).result;
+    const parsed = w.adapter.parse(result.stdout);
+    const terminal = parsed.structuralTerminal;
     const authMode = readAuthMode(provider, w.home);
-    store.stampTerminalClass(failed.id, authMode, outcome);
+    const source = { provider, authMode, version: null };
+    const outcome = classifyTerminal({ terminal, exit: result, earlyExit: result.stderr, run: source });
+    const parallel = key === "auth" && w.acp ? attempt(store, w, "parallel") : null;
+    if (parallel) {
+      addApprover(store, "alex", now());
+      // Reproduce the group probe racing the last helper's exit, without depending on OS scheduling.
+      expect(parsed.acp?.exit?.how).toBe("kill");
+      const draining = result.stdout.replace(/"leftover":false/, '"leftover":true');
+      expect(w.adapter.parse(draining).acp?.exit?.leftover).toBe(true);
+      await collect(store, w, parallel, request, { ...result, stdout: draining });
+      expect(store.getRun(parallel.id)?.terminalClass).toBe("auth-expired");
+    }
+    if (buildsOnly(provider)) {
+      if (hosted) await invokeAgent(store, failed.id, { provider, model }, request, {
+        clock: now, keyHome: w.home, adoptHost: hosted,
+      });
+      else await collect(store, w, failed, request, result);
+      expect(store.getRun(failed.id)).toMatchObject({ authMode, terminalClass: outcome });
+    } else store.stampTerminalClass(failed.id, authMode, outcome);
     const ended = finalize(store, failed.base.leaseId, { kind: "failure", runId: failed.id, taskId: key,
       failureClass: "agent-error", message: "Could not start", worktree: w.cwd, now: now() });
     expect(ended.ok).toBe(true);
@@ -389,24 +439,55 @@ async function failures(store: Store, w: Wire, prove: Proof) {
       expect(outcome).not.toBe("auth-expired");
       if (key === "offline") expect(result.stderr).toContain("ENOTFOUND");
       prove(key);
-    } else if (outcome !== "auth-expired") {
-      expect(terminal).toMatchObject({ failed: true, code: "auth-required" });
-      expect(outcome).toBe("not-exhausted");
       expect(signInNotices(store)).toEqual([]);
-      prove(key, "gap");
     } else {
+      if (w.acp) {
+        expect(terminal).toMatchObject({ failed: true, code: "auth-required" });
+        for (const text of ["Not logged in", "Please run /login", "Invalid API key", "Authentication required", "HTTP 401"]) {
+          expect(classifyTerminal({ terminal: null, earlyExit: text, run: source })).toBe("unknown");
+          for (const code of ["rpc:429", "rpc:-32603", "auth-setup", "protocol"]) {
+            expect(classifyTerminal({ terminal: { failed: true, text, code }, earlyExit: text, run: source })).toBe("not-exhausted");
+          }
+        }
+        for (const failure of [{ timedOut: true }, { notFound: true }, { stoppedByPlane: true },
+          { transientSpawnFailure: true }, { containment: { refused: "blocked" } },
+          { containment: { backend: "cgroup2" as const, id: "fixture", empty: false } }]) {
+          const exit = hostExitToExecResult({ ...hosted!.exit, ...failure });
+          expect(classifyTerminal({ terminal, exit, run: source })).toBe("not-exhausted");
+        }
+      }
+      expect(outcome).toBe("auth-expired");
       expect(ended).toMatchObject({ disposition: "auth-expired", provider });
-      const failure = { provider, authMode, runId: failed.id, taskRef: failed.taskRef, now: now() };
-      expect(pauseForAuth(store, failure).opened).toBe(false);
-      expect(signInNotices(store)).toMatchObject([{ provider, title: expect.stringMatching(/\S/),
-        command: provider === "claude" ? "" : expect.stringMatching(/\S/) }]);
-      expect(signInGate(store, [provider], now()).waiting).toBeTruthy();
-      const later = new Date(now().getTime() + 3600000);
-      expect(signInGate(store, [provider], later).waiting).toBeNull();
+      expect(store.lookupRef(key)?.strikes).toBe(0);
+      expect(store.getTask(key)?.state).toBe("queued");
+      expect(store.hasLiveClaim(failed.taskRef, now())).toBe(false);
+      expect(store.activeHold(failed.taskRef, now())).toBeNull();
+      if (parallel) {
+        expect(finalize(store, parallel.base.leaseId, { kind: "failure", runId: parallel.id, taskId: "parallel",
+          failureClass: "agent-error", message: "Could not start", worktree: w.cwd, now: now() }))
+          .toMatchObject({ disposition: "auth-expired", provider });
+        expect(signInGate(store, [provider], now()).waiting).toMatchObject({ runs: 2 });
+        expect(store.handle.prepare("SELECT id FROM notification WHERE kind = 'auth-expired'").all()).toHaveLength(1);
+      }
+      const notice = { provider, title: expect.stringContaining(providerName(provider)),
+        command: w.acp?.signIn ?? (provider === "claude" ? "" : expect.stringMatching(/\S/)) };
+      expect(signInNotices(store)).toMatchObject([notice]);
+      expect(signInGate(store, [provider === "claude" ? "codex" : "claude"], now()).waiting).toBeNull();
+      expect(signInGate(store, [provider], now(), failed.taskRef).waiting).toMatchObject({ provider });
+      expect(authWaitOf(store, failed.taskRef)).toMatchObject({ provider, authMode });
+      const later = new Date(now().getTime() + AUTH_TRIAL_MS);
+      expect(signInGate(store, [provider], later, failed.taskRef).waiting).toBeNull();
+      expect(signInGate(store, [provider], later).waiting).toMatchObject({ provider });
       const recovered = attempt(store, w, key, "builder", later);
-      const ok = await taskTurn(store, w, recovered.id, request, w.program("build"), undefined, () => later);
-      expect(ok.sessionId).toBeTruthy();
-      if (provider === "pi") liftAuthPause(store, provider, "run", "worker", later, later);
+      expect(recovered.taskRef).toBe(failed.taskRef);
+      if (buildsOnly(provider)) {
+        const next = await launch(w, request, w.program("build"));
+        const ok = await collect(store, w, recovered, request, next.result);
+        expect(ok.kind === "ran" && ok.outcome.sessionId).toBeTruthy();
+      } else {
+        const ok = await taskTurn(store, w, recovered.id, request, w.program("build"), undefined, () => later);
+        expect(ok.sessionId).toBeTruthy();
+      }
       expect(signInNotices(store)).toEqual([]);
       prove(key);
     }
@@ -458,7 +539,8 @@ async function question(store: Store, w: Wire, prove: Proof) {
   expect(w.acp ? file(w.log).includes(answer) : w.adapter.argv(request).some(arg => arg.includes(answer)) ||
     w.adapter.stdin?.(request)?.includes(answer)).toBe(true);
   expect(parseHandoff(file(join(worktree, done))).ok).toBe(true);
-  prove("investigate", checkAccess(w, "investigate", true) ? "works" : "gap");
+  checkAccess(w, "investigate", true);
+  prove("investigate");
   prove("question");
 }
 
@@ -627,8 +709,137 @@ async function tools(store: Store, w: Wire, prove: Proof) {
     expect(parsed.sessionId).toBeTruthy();
   }
   prove("tools");
-  const route = chatToolRoute(provider);
-  if ("notYet" in route) expect(route.notYet).toContain("Check Gemini");
-  else expect(route.via).toBe(provider);
-  prove("chatTools", "notYet" in route ? "gap" : "works");
+  if (provider === "gemini") await existingGeminiChat(w);
+  else expect(chatToolRoute(provider)).toEqual({ via: provider });
+  prove("chatTools");
+}
+
+const lowModel = "gemini-4-neon-low";
+const baseModel = "gemini-4-neon";
+const geminiOwner = "alex";
+
+async function beforeCheck(w: Wire, g: ReturnType<typeof geminiWorld>, implicit = false) {
+  const { store, host, repo } = g;
+  store.saveApprover(geminiOwner, "h".repeat(64), now());
+  const spec = validateToolSpec({ name: "notes", command: "/bin/false", args: [] });
+  expect(addToolTo(store, repo, spec, "fixture", geminiOwner, now(), { home: w.home }).ok).toBe(true);
+  const first = implicit ? await g.start() : await g.start(baseModel, "low");
+  if (!first.ok) throw Error(first.error);
+  mkdirSync(dirname(first.turn.logPath), { recursive: true });
+  writeFileSync(first.turn.logPath, (await w.buffered(w.program("chat"))).stdout);
+  g.finish();
+  const initial = host.getThreadRecord(geminiOwner, first.thread.id)!;
+  expect(initial).toMatchObject({ provider: "gemini", modelId: implicit ? baseModel + "-high" : baseModel, effort: implicit ? null : "low", providerSessionId: "conv_abc_1" });
+  return initial;
+}
+
+test.each(["provider", "model", "tool", "effort", "launch", "late policy"])("existing Gemini conversation survives a blocked move (%s)", async reason => {
+  const w = wire("gemini"), dirs: string[] = [];
+  const g = geminiWorld(dirs, now());
+  const { store, stateRoot, acpFence } = g;
+  const agy = script(join(w.bin, "chat-fixture"), [
+    'case " $* " in *" --conversation conv_abc_1 "*) ;; *) exit 71 ;; esac',
+    reason === "model" ? ':' : 'case " $* " in *" --effort low "*) ;; *) exit 72 ;; esac',
+    w.program("chat"),
+  ].join("\n"));
+  const host = new DirectChatHost(store, {
+    stateRoot, acpFence, now, testOnlyInProcessLaunch: true, locateBinary: () => agy,
+    // Invalid OS launch, after the turn has its spec and charge. No spawn stub.
+    acpTurnCommand: () => ({ file: "invalid\0launch", args: [] }),
+  });
+  try {
+    const initial = await beforeCheck(w, g, reason === "model");
+    const { id } = initial;
+    g.checkGemini(reason === "effort" || reason === "model" ? [baseModel] : [baseModel, lowModel]);
+    const blocked = { ...OPEN_POLICY, providers: ["gemini" as const] };
+    const request = { owner: geminiOwner, threadId: id, requestId: turn, prompt: "Continue from those notes." };
+    if (reason === "late policy") {
+      const started = await g.host.sendMessage(request);
+      if (!started.ok) throw Error(started.error);
+      store.setOrgPolicy(blocked, "alex", now());
+      const path = join(dirname(started.turn.logPath), started.turn.id + ".acp.json");
+      const lines: unknown[] = [];
+      expect(await runAcpTurn(path, line => lines.push(line))).toBe(1);
+      expect(lines).toContainEqual(expect.objectContaining({ kind: "failed", message: expect.stringContaining("policy") }));
+      g.finish();
+    } else {
+      if (reason === "provider") store.setOrgPolicy(blocked, "alex", now());
+      if (reason === "model") store.setOrgPolicy({ ...OPEN_POLICY, models: [initial.modelId] }, "alex", now());
+      if (reason === "tool") store.setOrgPolicy({ ...OPEN_POLICY, tools: ["other"] }, "alex", now());
+      const sent = await host.sendMessage(request);
+      if (reason === "launch") expect(sent).toMatchObject({ ok: false, status: 500 });
+      else {
+        if (!sent.ok) throw Error("The original conversation did not continue");
+        await expect.poll(() => {
+          host.reconcileRunningTurns();
+          return host.getThread("alex", id)?.turns.at(-1)?.status;
+        }).toBe("completed");
+        expect(g.fenced).toHaveLength(0);
+      }
+    }
+    expect(host.getThreadRecord("alex", id)).toMatchObject({
+      provider: initial.provider, modelId: initial.modelId, effort: initial.effort, providerSessionId: initial.providerSessionId,
+    });
+    expect(host.getThread("alex", id)?.turns.at(-1)?.switchedFromProvider).toBeNull();
+  } finally {
+    host.close();
+    g.host.close();
+    store.close();
+    cleanTempDirs(dirs);
+    rmSync(w.root, { recursive: true, force: true });
+  }
+});
+
+async function existingGeminiChat(w: Wire) {
+  const dirs: string[] = [];
+  const g = geminiWorld(dirs, now());
+  try {
+    const { store, host, repo } = g;
+    const initial = await beforeCheck(w, g);
+    const { id, clonePath, branch } = initial;
+    const previous = host.getThread("alex", id)!.turns[0]!;
+    expect(previous.assistantText.length).toBeGreaterThan(0);
+    g.checkGemini([baseModel, lowModel]);
+    expect(geminiToolModel(store, repo, "gemini-3.8-flash")).toBeNull();
+    const request = { owner: "alex", threadId: id, requestId: turn, prompt: "Save that in my notes." };
+    expect((await host.sendMessage({ ...request, owner: "someone" })).ok).toBe(false);
+    expect((await host.sendMessage({ ...request, stillAllowed: () => false })).ok).toBe(false);
+    expect(host.getThreadRecord("alex", id)).toEqual(initial);
+    store.setSpendDefaults({ buildPerRunMicrousd: 1_000_000 }, "alex", now());
+    expect(await host.sendMessage(request)).toMatchObject({ ok: false, status: 409, error: expect.stringContaining("cap") });
+    expect(g.specs).toHaveLength(0);
+    expect(host.getThreadRecord("alex", id)).toEqual(initial);
+    store.setSpendDefaults({ buildPerRunMicrousd: null }, "alex", now());
+    const reply = await host.sendMessage(request);
+    if (!reply.ok) throw Error(reply.error);
+    expect(g.specs).toHaveLength(1);
+    const next = g.specs[0]!;
+    expect(next.provider).toBe("antigravity");
+    expect(next.model).toBe(lowModel);
+    expect(next.tools).toEqual({ turnId: reply.turn.id, threadId: id, repo, person: "alex" });
+    expect(chatToolRoute(next.provider)).toEqual({ via: "antigravity" });
+    for (const text of [previous.userPrompt, previous.assistantText.slice(0, 80), request.prompt]) expect(next.prompt).toContain(text);
+    expect(host.getThreadRecord("alex", id)).toMatchObject({ provider: "gemini", providerSessionId: initial.providerSessionId });
+    const ran = await runAcpSession(next.launch.file, [...next.launch.prefix, ...next.argv], w.options({
+      cwd: next.cwd, processGroup: true, env: { FAKE_ACP: "gemini", FAKE_ACP_GOOGLE: "1" },
+      acp: { startGate: true, prompt: next.prompt, expect: next.expect, model: next.model, authMethod: next.authMethod },
+      onSpawn: pid => recordAcpAgentSpawn(next, { pid, pgid: pid, startIdentity: "fixture-" + pid }),
+    }));
+    expect(ran.code).toBe(0);
+    expect(acpParse(ran.stdout).promptConsumed).toBe(true);
+    expect(host.getThreadRecord("alex", id)).toMatchObject({ provider: next.provider, modelId: next.model,
+      providerSessionId: null, effort: null, clonePath, branch });
+    expect(host.getThread("alex", id)!.turns.map(t => t.id)).toEqual([previous.id, reply.turn.id]);
+    expect(host.getThread("alex", id)!.turns.at(-1)?.switchedFromProvider).toBe("gemini");
+    expect(await host.sendMessage(request)).toMatchObject({ ok: true, created: false, turn: { id: reply.turn.id } });
+    expect(g.threads()).toEqual({ n: 1 });
+    g.finish();
+    store.revokeAcpAttestation("antigravity", "laptop", "alex", now());
+    expect((await g.send(id)).ok).toBe(false);
+    expect(g.specs).toHaveLength(1);
+  } finally {
+    g.host.close();
+    g.store.close();
+    cleanTempDirs(dirs);
+  }
 }

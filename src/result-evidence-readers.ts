@@ -2,7 +2,7 @@
 import { HARNESS_PROBLEMS_MAX } from "./contracts/harness-problem.js";
 import type { Artifact } from "./store.js";
 import { readDisplayArtifact, readVerifiedArtifact } from "./evidence.js";
-import { estimateHandoffTokens, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_REPORT_CAP, SELF_CHECK_TEST_CAP, hasDisguisedText, hasForbiddenControls, isSafeHandoffPath } from "./decision.js";
+import { estimateHandoffTokens, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_LIST_CAP, HANDOFF_REPORT_CAP, SELF_CHECK_TEST_CAP, hasDisguisedText, hasForbiddenControls, isSafeHandoffPath } from "./decision.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffResult } from "./contracts/handoff.js";
 import { selfCheckLine } from "./self-check-words.js";
 
@@ -219,7 +219,7 @@ export function structuredHandoffView(artifacts: Artifact[], root: string, displ
     conclusion,
     changes: list(changesRaw),
     verification: list(verificationRaw),
-    followUps: list(followUpsRaw),
+    followUps: reported(followUpsRaw, HANDOFF_LIST_CAP),
     report: {
       decisions: reported(handoff.decisions ?? handoff.result?.decisions),
       assumptions: reported(handoff.assumptions ?? handoff.result?.assumptions),

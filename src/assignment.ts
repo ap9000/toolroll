@@ -26,10 +26,11 @@ import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { notReviewedWords } from "./review-words.js";
+import { reviewerOffline } from "./runner.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
 import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
-import { NEEDS, WAITS, reviewSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
+import { REVIEW_OFFLINE, NEEDS, WAITS, reviewSentence, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
 import { releaseCoverageOf, type ReleaseCoverage, type ReleaseMemo } from "./release-coverage.js";
 import { leadClaimOf, type LeadClaim } from "./lead-voice.js";
@@ -339,6 +340,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   // A result under its one automatic review has not reached the person yet.
   const reviewing = rawReview?.state === "pending" && current.state === "done";
   const reviewer = reviewing ? reviewAgentName(store, current.id, current.repo, rawReview?.reviewerRun) : null;
+  if (reviewing && rawReview.reviewerRun != null && reviewerOffline(store, store.getRun(rawReview.reviewerRun), now)) rawReview.offline = true;
   const review = rawReview !== null && reviewer !== null ? { ...rawReview, reviewer } : rawReview;
   const ready = !reviewing && current.state === "done" && result !== null && completionKind !== null &&
     scope !== null && scope.termsProblem == null && approvalOf(scope).approved && scope.digest === result.scopeDigest &&
@@ -391,7 +393,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   }
   else if (reviewing && result !== null) {
     state = "checking";
-    detail = reviewSentence(reviewer);
+    detail = review?.offline ? REVIEW_OFFLINE : reviewSentence(reviewer, review?.reviewPart);
     primaryAction = { code: "inspect-run", label: "Open result", target: { taskId: current.id, runId: result.id, decisionId: null }, access: "read", retry: "read-again" };
   }
   else if (ready && receipt !== null) {

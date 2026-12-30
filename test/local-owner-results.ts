@@ -14,7 +14,7 @@ import { savePublishing } from "../src/pull-request-flow.js";
 import { checkPasskeyAction, consumePasskeyAction } from "../src/companion/passkey-gate.js";
 import type { ReleaseCheckPurpose } from "../src/contracts/release-terms.js";
 import type { LocalWorld } from "./local-owner-world.js";
-import { mintReleasePasskeyAssertion } from "./release-fixture.js";
+import { mintScopePasskeyAssertion } from "./release-fixture.js";
 
 export const RESULT_T0 = new Date("2026-11-03T12:00:00.000Z");
 const T0 = RESULT_T0;
@@ -85,7 +85,7 @@ export function resultFixtures(world: LocalWorld, evidence: string) {
     // A person approved it earlier (the local owner could not have); release tasks require a live exact-action passkey witness.
     if (kind === "release") {
       const scopeDigest = store.getScope(id)!.digest;
-      const proof = mintReleasePasskeyAssertion(store, id, "alex", T0, scopeDigest);
+      const proof = mintScopePasskeyAssertion(store, id, "alex", T0, scopeDigest);
       const checked = checkPasskeyAction(store, {
         accountName: "alex",
         repo: world.repo,

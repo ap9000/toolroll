@@ -500,7 +500,7 @@ export type ProjectSettingsView = {
   canDelete: boolean;
   builds?: { setting: number; capacity: number | null; building: number; canChange: boolean };
   access?: { tools: { name: string; loads: boolean; words: string }[] } | { problem: string };
-  liveView?: { commands: boolean; canChange: boolean; nonce?: string };
+  liveView?: { commands: boolean; canChange: boolean; choice: boolean | null; defaultOn: boolean; nonce?: string; resetNonce?: string; expanded?: boolean };
   network?: { setting: ProjectNetwork; canChange: boolean; requests?: NetworkRequestTerms[] };
   fallback?: { setting: FallbackSetting | null; canChange: boolean };
   writes?: { setting: WritesMode; canChange: boolean };

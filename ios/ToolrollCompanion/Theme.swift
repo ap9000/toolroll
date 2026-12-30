@@ -323,9 +323,24 @@ struct BrandMark: View {
     }
 }
 
+/// Quiet motion tokens matching DESIGN.md; always `nil` when Reduce Motion is enabled.
+enum ToolrollMotion {
+    static func fast(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .easeOut(duration: DesignTokens.motionFast)
+    }
+
+    static func quick(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .smooth(duration: DesignTokens.motionQuick)
+    }
+
+    static func page(reduceMotion: Bool) -> Animation? {
+        reduceMotion ? nil : .spring(response: DesignTokens.motionPage, dampingFraction: 1)
+    }
+}
+
 @MainActor
 var interactionSpring: Animation? {
-    UIAccessibility.isReduceMotionEnabled ? nil : .spring()
+    ToolrollMotion.page(reduceMotion: UIAccessibility.isReduceMotionEnabled)
 }
 
 @MainActor
@@ -333,11 +348,10 @@ func dismissKeyboard() {
     UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
 }
 
-// Measure the unconstrained content, never the keyboard-constrained viewport.
+/// Stable-detent sheet wrapper so opening and async content loads never jump sheet height.
 struct FittedSheet<Content: View>: View {
     @Environment(\.toolrollThemeColors) private var colors
     @ViewBuilder let content: () -> Content
-    @State private var height: CGFloat = 280
 
     var body: some View {
         ScrollView {
@@ -346,15 +360,12 @@ struct FittedSheet<Content: View>: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 24)
                 .padding(.bottom, 12)
-                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: {
-                    if $0 > 0 { height = $0 }
-                }
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
         .background(colors.surfaceWindow.ignoresSafeArea())
         .themedSheetBackground()
-        .presentationDetents([.height(height)])
+        .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 }

@@ -320,10 +320,10 @@ const emptyGroup = (): GroupRun => ({ passed: 0, failed: 0, skipped: 0, total: n
 /** How often a running check's display snapshot may be written: the page and the phone read it, nobody needs more. */
 const CHECK_PROGRESS_WRITE_MS = 1_000;
 
-export type ProgressWriter = {
+export type ProgressWriter<T = CheckProgressSnapshot> = {
   /** A display snapshot: written now if the last write is old enough, else kept (the newest wins) for one later write.
    * Never throws: a display write that fails is kept (a final one until it is saved) for the next write or flush. */
-  push: (snapshot: CheckProgressSnapshot) => void;
+  push: (snapshot: T) => void;
   /** Write a kept snapshot now (the final one again, when its write failed); nothing waits after. Never throws: true
    * when nothing is left unsaved. */
   flush: () => boolean;
@@ -338,25 +338,25 @@ export type ProgressWriter = {
  * so it can't keep the check's outcome from being sealed. The check's evidence (its log, exit and report) never passes
  * through here.
  */
-export function coalescedProgressWriter(save: (snapshot: CheckProgressSnapshot) => void, options: {
+export function coalescedProgressWriter<T extends { final: boolean } = CheckProgressSnapshot>(save: (snapshot: T) => void, options: {
   intervalMs?: number;
   now?: () => number;
   setTimer?: (run: () => void, ms: number) => unknown;
   clearTimer?: (timer: unknown) => void;
-} = {}): ProgressWriter {
+} = {}): ProgressWriter<T> {
   const intervalMs = options.intervalMs ?? CHECK_PROGRESS_WRITE_MS;
   const now = options.now ?? (() => Date.now());
   const setTimer = options.setTimer ?? ((run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; });
   const clearTimer = options.clearTimer ?? (timer => clearTimeout(timer as ReturnType<typeof setTimeout>));
   let lastWrite = Number.NEGATIVE_INFINITY;
-  let pending: CheckProgressSnapshot | null = null;
+  let pending: T | null = null;
   let timer: unknown = null;
   // Once a final snapshot arrives nothing older is written; `unsavedFinal` holds it until a write of it succeeds.
   let finished = false;
-  let unsavedFinal: CheckProgressSnapshot | null = null;
+  let unsavedFinal: T | null = null;
   const cancel = (): void => { if (timer !== null) clearTimer(timer); timer = null; };
   /** One display write; false when the store refused it (display only: never thrown). */
-  const write = (snapshot: CheckProgressSnapshot): boolean => {
+  const write = (snapshot: T): boolean => {
     lastWrite = now();
     try { save(snapshot); return true; } catch { return false; }
   };

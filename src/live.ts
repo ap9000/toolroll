@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { scanForSecrets } from "./evidence.js";
 import { acpIsWebSearch, CLAUDE_KINDS, HIDDEN_TARGET, isWebFetchToolName, isWebSearchToolName, safeProgress, createLiveRecorder, parseLiveRecords, redactLiveLines, projectLiveText, serializeLiveRecord, type KeyState, type LiveActivityKind, type LiveRecord, type LiveRecorderOptions } from "./live-records.js";
 import { childLogWriter, createChildRecorder } from "./live-children.js";
+import { openLiveTrusted } from "./live-open.js";
 import { topLevelEvent } from "./stream-scope.js";
 
 const LIVE_LINE_CAP = 2 * 1024;
@@ -92,6 +93,7 @@ export function liveActivityKind(event: Record<string, unknown>): LiveActivityKi
     }
     const type = String(event["type"] ?? "");
     if ((type === "system" && String(event["subtype"] ?? "") === "init") || type === "thread.started" || type === "init") return "session";
+    if (type === "item.started" && (event["item"] as Record<string, unknown> | undefined)?.["type"] === "command_execution") return "command";
     if (type === "item.completed") {
       const item = event["item"] as Record<string, unknown> | undefined;
       const kind = item === undefined || item === null ? "" : String(item["type"] ?? "");
@@ -142,42 +144,69 @@ export function sanitizeTranscriptLine(line: string): string {
 }
 
 export type LiveLog = {
+  note?(words: string): void;
   observe(event: Record<string, unknown>): void;
   close(): void;
 };
 
 /**
  * Open the run's live file for appending records. The directory is 0700,
- * the file 0600 and CREATED HERE (O_EXCL: a name that already exists —
- * whatever put it there — is refused, not appended to), opened O_NOFOLLOW
- * with the descriptor retained for the run's whole duration. `options` is
+ * the file 0600 and created here (O_EXCL). Only an adopted reviewer may
+ * append to its own pinned generation, so an unrelated file can never
+ * collect a transcript. The descriptor stays open for the run. `options` is
  * the run's trusted context: its checkout, and whether its project shows
  * commands (read once, here). Returns null on any failure: no live view is
  * ever worth a build.
  */
 export function openLiveLog(root: string, runId: number, options: Partial<LiveRecorderOptions> = {},
-  observed?: (records: LiveRecord[], offset: number, generation: string, final?: boolean) => void): LiveLog | null {
-  let fd: number;
+  observed?: (records: LiveRecord[], offset: number, generation: string, final?: boolean) => void,
+  review?: { adopting: boolean; cursor(gen: string): number; remember(gen: string, cursor: number): void }): LiveLog | null {
+  let fd: number | undefined;
+  let written = 0;
   try {
-    mkdirSync(liveDir(root), { recursive: true, mode: 0o700 });
-    fd = openSync(
-      liveLogPath(root, runId),
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND | constants.O_NOFOLLOW,
-      0o600,
-    );
+    const prior = review?.adopting ? openLiveTrusted(root, String(runId) + ".jsonl") : "missing";
+    if (prior === "unavailable") return null;
+    if (prior === "missing") {
+      if (review?.adopting && options.keyState) {
+        options.keyState.inKey = false;
+        delete options.keyState.tail;
+      }
+      mkdirSync(liveDir(root), { recursive: true, mode: 0o700 });
+      fd = openSync(liveLogPath(root, runId),
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND | constants.O_NOFOLLOW, 0o600);
+    } else {
+      try {
+        const cursor = review!.cursor(prior.gen);
+        if (!cursor || prior.size <= 0 || prior.size >= LIVE_FILE_CAP) return null;
+        const tail = Buffer.alloc(Math.min(128, prior.size));
+        if (readSync(prior.fd, tail, 0, tail.length, prior.size - tail.length) !== tail.length ||
+            tail.at(-1) !== 10 || tail.includes('"k":"cap"')) return null;
+        fd = openSync(liveLogPath(root, runId), constants.O_WRONLY | constants.O_APPEND | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+        const file = fstatSync(fd, { bigint: true });
+        if (generationOf(file, "records") !== "records:" + prior.gen || file.nlink !== 1n || Number(file.size) !== prior.size) {
+          closeSync(fd);
+          return null;
+        }
+        written = prior.size;
+        // A clean handoff can resume prose. After a crash, assume the missing prefix opened a private key.
+        if (options.keyState) options.keyState.inKey = cursor !== written + 1;
+      } finally { closeSync(prior.fd); }
+    }
   } catch {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* already gone */ }
     return null;
   }
-  const recorderOptions = { base: options.base ?? null, commands: options.commands === true, ...(options.clock === undefined ? {} : { clock: options.clock }) };
+  const recorderOptions = { review: !!review, base: options.base ?? null, commands: options.commands === true, ...(options.clock === undefined ? {} : { clock: options.clock }) };
   // The run's subagents go to their own file (live-children.ts), under the same captured answer; this file is unchanged
   // (the recorder only tells the subagents' side which step it wrote for each delegation).
   const children = createChildRecorder(recorderOptions);
   let generation: string;
   try { generation = generationOf(fstatSync(fd, { bigint: true }), "records"); }
   catch { try { closeSync(fd); } catch { /* already gone */ } return null; }
-  const recorder = createLiveRecorder({ ...recorderOptions, ...(options.keyState ? { keyState: options.keyState } : {}), ...(options.tasks ? { tasks: options.tasks } : {}), onStep: children.parentStep });
+  const recorder = createLiveRecorder({ ...recorderOptions, sequenceStart: written,
+    ...(options.keyState ? { keyState: options.keyState } : {}), ...(options.tasks ? { tasks: options.tasks } : {}),
+    onStep: (...args) => children.parentStep(...args) });
   const childLog = childLogWriter(root, runId);
-  let written = 0;
   let capped = false;
   let closed = false;
 
@@ -188,6 +217,7 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
     const capLine = `${serializeLiveRecord({ k: "cap", at: record.at })}\n`;
     if (written + payload.length + Buffer.byteLength(capLine, "utf8") > LIVE_FILE_CAP) {
       capped = true;
+      if (written + Buffer.byteLength(capLine, "utf8") > LIVE_FILE_CAP) return;
       try {
         written += writeSync(fd, capLine);
       } catch {
@@ -207,8 +237,17 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
     }
   };
 
-  append({ k: "open", at: (options.clock ?? (() => new Date()))().toISOString(), detail: options.commands === true ? "commands" : "base" });
+  if (!written && review) {
+    try { review.remember(generation.slice("records:".length), 1); } catch { /* adoption will withhold the log */ }
+  }
+  if (!written) append({ k: "open", at: (options.clock ?? (() => new Date()))().toISOString(), detail: options.commands === true ? "commands" : "base" });
   return {
+    note(words) {
+      try {
+        const line = safeProgress(words);
+        if (line && options.clock) append({ k: "progress", at: options.clock().toISOString(), t: [line] });
+      } catch { /* display only */ }
+    },
     observe(event: Record<string, unknown>): void {
       try {
         const mine = recorder.observe(event);
@@ -230,6 +269,10 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
       }
       try { const before = childLog.due() ? children.checkpoint() : null; childLog.append(children.end(), before); } catch { /* the subagents' steps stay open in theirs */ }
       childLog.close();
+      const keys = options.keyState;
+      if (review && !capped && !closed && keys && !keys.inKey && !keys.tail?.replaceAll("|", "")) {
+        try { review.remember(generation.slice("records:".length), written + 1); } catch { /* resume conservatively */ }
+      }
       closed = true;
       try {
         closeSync(fd);
@@ -364,10 +407,9 @@ export function readLiveWindow(root: string, runId: number, from: number, allowT
   }
 }
 
-/** A window's complete lines as the plain words the run page and `toolroll peek` show, whatever its format. `commands` is
- * the run's own captured answer (store.ts runLiveCommands), never the file's say. */
-export function liveWindowLines(read: { text: string; format: LiveFormat }, commands: boolean, keys: KeyState = { inKey: false }): string[] {
-  if (read.format === "records") return projectLiveText(withholdCommands(parseLiveRecords(read.text, keys, commands), commands));
+// A legacy caller (including repair handoff) can request detail with a boolean but has no viewer's permission.
+export function liveWindowLines(read: { text: string; format: LiveFormat }, viewer: boolean | { commands: boolean }, keys: KeyState = { inKey: false }): string[] {
+  if (read.format === "records") return projectLiveText(liveWindowRecords(read, typeof viewer === "object" && viewer.commands, keys));
   return cleanLegacy(read.text, keys).split("\n").filter(one => one !== "");
 }
 

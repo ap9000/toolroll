@@ -66,6 +66,15 @@ Progress and resolved events are AUTO. An alert never grants authority.
 | AUTO | task-filed, task-queued, task-requeued, task-released, task-cancelled, scope-approved, run-started, run-phase, run-stopping, run-resumed, run-finished, check-progress, review-requested, review-finished, external-closed, external-skipped, fallback, runner-recovered, auth-restored | Both show progress, no action, store:9138 |
 | AUTO | lead-say, lead-on-it, lead-lapsed, lead-update, turn-finished, direct-chat-finished, direct-chat-failed, teammate-reply, teammate-summary, teammate-weekly, evening-digest, release-auto, release-approved, version-live, publication-opened, pull-request-revision, pull-request-merged | Both open history, no acknowledgement, companion/push:625 |
 
+## Remaining task handoffs
+
+Keep only the existing secondary toolbar item (TaskDetailView, pin tP308NGFneWM in phone-complete.test).
+Storage consent requires the operating system. Project removal owns its lock. Older hosts without a safe
+control offer an update after checking for a usable settings or task link. Remove this fallback as those paths close.
+Quota resets automatically or the person can change agents. Toolroll checks stops again. A new approval
+clears stale and rule holds. Settings → Projects → Build rules can resume a paused rule or accept a newly
+eligible one. An ended rule must earn a fresh offer.
+
 ## Delivery
 
 1. Task answers, closed results, unblock, status and guard. Keep the existing Lead and skill reply paths.

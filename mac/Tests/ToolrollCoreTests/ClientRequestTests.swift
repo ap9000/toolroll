@@ -586,4 +586,32 @@ extension ClientRequestTests {
         #expect(receipt == "Note saved. The agent can read it when it next checks for notes.")
         #expect(server.requests.allSatisfy { $0.form["key"] == "draft-123" && $0.form["run"] == "9" })
     }
+
+    @Test("Diff context and file detail fetches use exact paths and clamp context bounds")
+    func diffContextAndDetailRequests() async throws {
+        let server = StubServer { _, index in
+            switch index {
+            case 0:
+                return .json(200, #"{"version":1,"task":"tax","run":7,"file":0,"from":1,"lines":[{"newLine":1,"text":"import Foundation"}],"lineCount":20,"problem":null}"#)
+            case 1:
+                return .json(200, #"{"version":1,"task":"tax","run":9,"file":2,"from":5,"lines":[{"newLine":5,"text":"let x = 1"}],"lineCount":40,"problem":null}"#)
+            default:
+                return .json(200, #"{"version":1,"task":"tax","run":7,"file":{"file":0,"path":"a.swift","oldPath":null,"meta":[],"hunks":[],"lineCount":20},"linesTruncated":true}"#)
+            }
+        }
+        let (client, _) = client(server)
+        let ctx = try await client.fetchDiffContext(taskId: "tax", fileIndex: 0, runId: 7, from: 0, count: 999)
+        #expect(ctx.lines.first?.text == "import Foundation" && ctx.lineCount == 20)
+        #expect(server.requests[0].path == "/t/tax/diff")
+        #expect(server.requests[0].query == "run=7&file=0&from=1&count=\(EngineAPIConstants.diffContextMax)")
+
+        let liveCtx = try await client.fetchLiveRunDiffContext(runId: 9, fileIndex: 2, from: 5, count: 12)
+        #expect(liveCtx.lines.first?.newLine == 5)
+        #expect(server.requests[1].path == "/agents/live/run/9/diff")
+        #expect(server.requests[1].query == "file=2&from=5&count=12")
+
+        let detail = try await client.fetchDiffFile(taskId: "tax", fileIndex: 0, runId: 7)
+        #expect(detail.path == "a.swift" && detail.lineCount == 20 && detail.linesTruncated)
+        #expect(server.requests[2].path == "/t/tax/diff" && server.requests[2].query == "file=0&run=7")
+    }
 }

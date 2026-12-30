@@ -1,3 +1,4 @@
+import { planApprovalFor } from "../plan-approval.js";
 /**
  * `task.resume` (ADR 0005 Gate 2, ADR 0006 Slice 3): lifting a stop from the iPhone app takes a live passkey bound to the
  * exact task, stopped attempt and stop as it stands, verified and consumed in the same transaction as the resume — or this
@@ -73,7 +74,7 @@ describe("task.resume: lifting a stop from the iPhone app", () => {
   }
   const userHandle = () => derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
   async function challenge(runId: number, verb = "resume"): Promise<{ challenge: string; wording: string; freshApproved: boolean }> {
-    return await actions.approvalChallenge(principal, { verb, task: "t-1", runId, ...(verb === "approve" ? { digest: store.getScope("t-1")!.digest } : {}) }) as never;
+    return await actions.approvalChallenge(principal, { verb, task: "t-1", runId, ...(verb === "approve" ? { digest: planApprovalFor(store, root, "t-1", now)!.digest } : {}) }) as never;
   }
   const resume = (runId: number, signed: string, idempotencyKey: string = crypto.randomUUID()) =>
     actions.taskResume(principal, { task: "t-1", runId, challenge: signed, assertion: assertionPayload(key, signed, userHandle()), idempotencyKey });

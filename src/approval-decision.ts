@@ -1,6 +1,6 @@
 /** Read-only context for the decision card. Nothing here grants authority or replaces complete approval terms. */
 import { approvalDecisionOf, summaryContextOf, type ApprovalDecision } from "./approval-summary.js";
-import { readVerifiedArtifact } from "./evidence.js";
+import { currentDocument, planApprovalFor } from "./plan-approval.js";
 import { routeFromJson } from "./phase-routing.js";
 import { approvalOf, type Scope } from "./scope.js";
 import { planProblemsOf, type Store } from "./store.js";
@@ -43,16 +43,11 @@ export function approvalDecisionWithNext(store: Store, taskId: string, scope: Sc
 function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, read: DecisionReadContext) {
   const ref = store.lookupRef(taskId);
   const runs = ref === null ? [] : store.runsFor(ref.id);
-  const artifact = ref === null ? null : store.latestPlanArtifact(ref.id);
+  const saved = ref && currentDocument(store, read.evidenceRoot, ref.id);
+  const artifact = saved?.plan ?? null;
   const planner = runs.find(one => one.role === "planner" && one.planningGeneration === ref?.planningGeneration &&
     (artifact === null || one.id === artifact.run)) ?? null;
-  let planDocument: string | null = null;
-  if (artifact !== null) {
-    try {
-      const verified = readVerifiedArtifact(read.evidenceRoot, artifact);
-      if (verified.ok) planDocument = verified.content.toString("utf8");
-    } catch { /* Missing evidence remains unavailable, never guessed from the goal. */ }
-  }
+  const planDocument = saved?.document ?? null;
   const route = routeFromJson(scope.proposedRouteJson ?? null);
   const finishedSimilarMinutes: number[] = [];
   // Similar means the same project, deliverable, sealed size and risk. Unknown size/risk cannot establish similarity.
@@ -95,7 +90,11 @@ function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, 
     const waitingScope = store.getScope(task.id);
     if (read.viewer !== null && waitingScope !== null && !approvalOf(waitingScope).approved) {
       const gate = store.approvalGate(task.id, read.viewer, "person");
-      if (gate.verdict === "refuse" || (gate.verdict === "vote" && gate.already)) return false;
+      if (gate.verdict === "refuse") return false;
+      if (gate.verdict === "vote") {
+        const live = planApprovalFor(store, read.evidenceRoot, task.id, now);
+        if (live && store.approvalVotes(task.id, live.digest).some(vote => vote.approver === read.viewer)) return false;
+      }
     }
     return true;
   }).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
@@ -105,7 +104,7 @@ function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, 
     planDocument, planner, reviewOn: ref?.repo != null && store.reviewSwitch(ref.repo, now).on,
     replan: (ref?.planningGeneration ?? 0) > 0 || runs.some(one => one.role === "builder" && one.finishedAt !== null &&
       one.scopeDigest != null && one.scopeDigest !== scope.digest),
-    planFailedChecks: (artifact !== null && planDocument === null) || (planner !== null &&
+    planFailedChecks: saved?.missing === true || (planner !== null &&
       (planner.outcome === "failed" || planner.outcome === "refused" || (planProblemsOf(store, planner.id)?.length ?? 0) > 0)),
     finishedSimilarMinutes,
     // A direct read outside the waiting deck has no position in it.

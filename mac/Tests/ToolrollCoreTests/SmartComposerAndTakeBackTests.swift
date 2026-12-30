@@ -178,4 +178,50 @@ extension SmartComposerAndTakeBackTests {
         draft.finish(retry, .failed("Offline"))
         #expect(draft.begin(destination: ["store"])?.key != sent.key)
     }
+
+    @Test("Typing coalesces undo steps by word and respects the injected clock pause boundary")
+    func wordLevelUndoCoalescing() {
+        final class MutableClock: @unchecked Sendable {
+            var current = Date(timeIntervalSince1970: 1_800_000_000)
+        }
+        let clock = MutableClock()
+        var draft = ComposerDraft(now: { clock.current })
+        let words = ["check", "the", "rounding", "for", "every", "single", "invoice", "line", "before", "shipping"]
+        var typed = ""
+        for (idx, word) in words.enumerated() {
+            for ch in word {
+                clock.current = clock.current.addingTimeInterval(0.05)
+                typed.append(ch)
+                draft.text = typed
+            }
+            if idx < words.count - 1 {
+                clock.current = clock.current.addingTimeInterval(0.05)
+                typed.append(" ")
+                draft.text = typed
+            }
+        }
+        #expect(typed.count > 60)
+        draft.stepHistory(redo: false)
+        #expect(draft.text == "check the rounding for every single invoice line before ")
+        for _ in 0..<(words.count - 1) {
+            draft.stepHistory(redo: false)
+        }
+        #expect(draft.text.isEmpty)
+
+        draft.stepHistory(redo: true)
+        #expect(draft.text == "check ")
+
+        var paused = ComposerDraft(now: { clock.current })
+        paused.text = "a"
+        clock.current = clock.current.addingTimeInterval(0.05)
+        paused.text = "ab"
+        clock.current = clock.current.addingTimeInterval(2.0)
+        paused.text = "abc"
+        clock.current = clock.current.addingTimeInterval(0.05)
+        paused.text = "abcd"
+        paused.stepHistory(redo: false)
+        #expect(paused.text == "ab")
+        paused.stepHistory(redo: false)
+        #expect(paused.text.isEmpty)
+    }
 }

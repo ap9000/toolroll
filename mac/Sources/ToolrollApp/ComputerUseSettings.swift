@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 struct ComputerUseSettings: View {
     let store: WorkbenchStore
@@ -28,6 +29,11 @@ struct ComputerUseSettings: View {
             }
             if let detail = session.detail {
                 Text(detail).fixedSize(horizontal: false, vertical: true)
+            } else if local == nil && !canOpenDemo {
+                Text(disconnectedExplanation)
+                    .font(DesignTokens.typeCallout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .task(id: local.map(ObjectIdentifier.init)) {
@@ -43,6 +49,16 @@ struct ComputerUseSettings: View {
 
     private var state: some View {
         Label(session.status.rawValue, systemImage: session.status.symbol)
+    }
+
+    private var disconnectedExplanation: String {
+        if store.activeProfile.isDemo {
+            return "Start Toolroll on this Mac to use computer control."
+        }
+        if store.client == nil {
+            return "Connect to Toolroll on this Mac to manage computer use."
+        }
+        return "Computer use is only available when connected to this Mac."
     }
 
     private var canOpenDemo: Bool {

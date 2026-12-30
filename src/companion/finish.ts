@@ -8,7 +8,7 @@
 
 import type { AssignmentAccess } from "../assignment.js";
 import { assignmentOf } from "../assignment.js";
-import { broughtInOnBranch, keptHandoffOf, landingBranchOf, landingHistoryOf, landingOf, publishesThroughPullRequests } from "../local-landing.js";
+import { broughtInOnBranch, keptHandoffOf, landingBranchOf, landingHistoryOf, landingOf, needsLandingReview, publishesThroughPullRequests } from "../local-landing.js";
 import { newestPullRequestOf, publishingOf, pullRequestBlocker, type PullRequestView } from "../pull-request-flow.js";
 import type { Store, TaskFamily } from "../store.js";
 
@@ -23,6 +23,7 @@ export type PhoneFinish =
   | { step: "merge"; run: number; pr: number | null; url: string | null; state: PullRequestView["state"]; label: string; detail: string;
       method: PullRequestView["mergeMethod"]; base: string | null; canMerge: boolean; anyway: string | null; mergeCommit: string | null; canAct: boolean }
   /** A project without pull requests: where the accepted work stands on its branch, and whether Land or Undo is offered. */
+  | { step: "recover"; canAct: boolean }
   | { step: "land"; branch: string | null; landed: string | null; canLand: boolean; canUndo: boolean;
       kept: { commit: string; branch: string; command: string | null } | null; canAct: boolean };
 
@@ -62,6 +63,7 @@ export function phoneFinishOf(store: Store, family: TaskFamily, viewer: string, 
 
   // Land on the project's branch (taskLandingOf).
   const rootId = family.root.id;
+  if (canAct && needsLandingReview(store, repo, rootId)) return { step: "recover", canAct };
   const record = landingOf(store, rootId);
   const complete = assignment?.state === "complete";
   if (!complete && record === null) return null;

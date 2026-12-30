@@ -14,7 +14,7 @@
  */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { closeSync, readSync } from "node:fs";
-import { withholdCommands } from "./live.js";
+import { LIVE_SUB_FILE_CAP, withholdCommands } from "./live.js";
 import { openLiveTrusted, READ_WINDOW, readLiveLines, SCAN_BUDGET } from "./live-open.js";
 import { parseLiveRecord, redactLiveLines, validKeyTail, type KeyState, type LiveRecord } from "./live-records.js";
 import { CHILD_OPEN_STEPS_CAP, CHILD_STREAMS_CAP } from "./live-children.js";
@@ -121,9 +121,9 @@ function unseal(cursor: string, key: Buffer, run: number, gen: string): ReadStat
 
 /** Where a read with no usable cursor begins: the file's start when it is small, else the newest checkpoint in its last
  * SCAN_BUDGET bytes; with none there, nothing is shown until the next checkpoint (fails closed). */
-function bootstrap(fd: number, size: number, run: number, gen: string): { state: ReadState; earlier: boolean } {
+function bootstrap(fd: number, size: number, run: number, gen: string, fromStart = false): { state: ReadState; earlier: boolean } {
   const empty: ReadState = { run, gen, off: 0, skipping: false, awaiting: false, streams: [] };
-  if (size <= SCAN_BUDGET) return { state: empty, earlier: false };
+  if (fromStart || size <= SCAN_BUDGET) return { state: empty, earlier: false };
   const from = size - SCAN_BUDGET;
   const buffer = Buffer.alloc(SCAN_BUDGET);
   let got = 0;
@@ -133,7 +133,7 @@ function bootstrap(fd: number, size: number, run: number, gen: string): { state:
   for (let at = first + 1; at > 0 && at < got;) {
     const lf = buffer.indexOf(0x0a, at);
     if (lf === -1) break;
-    if (buffer.subarray(at, lf).indexOf('"k":"ckpt"') !== -1) {
+    if (buffer.subarray(at, lf).includes('"k":"ckpt"')) {
       // A checkpoint this reader can use: one record, within the record cap, whose streams pass every bound.
       try {
         const record = lf - at <= RECORD_CAP ? object(JSON.parse(buffer.subarray(at, lf).toString("utf8"))) : null;
@@ -184,7 +184,7 @@ const stampOf = (record: Record<string, unknown>): { at?: string } => {
 
 /** The bytes of text a record carries (its words or its output): what uncertainty about a key block runs down by. */
 function scannedText(record: Record<string, unknown>): number {
-  const lines = record["k"] === "say" ? record["t"] : record["k"] === "done" ? record["out"] : undefined;
+  const lines = record["k"] === "say" || record["k"] === "reviewer" ? record["t"] : record["k"] === "done" ? record["out"] : undefined;
   return Array.isArray(lines) ? lines.reduce((sum: number, line) => sum + (typeof line === "string" ? Buffer.byteLength(line, "utf8") : 0), 0) : 0;
 }
 
@@ -258,7 +258,7 @@ function apply(state: ReadState, text: string, commands: boolean): ChildView[] |
   // The block as actually observed (not forced by uncertainty): the same record read under the observed state.
   const observed: KeyState = { inKey: stream.inKey, tail: stream.tail };
   parseLiveRecord(body, observed, commands);
-  if (parsed === null || parsed.k === "open") return null;
+  if (parsed === null || parsed.k === "open" || parsed.k === "progress") return null;
   if (parsed.k === "step" && parsed.once !== true) {
     const total = state.streams.reduce((sum, one) => sum + one.open.length, 0);
     if (total >= CHILD_OPEN_STEPS_CAP || stream.open.includes(id as string)) return null; // full, or already open
@@ -272,22 +272,23 @@ function apply(state: ReadState, text: string, commands: boolean): ChildView[] |
   stream.inKey = keys.inKey ? observed.inKey : false;
   stream.unknown = keys.inKey ? Math.max(0, stream.unknown - scannedText(record)) : 0;
   stream.tail = keys.tail ?? "";
-  if (parsed.k === "say" && parsed.t.length === 0) return []; // all inside a key block: nothing to show
+  if ((parsed.k === "say" || parsed.k === "reviewer") && parsed.t.length === 0) return []; // all inside a key block: nothing to show
   const [shown] = withholdCommands([parsed], commands);
   return [{ ...shown!, ...(local === undefined ? {} : { id: id as string }), s } as ChildView];
 }
 
 /** One window of a run's subagents' file. `commands` is the run's own captured answer (store.ts runLiveCommands). */
-export function readChildWindow(root: string, runId: number, cursor: string | null, options: { key: Buffer; commands: boolean }): ChildWindow {
+export function readChildWindow(root: string, runId: number, cursor: string | null, options: { key: Buffer; commands: boolean; fromStart?: boolean }): ChildWindow {
   const name = `${Math.trunc(runId)}.sub.jsonl`;
   const opened = openLiveTrusted(root, name);
   if (opened === "missing" || opened === "unavailable") return { ok: false, reason: opened };
   try {
+    if (options.fromStart && opened.size > LIVE_SUB_FILE_CAP) return { ok: false, reason: "unavailable" };
     let state = cursor === null ? null : unseal(cursor, options.key, runId, opened.gen);
     let earlier = false;
     const restarted = cursor !== null && (state === null || state.off > opened.size);
     if (state === null || state.off > opened.size) {
-      ({ state, earlier } = bootstrap(opened.fd, opened.size, runId, opened.gen));
+      ({ state, earlier } = bootstrap(opened.fd, opened.size, runId, opened.gen, options.fromStart));
       // One request's reading budget: a bootstrap that scanned the end of the file reads nothing more now.
       if (earlier) return { ok: true, records: [], cursor: seal(state, options.key), restarted, earlier, quarantined: 0, skipped: 0, more: true };
     } else earlier = state.awaiting;

@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initLocalMode, openStore, type Store } from "./store.js";
 import { addApprover, approve, freshFacts, hashPassword, propose, proveAccountNow, type FreshFacts } from "./scope.js";
+import { liveCommandsShown, savedCommands, setLiveCommands } from "./live-detail.js";
 import { mintApiToken } from "./api-tokens.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ChatCore } from "./chat-core.js";
@@ -81,8 +82,11 @@ function pair(member: string, approver = "alex", app: "telegram" | "slack" = "te
 function flipsInItsTransaction(act: () => void, fact: string): void {
   expect(soloNow(store)).toBe(true);
   expect(shortcut()).toBe(true);
+  setLiveCommands(store, { repo: null, commands: true, by: "alex", via: "test" }, NOW);
+  expect(liveCommandsShown(store, REPO, NOW)).toBe(true);
   store.transact(() => {
     act();
+    expect(liveCommandsShown(store, REPO, NOW)).toBe(false);
     expect(installModeNow(store)).toMatchObject({ mode: "team" });
     expect(installModeNow(store).facts).toContain(fact);
     expect(shortcut()).toBe(false);
@@ -195,6 +199,7 @@ describe("every way an install becomes multi-person flips it to team in the act'
 
   test("an acting API token minted for someone else", () => {
     flipsInItsTransaction(() => { tokenFor("robin", "alex"); }, "token-for-someone-else");
+    expect(savedCommands(store, null)).toBe(false);
   });
 
   test("a lead token for someone else", () => {
@@ -216,6 +221,7 @@ describe("every way an install becomes multi-person flips it to team in the act'
     flipsInItsTransaction(() => { pair("robin-phone", "alex", "slack"); }, "chat-person");
     // Even after revoking the first binding, installModeNow keeps historical chat-person-added.
     chat().revokeBinding({ id: own }, NOW, "alex");
+    expect(savedCommands(store, null)).toBe(false);
     expect(installModeNow(store).facts).toContain("chat-person-added");
   });
 
@@ -227,6 +233,8 @@ describe("every way an install becomes multi-person flips it to team in the act'
     flipsInItsTransaction(() => {
       expect(chat().bindRoom({ installation: "bot-1", chat: "group-1", kind: "group", conversation: "c1", by: "alex", binding }, NOW).ok).toBe(true);
     }, "chat-group");
+    expect(chat().unbindRoom("bot-1", "group-1", "alex", NOW)).toBe(true);
+    expect(liveCommandsShown(store, REPO, NOW)).toBe(false);
   });
 
   test("a restored backup with two people is team, whatever it says about itself", async () => {

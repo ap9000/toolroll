@@ -58,10 +58,14 @@ final class LeadChatModel {
     @ObservationIgnored private var threadSnapshotSaveTask: Task<Void, Never>?
     @ObservationIgnored private var directAccess = DirectChatAccessCoordinator()
 
-    var tab: RootTab = .work
+    var tab: RootTab = .work {
+        didSet { if tab != oldValue { flushPendingDraft() } }
+    }
     var direct = DirectChat.Selection()
     var usesTabs = false
-    var threadPath: [ThreadPage] = []
+    var threadPath: [ThreadPage] = [] {
+        didSet { if threadPath != oldValue { flushPendingDraft() } }
+    }
     var returnTab: RootTab = .threads
     var lastThread: ThreadPage?
     @ObservationIgnored private var liveDetail: DirectChatSummary?
@@ -243,7 +247,7 @@ final class LeadChatModel {
             let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
             guard !Task.isCancelled, scope == app.chatScope,
                   directAccess.acceptListRead(readTicket, pairingTicket: ticket, fence: fence) else { return }
-            let now = Date()
+            let now = self.now()
             let immediate = directAccess.listRequiresImmediateApply(list, persisted: threadSnapshot)
             let finishApply: @MainActor () -> Void = { [weak self] in
                 guard let self, let app = self.app, scope == app.chatScope, self.fence.admits(ticket) else { return }
@@ -303,7 +307,7 @@ final class LeadChatModel {
         return directAccess.cachedSnapshot(for: id, persisted: threadSnapshot)
     }
 
-    /// Updates the bounded in-memory and on-disk message tail cache for a Direct Chat thread after an authoritative read.
+    /// Message previews stay in memory. Only list changes need a thread file write.
     func recordDirectSnapshot(
         _ snapshot: DirectSnapshot,
         readTicket: Int,
@@ -312,7 +316,7 @@ final class LeadChatModel {
     ) {
         guard let app, !app.isDemoMode, bookIdentity != nil, bookIdentity != "demo",
               scope == app.chatScope, scope == bookIdentity else { return }
-        let now = Date()
+        let now = self.now()
         guard directAccess.recordSnapshot(
             snapshot,
             readTicket: readTicket,
@@ -326,10 +330,6 @@ final class LeadChatModel {
         if let chat = shelfIndex[id] {
             let lane = chat.shelfLane(detail: snapshot.chat)
             if shelfChats[id] != lane { shelfChats[id] = lane }
-        }
-        if threadSnapshot != nil {
-            claimThreadSnapshotRevision()
-            scheduleThreadSnapshotSave()
         }
     }
 
@@ -463,8 +463,19 @@ final class LeadChatModel {
     @ObservationIgnored private var stream = ChatStreamState(threadKey: "lead")
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    private let now: () -> Date
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    init(now: @escaping () -> Date = { .now },
+         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.now = now
+        self.sleep = sleep
+    }
+
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var bookSaveRevision: UInt64 = 0
+    // A protected file may be unavailable during a switch. Keep only what could go to disk.
+    @ObservationIgnored private var failedSaves: [String: (book: CompanionChatBook, revision: UInt64)] = [:]
     @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var lifetime = ChatWatchLifetime()
@@ -786,6 +797,15 @@ final class LeadChatModel {
 
     /// Whether Retry can resend a refused outbox message (controls and `retry(_:)` share this exact rule).
     var canRetry: Bool { actionAvailability.canRetry }
+
+    func appendQuote(_ quote: String, task: String) {
+        ensureBook()
+        let key = ChatThread.task(task).key
+        saveDraft { book in
+            let draft = book.drafts[key] ?? ""
+            book.setDraft(draft + (draft.isEmpty ? "" : "\n\n") + quote, for: key)
+        }
+    }
 
     func setDirectDraft(_ text: String, thread: String, quote: String? = nil, diff: DirectDiff? = nil) {
         ensureBook()
@@ -1376,7 +1396,8 @@ final class LeadChatModel {
         direct.openLead()
         tab = .lead
         let resolvedTitle = title ?? (target == .lead ? "Lead" : book.recents.first { $0.thread == target }?.title ?? target.taskId ?? "Task")
-        if target != .lead, !target.isPast { book.noteOpened(target, title: resolvedTitle, at: Date()); scheduleSave() }
+        if target != thread { flushPendingDraft() }
+        if target != .lead, !target.isPast { book.noteOpened(target, title: resolvedTitle, at: now()); scheduleSave() }
         guard target != thread || chat == nil else { return }
         readGate.invalidate()
         thread = target
@@ -1399,7 +1420,10 @@ final class LeadChatModel {
 
     func disappear(_ screen: UUID) {
         lifetime.disappeared(screen)
-        if !visible { stopWatch() }
+        if !visible {
+            stopWatch()
+            flushPendingDraft()
+        }
     }
 
     /// Foreground: read again and watch (when on screen); resume ambiguous sends.
@@ -1417,8 +1441,20 @@ final class LeadChatModel {
         stopWatch()
         retryTask?.cancel()
         retryTask = nil
+        flushBeforeLeaving()
+    }
+
+    private func flushPendingDraft() {
+        guard let scope = bookIdentity, saveTask != nil || failedSaves[scope] != nil else { return }
         flushSave()
-        flushThreadSnapshotSave()
+    }
+
+    func flushBeforeLeaving() {
+        flushPendingDraft()
+        if threadSnapshotSaveTask != nil { flushThreadSnapshotSave() }
+        for (scope, failed) in failedSaves where scope != bookIdentity {
+            if (try? store.save(failed.book, revision: failed.revision)) != nil { failedSaves[scope] = nil }
+        }
     }
 
     /// The connection changed (reconnected, went offline).
@@ -1440,8 +1476,7 @@ final class LeadChatModel {
     /// Another Mac came on screen: the book switches to that Mac's (nothing of the previous one stays on screen, and its
     /// uploads and sends stop: each was addressed to its own Mac).
     func macChanged() {
-        flushSave()
-        flushThreadSnapshotSave()
+        flushBeforeLeaving()
         if bookIdentity == nil { resetThreads() }
         earlierConversations = []
         justMoved = nil
@@ -1455,6 +1490,7 @@ final class LeadChatModel {
     /// A Mac was removed from this iPhone: when the book on screen is its book, it's discarded now (so nothing can flush it
     /// back after its file was deleted); its upload ledger goes either way.
     func retire(scope: String) {
+        failedSaves[scope] = nil
         if bookIdentity == scope { forget() }
         cancellers[scope] = nil
     }
@@ -1624,7 +1660,7 @@ final class LeadChatModel {
         if chatChanged { chat = read }
         if phase != .loaded { phase = .loaded }
         if stale != markStale { stale = markStale }
-        let now = Date()
+        let now = self.now()
         if chatChanged || !hadSavedAt { savedAt = now }
         if read.key != stream.threadKey { stream.adoptKey(read.key) }
         if thread != .lead, let title = read.thread.title, !title.isEmpty {
@@ -1649,10 +1685,6 @@ final class LeadChatModel {
         if chatChanged || !settled.isEmpty || !hadSavedAt {
             book.cache(read, for: thread.key, at: now)
             scheduleSave()
-            if threadSnapshot != nil {
-                mutateThreadSnapshot { $0.updateLeadTail(from: read, for: thread.key, title: threadTitle, at: now) }
-                scheduleThreadSnapshotSave()
-            }
         }
         // The Mac answered: sends whose outcome was unclear try again now (same keys), not only on the next foreground.
         scheduleRetries()
@@ -1858,7 +1890,7 @@ final class LeadChatModel {
         let files = attachments
         guard !text.isEmpty || !files.isEmpty, text.count <= ChatLimits.maxCharacters, canSendNow, attachmentsReady else { return }
         ensureBook()
-        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: Date(),
+        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: now(),
                                     attachments: files.compactMap(\.uploaded))
         if !isWorking { asked = (entry.key, entry.createdAt) }
         book.send(entry, from: thread.key)
@@ -1879,7 +1911,7 @@ final class LeadChatModel {
     func answer(_ ask: ChatAsk, with option: String) {
         guard ask.open, ask.options.contains(option), !answered(ask), canSendNow else { return }
         ensureBook()
-        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: option, createdAt: Date(), attachments: [])
+        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: option, createdAt: now(), attachments: [])
         answeredAsks[entry.key] = ask.turn
         if !isWorking { asked = (entry.key, entry.createdAt) }
         book.send(entry)
@@ -1893,7 +1925,7 @@ final class LeadChatModel {
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
         guard canRetry, let old = book.outbox.first(where: { $0.key == key }), !old.isDropped else { return }
-        let entry = old.again(key: UUID().uuidString.lowercased(), at: Date())
+        let entry = old.again(key: UUID().uuidString.lowercased(), at: now())
         book.outbox.removeAll { $0.key == key }
         answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)
         if !isWorking { asked = (entry.key, entry.createdAt) }
@@ -1933,8 +1965,11 @@ final class LeadChatModel {
         guard let app, !inFlight.contains(key), let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
         let entry = book.outbox[index]
         guard entry.state == .sending else { return }
+        let ticket = fence.ticket()
         inFlight.insert(key)
-        defer { inFlight.remove(key) }
+        defer {
+            if fence.admits(ticket) { inFlight.remove(key) }
+        }
         book.outbox[index].attempts += 1
         // Its words aren't saved. After a restart this says whether it may have gone out.
         if entry.heldKey { flushSave() }
@@ -1942,13 +1977,14 @@ final class LeadChatModel {
         // This send belongs to this book's Mac: it goes out only while that Mac is on screen, and its answer lands only in
         // this book. An answer that comes after a switch is dropped; the send stays in its own book (saved on the
         // switch) and its retry, with the same key, gets the same message back when that Mac is on screen again.
-        let scope = bookIdentity, ticket = fence.ticket()
+        let scope = bookIdentity
         do {
             let ids = entry.attachmentIds
             let result = try await app.chatFetch(scope: scope) { try await $0.chatSend(thread: target, text: entry.text, attachments: ids, idempotencyKey: entry.key) }
             guard fence.admits(ticket) else { return }
             update(key) { $0.state = .saved(message: result.message, delivery: result.delivery) }
             if visible { await refresh() }
+            guard fence.admits(ticket) else { return }
         } catch {
             guard fence.admits(ticket) else { return }
             // An authorization refusal on a send is a refusal of its thread (or of every thread, for a viewer): the same
@@ -1961,6 +1997,7 @@ final class LeadChatModel {
             switch Self.verdict(error) {
             case .ambiguous:
                 // Maybe it reached the Mac: try again with the same key (the Mac answers a repeat with the same message).
+                inFlight.remove(key)
                 scheduleRetries()
             case .conflict:
                 update(key) { $0.state = .unconfirmed }
@@ -2001,18 +2038,26 @@ final class LeadChatModel {
 
     /// Retries ambiguous sends with their own keys while the Mac is reachable and the 24 hours haven't passed.
     private func scheduleRetries() {
-        guard retryTask == nil else { return }
-        retryTask = Task { [weak self] in
-            defer { self?.retryTask = nil }
-            while let self, !Task.isCancelled {
-                self.book.expireRetries(now: Date())
-                let waiting = self.book.outbox.filter { $0.state == .sending && !self.inFlight.contains($0.key) }
-                guard let next = waiting.first else { self.flushSave(); return }
-                guard self.app?.canRunActions == true else { return }
-                try? await Task.sleep(for: .seconds(ChatOutboxEntry.retryDelay(attempt: max(next.attempts, 1))))
-                guard !Task.isCancelled else { return }
-                await self.deliver(next.key)
+        guard retryTask == nil, app?.appIsActive == true,
+              book.nextRetry(excluding: inFlight) != nil else { return }
+        if book.expireRetries(now: now()) { scheduleSave() }
+        guard app?.canRunActions == true, let next = book.nextRetry(excluding: inFlight) else { return }
+        let ticket = fence.ticket()
+        let delay = ChatOutboxEntry.retryDelay(attempt: max(next.attempts, 1))
+        let key = next.key
+        retryTask = Task { [weak self, sleep] in
+            do { try await sleep(.seconds(delay)) } catch { return }
+            guard !Task.isCancelled, let self, self.fence.admits(ticket) else { return }
+            defer {
+                if !Task.isCancelled, self.fence.admits(ticket) {
+                    self.retryTask = nil
+                    self.scheduleRetries()
+                }
             }
+            guard self.app?.appIsActive == true, self.app?.canRunActions == true else { return }
+            // A suspension can outlast the Mac's idempotency window.
+            if self.book.expireRetries(now: self.now()) { self.scheduleSave() }
+            await self.deliver(key)
         }
     }
 
@@ -2021,9 +2066,15 @@ final class LeadChatModel {
     /// The book for the current pairing (or an in-memory one in the demo), loaded once per pairing.
     private func ensureBook() {
         guard let app else { return }
-        let identity = app.chatScope
+        let identity = app.isTerminal ? nil : app.chatScope
         guard identity != bookIdentity else { return }
         let switching = bookIdentity != nil
+        if switching {
+            flushBeforeLeaving()
+            retryTask?.cancel()
+            retryTask = nil
+            inFlight.removeAll()
+        }
         let left = bookIdentity
         bookIdentity = identity
         appliedPageThread = nil
@@ -2066,10 +2117,15 @@ final class LeadChatModel {
             directAccess.reset()
             directAccess.setDemoEmpty()
             syncDirectAccessState()
-        } else if let record = app.pairedRecord {
+        } else if let identity, let record = app.pairedRecord {
             let interval = Self.signposter.beginInterval("SnapshotRestore")
-            book = store.load(machineId: record.machineId, deviceId: record.deviceId)
-            book.expireRetries(now: Date())
+            if let failed = failedSaves[identity] {
+                book = failed.book
+                flushSave()
+            } else {
+                book = store.load(machineId: record.machineId, deviceId: record.deviceId)
+            }
+            if book.expireRetries(now: now()) { scheduleSave() }
             if let loaded = threadSnapshotStore.load(machineId: record.machineId, deviceId: record.deviceId) {
                 threadSnapshot = loaded
                 threadSnapshotRevision = 0
@@ -2109,27 +2165,36 @@ final class LeadChatModel {
         guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
         let revision = store.nextRevision(machineId: book.machineId, deviceId: book.deviceId)
         bookSaveRevision = revision
-        saveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, let self,
+        let ticket = fence.ticket()
+        saveTask = Task { [weak self, sleep] in
+            do { try await sleep(.milliseconds(600)) } catch { return }
+            guard !Task.isCancelled, let self, self.fence.admits(ticket),
                   self.bookSaveRevision == revision,
                   self.bookIdentity != nil, self.bookIdentity != "demo",
                   !self.book.machineId.isEmpty else { return }
             let snapshot = self.book
             let store = self.store
-            await Task.detached(priority: .utility) {
-                _ = try? store.save(snapshot, revision: revision)
+            let saved = await Task.detached(priority: .utility) {
+                (try? store.save(snapshot, revision: revision)) == true
             }.value
+            guard saved, !Task.isCancelled, self.fence.admits(ticket), self.bookSaveRevision == revision else { return }
+            if let scope = self.bookIdentity { self.failedSaves[scope] = nil }
+            self.saveTask = nil
         }
     }
 
     private func flushSave() {
         saveTask?.cancel()
         saveTask = nil
-        guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
+        guard let scope = bookIdentity, scope != "demo", !book.machineId.isEmpty, !book.deviceId.isEmpty else { return }
         let revision = store.nextRevision(machineId: book.machineId, deviceId: book.deviceId)
         bookSaveRevision = revision
-        _ = try? store.save(book, revision: revision)
+        do {
+            try store.save(book, revision: revision)
+            failedSaves[scope] = nil
+        } catch {
+            failedSaves[scope] = (book.withoutKeys, revision)
+        }
     }
 
     @discardableResult
@@ -2145,16 +2210,19 @@ final class LeadChatModel {
         threadSnapshotSaveTask?.cancel()
         let revision = threadSnapshotRevision
         guard revision > 0 else { return }
-        threadSnapshotSaveTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(600))
-            guard !Task.isCancelled, let self,
+        let ticket = fence.ticket()
+        threadSnapshotSaveTask = Task { [weak self, sleep] in
+            do { try await sleep(.milliseconds(600)) } catch { return }
+            guard !Task.isCancelled, let self, self.fence.admits(ticket),
                   self.bookIdentity != nil, self.bookIdentity != "demo",
                   self.threadSnapshotRevision == revision,
                   let snapshot = self.threadSnapshot, !snapshot.machineId.isEmpty else { return }
             let store = self.threadSnapshotStore
-            await Task.detached(priority: .utility) {
-                _ = try? store.save(snapshot, revision: revision)
+            let saved = await Task.detached(priority: .utility) {
+                (try? store.save(snapshot, revision: revision)) == true
             }.value
+            guard saved, !Task.isCancelled, self.fence.admits(ticket), self.threadSnapshotRevision == revision else { return }
+            self.threadSnapshotSaveTask = nil
         }
     }
 

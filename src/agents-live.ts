@@ -3,11 +3,13 @@
  * which ended in the last ten minutes, with the facts a tile shows. Store facts only — it verifies nothing, grants
  * nothing, and reads no live file; visibility is proved by the caller's `canSee` for each run.
  */
+import { reviewerOffline } from "./runner.js";
 import { closeSync, readSync } from "node:fs";
 import { modelChanges } from "./run-model.js";
 import { runActivityOf } from "./task-activity.js";
 import type { NowCard } from "./activity-line.js";
 import { relayChainForTask, taskCoordinatorOf } from "./agent-handoff.js";
+import { steerCapabilityOf } from "./steer-capabilities.js";
 import { openLiveTrusted } from "./live-open.js";
 import { projectName } from "./project.js";
 import { BUILT_IN, familyMemberSql, agentsLiveRuns, type AgentsLiveRun, type Store } from "./store.js";
@@ -40,6 +42,9 @@ export type AgentLiveTile = {
   quietSince: string | null;
   /** Its output is on this computer (another runner's can't be read here). */
   local: boolean;
+  pause?: boolean;
+  canSteer?: boolean;
+  stopRun?: number;
   /** A repair's build: the tile it nests under. */
   parentRun: number | null;
   /** The task's own page, for a task this console keeps (an outside tracker's task has none here). */
@@ -142,6 +147,7 @@ export function agentsLiveOf(
     for (const row of rows) seenRuns.add(Number(row["id"]));
   }
   for (const run of runs) {
+    if (reviewerOffline(store, run, now)) continue;
     const modelChange = changes.get(run.id)?.line;
     let state = stateOf(run);
     let why: AgentLiveTile["why"] = null, quietSince: string | null = null;
@@ -161,7 +167,9 @@ export function agentsLiveOf(
     const relayChain = relayChainForTask(store, run.taskId, run.builtIn ? store.runsFor(run.taskRef) : undefined);
     const rootId = run.builtIn && !run.finishedAt ? rootOf(run) : run.taskId;
     const seen = viewer.account && (run.finishedAt || state === "needs-you") ? seenRuns.has(run.id) : undefined;
+    const controls = run.finishedAt === null ? steerCapabilityOf(store, run.id, now) : null;
     tiles.push({
+      ...(controls ? { pause: controls.pause, canSteer: controls.send !== null, ...(controls.stop ? { stopRun: controls.stop.run } : {}) } : {}),
       ...(seen === undefined ? {} : { seen }),
       ...(rootId !== run.taskId ? { rootId } : {}),
       runId: run.id, role: run.role, taskId: run.taskId, title: run.title, project: run.repo === null ? null : projectName(run.repo), agent: run.provider, model: run.model, ...(modelChange && { modelChange }),

@@ -1847,49 +1847,31 @@ export function ProjectSettingsPageView({
           )}
         </KSettingsSection>
       )}
-      {view.liveView && (advancedOn || view.liveView.commands) ? (
-        <KSettingsSection
-          id="live-view"
-          title="Live view"
-          state={
-            <span data-live-view-setting={view.liveView.commands ? "commands" : "base"}>
-              {" · "}
-              {view.liveView.commands ? "Commands shown" : "Commands hidden"}
-            </span>
-          }
-          lead={
-            view.liveView.commands
-              ? "Commands and their output show in the live view of this project's agents. Secrets are hidden where they're recognised, which isn't guaranteed."
-              : "Commands are hidden in the live view. You see which files an agent reads and edits, but not the commands it runs or their output."
-          }
+      {view.liveView && (advancedOn || view.liveView.commands || view.liveView.choice !== null || view.liveView.expanded) ? (
+        <KSettingsSection id="live-view" title="Show agents' commands"
+          state={<span data-live-view-setting={view.liveView.commands ? "commands" : "base"}
+            data-command-choice={view.liveView.choice === null ? "default" : view.liveView.choice ? "on" : "off"}
+            data-command-default={view.liveView.defaultOn ? "on" : "off"}>
+            {view.liveView.choice === null ? " · Default" : ""}{view.liveView.commands ? " · On" : " · Off"}
+          </span>}
+          lead="Anyone who can see this project can read commands and output from new runs, including secrets the filter misses."
         >
-          {!view.liveView.canChange ? (
-            <KNote>An approver for this project can change this.</KNote>
-          ) : view.liveView.commands ? (
-            <HiddenPostForm action="/settings/project/live-view" hiddenFields={{ repo: view.repo, act: "off" }}>
-              <KNote>From the next run.</KNote>
-              <KActs>
-                <KButton sm type="submit" label="Hide commands" />
-              </KActs>
-            </HiddenPostForm>
-          ) : (
-            <SettingsSectionForm
-              form={{
-                id: "live-view-form",
-                proof: "project-live-view",
-                action: "/settings/project/live-view",
-                hidden: { repo: view.repo, act: "on", nonce: view.liveView.nonce ?? "" },
-                save: { label: "Show commands", variant: "tinted" },
-                confirm: "Show this project's commands in the live view",
-                fields: [],
-              }}
-            >
-              <KNote>
-                Output can include secrets the filter misses. Turn this on only where you're happy for anyone who can see this project to read it. From the next
-                run.
-              </KNote>
-            </SettingsSectionForm>
-          )}
+          {!view.liveView.canChange ? <KNote>An approver for this project can change this.</KNote> : <>
+            {view.liveView.choice !== null && <SettingsSectionForm form={{
+              id: "live-reset-form", action: "/settings/project/live-view", native: true,
+              hidden: { repo: view.repo, act: view.liveView.defaultOn ? "inherit-on" : "inherit-off", nonce: view.liveView.resetNonce ?? "" },
+              ...(view.liveView.defaultOn ? { proof: "project-live-view", confirm: "Use the default and show this project’s commands" } : {}),
+              save: { label: "Use the default" + (view.liveView.defaultOn ? " (on)" : " (off)"), variant: "ghost" }, fields: [],
+            }} />}
+            {view.liveView.choice !== true && <SettingsSectionForm form={{
+              id: "live-view-form", proof: "project-live-view", action: "/settings/project/live-view", native: true,
+              hidden: { repo: view.repo, act: "on", nonce: view.liveView.nonce ?? "" },
+              save: { label: "Always show", variant: "tinted" }, confirm: "Show this project’s commands and output", fields: [],
+            }} />}
+            {view.liveView.choice !== false && <HiddenPostForm action="/settings/project/live-view" hiddenFields={{ repo: view.repo, act: "off" }}>
+              <KButton sm type="submit" label="Always hide" />
+            </HiddenPostForm>}
+          </>}
         </KSettingsSection>
       ) : null}
 

@@ -300,3 +300,20 @@ public enum LeadWorkTime {
         return seconds < 60 ? "\(seconds)s" : "\(seconds / 60)m \(seconds % 60)s"
     }
 }
+
+public struct DirectChatViewport: Equatable, Sendable {
+    public let atEnd: Bool
+    private let height: Double
+    private let viewport: Double
+
+    public init(top: Double, height: Double, viewport: Double) {
+        self.height = height.rounded()
+        self.viewport = viewport.rounded()
+        atEnd = height - top - viewport <= 2
+    }
+
+    public func followsGrowth(from previous: Self?, scrolling: Bool) -> Bool {
+        guard let previous, previous.atEnd, !atEnd, !scrolling, previous.viewport > 0 else { return false }
+        return previous.viewport == viewport && height > previous.height
+    }
+}

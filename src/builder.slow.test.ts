@@ -4909,6 +4909,18 @@ describe("adaptive execution plans", () => {
     rm(evidence, { recursive: true, force: true });
   });
 
+  test("the builder refuses a verified plan substituted after approval before starting the agent", async () => {
+    withoutLiveLog();
+    const { approvePlan, planApprovalFor } = await import("./plan-approval.js");
+    const { storeEvidence } = await import("./evidence.js");
+    const shown = planApprovalFor(store, evidence, "t-1", T0)!;
+    expect(approvePlan(store, evidence, "t-1", "alex", T0, shown.digest, approverToken).ok).toBe(true);
+    storeEvidence(store, evidence, planRunId, "plan", "replacement.md", Buffer.from(PLAN + "\n"), "planner", T0);
+    const result = await build(store, request({ agent: checkpointingAgent(["completed"]) }));
+    expect(result).toMatchObject({ ok: false, message: expect.stringContaining("plan") });
+    expect(agentCalls).toHaveLength(0);
+  });
+
   test("a build records its milestones against the revision it was given, and backfills revision 1", async () => {
     withoutLiveLog();
     const result = await build(store, request({ agent: checkpointingAgent(["completed", "current", "pending"]) }));
@@ -4978,7 +4990,11 @@ describe("adaptive execution plans", () => {
     expect(readdir(worktree).filter(name => name.startsWith("STANDING-ORDERS-PROPOSAL-"))).toHaveLength(0);
   });
 
-  test("a build rewrites its plan twice by itself, then a person decides", async () => {
+  test.each(["filed", "approved"])("a build rewrites its %s plan twice by itself, then a person decides", async plan => {
+    if (plan === "approved") {
+      const { approvePlan, planApprovalFor } = await import("./plan-approval.js");
+      expect(approvePlan(store, evidence, "t-1", "alex", T0, planApprovalFor(store, evidence, "t-1", T0)!.digest, approverToken).ok).toBe(true);
+    }
     let lease = "test-lease", run = runId;
     const revise = async (count: number) => {
       if (count > 1) {

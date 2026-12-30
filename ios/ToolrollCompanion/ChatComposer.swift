@@ -65,7 +65,9 @@ struct ChatComposer: View {
                         .padding(.top, 12)
                 }
                 HStack(alignment: .bottom, spacing: 4) {
-                    if canAttach { attachMenu }
+                    if canAttach {
+                        ComposerAttachMenu(photosLeft: photosLeft, filesLeft: filesLeft, onAttach: onAttach)
+                    }
                     TextField(placeholder, text: $text, axis: .vertical)
                         .textFieldStyle(.plain)
                         .lineLimit(1...6)
@@ -111,7 +113,6 @@ struct ChatComposer: View {
                 if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe(composer: true) }
             }
             #endif
-            .animation(interactionSpring, value: attachments.isEmpty)
 
             if count > ChatLimits.counterFrom {
                 let amount = abs(count - ChatLimits.maxCharacters)
@@ -153,17 +154,33 @@ struct ChatComposer: View {
         .keyboardShortcut(.cancelAction)
     }
 
-    private var attachMenu: some View {
+    private func send() {
+        guard sendable else { return }
+        if voice.isListening { voice.stop() }
+        focused = false
+        onSend()
+    }
+}
+
+private struct ComposerAttachMenu: View {
+    let photosLeft: Int
+    let filesLeft: Int
+    let onAttach: (ChatAttachSource) -> Void
+    @Environment(\.toolrollThemeColors) private var colors
+    @State private var hasPasteboardImages = false
+    @State private var cameraAvailable = false
+
+    var body: some View {
         Menu {
             Button { onAttach(.library) } label: { Label("Photo Library", systemImage: "photo.on.rectangle") }
                 .disabled(photosLeft == 0)
-            if CameraPicker.available {
+            if cameraAvailable {
                 Button { onAttach(.camera) } label: { Label("Take Photo", systemImage: "camera") }
                     .disabled(photosLeft == 0)
             }
             Button { onAttach(.files) } label: { Label("Files", systemImage: "folder") }
                 .disabled(filesLeft == 0)
-            if UIPasteboard.general.hasImages {
+            if hasPasteboardImages {
                 Button { onAttach(.paste) } label: { Label("Paste Image", systemImage: "doc.on.clipboard") }
                     .disabled(photosLeft == 0)
             }
@@ -179,13 +196,19 @@ struct ChatComposer: View {
         .padding(.leading, 4)
         .accessibilityLabel("Attach")
         .accessibilityHint("Photos, a photo from the camera, or a file")
+        .onAppear { refreshSources() }
+        .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+            refreshSources()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            refreshSources()
+        }
     }
 
-    private func send() {
-        guard sendable else { return }
-        if voice.isListening { voice.stop() }
-        focused = false
-        onSend()
+    private func refreshSources() {
+        cameraAvailable = CameraPicker.available
+        let available = UIPasteboard.general.hasImages
+        if hasPasteboardImages != available { hasPasteboardImages = available }
     }
 }
 
@@ -220,6 +243,7 @@ struct InlineComposer: View {
     var fieldIdentifier: String?
     var busy = false
     var enabled = true
+    var liveWatch = false
     var cancel: (() -> Void)?
     let submit: () -> Void
     @FocusState private var focused: Bool
@@ -228,12 +252,13 @@ struct InlineComposer: View {
 
     var body: some View {
         let stacked = typeSize.isAccessibilitySize && cancel != nil
+        let watchLines = focused || typeSize.isAccessibilitySize || size == .compact ? 1 : 2
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 0))
         layout {
             if !stacked, let cancel { cancelButton(cancel) }
             TextField(prompt, text: $text, axis: .vertical)
                 .textFieldStyle(.plain)
-                .lineLimit(1...(size == .compact || stacked ? 2 : 5))
+                .lineLimit(1...(liveWatch ? watchLines : size == .compact || stacked ? 2 : 5))
                 .focused($focused)
                 .padding(.vertical, 11)
                 .padding(.leading, stacked || cancel == nil ? 16 : 0)
@@ -248,6 +273,7 @@ struct InlineComposer: View {
                     if cancel == nil {
                         Button(action: submit) {
                             Image(systemName: "arrow.up.circle.fill").font(.title)
+                                .dynamicTypeSize(...(liveWatch ? DynamicTypeSize.xxxLarge : .accessibility5))
                                 .opacity(busy ? 0 : 1)
                                 .overlay { if busy { ProgressView() } }
                                 .frame(minWidth: 44, minHeight: 44)
@@ -268,7 +294,7 @@ struct InlineComposer: View {
         }
         .buttonStyle(.borderless)
         .disabled(busy)
-        .composerFill()
+        .modifier(ComposerFill(liveWatch: liveWatch))
         .onAppear { if cancel != nil { focused = true } }
     }
 
@@ -285,15 +311,16 @@ struct InlineComposer: View {
 // The window supplies one palette through the environment. A paired Mac may supply
 // it after these views have appeared, including while a field has keyboard focus.
 private struct ComposerFill: ViewModifier {
+    var liveWatch = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: liveWatch ? DesignTokens.Radius.composer : 24, style: .continuous)
         // The system fill is translucent. Composite it on a cell, never on scrolling text.
-        content.background(colors.composerFill(scheme), in: shape)
+        content.background(liveWatch ? colors.surfaceField : colors.composerFill(scheme), in: shape)
             .background(colors.surfaceCell, in: shape)
-            .overlay(shape.strokeBorder(DesignTokens.separator.opacity(0.45), lineWidth: 0.5))
+            .overlay { if !liveWatch { shape.strokeBorder(DesignTokens.separator.opacity(0.45), lineWidth: 0.5) } }
     }
 }
 

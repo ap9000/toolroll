@@ -33,6 +33,7 @@ import type { ExecResult } from "./exec.js";
 import { neverRan, run as execRun } from "./exec.js";
 import { hardenedGit } from "./teardown-git.js";
 import { approvedCommandShell, SETUP_ENV_DENYLIST, setupEnvAllowlistFor } from "./builder.js";
+import { watchCheck } from "./check-display.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { boundStreamHeadTail, readVerifiedArtifact, redactSecretLines, scanForSecrets, storeEvidence } from "./evidence.js";
 import { CHECK_LEVEL_WORDS, checkCommandFor, quickVerifyKey, repoClause, repoOfRun, runCheckLevel, type CheckLevel } from "./check-levels.js";
@@ -394,7 +395,8 @@ export async function runFollowUpCheck(store: Store, root: string, request: numb
           result = { ran: false, failure: "The approved check changed before it started." };
         } else {
           const shell = approvedCommandShell(live.command);
-          const ran = await runWithIsolatedDatabase(launched(checkoutRunner(store, target.repo, checkout, runner, [runId], level => ranAt.push(level), undefined, root, proveLaunch)), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
+          const execute = launched(checkoutRunner(store, target.repo, checkout, runner, [runId], level => ranAt.push(level), undefined, root, proveLaunch));
+          const ran = await runWithIsolatedDatabase(watchCheck(store, runId, now, execute), shell.file, shell.args, { cwd: checkout, timeoutMs: live.timeoutMs, processGroup: true, env: target.base === null ? {} : { TOOLROLL_TASK_BASE: target.base }, envAllowlist: setupEnvAllowlistFor(store), omitEnv: SETUP_ENV_DENYLIST });
           note(`${CHECK_LEVEL_WORDS[target.level]} check`, live.command, ran);
           proveLaunch();
           // Its screenshots, while its checkout is still here: reviewer evidence of exactly this commit (check-screenshots.ts).

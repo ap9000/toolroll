@@ -14,9 +14,66 @@
      "startedAt": null, "latestStartedAt": null, "finishedAt": null, "costUsd": null, "runs": [],
      "terms": {
        "key": "7a4e91c0b2f38411aa02c9d1e4f50b77", "revision": null,
+       "reading": {
+         "broadFiles": false, "risky": [], "differs": [], "planner": "Claude Sonnet 5.5", "estimateMinutes": 15, "latestRun": 36,
+         "document": "## Approach\nLimit cookie renewal to this site. Replace existing cookies over one day.\n## Milestones\n1. Trace how the app reads and replaces the refresh cookie on sign-in and when a session expires.\n2. Accept an older cookie for one day after the change so people can keep using their phones.\n3. Set the strict rule whenever the server issues a new refresh cookie.\n4. Issue a new cookie when a signed-in phone next asks to renew its session.\n5. Reject older cookies after the deadline, even if their original expiry date is later.\n6. Remove both cookies on sign-out and check that neither can be reused.\n7. Try a renewal from another site and confirm it gets no cookie.\n8. Check renewals just before and just after the deadline.\n9. Compare a picture of the updated sign-in page with the original.\n10. Capture the home screen after a phone renews its session.\n11. Run the full set of sign-in tests and review which files changed.\n## Dependencies\n- None.\n## Risks\n- People who return after a day may need to sign in again.\n## Proof\n- phone — A signed-in phone can reopen the app after the change without a password.\n- login — A picture of the sign-in page shows the same fields and buttons.\n- return — The home screen appears after an existing session renews.\n- strict — A request from another site cannot send the refresh cookie.\n- day — An old cookie can renew a session during the first 24 hours.\n- expire — After 24 hours an old cookie cannot renew a session.\n- logout — Signing out removes both old and new refresh cookies.\n- scope — Changes stay within the two sign-in files and the new test.",
+         "brief": {
+           "title": "Keep sign-ins private to this site",
+           "lead": "People already signed in have a day to switch over without entering a password.",
+           "gains": [
+             {"title": "Safer sign-ins", "line": "Other sites can’t renew a session for you."},
+             {"title": "A day to switch", "line": "Your next visit replaces the old cookie automatically."},
+             {"title": "One sign-out", "line": "Signing out clears both versions of the cookie."}
+           ],
+           "keeps": [{"title": "The same sign-in screen", "line": "People use the same fields and buttons."}],
+           "checks": [
+             {"id": "phone", "name": "Your phone stays signed in"},
+             {"id": "login", "name": "The sign-in page looks the same"},
+             {"id": "return", "name": "Returning users see their home screen"},
+             {"id": "strict", "name": "Only this site can renew a session"},
+             {"id": "day", "name": "Old sessions work for one more day"},
+             {"id": "expire", "name": "Expired sessions stop working"},
+             {"id": "logout", "name": "Signing out clears both cookies"},
+             {"id": "scope", "name": "Only sign-in files and tests change"}
+           ],
+           "steps": ["Find where sessions renew", "Keep existing sessions working", "Limit renewals to this site", "Replace the old cookie", "End the grace period", "Check sign-out", "Test requests from other sites", "Test the time limit", "Check the sign-in screen", "Check a returning session", "Run the project checks"]
+         },
+         "checks": [
+           {"id": "phone", "statement": "A signed-in phone can reopen the app after the change without a password.", "evidence": ["manual-review"]},
+           {"id": "login", "statement": "A picture of the sign-in page shows the same fields and buttons.", "evidence": ["screenshot"]},
+           {"id": "return", "statement": "The home screen appears after an existing session renews.", "evidence": ["screenshot"]},
+           {"id": "strict", "statement": "A request from another site cannot send the refresh cookie.", "evidence": ["check"]},
+           {"id": "day", "statement": "An old cookie can renew a session during the first 24 hours.", "evidence": ["check"]},
+           {"id": "expire", "statement": "After 24 hours an old cookie cannot renew a session.", "evidence": ["check"]},
+           {"id": "logout", "statement": "Signing out removes both old and new refresh cookies.", "evidence": ["check"]},
+           {"id": "scope", "statement": "Changes stay within the two sign-in files and the new test.", "evidence": ["changed-path"]}
+         ],
+         "milestones": [
+           "Trace how the app reads and replaces the refresh cookie on sign-in and when a session expires.",
+           "Accept an older cookie for one day after the change so people can keep using their phones.",
+           "Set the strict rule whenever the server issues a new refresh cookie.",
+           "Issue a new cookie when a signed-in phone next asks to renew its session.",
+           "Reject older cookies after the deadline, even if their original expiry date is later.",
+           "Remove both cookies on sign-out and check that neither can be reused.",
+           "Try a renewal from another site and confirm it gets no cookie.",
+           "Check renewals just before and just after the deadline.",
+           "Compare a picture of the updated sign-in page with the original.",
+           "Capture the home screen after a phone renews its session.",
+           "Run the full set of sign-in tests and review which files changed."
+         ],
+         "protectedPaths": [], "changes": [], "risks": ["People who return after a day may need to sign in again."]
+       },
        "rows": [
          {"label": "Goal", "words": "Make the refresh cookie strict without signing anyone out", "lines": []},
-         {"label": "Done when", "words": "The cookie is strict, old sessions keep working for 24 hours, and the project's checks pass", "lines": []},
+         {"label": "Done when", "words": "A signed-in phone can reopen the app after the change without a password. (you review it)", "lines": [
+           "A picture of the sign-in page shows the same fields and buttons. (shown in a screenshot)",
+           "The home screen appears after an existing session renews. (shown in a screenshot)",
+           "A request from another site cannot send the refresh cookie. (runs automatically)",
+           "An old cookie can renew a session during the first 24 hours. (runs automatically)",
+           "After 24 hours an old cookie cannot renew a session. (runs automatically)",
+           "Signing out removes both old and new refresh cookies. (runs automatically)",
+           "Changes stay within the two sign-in files and the new test. (seen in the changed files)"
+         ]},
          {"label": "Agent", "words": "Claude Sonnet 5.5 plans; Claude Opus 5.5 builds", "lines": []},
          {"label": "Files", "words": "two files and one new test", "lines": ["src/auth/cookies.ts", "src/auth/refresh.ts", "test/auth-rotation.test.ts"]},
          {"label": "Network", "words": "the agent's provider and npm only", "lines": []},
@@ -37,7 +94,7 @@
            "Keeps the old cookie readable for 24 hours so signed-in phones stay signed in",
            "Adds rotation tests in test/auth-rotation.test.ts"
          ],
-         "planSteps": 3,
+         "planSteps": 11,
          "planFiles": 3,
          "agents": {"plan": "Claude Sonnet 5.5", "build": "Claude Opus 5.5", "review": null},
          "estimateMinutes": 15,

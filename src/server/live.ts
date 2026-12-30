@@ -208,7 +208,7 @@ type WorkspaceViewer = LiveViewer & {
 };
 type FlowRoomViewer = LiveViewer & { card: number | null; editing: boolean };
 type ChatTurnAnchor = { cursor: number; version: string | null; sessionId: number; threadId: number | null };
-type ChatViewer = LiveViewer & { scope: LeadThreadScope; valid: (thread?: number) => boolean; detach: (() => void) | null; leave: () => void;
+type ChatViewer = LiveViewer & { repos: readonly string[]; scope: LeadThreadScope; valid: (thread?: number) => boolean; detach: (() => void) | null; leave: () => void;
   /** The last order this viewer's snapshots were stamped with (live-bus.ts liveOrderAfter): its own, never shared. */
   order: number;
   /** Monotonic sequence cursor shared per (approver, ceilingDigest, scope) so reconnect/handover never restarts at 1. */
@@ -824,8 +824,9 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           // Project baseline at join so opening `turn` carries `{ cursor, version, sessionId, threadId }` (H2/M3)
           // even before a task/project thread has its first message, and `messageDigests` tracks every visible message (M1).
           const initialProj = readDelta(thread?.id ?? null);
-          const initialFp = thread === null ? null : threadChatFingerprints(store, thread.id, who.name);
+          const initialFp = thread === null ? null : threadChatFingerprints(store, thread.id, who.name, initial.repos);
           const viewer: ChatViewer = {
+            repos: initial.repos,
             name: who.name, room: name, connection, scope, valid, detach: null, order: 0, cursor, cursorKey,
             threadId: thread?.id ?? null,
             lastThreadFp: initialFp?.content ?? null,
@@ -1102,7 +1103,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       return;
     }
     if (viewer.threadId !== null && viewer.threadId !== thread.id) {
-      const switchedFp = threadChatFingerprints(store, thread.id, viewer.name);
+      const switchedFp = threadChatFingerprints(store, thread.id, viewer.name, viewer.repos);
       viewer.threadId = thread.id;
       viewer.lastThreadFp = switchedFp.content;
       viewer.lastReadMarkFp = switchedFp.readMarkRaw;
@@ -1113,7 +1114,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       }
       return;
     }
-    const fp = threadChatFingerprints(store, thread.id, viewer.name);
+    const fp = threadChatFingerprints(store, thread.id, viewer.name, viewer.repos);
     if (viewer.threadId === thread.id && fp.content === viewer.lastThreadFp) {
       if (fp.readMarkRaw === viewer.lastReadMarkFp) return;
       // N7: read-receipt-only write emits a narrow `chat-read` delta with zero full chat projections or resyncs.

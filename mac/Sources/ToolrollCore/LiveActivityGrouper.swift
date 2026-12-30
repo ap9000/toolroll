@@ -1,3 +1,7 @@
+import struct ToolrollShared.WatchEntry
+import struct ToolrollShared.HelperShelf
+import struct ToolrollShared.LiveRecord
+import struct ToolrollShared.WatchActivity
 import Foundation
 
 public enum LiveStepStatus: String, Sendable, Equatable {
@@ -9,13 +13,14 @@ public enum LiveStepStatus: String, Sendable, Equatable {
 
 public enum LiveActivityItem: Identifiable, Sendable, Equatable {
     case message(id: String, text: String)
+    case reviewNote(id: String, author: String, text: String)
     case step(id: String, kind: String, summary: String, status: LiveStepStatus, outputPreview: [String])
     case hiddenSteps(id: String, kind: String, count: Int, failedCount: Int, runningCount: Int)
     case output(id: String, ok: Bool, lines: [String])
 
     public var id: String {
         switch self {
-        case .message(let id, _): return id
+        case .message(let id, _), .reviewNote(let id, _, _): return id
         case .step(let id, _, _, _, _): return id
         case .hiddenSteps(let id, _, _, _, _): return id
         case .output(let id, _, _): return id
@@ -25,17 +30,7 @@ public enum LiveActivityItem: Identifiable, Sendable, Equatable {
     public static func hiddenStepLabel(kind: String, count: Int, failedCount: Int, runningCount: Int) -> String {
         let base: String
         if kind == "command" {
-            if runningCount > 0 {
-                let finished = max(0, count - runningCount)
-                if finished == 0 {
-                    base = runningCount == 1 ? "Running shell command…" : "Running \(runningCount) shell commands…"
-                } else {
-                    let noun = finished == 1 ? "command" : "commands"
-                    base = "Ran \(finished) shell \(noun), running \(runningCount)…"
-                }
-            } else {
-                base = count == 1 ? "Ran 1 shell command" : "Ran \(count) shell commands"
-            }
+            return WatchActivity.commands(count, failed: failedCount, running: runningCount)
         } else {
             if runningCount > 0 {
                 base = count == 1 ? "Running \(kind)…" : "\(count) \(kind) steps (running)…"
@@ -102,15 +97,21 @@ public struct LiveActivityTimeline: Sendable, Equatable {
                 if rec.detail?.lowercased() == "base" {
                     continue
                 }
-            case "say":
+            case "say", "progress", "reviewer":
                 let text = rec.textLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { continue }
                 flushPending()
-                items.append(.message(id: "msg-\(idx)-\(rec.id.uuidString)", text: text))
+                let id = "msg-\(idx)-\(rec.at ?? "")"
+                if rec.k == "say" {
+                    items.append(.message(id: id, text: text))
+                } else {
+                    items.append(.reviewNote(id: id, author: rec.k == "progress" ? "Toolroll" : "Reviewer", text: text))
+                }
 
             case "step":
                 let rawKind = (rec.kind ?? "tool").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                let kind = rawKind.isEmpty ? "tool" : rawKind
+                let hidden = WatchActivity.hiddenCommand(kind: rawKind, target: rec.target?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+                let kind = hidden ? "command" : rawKind.isEmpty ? "tool" : rawKind
                 let summary = [rec.target, rec.detail, rec.desc]
                     .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                     .first(where: { !$0.isEmpty }) ?? ""
@@ -127,16 +128,17 @@ public struct LiveActivityTimeline: Sendable, Equatable {
                 if let doneRec {
                     status = (doneRec.ok == false) ? .failed : .succeeded
                 } else {
-                    status = runActive ? .running : .completed
+                    status = runActive && rec.once != true ? .running : .completed
                 }
 
-                if !summary.isEmpty {
+                let wireStepKey = rec.stepId ?? ""
+                if !hidden && !summary.isEmpty {
                     flushPending()
                     let preview = (doneRec?.out ?? [])
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                         .filter { !$0.isEmpty }
                     items.append(.step(
-                        id: "step-\(rec.stepId ?? "\(idx)")-\(rec.id.uuidString)",
+                        id: "step-\(wireStepKey)-\(idx)-\(rec.at ?? "")",
                         kind: kind,
                         summary: summary,
                         status: status,
@@ -154,7 +156,7 @@ public struct LiveActivityTimeline: Sendable, Equatable {
                     } else {
                         flushPending()
                         pending = PendingHidden(
-                            id: "hidden-\(kind)-\(idx)-\(rec.id.uuidString)",
+                            id: "hidden-\(kind)-\(idx)-\(rec.at ?? "")",
                             kind: kind,
                             count: 1,
                             failedCount: status == .failed ? 1 : 0,
@@ -172,8 +174,9 @@ public struct LiveActivityTimeline: Sendable, Equatable {
                     .filter { !$0.isEmpty }
                 guard !lines.isEmpty else { continue }
                 flushPending()
+                let wireDoneKey = rec.stepId ?? ""
                 items.append(.output(
-                    id: "out-\(rec.stepId ?? "\(idx)")-\(rec.id.uuidString)",
+                    id: "out-\(wireDoneKey)-\(idx)-\(rec.at ?? "")",
                     ok: rec.ok != false,
                     lines: Array(lines.prefix(2))
                 ))
@@ -188,133 +191,13 @@ public struct LiveActivityTimeline: Sendable, Equatable {
     }
 }
 
-public struct LiveSubagentItem: Identifiable, Sendable, Equatable {
-    public let index: Int
-    public let via: Int?
-    public let title: String
-    public let status: LiveStepStatus
-    public let latestLine: String?
-    public let startedAt: String?
-    public let endedAt: String?
-    public let timeline: LiveActivityTimeline
-
-    public var id: Int { index }
-
-    public init(
-        index: Int,
-        via: Int? = nil,
-        title: String,
-        status: LiveStepStatus,
-        latestLine: String? = nil,
-        startedAt: String? = nil,
-        endedAt: String? = nil,
-        timeline: LiveActivityTimeline
-    ) {
-        self.index = index
-        self.via = via
-        self.title = title
-        self.status = status
-        self.latestLine = latestLine
-        self.startedAt = startedAt
-        self.endedAt = endedAt
-        self.timeline = timeline
-    }
-}
-
 public enum LiveSubagentGroup {
-    public static func build(from records: [LiveAgentRecord], isLive: Bool = false) -> [LiveSubagentItem] {
-        guard !records.isEmpty else { return [] }
-        var order: [Int] = []
-        var byIndex: [Int: [LiveAgentRecord]] = [:]
-        var titles: [Int: String] = [:]
-        var parents: [Int: Int] = [:]
-        var startedAt: [Int: String] = [:]
-        var endedAt: [Int: String] = [:]
-        var endedOk: [Int: Bool?] = [:]
-
-        for rec in records {
-            if rec.k == "over" { continue }
-            let idx = rec.subIndex ?? 0
-            if byIndex[idx] == nil {
-                order.append(idx)
-                byIndex[idx] = []
-            }
-            if rec.k == "child" {
-                if let desc = rec.desc?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
-                    titles[idx] = desc
-                }
-                if let via = rec.via {
-                    parents[idx] = via
-                }
-                if let at = rec.at {
-                    startedAt[idx] = at
-                }
-                continue
-            }
-            if rec.k == "end" {
-                if let at = rec.at {
-                    endedAt[idx] = at
-                }
-                endedOk[idx] = rec.ok
-                byIndex[idx]?.append(rec)
-                continue
-            }
-            if startedAt[idx] == nil, let at = rec.at {
-                startedAt[idx] = at
-            }
-            byIndex[idx]?.append(rec)
-        }
-
-        return order.compactMap { idx -> LiveSubagentItem? in
-            let subRecords = byIndex[idx] ?? []
-            let hasExplicitChild = titles[idx] != nil || parents[idx] != nil || endedOk[idx] != nil
-            if !hasExplicitChild && subRecords.isEmpty {
-                return nil
-            }
-            let finished = endedOk.keys.contains(idx)
-            let timeline = LiveActivityTimeline.build(from: subRecords, isLive: isLive && !finished)
-            if !hasExplicitChild && timeline.items.isEmpty {
-                return nil
-            }
-            let status: LiveStepStatus
-            if finished {
-                if let ok = endedOk[idx] ?? nil {
-                    status = ok ? .succeeded : .failed
-                } else {
-                    status = .completed
-                }
-            } else {
-                status = isLive ? .running : .completed
-            }
-            let latestLine = extractLatestLine(from: timeline)
-            let label = titles[idx] ?? (idx == 0 ? "Helper agent" : "Subagent #\(idx)")
-            return LiveSubagentItem(
-                index: idx,
-                via: parents[idx],
-                title: label,
-                status: status,
-                latestLine: latestLine,
-                startedAt: startedAt[idx],
-                endedAt: endedAt[idx],
-                timeline: timeline
-            )
-        }
-    }
-
-    private static func extractLatestLine(from timeline: LiveActivityTimeline) -> String? {
-        for item in timeline.items.reversed() {
-            switch item {
-            case .step(_, let kind, let summary, _, _):
-                if !summary.isEmpty { return "\(kind): \(summary)" }
-            case .message(_, let text):
-                let first = text.split(separator: "\n").first.map(String.init)?.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let first, !first.isEmpty { return first }
-            case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
-                return LiveActivityItem.hiddenStepLabel(kind: kind, count: count, failedCount: failedCount, runningCount: runningCount)
-            case .output(_, _, let lines):
-                if let first = lines.first, !first.isEmpty { return first }
-            }
-        }
-        return nil
+    public static func build(from records: [LiveAgentRecord], isLive: Bool = false) -> HelperShelf {
+        HelperShelf(entries: records.compactMap {
+            guard $0.k != "over" else { return nil }
+            return WatchEntry(LiveRecord(kind: .init(rawValue: $0.k) ?? .other, at: $0.at, text: $0.textLines, stepId: $0.stepId,
+                       stepKind: $0.kind, target: $0.target, once: $0.once, ok: $0.ok, out: $0.out, stream: $0.subIndex,
+                       detail: $0.detail, parent: $0.parent, via: $0.via, desc: $0.desc), id: $0.id)
+        }, live: isLive, includeUnnumbered: true, fallbackTitle: { $0 == 0 ? "Helper agent" : "Helper agent \($0)" })
     }
 }

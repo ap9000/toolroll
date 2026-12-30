@@ -227,6 +227,7 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
         }
     }
 
+    public let reading: PlanReading?
     public let key: String
     public let revision: String?
     public let rows: [ApprovalTerms.Row]
@@ -236,6 +237,7 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
     public let decision: ApprovalDecision?
 
     public init(
+        reading: PlanReading? = nil,
         key: String,
         revision: String? = nil,
         rows: [ApprovalTerms.Row] = [],
@@ -244,6 +246,7 @@ public struct ApprovalTerms: Codable, Equatable, Sendable {
         usual: [ApprovalTerms.Usual] = [],
         decision: ApprovalDecision? = nil
     ) {
+        self.reading = reading
         self.key = key
         self.revision = revision
         self.rows = rows
@@ -425,6 +428,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public private(set) var resultAsk: ResultAsk?
     public private(set) var earlier: [Int]?
     public var decisions: [StepFinding] { findings?.filter { $0.state == "with-person" } ?? [] }
+    public private(set) var decisionRun: Int?
     public private(set) var taskReplies: Bool?
     public private(set) var agentQuestion: AgentQuestion?
     public struct Release: Codable, Equatable, Sendable {
@@ -433,7 +437,17 @@ public struct StepCards: Codable, Equatable, Sendable {
         public let digest: String
     }
     public private(set) var releasable: Release?
-    public var phoneHold: StepHeld? { releasable.map { StepHeld(id: $0.id, reason: $0.reason) } ?? held }
+    public struct StopCheck: Codable, Equatable, Sendable {
+        public let run: Int
+        public let digest: String
+    }
+    public private(set) var recheck: StopCheck?
+    public private(set) var holdReason: String?
+    public private(set) var ruleProject: String?
+    public private(set) var scopedHolds: Bool?
+    // Older hosts also returned project deletion locks as ordinary pauses.
+    public var scopedRelease: Release? { scopedHolds == true ? releasable : nil }
+    public var phoneHold: StepHeld? { releasable.map { StepHeld(id: $0.id, reason: $0.reason) } ?? (taskReplies == true ? nil : held) }
     public private(set) var opening: String?
     public let version: Int
     public let task: StepTask
@@ -476,6 +490,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let finish: StepFinish?
     public let question: StepQuestion?
     public let messages: [TaskMessage]?
+    public private(set) var liveProgress: StepLiveProgress?
     public let steer: StepSteer?
 
     public init(

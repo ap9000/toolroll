@@ -235,16 +235,21 @@ public enum FlowDecisionRunner {
         note: String?,
         source: any CompanionDataSource,
         idempotencyKey: String = UUID().uuidString.lowercased(),
+        submissions: SignedSubmissions? = nil,
+        allowSession: () -> Bool = { true },
+        current: () -> Bool = { true },
         confirm: (ApprovalChallengeResponse) async throws -> WebAuthnAssertion
     ) async throws -> Outcome {
         let note = FeedbackNote(note ?? "").optionalText
         do {
-            let challenge = try await source.flowChallenge(read, choice: choice, note: note)
-            var key = idempotencyKey
-            let response = try await PhoneWriteGate.submit(challenge, confirm: confirm) { assertion in
-                defer { key = UUID().uuidString.lowercased() }
-                return try await source.flowAct(read, choice: choice, note: note, challenge: challenge.challenge,
-                                                idempotencyKey: key, assertion: assertion)
+            let response = try await (submissions ?? SignedSubmissions()).submit(
+                choice.challengeParams(read, note: note), key: idempotencyKey, allowSession: allowSession,
+                challenge: { try await source.flowChallenge(read, choice: choice, note: note) },
+                confirm: confirm
+            ) { signed in
+                guard current(), !Task.isCancelled else { throw CancellationError() }
+                return try await source.flowAct(read, choice: choice, note: note, challenge: signed.challenge,
+                                                idempotencyKey: signed.key, assertion: signed.assertion)
             }
             return .done(response.said ?? "Done.")
         } catch let rpc as CompanionRPCError where rpc.code == ApprovalCopy.changed {

@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 enum PermissionPlacement {
     static func appKitFrame(_ bounds: CGRect, primaryTop: CGFloat) -> CGRect {
@@ -41,21 +42,31 @@ enum PermissionPlacement {
 final class PermissionPanel: NSObject, NSWindowDelegate {
     static let shared = PermissionPanel()
     private var panel: NSPanel?
+    private var guide: PermissionGuide?
     private var polling: Task<Void, Never>?
     private var opening: Task<Void, Never>?
     private var lastPlacement: CGRect?
     private var overview: CGRect = .zero
+    private var isComputerUse = false
+
+    static func shouldRecreatePanel(currentComputerUse: Bool, requestedComputerUse: Bool) -> Bool {
+        requestedComputerUse || currentComputerUse != requestedComputerUse
+    }
 
     static func hasMacCapture(_ surfaces: [AppSurface]) -> Bool {
         surfaces.contains { $0.kind == "mac" }
     }
 
     func show(store: WorkbenchStore, introduction: Bool = false, computerUse: Bool = false) {
-        if computerUse { panel?.close() }
+        if panel != nil && Self.shouldRecreatePanel(currentComputerUse: isComputerUse, requestedComputerUse: computerUse) {
+            panel?.close()
+        }
         if let panel {
             panel.makeKeyAndOrderFront(nil)
+            updatePolling()
             return
         }
+        isComputerUse = computerUse
         let network: Bool
         if #available(macOS 15, *) { network = true } else { network = false }
         let rows: [MacPermission] = computerUse ? [.screen, .accessibility] : MacPermission.available(
@@ -65,20 +76,26 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
         )
         let guide = PermissionGuide(probes: .live(store: store), bundle: Bundle.main.bundleURL, permissions: rows, computerUse: computerUse)
         let rect = CGRect(x: 0, y: 0, width: 520, height: 144 + 64 * rows.count)
-        let panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        let panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         self.panel = panel
+        self.guide = guide
         panel.delegate = self
         panel.isReleasedWhenClosed = false
-        panel.title = "Manage Permissions"
+        panel.minSize = NSSize(width: 272, height: 220)
+        panel.title = "Manage permissions"
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.hidesOnDeactivate = false
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        let view = PermissionGuideView(guide: guide, introduction: introduction,
+        let view = PermissionPanelRootView(
+            store: store,
+            guide: guide,
+            introduction: introduction,
             grant: { [weak self] permission in self?.grant(permission, guide: guide) },
             back: { [weak self] in self?.back(guide: guide) },
-            close: { [weak panel] in panel?.close() })
+            close: { [weak panel] in panel?.close() }
+        )
         let hosting = NSHostingView(rootView: view)
         hosting.sizingOptions = []
         panel.contentView = hosting
@@ -90,6 +107,20 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
             panel.center()
         }
         panel.makeKeyAndOrderFront(nil)
+        updatePolling()
+    }
+
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        updatePolling()
+    }
+
+    private func updatePolling() {
+        guard let guide, let panel, panel.isVisible, panel.occlusionState.contains(.visible) else {
+            polling?.cancel()
+            polling = nil
+            return
+        }
+        guard polling == nil else { return }
         polling = Task { [weak self] in
             while !Task.isCancelled {
                 await guide.check()
@@ -140,6 +171,34 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
         opening = nil
         polling = nil
         panel = nil
+        guide = nil
         lastPlacement = nil
+        isComputerUse = false
+    }
+}
+
+private struct PermissionPanelRootView: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let store: WorkbenchStore
+    let guide: PermissionGuide
+    let introduction: Bool
+    let grant: (MacPermission) -> Void
+    let back: () -> Void
+    let close: () -> Void
+
+    var body: some View {
+        let appearance = WorkspaceThemeEngine.shared.appearance.value
+        PermissionGuideView(
+            guide: guide,
+            introduction: introduction,
+            grant: grant,
+            back: back,
+            close: close
+        )
+        .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+        .environment(\.toolrollInterface, appearance.style(reduced: reduceTransparency))
+        .tint(appearance.palette.accent(appearance.accentChoice))
+        .workspaceTheme()
+        .onChange(of: store.accountMark) { close() }
     }
 }

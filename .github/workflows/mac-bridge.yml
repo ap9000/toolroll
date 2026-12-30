@@ -1,0 +1,51 @@
+name: Mac bridge
+
+# The Mac app's computer use bridge on a pull request, unsigned: GitHub holds no signing secrets here. The signed checks
+# run in mac/scripts/release.mjs, on the Mac that signs the release, and by hand in mac-computer-use.yml.
+on:
+  pull_request:
+    paths:
+      - "src/computer-use/**"
+      - "src/computer-use*.ts"
+      - "tui/crates/toolroll-engine/src/peer_verify*"
+      - "mac/Sources/**/ComputerUse*.swift"
+      - "mac/Package.resolved"
+      - "mac/build-app.sh"
+      - "mac/scripts/verify-computer-use.sh"
+      - ".github/workflows/mac-bridge.yml"
+      - ".github/workflows/mac-computer-use.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-bridge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  bridge:
+    name: Mac bridge · ${{ matrix.part }}
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [build, tests]
+    env:
+      # The Mac package needs Swift tools 6.2 (AXorcist); the image defaults to Xcode 16.4.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Cache verified GhosttyKit xcframework
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+            ~/Library/Caches/org.swift.swiftpm/repositories/libghostty-spm-97da710c
+          key: ghosttykit-v1-${{ hashFiles('mac/scripts/seed-ghostty.sh', 'mac/Package.resolved') }}
+      - name: Seed verified GhosttyKit xcframework
+        run: bash mac/scripts/seed-ghostty.sh --fetch
+      - name: Check the unsigned ${{ matrix.part }}
+        run: bash mac/scripts/verify-computer-use.sh ${{ matrix.part }}

@@ -14,355 +14,28 @@
  *   startup reconciliation (`in_flight -> unknown -> outcome_unknown`), and 24h / 1,000-row retention pruning.
  */
 
-import { approvalSummaryFor } from "../approval-summary.js";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { execFileSync } from "node:child_process";
-import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { openStore, type Store } from "../store.js";
+import { planApprovalFor } from "../plan-approval.js";
+import { describe, expect, test, vi } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
 import { ACCEPT_PROVED_ACTION, acceptAndCompleteAsOperator, assignmentOf } from "../assignment.js";
 import { verifyApproverByPassword } from "../principal.js";
-import { LAND_PROVED_ACTION, landingOf } from "../local-landing.js";
-import { MERGE_PROVED_ACTION, MERGED_ACTION, MERGED_ELSEWHERE_ACTION, pullRequestViewOf } from "../pull-request-flow.js";
-import { APPROVAL_PROOF, addApprover, approvalOf, approve, personApprovalOf, proofDetailOf, propose } from "../scope.js";
-import { createCompanionActions, CompanionActionError, PASSKEY_ENROLLMENT_WINDOW_MS, PHONE_MERGE_OFF, type CompanionActionHandlers } from "./actions.js";
+import { LAND_PROVED_ACTION } from "../local-landing.js";
+import { MERGE_PROVED_ACTION } from "../pull-request-flow.js";
+import { APPROVAL_PROOF, addApprover, approvalOf, approve, personApprovalOf, proofDetailOf } from "../scope.js";
+import { createCompanionActions, CompanionActionError, PASSKEY_ENROLLMENT_WINDOW_MS } from "./actions.js";
 import { closePasskeySetup, openPasskeySetupForPairedPhone, type PhoneService } from "../server/phone-engine-api.js";
-import { createCompanionReads, type CompanionReadRuntime } from "./reads.js";
+import { createCompanionReads } from "./reads.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { setPasskeyApprovalWindowMinutes, setPasskeyRequiredForApprovals } from "./passkey-gate.js";
-import {
-  activatePendingDevice,
-  claimDeviceIdempotency,
-  listActiveAccountPasskeys,
-  pruneDeviceIdempotency,
-  reconcileIdempotencyOnStartup,
-  revokeAccountPasskey,
-  savePendingDevice,
-  settleDeviceIdempotency,
-} from "./store.js";
-import { encodeCbor } from "../../test/webauthn-test-support.js";
-import {
-  derivePasskeyUserHandle,
-  PASSKEY_ORIGIN,
-  PASSKEY_RP_ID,
-  verifyAssertionResponse,
-  verifyRegistrationResponse,
-  type WebAuthnAssertionPayload,
-} from "./webauthn.js";
+import { setPasskeyApprovalWindowMinutes, setPasskeyRequiredForApprovals, activePasskeyLease, startPasskeyLease } from "./passkey-gate.js";
+import { claimDeviceIdempotency, listActiveAccountPasskeys, pruneDeviceIdempotency, reconcileIdempotencyOnStartup, revokeAccountPasskey, settleDeviceIdempotency, revokePairedDeviceRecord, getPasskeyChallenge } from "./store.js";
+import { derivePasskeyUserHandle, PASSKEY_RP_ID, verifyAssertionResponse, verifyRegistrationResponse, passkeyProofDetail } from "./webauthn.js";
 import { storeEvidence } from "../evidence.js";
 import { scopeApprovedForDispatch } from "../dispatch.js";
 import { run as execRun } from "../exec.js";
-import { activePasskeyLease, startPasskeyLease } from "./passkey-gate.js";
-import { revokePairedDeviceRecord, getPasskeyChallenge } from "./store.js";
-import { passkeyProofDetail } from "./webauthn.js";
-import { sealVerificationReceipt } from "../verification-evidence.js";
-import { recordRunCheckLevel } from "../check-levels.js";
 import type { PublishExec } from "../publish.js";
-import { quickVerifyKey } from "../check-levels.js";
-import { phoneFinishOf } from "./finish.js";
-
-const T0 = new Date("2026-11-28T10:00:00.000Z");
-/** Device ids as the daemon mints them (daemon.ts: `dev_` + 16 hex = 20 characters), so proof rows are sized for real. */
-const DEVICE_1 = "dev_0f1e2d3c4b5a6978";
-const DEVICE_2 = "dev_8796a5b4c3d2e1f0";
-let REPO = "/repo/gate2-passkey";
-
-interface SimulatedPasskey {
-  credentialId: string;
-  privateKey: KeyObject;
-  publicKey: KeyObject;
-  x: Buffer;
-  y: Buffer;
-  signCount: number;
-}
-
-function createSimulatedPasskey(credentialId = `cred-${randomUUID()}`): SimulatedPasskey {
-  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-256" });
-  const jwk = publicKey.export({ format: "jwk" }) as { x: string; y: string };
-  return {
-    credentialId: Buffer.from(credentialId, "utf8").toString("base64url"),
-    privateKey,
-    publicKey,
-    x: Buffer.from(jwk.x, "base64url"),
-    y: Buffer.from(jwk.y, "base64url"),
-    signCount: 0,
-  };
-}
-
-function buildRegistrationPayload(
-  key: SimulatedPasskey,
-  challenge: string,
-  opts: {
-    rpId?: string;
-    origin?: string;
-    type?: string;
-    flags?: number;
-    signCount?: number;
-    coseOverrides?: Map<number, unknown>;
-    credentialIdOverride?: string;
-  } = {},
-) {
-  const rpHash = createHash("sha256").update(opts.rpId ?? PASSKEY_RP_ID).digest();
-  const flags = opts.flags ?? (0x01 | 0x04 | 0x08 | 0x10 | 0x40); // UP|UV|BE|BS|AT
-  const counter = Buffer.alloc(4);
-  counter.writeUInt32BE(opts.signCount ?? key.signCount, 0);
-  const aaguid = Buffer.alloc(16, 0);
-  const credIdBuf = Buffer.from(key.credentialId, "base64url");
-  const credLen = Buffer.alloc(2);
-  credLen.writeUInt16BE(credIdBuf.length, 0);
-  const coseMap = new Map<number, number | Buffer>([
-    [1, 2], // kty: EC2
-    [3, -7], // alg: ES256
-    [-1, 1], // crv: P-256
-    [-2, key.x],
-    [-3, key.y],
-  ]);
-  if (opts.coseOverrides !== undefined) {
-    for (const [k, v] of opts.coseOverrides.entries()) coseMap.set(k, v as number | Buffer);
-  }
-  const authData = Buffer.concat([rpHash, Buffer.from([flags]), counter, aaguid, credLen, credIdBuf, encodeCbor(coseMap)]);
-  const attObj = encodeCbor(new Map<string, string | Buffer | Map<string, never>>([
-    ["fmt", "none"],
-    ["attStmt", new Map<string, never>()],
-    ["authData", authData],
-  ]));
-  const clientDataJSON = Buffer.from(JSON.stringify({
-    type: opts.type ?? "webauthn.create",
-    challenge,
-    origin: opts.origin ?? PASSKEY_ORIGIN,
-  }), "utf8").toString("base64url");
-
-  return {
-    credentialId: opts.credentialIdOverride ?? key.credentialId,
-    clientDataJSON,
-    attestationObject: attObj.toString("base64url"),
-  };
-}
-
-function buildAssertionPayload(
-  key: SimulatedPasskey,
-  challenge: string,
-  userHandle: Buffer,
-  opts: {
-    rpId?: string;
-    origin?: string;
-    type?: string;
-    flags?: number;
-    signCount?: number;
-    corruptSignature?: boolean;
-    signerKey?: KeyObject;
-    userHandleOverride?: Buffer;
-  } = {},
-): WebAuthnAssertionPayload {
-  const rpHash = createHash("sha256").update(opts.rpId ?? PASSKEY_RP_ID).digest();
-  const flags = opts.flags ?? (0x01 | 0x04 | 0x08 | 0x10); // UP|UV|BE|BS
-  const counter = Buffer.alloc(4);
-  counter.writeUInt32BE(opts.signCount ?? key.signCount, 0);
-  const authData = Buffer.concat([rpHash, Buffer.from([flags]), counter]);
-  const clientRaw = Buffer.from(JSON.stringify({
-    type: opts.type ?? "webauthn.get",
-    challenge,
-    origin: opts.origin ?? PASSKEY_ORIGIN,
-  }), "utf8");
-  const clientHash = createHash("sha256").update(clientRaw).digest();
-  const sig = cryptoSign("sha256", Buffer.concat([authData, clientHash]), opts.signerKey ?? key.privateKey);
-  if (opts.corruptSignature) sig[sig.length - 1] = sig[sig.length - 1]! ^ 0xff;
-  return {
-    credentialId: key.credentialId,
-    clientDataJSON: clientRaw.toString("base64url"),
-    authenticatorData: authData.toString("base64url"),
-    signature: sig.toString("base64url"),
-    userHandle: (opts.userHandleOverride ?? userHandle).toString("base64url"),
-  };
-}
+import { T0, DEVICE_1, DEVICE_2, REPO, type SimulatedPasskey, createSimulatedPasskey, buildRegistrationPayload, buildAssertionPayload, evidenceRoot, store, now, principal, actions, runtime, alexToken, pairDevice, enrollKey, createTaskWithScope, seedReviewableResult, seedPullRequest, setNow } from "../../test/gate2-world.js";
 
 describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, and idempotency", () => {
-  let dir = "";
-  let evidenceRoot = "";
-  let store: Store;
-  let now = new Date(T0.getTime());
-  let principal: PairedDevicePrincipal;
-  let actions: CompanionActionHandlers;
-  let runtime: CompanionReadRuntime;
-  let alexToken = "";
-
-  function makeRuntime(s: Store): CompanionReadRuntime {
-    return {
-      store: s,
-      clock: () => now,
-      evidenceRoot,
-      visible: (repo: string | null) => repo !== null,
-      familyOf: (taskId: string) => s.taskFamilyOf(taskId, null, true),
-      runVisible: () => true,
-      taskRepoOf: (taskRef: number) => s.refById(taskRef)?.repo ?? null,
-      workAccess: () => ({ ok: true, mode: "owner", actor: "alex" } as never),
-      options: {} as never,
-      liveCeiling: () => ({ repos: [REPO], roots: [REPO] }),
-      managedRepos: () => [REPO],
-    };
-  }
-
-  function pairDevice(deviceId: string, accountName: string): PairedDevicePrincipal {
-    const id = store.workspaceIdentity();
-    const account = store.accountOf(accountName)!;
-    savePendingDevice(store.handle, {
-      deviceId,
-      accountName,
-      deviceName: "Alex iPhone 16 Pro",
-      phoneStaticPub: Buffer.alloc(32, 7),
-      deviceRelayPub: Buffer.alloc(32, 8),
-      devicePsk: Buffer.alloc(32, 9),
-      recoveryGeneration: id.recoveryGeneration,
-      accountGeneration: account.generation,
-      createdAt: now.toISOString(),
-    });
-    expect(activatePendingDevice(store, deviceId, now)).toBe("activated");
-    return {
-      kind: "paired-device",
-      deviceId,
-      accountName,
-      workspaceId: id.id,
-      recoveryGeneration: id.recoveryGeneration,
-      requestFromThisComputer: false,
-    };
-  }
-
-  async function enrollKey(key: SimulatedPasskey, dev = principal): Promise<void> {
-    actions.openEnrollmentWindow(dev.accountName, dev.deviceId);
-    const begin = (await actions.passkeyRegisterBegin(dev, {})) as { challenge: string; user: { id: string } };
-    const reg = buildRegistrationPayload(key, begin.challenge);
-    const fin = (await actions.passkeyRegisterFinish(dev, {
-      challenge: begin.challenge,
-      credentialId: reg.credentialId,
-      clientDataJSON: reg.clientDataJSON,
-      attestationObject: reg.attestationObject,
-      label: "Alex iPhone",
-    })) as { ok: boolean; credentialId: string };
-    expect(fin.ok).toBe(true);
-    expect(fin.credentialId).toBe(key.credentialId);
-  }
-
-  function createTaskWithScope(taskId: string, touches: string[] = ["src/auth.ts"]): { digest: string; taskRef: number } {
-    store.createTask({ id: taskId, title: `Task ${taskId}` }, now);
-    const ref = store.refFor("built-in", taskId);
-    store.placeTask(ref.id, REPO, {}, now);
-    const scope = propose(store, {
-      taskId,
-      goal: `Complete ${taskId}`,
-      touches,
-      acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["check"] }],
-      now,
-    });
-    return { digest: scope.digest, taskRef: ref.id };
-  }
-
-  function seedReviewableResult(taskId: string, opts: { refuted?: boolean; touches?: string[] } = {}): { runId: number; receiptDigest: string; headSha: string } {
-    const BASE = execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"]).toString("utf8").trim();
-    const branch = `toolroll/${taskId}`;
-    execFileSync("git", ["-C", REPO, "checkout", "-q", "-b", branch, BASE]);
-    writeFileSync(join(REPO, "src", "auth.ts"), "new\n", "utf8");
-    execFileSync("git", ["-C", REPO, "add", "src/auth.ts"]);
-    execFileSync("git", ["-C", REPO, "commit", "-q", "-m", `build ${taskId}`]);
-    const HEAD = execFileSync("git", ["-C", REPO, "rev-parse", "HEAD"]).toString("utf8").trim();
-    const patch = execFileSync("git", ["-C", REPO, "diff", BASE, HEAD]).toString("utf8");
-    execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);
-    store.setVerifyCommand({ repo: REPO, command: "true", timeoutMs: 30_000, approvedBy: "alex" }, now);
-    const { digest, taskRef } = createTaskWithScope(taskId, opts.touches);
-    expect(store.sealScopeApproval(taskId, "alex", now)).toBe(true);
-    const authority = store.routeAuthorityFor(taskRef, "builder");
-    if (!authority?.ok) throw new Error("route authority unavailable");
-    const runId = store.startRun({
-      taskRef,
-      leaseId: `lease-${taskId}`,
-      runner: "claude",
-      branch,
-      worktree: "/tmp/wt",
-      now,
-      route: authority.stamp,
-    });
-    store.stampRun(runId, { scopeDigest: digest, baseRevision: BASE });
-    store.recordOutcomeFacts(runId, { headRevision: HEAD, handoff: "Built cleanly." });
-    store.finishRun(runId, { outcome: "built", committed: true, now });
-    store.setTaskState(taskId, "done", now);
-    recordRunCheckLevel(store, { id: runId, taskId, repo: REPO }, "full", "project", now);
-    if (opts.refuted === true) store.saveProofVerdict(runId, "refuted", ["The report doesn't match its changes."], now, [{ id: "c1", statement: "Tests pass", requiredEvidence: ["check"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
-    else store.saveProofVerdict(runId, "verified", [], now, [{ id: "c1", statement: "Tests pass", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null }] as never, "verified");
-    storeEvidence(store, evidenceRoot, runId, "terminal-diff", "diff.patch", Buffer.from(patch), "git diff (exit 0)", now, { captureStatus: "ok" });
-    storeEvidence(store, evidenceRoot, runId, "diff-stat", "diff-stat.json", Buffer.from(JSON.stringify({ schema: 1, head: HEAD, base: BASE, filesTruncated: false, fileCount: 1, files: [{ path: "src/auth.ts" }] })), "git diff --numstat", now, { captureStatus: "ok" });
-    storeEvidence(store, evidenceRoot, runId, "check-log", "checks.txt", Buffer.from("1 passed\n"), "true", now, { captureStatus: "ok" });
-    sealVerificationReceipt(store, evidenceRoot, runId, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: 0 }, now);
-    store.recordRunCheck(runId, { status: "passed", exitCode: 0, suites: [] }, now);
-    const assigned = assignmentOf(store, taskId, now, { principal: "operator", repos: [REPO] }, evidenceRoot);
-    expect(assigned?.receipt).not.toBeNull();
-    return { runId, receiptDigest: assigned!.receipt!.digest, headSha: HEAD };
-  }
-
-  function seedPullRequest(taskId: string, runId: number, headSha: string): void {
-    store.savePublicationGrant({
-      repo: REPO,
-      githubRepo: "ap9000/toolroll",
-      remote: "origin",
-      headPrefix: "toolroll/",
-      base: "main",
-      capabilities: ["push-branch", "open-pr"],
-      selector: "ours",
-      draft: false,
-      grantedBy: "alex",
-      merge: true,
-      mergeMethod: "squash",
-      mergeDeleteBranch: false,
-    }, now);
-    const refId = store.refFor("built-in", taskId).id;
-    const pubId = store.createPublicationIntent({
-      run: runId,
-      taskRef: refId,
-      githubRepo: "ap9000/toolroll",
-      remote: "origin",
-      base: "main",
-      head: `toolroll/${taskId}`,
-      headSha: headSha,
-      bodyHash: "body-hash-1",
-      draft: false,
-    }, now);
-    store.markPublicationPushed(pubId, now);
-    store.markPublicationOpened(pubId, 42, "https://github.com/ap9000/toolroll/pull/42", now);
-    store.handle
-      .prepare("INSERT INTO pull_request_follow (publication, flow_card, revisions, created_at, updated_at) VALUES (?, NULL, 0, ?, ?)")
-      .run(pubId, now.toISOString(), now.toISOString());
-  }
-
-  beforeEach(() => {
-    now = new Date(T0.getTime());
-    dir = mkdtempSync(join(tmpdir(), "toolroll-gate2-"));
-    evidenceRoot = join(dir, "evidence");
-    const repoPath = join(dir, "repo");
-    mkdirSync(join(repoPath, "src"), { recursive: true });
-    writeFileSync(join(repoPath, "src", "auth.ts"), "old\n", "utf8");
-    execFileSync("git", ["init", "-q", "-b", "main", repoPath]);
-    execFileSync("git", ["-C", repoPath, "config", "user.email", "alex@toolroll.dev"]);
-    execFileSync("git", ["-C", repoPath, "config", "user.name", "Alex"]);
-    execFileSync("git", ["-C", repoPath, "add", "."]);
-    execFileSync("git", ["-C", repoPath, "commit", "-q", "-m", "init"]);
-    REPO = realpathSync(repoPath);
-    store = openStore(join(dir, "orders.db"));
-    const alex = addApprover(store, "alex", now);
-    if (!alex.ok) throw new Error("alex approver setup failed");
-    alexToken = alex.token;
-    for (const phase of ["build", "plan", "review"] as const) {
-      store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", now);
-    }
-    runtime = makeRuntime(store);
-    principal = pairDevice(DEVICE_1, "alex");
-    actions = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac" });
-  });
-
-  afterEach(() => {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-
   describe("WebAuthn registration and verifier invariants", () => {
     test("rejects registration when Mac enrollment window is closed, succeeds when open, and blocks duplicate credentialId", async () => {
       await expect(actions.passkeyRegisterBegin(principal, {})).rejects.toMatchObject({ code: "enrollment_closed" });
@@ -398,14 +71,14 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       })).rejects.toMatchObject({ code: "passkey_failed" });
 
       // Expired challenge is refused.
-      now = new Date(T0.getTime() + 125_000);
+      setNow(new Date(T0.getTime() + 125_000));
       await expect(actions.passkeyRegisterFinish(principal, {
         challenge: begin.challenge,
         ...buildRegistrationPayload(key1, begin.challenge),
       })).rejects.toMatchObject({ code: "passkey_failed" });
 
       // Fresh challenge succeeds once; replay fails.
-      now = new Date(T0.getTime() + 130_000);
+      setNow(new Date(T0.getTime() + 130_000));
       actions.openEnrollmentWindow("alex", principal.deviceId);
       const fresh = (await actions.passkeyRegisterBegin(principal, {})) as { challenge: string };
       const reg = buildRegistrationPayload(key1, fresh.challenge);
@@ -531,9 +204,19 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     test("a plan approved from the phone's plan screen: the terms it showed are the plan it seals, and changed terms are refused", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
-      const { digest } = createTaskWithScope("t-approve-terms");
+      const { scopeDigest: digest, taskRef } = createTaskWithScope("t-approve-terms");
+      const route = store.routeAuthorityFor(taskRef, "planner");
+      if (!route?.ok) throw new Error("planner route unavailable");
+      const planner = store.startRun({ taskRef, role: "planner", runner: "fixture", leaseId: "plan", branch: "work", worktree: REPO, now,
+        route: route.stamp });
+      storeEvidence(store, evidenceRoot, planner, "plan", "plan.md", Buffer.from("First plan"), "planner", now);
+      store.finishRun(planner, { outcome: "built", now });
+      const fingerprint = () => planApprovalFor(store, evidenceRoot, "t-approve-terms", now)!.digest;
+      for (const key of ["stale", "rule-off"]) {
+        store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${key}:${taskRef}`, reason: "Approve the changed plan.", until: null }, now);
+      }
       const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
-      const shown = approvalSummaryFor(store, "t-approve-terms", now)!.key;
+      const shown = fingerprint();
       expect(shown).not.toBe(digest);
 
       await expect(actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: "0".repeat(32) })).rejects.toMatchObject({ code: "refused" });
@@ -542,16 +225,30 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const send = (seen: string) => actions.taskApprove(principal, {
         task: "t-approve-terms", digest: seen, challenge: asked.challenge, idempotencyKey: randomUUID(), assertion,
       });
+      storeEvidence(store, evidenceRoot, planner, "plan", "plan-edit.md", Buffer.from("Changed plan"), "operator", now);
+      await expect(actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: shown }))
+        .rejects.toMatchObject({ code: "refused", message: expect.stringContaining("plan changed") });
+      await expect(send(shown)).rejects.toMatchObject({ code: "refused", message: expect.stringContaining("plan changed") });
+      expect(approvalOf(store.getScope("t-approve-terms")).approved).toBe(false);
       await expect(send("0".repeat(32))).rejects.toBeTruthy();
       expect(approvalOf(store.getScope("t-approve-terms")).approved).toBe(false);
-      expect(await send(shown)).toMatchObject({ ok: true, approved: true, digest });
+      expect(store.activeHolds(taskRef, now)).toHaveLength(2);
+      const edited = fingerprint();
+      expect(edited).not.toBe(shown);
+      await expect(send(edited)).rejects.toMatchObject({ code: "refused" });
+      await expect(send(digest)).rejects.toMatchObject({ code: "refused" });
+      expect(store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ?").all("t-approve-terms", APPROVAL_PROOF)).toHaveLength(0);
+      const fresh = await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: edited }) as { challenge: string };
+      expect(await actions.taskApprove(principal, { task: "t-approve-terms", digest: edited, challenge: fresh.challenge,
+        idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, fresh.challenge, userHandle) })).toMatchObject({ ok: true, approved: true, digest });
+      expect(store.activeHolds(taskRef, now)).toEqual([]);
       expect(personApprovalOf(store, "t-approve-terms")).toMatchObject({ ok: true, by: "alex", method: "passkey" });
     });
 
     test("task.approve verifies passkey inside transaction, writes honest ADR 0005 APPROVAL_PROOF, blocks replay & revoked cred", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);
-      const { digest } = createTaskWithScope("t-approve-1");
+      const { digest, scopeDigest } = createTaskWithScope("t-approve-1");
       const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
 
       const ch = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-1", digest })) as {
@@ -581,9 +278,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         .get("t-approve-1", APPROVAL_PROOF) as { outcome: string; detail: string } | undefined;
       expect(proofRow?.outcome).toBe("passkey");
       const detail = JSON.parse(proofRow!.detail) as { dev: string; verb: string; digest: string };
-      expect(detail).toMatchObject({ dev: principal.deviceId, verb: "approve", digest });
+      expect(detail).toMatchObject({ dev: principal.deviceId, verb: "approve", digest: scopeDigest });
       expect(proofRow!.detail.toLowerCase()).not.toContain("face id");
-      expect(proofDetailOf(proofRow!.detail)).toEqual({ at: now.toISOString(), digest });
+      expect(proofDetailOf(proofRow!.detail)).toEqual({ at: now.toISOString(), digest: scopeDigest });
 
       // A second, independently issued challenge can't repeat the first approval or attach another note.
       await expect(actions.taskApprove(principal, {
@@ -1020,7 +717,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(r1.freshUntil).toBe(new Date(T0.getTime() + 15 * 60_000).toISOString());
 
       // 2. Routine second approve 5 minutes later uses fresh session without WebAuthn prompt.
-      now = new Date(T0.getTime() + 5 * 60_000);
+      setNow(new Date(T0.getTime() + 5 * 60_000));
       const { digest: d2 } = createTaskWithScope("t-win-2");
       const ch2 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-2", digest: d2 })) as {
         freshApproved: boolean;
@@ -1042,7 +739,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const freshDetail = JSON.parse(freshProof.detail) as { provedAt: string; dev: string };
       expect(freshDetail.provedAt).toBe(T0.toISOString());
       expect(freshDetail.dev).toBe(principal.deviceId);
-      expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: d2 });
+      expect(proofDetailOf(freshProof.detail)).toEqual({ at: now.toISOString(), digest: store.getScope("t-win-2")!.digest });
 
       // 3. Clean accept (publish: false) works under fresh session; publish: true refuses fresh session!
       const { runId: accRunId, receiptDigest: accDigest } = seedReviewableResult("t-win-accept");
@@ -1090,7 +787,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(landCh.freshApproved).toBe(false);
 
       // 5. Window is FIXED (never extended by use): advancing past T0 + 15 min expires it.
-      now = new Date(T0.getTime() + 16 * 60_000);
+      setNow(new Date(T0.getTime() + 16 * 60_000));
       const { digest: d3 } = createTaskWithScope("t-win-3");
       const ch3 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-3", digest: d3 })) as { freshApproved: boolean };
       expect(ch3.freshApproved).toBe(false);
@@ -1111,7 +808,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         idempotencyKey: randomUUID(),
         assertion: buildAssertionPayload(key, ch3Live.challenge, userHandle),
       });
-      now = new Date(now.getTime() + 45 * 60_000); // 45 min into 60-min window -> still unlocked!
+      setNow(new Date(now.getTime() + 45 * 60_000)); // 45 min into 60-min window -> still unlocked!
       const status60 = (await actions.passkeyStatus(principal)) as { windowMinutes: number; freshUntil: string | null };
       expect(status60.windowMinutes).toBe(60);
       expect(status60.freshUntil).not.toBeNull();
@@ -1219,7 +916,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       const { digest } = createTaskWithScope("t-c4-live");
       expect((await liveApprove("t-c4-live", digest, key)).approved).toBe(true);
       expect(scopeApprovedForDispatch(store, refOf("t-c4-live"), now)).toBe(true);
-      now = new Date(T0.getTime() + 60_000);
+      setNow(new Date(T0.getTime() + 60_000));
       const { digest: d2 } = createTaskWithScope("t-c4-window");
       expect(await actions.taskApprove(principal, { task: "t-c4-window", digest: d2, idempotencyKey: randomUUID(), useFreshSession: true })).toMatchObject({ approved: true });
       expect(personApprovalOf(store, "t-c4-window")).toMatchObject({ ok: true, method: "passkey-fresh" });
@@ -1227,7 +924,8 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       for (const [task, d] of [["t-c4-live", digest], ["t-c4-window", d2]] as const) {
         const row = store.handle.prepare("SELECT detail FROM action_ledger WHERE task_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(task, APPROVAL_PROOF) as { detail: string };
         expect(row.detail.length).toBeLessThan(300);
-        expect(proofDetailOf(row.detail)?.digest).toBe(d);
+        expect(proofDetailOf(row.detail)?.digest).toBe(store.getScope(task)!.digest);
+        expect(d).not.toBe(store.getScope(task)!.digest);
       }
       // The longest detail this build writes (window proof, 64-hex digest, long credential id), through recordAction.
       const detail = passkeyProofDetail({ at: now, provedAtMs: T0.getTime(), generation: 123456, digest: "f".repeat(64), verb: "approve", credentialId: "c".repeat(1024), pairedDeviceId: DEVICE_1, be: true, bs: true });
@@ -1255,7 +953,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       await actions.taskAccept(principal, { task: "t-c8", runId, receiptDigest, challenge: acceptCh.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, acceptCh.challenge, userHandle()) });
       // Writing the landing commit takes longer than the challenge lives.
       const slowGit: typeof execRun = async (file, args, options) => {
-        if (args.includes("hash-object")) now = new Date(now.getTime() + 125_000);
+        if (args.includes("hash-object")) setNow(new Date(now.getTime() + 125_000));
         return execRun(file, args, options);
       };
       const slow = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", git: slowGit });
@@ -1450,356 +1148,6 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
     });
   });
 
-  // Finishing from the phone (Open pull request, Land, Merge): the challenge carries the terms the phone shows, read with
-  // the binding; a target that moved on is refused as `changed` and nothing happens; the approvals window never covers
-  // these acts; a viewer or a removed phone gets nothing.
-  describe("Finish from the phone: Open pull request, Land, Merge", () => {
-    const userHandle = () => derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
-    const gh = (headSha: string, merges: string[]): PublishExec => async (_cmd, args) => {
-      const joined = args.join(" ");
-      if (joined.includes("pr merge")) { merges.push(joined); return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
-      return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: "main",
-        url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merges.length > 0 ? { oid: "c".repeat(40) } : null,
-        statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
-    };
-    async function accepted(taskId: string, key: SimulatedPasskey): Promise<{ runId: number; headSha: string }> {
-      const { runId, receiptDigest, headSha } = seedReviewableResult(taskId);
-      const ch = (await actions.approvalChallenge(principal, { verb: "accept", task: taskId, runId, receiptDigest, forceFresh: true })) as { challenge: string };
-      await actions.taskAccept(principal, { task: taskId, runId, receiptDigest, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) });
-      await actions.passkeyLock(principal);
-      return { runId, headSha };
-    }
-    const mainHead = () => execFileSync("git", ["-C", REPO, "rev-parse", "main"]).toString("utf8").trim();
-
-    test("a session confirms ordinary landing, undo, merge and publication only on the reviewed terms", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const task = "session-land";
-      const land = await accepted(task, key);
-      const unlock = await actions.approvalChallenge(principal, { verb: "unlock", coverage: 1 }) as { challenge: string };
-      await actions.passkeyUnlock(principal, { coverage: 1, challenge: unlock.challenge, assertion: buildAssertionPayload(key, unlock.challenge, userHandle()) });
-      const proof = (challenge: string) => ({ challenge, useFreshSession: true, idempotencyKey: randomUUID() });
-      const restricted = async (taskId: string, run: number, act: () => unknown) => {
-        const protect = (protectProject: boolean) => store.setApprovalRules(REPO, { notRequester: false, protectProject, protectedPaths: [] }, "alex", now);
-        protect(true);
-        await expect(act()).rejects.toThrow();
-        protect(false);
-        const terms = JSON.stringify({ version: 1, purpose: "release-check", repo: REPO, packageVersion: "1.0.0",
-          branch: "release-1", pr: 42, base: "main", approvedSha: "a".repeat(40), approvedTree: "b".repeat(40),
-          grant: { id: 1, digest: "grant" }, access: "sandboxed" });
-        const change = store.handle.prepare("UPDATE task_scope SET release_check_json=? WHERE task_id=?");
-        change.run(terms, taskId);
-        expect(store.getScope(taskId)?.releaseCheck?.purpose).toBe("release-check");
-        await expect(act()).rejects.toThrow();
-        change.run(null, taskId);
-        const prior = store.proofAcceptance(run);
-        store.acceptProof(run, "alex", "Exception", now);
-        await expect(act()).rejects.toThrow();
-        if (prior) store.acceptProof(run, prior.approver, prior.note, new Date(prior.acceptedAt));
-        else store.handle.prepare("DELETE FROM proof_acceptance WHERE run=?").run(run);
-      };
-      const before = mainHead();
-      execFileSync("git", ["-C", REPO, "checkout", "-q", "-b", "elsewhere"]);
-      for (const undo of [false, true]) {
-        const ch = await actions.approvalChallenge(principal, { verb: "land", task, undo, into: "main" }) as { challenge: string; binding: { planKey: string } };
-        expect(ch).toMatchObject({ sessionEligible: true });
-        const act = () => actions.taskLand(principal, { task, undo, into: "main", key: ch.binding.planKey, ...proof(ch.challenge) });
-        await restricted(task, land.runId, act);
-        expect(await act()).toMatchObject({ landed: true });
-      }
-      expect(execFileSync("git", ["-C", REPO, "diff", before, "main"]).length).toBe(0);
-      execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);
-      const { runId, headSha } = seedReviewableResult("session-ship");
-      seedPullRequest("session-ship", runId, headSha);
-      const merges: string[] = [];
-      let moved = "";
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: async (cmd, args, opts) => {
-        const result = await gh(headSha, merges)(cmd, args, opts);
-        if (moved && result.stdout) result.stdout = JSON.stringify({ ...JSON.parse(result.stdout), [moved]: "a".repeat(40) });
-        return result;
-      } });
-      const merge = async (anyway = false) => {
-        const ch = await ship.approvalChallenge(principal, { verb: "ship", runId, anyway }) as { challenge: string };
-        return () => ship.taskShip(principal, { runId, anyway, ...proof(ch.challenge) });
-      };
-      await expect((await merge(true))()).rejects.toThrow();
-      const act = await merge();
-      await restricted("session-ship", runId, act);
-      for (moved of ["baseRefName", "headRefOid"]) await expect(act()).rejects.toThrow();
-      moved = "";
-      expect(merges).toHaveLength(0);
-      expect(await act()).toMatchObject({ shipped: true });
-      expect(merges).toHaveLength(1);
-      const pub = { task: "session-publish", ...seedReviewableResult("session-publish"), publish: true };
-      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main",
-        capabilities: ["push-branch", "open-pr"], selector: "all", draft: false, grantedBy: "alex", merge: false, mergeMethod: "squash", mergeDeleteBranch: true, publishOn: "complete" }, now);
-      const ch = await actions.approvalChallenge(principal, { verb: "accept", ...pub }) as { challenge: string };
-      const publish = () => actions.taskAccept(principal, { ...pub, ...proof(ch.challenge) });
-      await restricted(pub.task, pub.runId, publish);
-      expect(store.publicationForRun(pub.runId)).toBeNull();
-      expect(await publish()).toMatchObject({ published: true });
-    });
-
-    test("a land challenge carries the console's landing lines with its binding; a plan that moved on is refused as changed and lands nothing", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      await accepted("t-fin-land", key);
-      const ch = (await actions.approvalChallenge(principal, { verb: "land", task: "t-fin-land" })) as {
-        challenge: string; binding: { planKey: string; into: string | null; undo: boolean }; freshApproved: boolean;
-        terms: { kind: string; title: string; branch: string; commit: string | null; onto: string; checks: string; lines: string[] } };
-      expect(ch.freshApproved).toBe(false);
-      expect(ch.terms).toMatchObject({ kind: "land", title: "Land on main", branch: "main", onto: mainHead(), checks: "passed", handoff: true });
-      expect(ch.terms.commit).toMatch(/^[0-9a-f]{40}$/);
-      expect(ch.terms.lines[0]).toMatch(/^Lands 1 commit on main: src\/auth\.ts/);
-      // The project's checks change after the phone read the plan: its key no longer matches.
-      store.setVerifyCommand({ repo: quickVerifyKey(REPO), command: "quick-check", timeoutMs: 5_000, approvedBy: "alex" }, now);
-      const before = mainHead();
-      await expect(actions.taskLand(principal, { task: "t-fin-land", key: ch.binding.planKey, challenge: ch.challenge, idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, ch.challenge, userHandle()) })).rejects.toMatchObject({ code: "changed" });
-      expect(mainHead()).toBe(before);
-      expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
-      // A new look binds the new plan, and that one lands.
-      const again = (await actions.approvalChallenge(principal, { verb: "land", task: "t-fin-land" })) as { challenge: string; binding: { planKey: string } };
-      expect(again.binding.planKey).not.toBe(ch.binding.planKey);
-      // The project folder has main checked out, so the landing commit is kept for the person to bring in (handoff).
-      expect(await actions.taskLand(principal, { task: "t-fin-land", key: again.binding.planKey, challenge: again.challenge, idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, again.challenge, userHandle()) })).toMatchObject({ ok: true, landed: true, branch: "main", mode: "handoff" });
-      expect(getPasskeyChallenge(store.handle, again.challenge)?.consumedAt).not.toBeNull();
-    });
-
-    test("a merge challenge carries the bound pull request, head and method; a method that changed is refused as changed and merges nothing", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, headSha } = seedReviewableResult("t-fin-ship");
-      seedPullRequest("t-fin-ship", runId, headSha);
-      const merges: string[] = [];
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: gh(headSha, merges) });
-      const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; freshApproved: boolean;
-        terms: { kind: string; title: string; pr: number; head: string; method: string; base: string | null; lines: string[] } };
-      expect(ch.freshApproved).toBe(false);
-      expect(ch.terms).toMatchObject({ kind: "merge", title: "Merge pull request #42", pr: 42, head: headSha, method: "squash", base: "main",
-        lines: ["Squash-merges PR #42 into main and deletes its branch."] });
-      // The project's merge method changes after the phone read it: the signed method is no longer the one that would run.
-      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"],
-        selector: "ours", draft: false, grantedBy: "alex", merge: true, mergeMethod: "merge", mergeDeleteBranch: false }, now);
-      await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
-        .rejects.toMatchObject({ code: "changed" });
-      expect(merges).toEqual([]);
-      expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
-    });
-
-    test("Codex R1 #1: a publish binds where it opens; a destination changed after the challenge is refused as changed, publishes nothing, consumes nothing", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, receiptDigest } = seedReviewableResult("t-fin-pub");
-      const grant = (base: string, githubRepo = "ap9000/toolroll") => store.savePublicationGrant({ repo: REPO, githubRepo, remote: "origin", headPrefix: "toolroll/", base,
-        capabilities: ["push-branch", "open-pr"], selector: "all", draft: false, grantedBy: "alex", merge: false, mergeMethod: "squash", mergeDeleteBranch: true, publishOn: "complete" }, now);
-      grant("main");
-      const ch = (await actions.approvalChallenge(principal, { verb: "accept", task: "t-fin-pub", runId, receiptDigest, publish: true, forceFresh: true })) as {
-        challenge: string; binding: { destination: { githubRepo: string; base: string; remote: string } | null }; terms: { target: string; lines: string[] } };
-      expect(ch.binding.destination).toMatchObject({ githubRepo: "ap9000/toolroll", remote: "origin", base: "main" });
-      expect(ch.terms.target).toBe("ap9000/toolroll into main");
-      for (const moved of [() => grant("release"), () => grant("main", "someone-else/toolroll")]) {
-        moved();
-        await expect(actions.taskAccept(principal, { task: "t-fin-pub", runId, receiptDigest, publish: true, challenge: ch.challenge, idempotencyKey: randomUUID(),
-          assertion: buildAssertionPayload(key, ch.challenge, userHandle()) })).rejects.toMatchObject({ code: "changed" });
-        expect(store.publicationForRun(runId)).toBeNull();
-        expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
-        expect(assignmentOf(store, "t-fin-pub", now, { principal: "operator", repos: [REPO] }, evidenceRoot)?.state).toBe("ready-to-check");
-      }
-      // The same destination as shown publishes there.
-      grant("main");
-      const again = (await actions.approvalChallenge(principal, { verb: "accept", task: "t-fin-pub", runId, receiptDigest, publish: true, forceFresh: true })) as { challenge: string };
-      expect(await actions.taskAccept(principal, { task: "t-fin-pub", runId, receiptDigest, publish: true, challenge: again.challenge, idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, again.challenge, userHandle()) })).toMatchObject({ accepted: true, published: true });
-      expect(store.publicationForRun(runId)).toMatchObject({ githubRepo: "ap9000/toolroll", base: "main" });
-    });
-
-    test("Codex R1 #2: a merge binds the pull request's base as GitHub reads it; a base retargeted after the challenge is refused as changed and merges nothing", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, headSha } = seedReviewableResult("t-fin-base");
-      seedPullRequest("t-fin-base", runId, headSha);
-      let base = "develop";
-      const merges: string[] = [];
-      const exec: PublishExec = async (_cmd, args) => {
-        const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merges.push(joined); return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
-        return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: merges.length > 0 ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: base,
-          url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merges.length > 0 ? { oid: "c".repeat(40) } : null,
-          statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
-      };
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: exec });
-      // The base shown and signed is GitHub's (develop), not the one recorded when the pull request opened (main).
-      const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; binding: { base: string; githubRepo: string }; terms: { base: string; lines: string[] } };
-      expect(ch.binding).toMatchObject({ base: "develop", githubRepo: "ap9000/toolroll" });
-      expect(ch.terms.base).toBe("develop");
-      expect(ch.terms.lines).toEqual(["Squash-merges PR #42 into develop and deletes its branch."]);
-      // Retargeted on GitHub after the person looked: refused as a change, nothing merges, nothing is consumed.
-      base = "main";
-      await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
-        .rejects.toMatchObject({ code: "changed" });
-      expect(merges).toEqual([]);
-      expect(getPasskeyChallenge(store.handle, ch.challenge)?.consumedAt).toBeNull();
-      // Read again, the new base is what is signed, and it merges.
-      const again = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string; binding: { base: string } };
-      expect(again.binding.base).toBe("main");
-      expect(await ship.taskShip(principal, { runId, challenge: again.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, again.challenge, userHandle()) }))
-        .toMatchObject({ shipped: true });
-      expect(merges).toHaveLength(1);
-      expect(merges[0]).toContain(`--match-head-commit ${headSha}`);
-    });
-
-    test("Codex R1 #2: a base GitHub changed between its fresh read and the merge is reported as merged elsewhere, never as this merge", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, headSha } = seedReviewableResult("t-fin-race");
-      seedPullRequest("t-fin-race", runId, headSha);
-      let merged = false;
-      const exec: PublishExec = async (_cmd, args) => {
-        const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merged = true; return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
-        return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: merged ? "MERGED" : "OPEN", isDraft: false, headRefOid: headSha, baseRefName: merged ? "release" : "main",
-          url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: merged ? { oid: "c".repeat(40) } : null,
-          statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
-      };
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: exec });
-      const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string };
-      await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
-        .rejects.toMatchObject({ code: "merged_elsewhere", message: expect.stringContaining("It merged into release, not main") });
-      // Codex R2 C: kept on the task as a merge that happened and needs a person, never as this merge.
-      expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ?").get(runId, MERGED_ELSEWHERE_ACTION)).toEqual({ outcome: "needs-person" });
-      expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "failed", label: "Merged into another branch", mergeCommit: null, canMerge: false });
-    });
-
-    test("Codex R2 A: Merge from the phone is off: the challenge and the merge are refused before anything reaches GitHub", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, headSha } = seedReviewableResult("t-fin-off");
-      seedPullRequest("t-fin-off", runId, headSha);
-      const calls: string[] = [];
-      const exec: PublishExec = async (_cmd, args) => { calls.push(args.join(" ")); return { timedOut: false, notFound: false, code: 0, stdout: "{}", stderr: "" }; };
-      const off = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", publishExec: exec });
-      await expect(off.approvalChallenge(principal, { verb: "ship", runId })).rejects.toMatchObject({ code: "refused", message: PHONE_MERGE_OFF });
-      await expect(off.taskShip(principal, { runId, challenge: "x", idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, "x", userHandle()) }))
-        .rejects.toMatchObject({ code: "refused", message: PHONE_MERGE_OFF });
-      expect(calls).toEqual([]);
-      expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE run_id = ? AND action = ?").get(runId, MERGE_PROVED_ACTION)).toEqual({ n: 0 });
-    });
-
-    test("Codex R2 B: a pull request retargeted and merged by someone else after the challenge is never reported or recorded as this merge", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, headSha } = seedReviewableResult("t-fin-taken");
-      seedPullRequest("t-fin-taken", runId, headSha);
-      let view = { state: "OPEN", base: "main", head: headSha };
-      const merges: string[] = [];
-      const exec: PublishExec = async (_cmd, args) => {
-        const joined = args.join(" ");
-        if (joined.includes("pr merge")) { merges.push(joined); return { timedOut: false, notFound: false, code: 0, stdout: "", stderr: "" }; }
-        return { timedOut: false, notFound: false, code: 0, stdout: JSON.stringify({ state: view.state, isDraft: false, headRefOid: view.head, baseRefName: view.base,
-          url: "https://github.com/ap9000/toolroll/pull/42", mergeCommit: view.state === "MERGED" ? { oid: "d".repeat(40) } : null,
-          statusCheckRollup: [{ status: "COMPLETED", conclusion: "SUCCESS" }] }), stderr: "" };
-      };
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: exec });
-      for (const [taken, words] of [[{ state: "MERGED", base: "release", head: headSha }, "It merged into release, not main"],
-        [{ state: "MERGED", base: "main", head: "e".repeat(40) }, "It merged at eeeeeee, not the approved"]] as const) {
-        view = { state: "OPEN", base: "main", head: headSha };
-        const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string };
-        view = { ...taken };
-        await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
-          .rejects.toMatchObject({ code: "merged_elsewhere", message: expect.stringContaining(words) });
-        expect(merges).toEqual([]);
-        expect(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE run_id = ? AND action = ?").get(runId, MERGED_ACTION)).toEqual({ n: 0 });
-        expect(pullRequestViewOf(store, runId)).toMatchObject({ state: "failed", label: "Merged into another branch", mergeCommit: null });
-      }
-    });
-
-    test("an open approvals window never covers a landing, a merge or a publish, even for routine work", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      await accepted("t-fin-lease-land", key);
-      const unlockCh = (await actions.approvalChallenge(principal, { verb: "unlock" })) as { challenge: string };
-      expect(await actions.passkeyUnlock(principal, { challenge: unlockCh.challenge, assertion: buildAssertionPayload(key, unlockCh.challenge, userHandle()) })).toMatchObject({ unlocked: true });
-      const landCh = (await actions.approvalChallenge(principal, { verb: "land", task: "t-fin-lease-land" })) as { challenge: string; freshApproved: boolean; binding: { planKey: string } };
-      expect(landCh).toMatchObject({ freshApproved: false });
-      expect(landCh.challenge).not.toBe("");
-      const before = mainHead();
-      await expect(actions.taskLand(principal, { task: "t-fin-lease-land", key: landCh.binding.planKey, idempotencyKey: randomUUID(), useFreshSession: true }))
-        .rejects.toMatchObject({ code: "invalid_params" });
-      expect(mainHead()).toBe(before);
-      expect(landingOf(store, "t-fin-lease-land")).toBeNull();
-
-      const { runId: shipRun, headSha } = seedReviewableResult("t-fin-lease-ship");
-      seedPullRequest("t-fin-lease-ship", shipRun, headSha);
-      const merges: string[] = [];
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: gh(headSha, merges) });
-      const shipCh = (await ship.approvalChallenge(principal, { verb: "ship", runId: shipRun })) as { challenge: string; freshApproved: boolean };
-      expect(shipCh).toMatchObject({ freshApproved: false });
-      expect(shipCh.challenge).not.toBe("");
-      await expect(ship.taskShip(principal, { runId: shipRun, idempotencyKey: randomUUID(), useFreshSession: true })).rejects.toMatchObject({ code: "invalid_params" });
-      expect(merges).toEqual([]);
-      const { runId, receiptDigest } = seedReviewableResult("t-fin-lease-pub");
-      await expect(ship.taskAccept(principal, { task: "t-fin-lease-pub", runId, receiptDigest, publish: true, idempotencyKey: randomUUID(), useFreshSession: true }))
-        .rejects.toMatchObject({ code: "passkey_step_up_required" });
-    });
-
-    test("a viewer's phone and a removed phone can't land or merge, or even read the terms", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const { runId, headSha } = seedReviewableResult("t-fin-who");
-      seedPullRequest("t-fin-who", runId, headSha);
-      const merges: string[] = [];
-      const ship = createCompanionActions({ runtime, workspaceLabel: () => "Studio Mac", phoneMerge: true, publishExec: gh(headSha, merges) });
-      expect(addApprover(store, "vic", now, { name: "alex", token: alexToken }).ok).toBe(true);
-      store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = ?").run("vic");
-      const viewer = pairDevice(DEVICE_2, "vic");
-      await expect(ship.approvalChallenge(viewer, { verb: "ship", runId })).rejects.toMatchObject({ code: "refused" });
-      await expect(ship.approvalChallenge(viewer, { verb: "land", task: "t-fin-who" })).rejects.toMatchObject({ code: "refused" });
-      await expect(ship.taskShip(viewer, { runId, challenge: "x", idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, "x", userHandle()) }))
-        .rejects.toMatchObject({ code: "refused" });
-      // The approver's own challenge, then the phone is removed before the passkey is used: nothing merges.
-      const ch = (await ship.approvalChallenge(principal, { verb: "ship", runId })) as { challenge: string };
-      expect(revokePairedDeviceRecord(store.handle, DEVICE_1, now, "removed")).toBe(true);
-      await expect(ship.taskShip(principal, { runId, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) }))
-        .rejects.toMatchObject({ code: "standing_revoked" });
-      await expect(ship.approvalChallenge(principal, { verb: "land", task: "t-fin-who" })).rejects.toMatchObject({ code: "standing_revoked" });
-      expect(merges).toEqual([]);
-    });
-
-    test("the finishing step the phone reads: Accept and open a pull request, Open pull request, Merge, Land and Undo", async () => {
-      const key = createSimulatedPasskey();
-      await enrollKey(key);
-      const read = (taskId: string, viewer = "alex") => phoneFinishOf(store, store.taskFamilyOf(taskId, null, true)!, viewer,
-        { now, access: { principal: "operator", repos: [REPO], includeUnplaced: false, viewer: null }, evidenceRoot, git: (cwd, args) => {
-          try { return execFileSync("git", ["-C", cwd, ...args]).toString("utf8").trim(); } catch { return null; }
-        } });
-      // A project without pull requests: Land once accepted, then Undo.
-      await accepted("t-fin-read-land", key);
-      expect(read("t-fin-read-land")).toMatchObject({ step: "land", canLand: true, canUndo: false, landed: null, canAct: true });
-      // The folder stands on another branch, so main itself moves (no handoff), and Undo is offered.
-      const base = mainHead();
-      execFileSync("git", ["-C", REPO, "checkout", "-q", "-b", "elsewhere"]);
-      const ch = (await actions.approvalChallenge(principal, { verb: "land", task: "t-fin-read-land", into: "main" })) as { challenge: string; binding: { planKey: string } };
-      expect(await actions.taskLand(principal, { task: "t-fin-read-land", key: ch.binding.planKey, into: "main", challenge: ch.challenge, idempotencyKey: randomUUID(),
-        assertion: buildAssertionPayload(key, ch.challenge, userHandle()) })).toMatchObject({ landed: true, mode: "ref" });
-      expect(read("t-fin-read-land")).toMatchObject({ step: "land", branch: "main", canLand: false, canUndo: true });
-      // Back to the start, for the next result.
-      execFileSync("git", ["-C", REPO, "update-ref", "refs/heads/main", base]);
-      execFileSync("git", ["-C", REPO, "checkout", "-q", "main"]);
-      const { runId, headSha } = seedReviewableResult("t-fin-read-pr");
-      // With pull requests: a waiting result offers Accept and open one; a result with one offers Merge (not to a viewer).
-      store.savePublicationGrant({ repo: REPO, githubRepo: "ap9000/toolroll", remote: "origin", headPrefix: "toolroll/", base: "main", capabilities: ["push-branch", "open-pr"],
-        selector: "all", draft: false, grantedBy: "alex", merge: false, mergeMethod: "squash", mergeDeleteBranch: true, publishOn: "complete" }, now);
-      expect(read("t-fin-read-pr")).toMatchObject({ step: "open-pr", accepted: false, run: runId, target: "ap9000/toolroll into main" });
-      seedPullRequest("t-fin-read-pr", runId, headSha);
-      store.handle.prepare("UPDATE publication SET last_check_state = 'passing' WHERE run = ?").run(runId);
-      expect(read("t-fin-read-pr")).toMatchObject({ step: "merge", pr: 42, state: "ready", canMerge: true, method: "squash" });
-      expect(addApprover(store, "vic", now, { name: "alex", token: alexToken }).ok).toBe(true);
-      store.handle.prepare("UPDATE approver SET role = 'viewer' WHERE name = ?").run("vic");
-      expect(read("t-fin-read-pr", "vic")).toMatchObject({ step: "merge", canMerge: false, canAct: false });
-    });
-  });
 
   // Pairing and passkey setup in one motion: the approver's "Codes match" on the Mac opens setup for the phone just paired
   // (settings-phone.ts confirm → phone-engine-api.ts openPasskeySetupForPairedPhone), under the same ADR 0005 rules.
@@ -1827,7 +1175,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       // The challenge keeps its 120 s TTL and single use under this window.
       const key = createSimulatedPasskey("cred-pair");
       const stale = (await actions.passkeyRegisterBegin(principal, {})) as { challenge: string };
-      now = new Date(T0.getTime() + 125_000);
+      setNow(new Date(T0.getTime() + 125_000));
       await expect(actions.passkeyRegisterFinish(principal, { challenge: stale.challenge, ...buildRegistrationPayload(key, stale.challenge) }))
         .rejects.toMatchObject({ code: "passkey_failed" });
       // A forged origin is still refused.
@@ -1893,7 +1241,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
       // The window's own span: it ends after 5 minutes.
       openPasskeySetupForPairedPhone(service(), store, "alex", generation("alex"), DEVICE_1);
-      now = new Date(T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS + 1);
+      setNow(new Date(T0.getTime() + PASSKEY_ENROLLMENT_WINDOW_MS + 1));
       expect(await status(principal)).toMatchObject({ enrollmentOpen: false });
     });
   });

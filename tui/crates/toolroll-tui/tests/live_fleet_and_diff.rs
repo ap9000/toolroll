@@ -128,6 +128,33 @@ fn live_diff_fetches_live_worktree_shows_indicator_and_falls_back_on_error() {
 }
 
 #[test]
+fn live_text_keeps_its_author_in_the_transcript_and_helper_strip() {
+    let mut t = toolroll_tui::app::Transcript::default();
+    let mut records: Vec<serde_json::Value> =
+        serde_json::from_str(include_str!("../../../../test/fixtures/live-words.json")).unwrap();
+    t.main = records.iter().cloned().map(parse).collect();
+    let shown = toolroll_tui::transcript::lines(&t, 80, 0)
+        .into_iter()
+        .map(|line| line.to_string())
+        .collect::<Vec<_>>();
+    for line in [
+        "Reading the tests",
+        "Toolroll · Part 4 of 14",
+        "Reviewer · Part 4 of 14",
+        "Reviewer · Checking totals",
+    ] {
+        assert!(shown.iter().any(|s| s.contains(line)));
+    }
+    let mut reviewer = records.pop().unwrap();
+    reviewer["s"] = json!(1);
+    t.sub.push(parse(reviewer));
+    assert_eq!(
+        subagent_summary(&t),
+        Some((1, "Reviewer · Checking totals".to_string()))
+    );
+}
+
+#[test]
 fn unfocused_split_pane_tracks_and_renders_subagent_activity() {
     let mut app = on("t-done");
     // Open side-by-side split view; t-live becomes the unfocused watched pane in slot 1.

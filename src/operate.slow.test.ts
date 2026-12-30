@@ -15,7 +15,7 @@ import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { runOperate, EXIT, COMMANDS } from "./operate.js";
-import { termsArgs } from "../test/approval-terms.js";
+import { stagePlanEdit, termsArgs } from "../test/approval-terms.js";
 
 
 /** The exact route authority a fixture PRESENTS at admission (v48 authority repair): the
@@ -1280,7 +1280,19 @@ describe("task repair: the first CLI road to a revision (v40, evidence-review-v1
 
   test("--yes with credentials approves the draft", async () => {
     const { runId, draftId, token } = await seedDraftedRepair();
-    const code = await run(["task", "repair", String(runId), "--yes", "--as", "alex", "--token", token, "--json"]);
+    const approve = (terms: string[]) => run(["task", "repair", String(runId), "--yes", "--as", "alex", "--token", token, "--json", ...terms]);
+    const store = openStore(db);
+    try {
+      const apply = stagePlanEdit(store, join(dir, "evidence"), draftId, T0);
+      await run(["task", "repair", String(runId), "--json"]);
+      const prior = String(payload().terms);
+      apply();
+      expect(await approve(["--terms", prior])).toBe(EXIT.refused);
+      expect(await approve([])).toBe(EXIT.refused);
+      expect(store.getScope(draftId)?.approvedAt).toBeNull();
+    } finally { store.close(); }
+    await run(["task", "repair", String(runId), "--json"]);
+    const code = await approve(["--terms", String(payload().terms)]);
     expect(code).toBe(EXIT.ok);
     expect(payload()).toMatchObject({ run: runId, draft: draftId, approvedBy: "alex" });
 
@@ -2082,12 +2094,20 @@ describe("explainable phase routing from the command line (v47)", () => {
     // The approval summary says the risky size in its Agent row (the route's own words stay on `task route`).
     expect(text()).toMatch(/^ {2}Agent {8}.*\(risky change: strongest agents plan and build\)$/m);
     const store = openStore(db);
-    try { store.setPlanState(store.refFor("built-in", "payouts").id, "drafted"); }
+    try {
+      stagePlanEdit(store, join(dirname(db), "evidence"), "payouts", T0);
+      store.setPlanState(store.refFor("built-in", "payouts").id, "drafted");
+    }
     finally { store.close(); }
     await run(["task", "approve", "payouts"]);
     expect(text()).toMatch(/^ {2}Agent {8}.*\(risky change: strongest agents plan and build\)$/m);
     await run(["task", "show", "payouts", "--json"]);
     expect(payload().route).toMatchObject({ risk: "routine", riskTitle: "Risky", size: { risky: true } });
+    const again = () => run(["task", "plan", "payouts", "--as", "alex", "--token", token, "--json"]);
+    expect(await again()).toBe(EXIT.refused);
+    rmSync(join(dirname(db), "evidence"), { recursive: true });
+    expect(await again()).toBe(EXIT.ok);
+    expect(await again()).toBe(EXIT.refused);
   });
 
   test("task route shows one projection with reasons; --size and per-phase overrides are approver-only, recorded, and stale a sealed approval", async () => {

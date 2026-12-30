@@ -410,7 +410,7 @@ describe("Settings → Project → Live view", () => {
   const send = async (cookie: string, fields: Record<string, string>) => post(cookie, { ...(await form(cookie, fields["repo"]!)), ...fields });
 
   test("showing commands takes the approver's password, hiding them is one step; each is a ledger line the next run reads", async () => {
-    const { liveCommandsShown, liveLogContext } = await import("./live-detail.js");
+    const { liveCommandsShown } = await import("./live-detail.js"), { liveLogContext } = await import("./live-log-context.js");
     const cookie = await login("alex", alexToken);
     expect(liveCommandsShown(store, repoA)).toBe(false);
     expect((await send(cookie, { repo: repoA, act: "on", password: "wrong" })).location).toContain("problem=Enter your Toolroll password");
