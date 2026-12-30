@@ -1330,7 +1330,8 @@ final class CompanionJourneyUITests: JourneyCase {
         sendDirectJourney("/secret " + typed)
         let name = app.textFields["Name the secret"]
         XCTAssertTrue(name.waitForExistence(timeout: 30))
-        XCTAssertFalse(message.value as? String == "/secret", "The command leaves the box once its card is there")
+        let emptied = expectation(for: NSPredicate(format: "NOT (value BEGINSWITH '/secret')"), evaluatedWith: message)
+        XCTAssertEqual(XCTWaiter().wait(for: [emptied], timeout: 10), .completed, "The command leaves the box once its card is there")
         XCTAssertFalse(button("Continue").isEnabled)
         workflowShots((largest ? "largest-" : "") + "secret-entry-name")
         name.tap()
@@ -1796,7 +1797,10 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func switchToMac(_ name: String) {
-        app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
+        // A pushed page's back button says where it leads, so it goes by its identifier.
+        let back = app.navigationBars.buttons["BackButton"].firstMatch
+        if back.exists { back.tap() }
+        if !app.navigationBars["For you"].waitForExistence(timeout: 5) { selectForYou() }
         openTitleMenu(expect: name)
         let begins = NSPredicate(format: "label BEGINSWITH %@", name)
         let menuItem = app.menuItems.matching(begins).firstMatch
@@ -1858,7 +1862,17 @@ final class CompanionJourneyUITests: JourneyCase {
     /// fills only that Mac's composer (Codex e2e review #5).
     func test15bSiriOverflowKeepsItsMac() throws {
         let unsent = String(repeating: "Keep this unsent note. ", count: 86) // ~1,980 characters
-        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--lead-draft", unsent, "--siri-draft", "Also check the payout retries."])
+        // Typed by hand and left unsent, then the app closes.
+        launch(["-approvals.unlockOnOpen.v1", "<false/>"])
+        openLeadTab()
+        let typing = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(typing.waitForExistence(timeout: 20))
+        typing.tap()
+        typing.typeText(unsent)
+        shot("37a-siri-overflow-typed")
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 10))
+        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--siri-draft", "Also check the payout retries."])
         waitFor("Which Mac is this message for?", timeout: 30)
         let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
         XCTAssertTrue(onScreen.exists)
