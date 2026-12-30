@@ -1658,10 +1658,10 @@ private struct HomeWorkComposer: View {
     let openRun: (String) -> Void
     @AppStorage("home.destination") private var mode = "lead"
     @Environment(\.dynamicTypeSize) private var typeSize
-    @ScaledMetric(relativeTo: .body) private var promptWidth: CGFloat = 108
     @State private var form: NewTaskModel?
     @State private var sending = false
     @State private var problem: String?
+    @State private var modelProblem: String?
     @State private var receipt: String?
     @State private var receiptProject: String?
 
@@ -1692,7 +1692,7 @@ private struct HomeWorkComposer: View {
                 .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: DesignTokens.targetTouch)
                 .homeSolid(DesignTokens.Radius.field, field: false).accessibilityIdentifier("home.receipt")
             }
-            if let problem {
+            if let problem = problem ?? (mode == "lead" ? modelProblem : nil) {
                 Text(verbatim: problem).font(DesignTokens.typeFootnote).fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, DesignTokens.spaceMd).padding(.vertical, DesignTokens.spaceSm)
                     .homeSolid(DesignTokens.Radius.field, field: false)
@@ -1710,21 +1710,18 @@ private struct HomeWorkComposer: View {
                     TextField(mode == "lead" ? "Ask the Lead…" : "Describe the task…", text: $chat.homeDraft, axis: .vertical)
                         // Disabling a field that has the keyboard gives the keyboard back to it once it's enabled again.
                         .focused($promptFocused).textFieldStyle(.plain).accessibilityIdentifier("work.prompt")
-                        .lineLimit(1...(slim ? 2 : 4)).frame(minWidth: slim ? nil : promptWidth, minHeight: DesignTokens.targetTouch)
+                        .lineLimit(1...(slim ? 2 : 4)).frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
                     if promptFocused {
                         Button { promptFocused = false } label: {
                             Image(systemName: "keyboard.chevron.compact.down").frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
                         }.accessibilityLabel("Dismiss keyboard")
                     }
-                    if !slim { modelChip(scope).layoutPriority(1).disabled(sending) }
                 }
                 HStack(spacing: DesignTokens.spaceXs) {
                     if canStartWork { HomeModes(chosen).layoutPriority(slim ? 1 : 0) }
-                    if slim {
-                        modelChip(scope)
-                        projectPicker.lineLimit(1).homeControlSize("Project")
-                    }
+                    if slim { projectPicker.lineLimit(1).homeControlSize("Project") }
                     Spacer(minLength: 0)
+                    modelChip(scope).layoutPriority(1)
                     Button { send(scope) } label: {
                         Image(systemName: "arrow.up.circle.fill").font(.title).dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .frame(width: DesignTokens.targetTouch, height: DesignTokens.targetTouch)
@@ -1765,7 +1762,7 @@ private struct HomeWorkComposer: View {
 
     @ViewBuilder private func modelChip(_ scope: String?) -> some View {
         if mode == "lead" && (app.supportsModels || app.isDemoMode) {
-            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: true)
+            PhoneLeadModel(app: app, project: "all", pairing: scope, working: chat.isWorking, onDemand: true, told: { modelProblem = $0 })
         }
     }
 

@@ -1383,8 +1383,13 @@ final class CompanionJourneyUITests: JourneyCase {
                 waitGone("matches to the cent")
                 // Finished chats are under Settled, which starts closed.
                 let settled = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Settled, ")).firstMatch
-                for _ in 0..<12 where !(settled.exists && settled.isHittable) && !(rows.firstMatch.exists) { app.swipeUp(velocity: .slow) }
-                if settled.exists, settled.value as? String == "Collapsed" { settled.tap() }
+                // Clear of the tab bar: under it, the tap would land on the bar.
+                let bar = app.tabBars.firstMatch.frame.minY
+                for _ in 0..<12 where !(settled.exists && settled.frame.maxY < bar) && !(rows.firstMatch.exists) { app.swipeUp(velocity: .slow) }
+                if settled.exists, settled.value as? String == "Collapsed" {
+                    settled.tap()
+                    XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 10), "Settled opens")
+                }
                 let row = rows.element(boundBy: index)
                 for _ in 0..<12 where !(row.exists && row.isHittable) { app.swipeUp(velocity: .slow) }
                 row.tap()
@@ -1583,6 +1588,27 @@ final class CompanionJourneyUITests: JourneyCase {
         scrollMenu(to: settings)
         settings.tap()
         waitFor("Approvals and safety")
+    }
+
+    /// Picking a project on the Lead's settings keeps them open; a link opened there still leads where it says.
+    func test12eLinkLeavesTheLeadSettings() throws {
+        launchLocked()
+        for (link, place) in [("toolroll://lead", "Message"), ("toolroll://task/rotate-api-keys", "Rotate the payment API keys")] {
+            openLeadTab()
+            openTitleMenu(expect: "Lead Model and Projects…")
+            tap("Lead Model and Projects…")
+            tap("models.scope")
+            tap("app")
+            waitFor("Using defaults")
+            XCTAssertTrue(app.buttons["models.scope"].exists, "the page stays for the project's model")
+            XCUIDevice.shared.system.open(URL(string: link)!)
+            waitFor(place, timeout: 30)
+            XCTAssertTrue(app.buttons["models.scope"].waitForNonExistence(timeout: 10), "\(link) leaves the settings")
+            shot("29d-link-\(place)")
+            // The task opens in Threads, and the Lead tab keeps its page. The Lead's link closes that page.
+            if place == "Message" { XCTAssertTrue(app.navigationBars["Lead"].exists) }
+            else { XCTAssertTrue(app.tabBars.buttons["Threads"].isSelected) }
+        }
     }
 
     func test12cWhatsNewFromSettings() throws {
@@ -2733,25 +2759,35 @@ final class HomeJourneyUITests: JourneyCase {
                 launch(["--demo", "--debug-state", "quiet", "--home-width-\(width)", "--scheme", scheme, "-home.destination", "lead",
                         "-UIPreferredContentSizeCategoryName", UIContentSizeCategory.large.rawValue])
                 let place = "\(width), \(scheme)"
-                let lead = app.buttons["home.lead"].firstMatch, task = app.buttons["home.task"].firstMatch
-                XCTAssertTrue(lead.wait(for: \.isHittable, toEqual: true, timeout: 10))
-                XCTAssertTrue(lead.isSelected && !task.isSelected)
-                XCTAssertTrue(app.buttons["home.workflow"].firstMatch.isHittable)
-                let paper = scheme == "dark" ? 0 : 255
-                XCTAssertGreaterThan(abs(fill(lead) - paper), abs(fill(task) - paper) + 100, "The chosen chip is not the strongest at \(place)")
+                let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+                XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 10))
+                XCTAssertGreaterThan(prompt.frame.width, CGFloat(width) - 80, "The words don't get a line of their own at \(place)")
+                let send = app.buttons["home.send"].firstMatch
+                XCTAssertLessThanOrEqual(prompt.frame.maxY, send.frame.minY + 1, "Send shares the words' line at \(place)")
+                if width == 390 {
+                    let lead = app.buttons["home.lead"].firstMatch, task = app.buttons["home.task"].firstMatch
+                    XCTAssertTrue(lead.isSelected && !task.isSelected)
+                    XCTAssertTrue(app.buttons["home.workflow"].firstMatch.isHittable)
+                    let paper = scheme == "dark" ? 0 : 255
+                    XCTAssertGreaterThan(abs(fill(lead) - paper), abs(fill(task) - paper) + 100, "The chosen chip is not the strongest at \(place)")
+                } else {
+                    XCTAssertEqual(app.descendants(matching: .any)["home.mode"].firstMatch.value as? String, "Lead")
+                }
 
                 let model = app.buttons["lead.model"].firstMatch
                 let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "GPT-6.3 Astra, Auto"), object: model)
                 XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
-                let font = UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: .footnote,
-                    compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize, weight: .medium)
-                func whole(_ words: String) -> Bool {
-                    let text = model.staticTexts[words].firstMatch
-                    return text.exists && text.frame.width >= (words as NSString).size(withAttributes: [.font: font]).width - 1
-                }
-                XCTAssertTrue(whole(", Auto"), "The effort is cut at \(place)")
-                if width == 390 { XCTAssertTrue(whole("GPT-6.3 Astra"), "The model is cut at \(place)") }
+                XCTAssertGreaterThanOrEqual(min(model.frame.width, model.frame.height), 43)
+                XCTAssertEqual(model.frame.midY, send.frame.midY, accuracy: 2)
+                XCTAssertLessThanOrEqual(model.frame.maxX, send.frame.minX + 1)
                 shot("composer-\(width)-\(scheme)")
+                guard width == 390 else { continue }
+                let line = prompt.frame.height
+                prompt.tap()
+                prompt.typeText("Ask Codex to round refunds once per order, and test it with two gift cards")
+                XCTAssertGreaterThan(prompt.frame.height, line + 10, "The box doesn't grow with the words at \(place)")
+                XCTAssertTrue(send.isHittable && send.isEnabled)
+                shot("composer-writing-\(scheme)")
             }
         }
         for (state, id) in [("failure", "work.task.t-check-failed"), ("merge-ready", "home.merge"), ("plan", "home.approve")] {

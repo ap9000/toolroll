@@ -401,6 +401,8 @@ struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
+    /// Picked on that page: the conversation follows, and the page stays for its model.
+    @State private var pickedInSettings: ChatThread?
     @State private var showConversations = false
     @State private var workflow: PhoneChatCard?
     @State private var showWorkflows = false
@@ -606,7 +608,9 @@ struct LeadChatView: View {
                     .id(appState.chatScope)
             }
             .navigationDestination(isPresented: $showThreads) {
-                AgentsModelsView(appState: appState, chat: chat)
+                AgentsModelsView(appState: appState, chat: chat) { picked in
+                    pickedInSettings = picked == chat.thread ? nil : picked
+                }
                     .id(appState.chatScope)
             }
             .navigationDestination(for: Route.self) { route in
@@ -810,8 +814,10 @@ struct LeadChatView: View {
             guard target == chat.thread else { return }
             clearDestinations()
         }
-        .onChange(of: chat.thread) { _, _ in
-            clearCardNavigation(keepingDirect: true)
+        .onChange(of: chat.thread) { _, thread in
+            let picked = pickedInSettings == thread
+            pickedInSettings = nil
+            clearCardNavigation(keepingDirect: true, keepingSettings: picked)
             editingQueue = false
         }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
@@ -823,16 +829,16 @@ struct LeadChatView: View {
         }
     }
 
-    private func clearDestinations(keepingDirect: Bool = false) {
+    private func clearDestinations(keepingDirect: Bool = false, keepingSettings: Bool = false) {
         if !path.isEmpty { path = [] }
         linkedResult = nil
         configureLead = false
-        showThreads = false
+        if !keepingSettings { showThreads = false }
         if !keepingDirect { chat.direct.openLead() }
     }
 
-    private func clearCardNavigation(keepingDirect: Bool = false) {
-        clearDestinations(keepingDirect: keepingDirect)
+    private func clearCardNavigation(keepingDirect: Bool = false, keepingSettings: Bool = false) {
+        clearDestinations(keepingDirect: keepingDirect, keepingSettings: keepingSettings)
         showQuestions = false
         showSignIn = false
         visibleUpdates = []

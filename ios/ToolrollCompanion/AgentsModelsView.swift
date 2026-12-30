@@ -17,11 +17,14 @@ struct AgentsModelsView: View {
     @State private var problem: String?
     @State private var checking = false
     @State private var showSetup = false
+    /// Told before a pick here changes the conversation behind this page.
+    private let onPick: ((ChatThread) -> Void)?
     @State private var didJump = false
     @State private var modelQuery: String
     @State private var signingIn: AgentSettings.Agent?
 
-    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "") {
+    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "", onPick: ((ChatThread) -> Void)? = nil) {
+        self.onPick = onPick
         self.appState = appState
         self.chat = chat
         self.leadOnly = leadOnly || chat != nil
@@ -166,6 +169,7 @@ struct AgentsModelsView: View {
             Picker("Project", selection: Binding(get: { chat?.thread.taskId == nil ? project : "task" }, set: { id in
                 guard id != "task" else { return }
                 project = id
+                onPick?(id == "all" ? .lead : .project(id))
                 if id == "all" { chat?.open(.lead) }
                 else if let item = data.projects.first(where: { $0.id == id }) {
                     chat?.open(.project(id), title: item.name)
@@ -556,7 +560,7 @@ private struct ModelList: View {
 struct PhoneLeadModel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working &&
-            lhs.onDemand == rhs.onDemand
+            lhs.onDemand == rhs.onDemand && (lhs.told == nil) == (rhs.told == nil)
     }
 
     let app: CompanionAppState
@@ -565,6 +569,10 @@ struct PhoneLeadModel: View, Equatable {
     let working: Bool
     /// Reads nothing until it's opened. Otherwise it reads once its first frame is up.
     var onDemand = false
+    /// Given where only the agent's logo fits: what went wrong is then said by the caller.
+    var told: ((String?) -> Void)?
+    /// The logo shown before the settings are read again: the Mac it's from, and the agent.
+    @AppStorage("home.lead.logo") private var lastLogo = ""
     @State private var read: AgentSettings?
     @State private var saving = false
     @State private var problem: String?
@@ -577,7 +585,7 @@ struct PhoneLeadModel: View, Equatable {
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
             LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) },
                           digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working,
-                          presented: onDemand ? $open : nil, failure: problem) { selection in
+                          presented: onDemand ? $open : nil, failure: problem, mark: told == nil ? nil : mark) { selection in
                 guard let read, let role, !saving, pairing == app.chatScope else { return }
                 let auto = selection.effort == "auto" && role.effort == nil && role.effortUnavailable != true
                 let change = ModelChange(settings: read, role: "lead", provider: selection.provider,
@@ -604,17 +612,31 @@ struct PhoneLeadModel: View, Equatable {
             }
             .equatable()
             .disabled(saving || !app.canRunActions || (!app.isDemoMode && (onDemand ? read?.canChange == false : read?.canChange != true)))
-            if let problem {
+            if let problem, told == nil {
                 Button { Task { await load() } } label: {
                     Label(problem + " Reload", systemImage: "arrow.clockwise")
                         .font(DesignTokens.typeFootnote).frame(minHeight: DesignTokens.targetTouch)
                 }
             }
         }
+        .onChange(of: problem) { told?(problem) }
+        .onChange(of: open) { if open, told != nil, problem != nil { Task { await load() } } }
+        .onChange(of: logo) { if let logo { lastLogo = (pairing ?? "") + "\n" + logo } }
         .afterLeadFrame($visible)
         .task(id: [String(wanted), String(app.leadSettingsRevision), String(app.canRunActions)]) {
             if wanted && app.canRunActions && !saving { await load(refresh: false) }
         }
+    }
+
+    private var logo: String? {
+        guard let provider = read?.roles.first(where: { $0.role == "lead" })?.provider else { return nil }
+        return read?.catalog.first { $0.provider == provider }?.logo ?? provider.replacingOccurrences(of: "-subscription", with: "")
+    }
+
+    private var mark: Image {
+        let last = lastLogo.split(separator: "\n", omittingEmptySubsequences: false)
+        let known = logo ?? (last.count == 2 && last[0] == pairing ?? "" ? String(last[1]) : nil)
+        return known.flatMap { UIImage(named: "Agent-" + $0) }.map { Image(uiImage: $0) } ?? Image(systemName: Vocabulary.Symbols.agents)
     }
 
     private var wanted: Bool { onDemand ? open || read != nil || app.isDemoMode : visible }

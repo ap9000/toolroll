@@ -35,7 +35,7 @@ public struct LeadModelMenu: View, Equatable {
     public nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.current == rhs.current && lhs.warning == rhs.warning && lhs.working == rhs.working &&
             lhs.digest == rhs.digest && lhs.groups == rhs.groups && lhs.failure == rhs.failure &&
-            (lhs.presented == nil) == (rhs.presented == nil)
+            (lhs.presented == nil) == (rhs.presented == nil) && lhs.mark == rhs.mark
     }
 
     public struct Subscription: Identifiable, Equatable, Sendable {
@@ -56,12 +56,14 @@ public struct LeadModelMenu: View, Equatable {
     let working: Bool
     let presented: Binding<Bool>?
     let failure: String?
+    let mark: Image?
     let pick: (LeadSelection) -> Void
     @Environment(\.dynamicTypeSize) private var size
 
-    /// `presented`: opens as a sheet of its own, which can be opened before the choices are read.
+    /// `presented`: opens as a sheet of its own, which can be opened before the choices are read. `mark`: shown instead of the
+    /// name where the row has other controls.
     public init(_ groups: [Subscription], digest: String?, current: LeadSelection?, unavailable: Bool, working: Bool,
-                presented: Binding<Bool>? = nil, failure: String? = nil, pick: @escaping (LeadSelection) -> Void) {
+                presented: Binding<Bool>? = nil, failure: String? = nil, mark: Image? = nil, pick: @escaping (LeadSelection) -> Void) {
         self.digest = digest
         self.groups = groups
         self.current = current
@@ -69,6 +71,7 @@ public struct LeadModelMenu: View, Equatable {
         self.working = working
         self.presented = presented
         self.failure = failure
+        self.mark = mark
         self.pick = pick
     }
 
@@ -128,7 +131,22 @@ public struct LeadModelMenu: View, Equatable {
         }
     }
 
-    private var chip: some View {
+    @ViewBuilder private var chip: some View {
+        if let mark {
+            HStack(spacing: DesignTokens.spaceXs) {
+                if caution != nil { Image(systemName: "exclamationmark.triangle") }
+                mark.resizable().scaledToFit().frame(width: 20, height: 20)
+                Image(systemName: "chevron.down").font(DesignTokens.typeCaption)
+            }
+            .foregroundStyle(DesignTokens.textPrimary)
+            .padding(.horizontal, DesignTokens.spaceXs)
+            .frame(minWidth: homeTarget, minHeight: homeTarget)
+            .contentShape(Rectangle())
+            .homeControlSize("Lead model: " + value)
+        } else { named }
+    }
+
+    private var named: some View {
         HStack(spacing: DesignTokens.spaceXs) {
             if caution != nil { Image(systemName: "exclamationmark.triangle") }
             #if os(iOS)
@@ -160,6 +178,7 @@ public struct LeadModelMenu: View, Equatable {
                         .popover(isPresented: presented) {
                             ScrollView {
                                 VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
+                                    if working && mark != nil { note }
                                     if let failure { Text(verbatim: failure) }
                                     else if groups.isEmpty { ProgressView("Loading models…") }
                                     else {
@@ -193,8 +212,12 @@ public struct LeadModelMenu: View, Equatable {
             .accessibilityValue(value)
             .accessibilityIdentifier("lead.model")
             .accessibilityHint(caution ?? "")
-            if working { Text("Changes apply to the next reply.").font(DesignTokens.typeFootnote).foregroundStyle(.secondary) }
+            if working && mark == nil { note }
         }
+    }
+
+    private var note: some View {
+        Text("Changes apply to the next reply.").font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
     }
 }
 
