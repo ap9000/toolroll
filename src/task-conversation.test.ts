@@ -775,6 +775,41 @@ describe("a task's conversation", () => {
     for (const run of runs) expect(all.flatMap(one => one.kind === "agent" && one.run === run ? [one.text] : [])).toEqual(Array.from({ length: 10 }, (_, i) => `${run} ${i}`));
   });
 
+  test("a task with many versions, each with questions still open and runs still working, pages to its beginning", async () => {
+    clockAt = T0 + 1_000_000;
+    store.handle.prepare("INSERT INTO sqlite_sequence (name, seq) SELECT 'decision', 0 WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name = 'decision')").run();
+    store.handle.prepare("UPDATE sqlite_sequence SET seq = 9000000 WHERE name = 'decision'").run();
+    const root = file("many", 0), first = start(root, 1), runs = [first], questions: number[] = [];
+    const ask = (run: number, second: number) => questions.push(Number(store.handle.prepare(`INSERT INTO decision (run, urgency, recap, question, options, recommendation, created_at) VALUES (?, 'blocking', 'r', 'Which?', '[{"id":"a","label":"A"}]', 'a', ?)`).run(run, at(second).toISOString()).lastInsertRowid));
+    ask(first, 2);
+    const brief = storeEvidence(store, evidenceRoot, first, "revision-brief", "brief.md", Buffer.from("Again."), "sent back", at(3), { captureStatus: "ok" });
+    for (let version = 2; version <= 60; version += 1) {
+      const ref = file(`many-v${version}`, 10 * version);
+      store.markRevision(ref, "many", brief);
+      for (let i = 0; i < 6; i += 1) {
+        const run = another(ref, first, 10 * version + 1, i === 5 ? null : 10 * version + 3, `many-${version}-${i}`);
+        runs.push(run);
+        ask(run, 10 * version + 2);
+      }
+    }
+    const all: ConversationItem[] = [], reader = conversationReader(Buffer.alloc(32, 7));
+    let before: string | null = null, longest = 0, answered = false;
+    do {
+      const page = await paged(reader, asking("many", { before, viewer: "a".repeat(100) }));
+      all.unshift(...page.items);
+      longest = Math.max(longest, page.older?.length ?? 0);
+      before = page.older;
+      // The newest question is answered meanwhile, by a clock that has gone back: its answer still joins no older page.
+      if (!answered) store.handle.prepare("UPDATE decision SET state = 'answered', choice = 'a', answered_at = ?, answered_by = 'ana', answered_via = 'phone' WHERE id = ?").run(at(5).toISOString(), questions.at(-1)!);
+      answered = true;
+    } while (before !== null);
+    expect(longest).toBeGreaterThan(0);
+    expect(longest).toBeLessThanOrEqual(4_096);
+    expect(all.filter(one => one.kind === "question")).toHaveLength(questions.length);
+    expect(all.filter(one => one.kind === "started").map(one => one.kind === "started" ? one.run : 0)).toEqual(runs);
+    expect(all.filter(one => one.kind === "answer")).toEqual([]);
+  });
+
   test("each table gives a page its rows through an index in the page's own order", () => {
     const plans = Object.fromEntries(Object.entries(CONVERSATION_SQL).map(([name, sql]) =>
       [name, (store.handle.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(1, at(0).toISOString(), 1) as { detail: string }[]).map(row => row.detail)]));

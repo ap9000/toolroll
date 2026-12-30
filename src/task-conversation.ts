@@ -23,8 +23,10 @@
  * walks a file once from its start (LIVE_FILE_CAP bounds it), which knows, and one file at most. When that isn't enough
  * the page ends there, empty if need be, and the next one goes on.
  *
- * Limits. Of the runs working at once, OPEN_LOGS + WAITING are read; the logs of more would be left out. `decision` names no
- * task, so its rows are found by the task's own runs and sorted, and the newest page looks each run up once for an open one.
+ * Limits. Of the runs working at once, OPEN_LOGS + WAITING are read; the logs of more would be left out. A cursor names the
+ * newest UNSETTLED runs and questions, so that it fits however many versions there are: the end of an older one could join an
+ * older page only under a time before that page's place. `decision` names no task, so its rows are found by the task's own
+ * runs and sorted, and the newest page looks each run up once for an open one.
  *
  * Whose words. An account name proves neither who wrote a note nor who typed it, so each item says what Toolroll's own
  * records prove (CONVERSATION_WORDS). Text and paths from Toolroll's rows are screened here for keys and control characters; a
@@ -60,6 +62,8 @@ const ROWS = PAGE.items + 1;
 const OPEN_LOGS = 6;
 /** Working runs whose files wait for one of those places, from the newest page on. */
 const WAITING = 16;
+/** Runs still working and questions still open that a cursor names, newest first, over all versions of the task. */
+const UNSETTLED = OPEN_LOGS + WAITING;
 /** Step endings a file carries while their steps are still to come. */
 const ENDINGS = 16;
 const TEXT = 6_000;
@@ -345,8 +349,8 @@ async function pageOf(reader: ConversationReader, ask: ConversationAsk, size: ty
     .filter(run => run.finishedAt === null && allowed(run.id)).sort((a, b) => b.id - a.id);
   const last = from === null ? db.prepare(LAST_IDS).get() : null;
   const known = from?.known ?? {
-    ids: TABLES.map(table => Number(last?.[table] ?? 0)), working: unfinished.map(run => run.id),
-    undecided: family.versions.flatMap(one => (db.prepare(UNDECIDED).all(one.refId) as Row[]).map(row => Number(row["id"]))),
+    ids: TABLES.map(table => Number(last?.[table] ?? 0)), working: unfinished.slice(0, UNSETTLED).map(run => run.id),
+    undecided: family.versions.flatMap(one => (db.prepare(UNDECIDED).all(one.refId) as Row[]).map(row => Number(row["id"]))).sort((a, b) => b - a).slice(0, UNSETTLED),
   };
   const tables = rowSources(ask, rows, known, clean, allowed, here);
   let working: RunRow | null = null, waiting: { run: RunRow; at: LogLeft }[] = [];
