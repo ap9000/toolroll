@@ -17,6 +17,8 @@ import { propose } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { sealVerificationReceipt } from "../verification-evidence.js";
 import { presented } from "../../test/serve-kit.js";
+import { Crew } from "../crew/board.js";
+import { crewSweep } from "../../test/crew.js";
 import { csrfOf, signIn } from "../../test/loopback-key-kit.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../../test/local-owner-world.js";
 import { automationsSchema, linkRedemptionSchema, modelsReadSchema, projectsSchema, stepCardsSchema, workRowsSchema } from "../contracts/engine-api.js";
@@ -571,6 +573,25 @@ test("MO4: restart — the run is asked to stop, the pick applies once it has st
   const again = acquire(world.store, ref, "mac-runner", { token: "tok-mac-runner", now: now(), ttlMs: 3_600_000 });
   expect(again).toMatchObject({ ok: true });
   if (again.ok) release(world.store, again.claim.leaseId, now());
+});
+
+test("CR1: a password-free owner reads and writes in crew chat; turning it on or off asks for a password in words that lead somewhere", async () => {
+  placed(world, "cr1");
+  const { sweep, thread } = crewSweep(world.store, world.repo, ["cr1"], now());
+  const headers = { accept: "application/json", "x-toolroll-client": "terminal", cookie: mac.cookie, origin: world.origin, "x-csrf-token": mac.csrf, "x-toolroll-key": mac.key, "x-toolroll-act": "in-place", "content-type": "application/json" };
+  const call = async (method: string, params: object) => {
+    const answer = await world.send("/engine/chat/crew", "POST", headers, JSON.stringify({ method: `crew.board.${method}`, params }));
+    return { status: answer.status, body: JSON.parse(answer.body) as Record<string, unknown> };
+  };
+  expect((await call("list", { thread })).body).toMatchObject({ jobs: [], available: [{ sweep }] });
+  const turnOn = { sweep, enabled: true, idempotencyKey: "0d7c6f0e-0a7b-4d0e-8a52-6a3f2f3f8c11" };
+  expect(await call("configure", turnOn)).toEqual({ status: 403, body: { ok: false, said: "Set a password to do this." } });
+  expect((await call("list", { thread })).body).toMatchObject({ jobs: [], available: [{ sweep }] });
+  const crew = new Crew(world.store);
+  const board = crew.register({ thread, owner: "alex", repo: world.repo, tasks: ["cr1"], sweep }, now());
+  crew.configure(board, true, now());
+  expect((await call("post", { board, kind: "question", body: "Which list jumps?", idempotencyKey: "2b0d3f43-6b0a-4c39-9a43-2f1f8f0a6b52" })).body).toMatchObject({ replayed: false });
+  expect((await call("read", { board })).body).toMatchObject({ posts: [{ body: "Which list jumps?" }] });
 });
 
 test("HO1: handing off a running task stops it, starts again on the new builder, and its packet waits for that run", async () => {

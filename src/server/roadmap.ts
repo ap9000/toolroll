@@ -333,7 +333,7 @@ export function createRoadmapHandlers(runtime: ServerRuntime, deps: RoadmapServe
     const writeCtx: RoadmapWriteContext = {
       actor: { person: viewer.access.person, agent: null },
       createdVia,
-      provenance: "person",
+      provenance: ctx.who.via === "cookie" ? "person" : "agent",
       repos: viewer.access.repos,
       includeUnscoped: viewer.access.includeUnscoped,
       role: "approver",

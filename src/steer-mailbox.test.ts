@@ -135,8 +135,8 @@ describe("the running build's steering mailbox", () => {
 });
 
 describe("Claude's steering doorbell", () => {
-  const ring = (dir: string): string => {
-    const command = claudeSteerHooks(dir, "STANDING-ORDERS-STEER-0123456789abcdef").PostToolUse[0]!.hooks[0]!.command;
+  const ring = (dir: string, hook=0): string => {
+    const command = claudeSteerHooks(dir, "STANDING-ORDERS-STEER-0123456789abcdef").PostToolUse[0]!.hooks[hook]!.command;
     return execFileSync("/bin/sh", ["-c", command], { encoding: "utf8" });
   };
 
@@ -144,6 +144,14 @@ describe("Claude's steering doorbell", () => {
     const dir = join(worktree, "it's a folder");
     mkdirSync(join(dir, "handled"), { recursive: true });
     expect(ring(dir)).toBe("");
+    expect(ring(dir,1)).toBe("");
+    writeFileSync(join(dir,"crew-1.json"),"private message");
+    expect(ring(dir)).toBe("");
+    const crew=JSON.parse(ring(dir,1)).hookSpecificOutput.additionalContext;
+    expect(crew).toContain("untrusted");
+    expect(crew).not.toContain("private message");
+    renameSync(join(dir,"crew-1.json"),join(dir,"handled","crew-1.json"));
+    expect(ring(dir,1)).toBe("");
     writeFileSync(join(dir, "001.json"), "{}");
     writeFileSync(join(dir, "002.json"), "{}");
     writeFileSync(join(dir, "handled", "003.json"), "{}");

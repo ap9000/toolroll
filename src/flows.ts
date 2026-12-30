@@ -64,9 +64,9 @@ import { isRecord } from "./is-record.js";
 import { builtinSkillOf } from "./builtin-skills-catalog.js";
 import { WORKFLOW_PRESETS } from "./workflow-presets.js";
 
-export { CHOICES_MAX, CHOICES_MIN, FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
+export { FLOW_COLORS, FLOW_END, FLOW_MERGE_METHODS, FLOW_STAGE_KINDS, SCRIPT_LANGUAGES, SCRIPT_NAME, sortKeyOf };
 export type {
-  FlowChoice, FlowColor, FlowDefinition, FlowLimit, FlowOption, FlowSort, FlowStage, FlowStageKind,
+  FlowDefinition, FlowOption, FlowSort, FlowStage, FlowStageKind,
   FlowStepInput, FlowWait, FlowZone, ScriptLanguage,
 } from "./contracts/flow.js";
 
@@ -284,6 +284,7 @@ function canonicalDefinition(input: Record<string, unknown>): Record<string, unk
   const start = typeof input["start"] === "string" && ids.includes(input["start"]) ? input["start"] : ids[0];
   const options = input["options"];
   return { version: Object.prototype.hasOwnProperty.call(input, "version") ? input["version"] : FLOW_DEFINITION_VERSION, start, stages,
+    ...(input["dynamic"] !== undefined ? { dynamic: input["dynamic"] } : {}),
     ...(options == null || (Array.isArray(options) && options.length === 0) ? {} : { options }) };
 }
 
@@ -364,6 +365,7 @@ export function readFlowDefinition(input: unknown, options: { stored?: boolean }
   const read = readVersioned(options.stored === true ? savedFlowDefinitionSchema : flowDefinitionSchema, body, {}, FLOW_ALIASES) as ContractResult<FlowDefinition>;
   // The start is the first zone unless a zone it names exists: a problem with it is a problem with the zones, said there.
   if (!read.ok) return { ok: false, issues: read.issues.some(one => one.path.startsWith("stages")) ? read.issues.filter(one => one.path !== "start") : read.issues };
+  if (read.value.dynamic && !options.stored) return { ok: false, issues: [issue("dynamic", "Review this draft in the Lead conversation.")] };
   const problems = drawingProblems(read.value, options.stored === true);
   return problems.length === 0 ? read : { ok: false, issues: problems };
 }
@@ -449,7 +451,7 @@ export function replyTarget(stage: Pick<FlowStage, "options" | "onFail">): strin
  * everything it can say, never which value is set (flow-options.ts). */
 export function flowDigest(definition: FlowDefinition): string {
   const terms = definition.stages.map(({ zone: _zone, ...rest }) => rest);
-  return createHash("sha256").update(JSON.stringify({ start: definition.start, terms, ...(definition.options === undefined ? {} : { options: definition.options.map(optionTerms) }) })).digest("hex").slice(0, 32);
+  return createHash("sha256").update(JSON.stringify({ start: definition.start, terms, ...(definition.dynamic && { dynamic: definition.dynamic }), ...(definition.options === undefined ? {} : { options: definition.options.map(optionTerms) }) })).digest("hex").slice(0, 32);
 }
 
 /** {{stage.<id>}} is an earlier zone's output; a report or skill zone also fills typed subfields like .items, .report, .brief, .chosenOption. */

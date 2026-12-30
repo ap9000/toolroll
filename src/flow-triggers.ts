@@ -38,7 +38,9 @@ import { SecretStoreError, readHeldSecret, writeHeldSecret } from "./tool-secret
 import { join } from "node:path";
 import type { Runner } from "./backend.js";
 import { scanForSecrets } from "./evidence.js";
-import { flowCardText, flowDefinitionOf, type FlowAct } from "./flow-engine.js";
+import { AGENT_CARD, flowCardText, flowDefinitionOf, type FlowAct } from "./flow-engine.js";
+import { isDrafted, seesFlow } from "./flow-visible.js";
+import { decidingAuthority } from "./flow-approved.js";
 import { FlowContractError, type FlowDefinition } from "./flows.js";
 import { identityOf, looksSecret, readDelivery, safeLink } from "./webhook-readers.js";
 import { CARDS_PER_HOUR, countUnproven, HELD_AT_MOST, UNKNOWN_ADDRESS } from "./webhook-limits.js";
@@ -53,12 +55,17 @@ import { heldUntil, whileHeld } from "./flow-hold.js";
 import { readFlowSecrets } from "./flow-secrets.js";
 import { prepareUnattendedCandidates, grantSignsScriptOf, scriptProvenanceOf, scriptRanDigestOf } from "./flow-unattended.js";
 import { tmpdir } from "node:os";
-import type { FlowCardSource, FlowReceipt, FlowRow, FlowTriggerRow, Store } from "./store.js";
+import type { FlowCardSource, FlowReceipt, FlowRow, FlowTriggerRow, FlowWords, Store } from "./store.js";
 import { envValue } from "./names.js";
 import { recordBranchCheckRun, unprovenNoticeRuns } from "./tidy.js";
 import { linearLabelNames, readFormSubmission, readGithubEvent, readGithubIssue, readGithubIssueEventList, readGithubIssueList, readGithubRun, readGithubRunList, readInboundMail, readLinearAnswer, readLinearEvent, readLinearIssue, readWebhookPayload } from "./contracts/trigger-payloads.js";
 import { isRecord } from "./is-record.js";
 import { githubRepoOf as githubFromRemote } from "./github-import.js";
+import { followedSource, keepTaskOrigin } from "./task-source.js";
+import { workSourceOf } from "./recipe-origin.js";
+
+/** What a button asks when nobody wrote its questions. */
+const BUTTON_QUESTIONS = ["What needs doing?", "Details"] as const;
 
 export { FLOW_TRIGGER_KINDS };
 export type { ChatApp, FlowTriggerKind, TriggerConfig, TriggerInput };
@@ -142,6 +149,7 @@ export function githubRepoOf(store: Store, repo: string): string | null {
 /** A trigger's settings, checked whole against the flow it starts cards in (readTriggerSettings, then the flow, its zones,
  * the project's scripts and the schedule). Throws FlowContractError, each line naming its setting. */
 export function validateTriggerConfig(raw: unknown, context: { store: Store; flow: Pick<FlowRow, "id" | "repo">; definition: FlowDefinition; actor: string }): TriggerConfig {
+  if (context.definition.dynamic) throw Error("This workflow covers one request.");
   // Connecting a channel proves it's one the person is in: it happens in the channel, not here.
   if (isRecord(raw) && raw["kind"] === "chat") throw new FlowContractError([`kind: connect a chat channel from the channel itself: where Toolroll is in Slack, Discord, Teams or a Telegram group, send “flow ${context.flow.id}”`]);
   // The reviewed daily start carries its time zone. Revalidate that value without consulting the viewer.
@@ -168,7 +176,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
       const questions = (Array.isArray(input.questions) ? input.questions : typeof input.questions === "string" ? input.questions.split("\n") : []).map(one => one.trim()).filter(one => one !== "");
       if (questions.length > 6) refuse("questions", "at most 6 items");
       questions.forEach((question, n) => { if (question.length > 80) refuse(`questions[${n}]`, "at most 80 characters"); });
-      return { kind: "button", label, questions: questions.length === 0 ? ["What needs doing?", "Details"] : questions, zone };
+      return { kind: "button", label, questions: questions.length === 0 ? [...BUTTON_QUESTIONS] : questions, zone };
     }
     case "schedule": {
       const said_ = said(input.schedule) ?? refuse("schedule", "required");
@@ -201,7 +209,7 @@ export function validateTriggerConfig(raw: unknown, context: { store: Store; flo
     case "flow": {
       const flow = context.store.getFlow(input.flow);
       const sourceDefinition = flow === null ? null : flowDefinitionOf(flow);
-      if (flow === null || flow.state !== "active" || sourceDefinition === null || !context.store.accountCanAccess(context.actor, flow.repo)) return refuse("flow", "choose another flow in your projects");
+      if (flow === null || flow.state !== "active" || sourceDefinition === null || !context.store.accountCanAccess(context.actor, flow.repo) || !seesFlow(flow, context.actor)) return refuse("flow", "choose another flow in your projects");
       if (flow.id === context.flow.id) refuse("flow", "a flow can't start cards in itself; move them with a zone's next step instead");
       const when = said(input.when);
       const stage = when === null ? sourceDefinition.stages.find(one => one.kind === "done") : sourceDefinition.stages.find(one => one.id === when) ?? sourceDefinition.stages.find(one => one.title.toLowerCase() === when.toLowerCase());
@@ -257,8 +265,14 @@ function mailMatches(config: Extract<TriggerConfig, { kind: "email" }>, mail: { 
   return config.subject === null || mail.subject.toLowerCase().includes(config.subject.toLowerCase());
 }
 
+/** The workflow a trigger follows, for words this person reads: one they may not see goes unnamed, like one that is gone. */
+function followedFlow(store: Store, id: number, viewer: string | null): FlowRow | null {
+  const flow = store.getFlow(id);
+  return flow !== null && seesFlow(flow, viewer) ? flow : null;
+}
+
 /** The trigger in the words the canvas and its cards use. */
-export function describeTrigger(config: TriggerConfig, store: Store): string {
+export function describeTrigger(config: TriggerConfig, store: Store, viewer: string | null = null): string {
   const from = (value: "team" | "anyone") => value === "team" ? ", from people with write access" : ", from anyone";
   const way = (delivery: "poll" | "webhook") => delivery === "poll" ? " (checked every 2 minutes)" : " (sent to its webhook address)";
   switch (config.kind) {
@@ -276,7 +290,7 @@ export function describeTrigger(config: TriggerConfig, store: Store): string {
     case "linear":
       return `Linear issues${config.team === null ? "" : ` in ${config.team}`}${config.state === null ? "" : ` that move to ${config.state}`}${config.label === null ? "" : ` labeled ${config.label}`}${way(config.delivery)}`;
     case "flow": {
-      const flow = store.getFlow(config.flow);
+      const flow = followedFlow(store, config.flow, viewer);
       const zone = flow === null ? null : flowDefinitionOf(flow)?.stages.find(one => one.id === config.when)?.title ?? null;
       return `Runs reaching ${zone ?? "the end"} in ${flow?.name ?? "another workflow"}`;
     }
@@ -291,7 +305,7 @@ export function describeTrigger(config: TriggerConfig, store: Store): string {
 }
 
 /** The trigger in two short lines for the canvas: what it is, and the one detail that tells it apart. */
-export function triggerHeadline(config: TriggerConfig, store: Store): { name: string; detail: string } {
+export function triggerHeadline(config: TriggerConfig, store: Store, viewer: string | null = null): { name: string; detail: string } {
   switch (config.kind) {
     case "button": return { name: config.label, detail: `Asks ${config.questions.length} question${config.questions.length === 1 ? "" : "s"}` };
     case "schedule": {
@@ -302,7 +316,7 @@ export function triggerHeadline(config: TriggerConfig, store: Store): { name: st
     case "github": return { name: config.watch === "checks" ? `Failed checks on ${config.branch}` : config.watch === "pulls" ? `New pull requests${config.label === null ? "" : ` labeled ${config.label}`}` : config.label === null ? "New issues" : `Issues labeled ${config.label}`, detail: `GitHub · ${config.repo}` };
     case "linear": return { name: `Linear${config.team === null ? "" : ` ${config.team}`}${config.state === null ? "" : ` → ${config.state}`}`, detail: config.label === null ? "Linear issues" : `Labeled ${config.label}` };
     case "flow": {
-      const flow = store.getFlow(config.flow);
+      const flow = followedFlow(store, config.flow, viewer);
       return { name: `From ${flow?.name ?? "another flow"}`, detail: `When a card reaches ${flow === null ? "the end" : flowDefinitionOf(flow)?.stages.find(one => one.id === config.when)?.title ?? "the end"}` };
     }
     case "webhook": return { name: senderOf(config) === "sentry" ? "Sentry" : senderOf(config) === "vercel" ? "Vercel" : "Webhook", detail: webhookWords(config) };
@@ -325,7 +339,7 @@ export function triggerConfigFrom(configJson: string): TriggerConfig | null {
 
 /** What a saved trigger leaves out, it had as these (every release has saved them whole; a hand-made row may not). */
 const SAVED_DEFAULTS: Partial<Record<FlowTriggerKind, Record<string, unknown>>> = {
-  button: { questions: ["What needs doing?", "Details"] }, schedule: { description: null }, github: { label: null, branch: null, from: "team", delivery: "poll" },
+  button: { questions: [...BUTTON_QUESTIONS] }, schedule: { description: null }, github: { label: null, branch: null, from: "team", delivery: "poll" },
   linear: { team: null, state: null, label: null, delivery: "poll" }, webhook: { title: "Webhook", titleField: null, bodyField: null, sender: "none", project: null, team: null, idField: null, urlField: null }, email: { folder: "INBOX", sender: null, subject: null },
 };
 
@@ -452,7 +466,9 @@ export type TriggerMade = { ok: true; id: number; said: string; reveal: TriggerR
 export function addFlowTriggerTo(store: Store, flow: FlowRow, raw: unknown, actor: string, now: Date, dir: string | null, options: { shown?: boolean; ingress?: "proved";
   /** The person proved themselves for this act (a password, or a session under Passwordless): a trigger that admits
    * anyone is added only then. */
-  widening?: "proved" } = {}): TriggerMade {
+  widening?: "proved";
+  /** Whose words a schedule's title and details, or a button's questions, are (store.ts keepFlowWords). Left out, an agent's or a remote session's when it is one. */
+  words?: FlowWords } = {}): TriggerMade {
   const definition = flowDefinitionOf(flow);
   if (definition === null || flow.state !== "active") return { ok: false, message: "This flow can't take triggers right now." };
   let config: TriggerConfig;
@@ -474,6 +490,8 @@ export function addFlowTriggerTo(store: Store, flow: FlowRow, raw: unknown, acto
     nextAt: schedule !== null ? firstFireAt(schedule, now) : polled(config) ? now.toISOString() : null,
     by: actor,
   }, now);
+  // A schedule's words and a button's questions become its cards'. Every other start brings none, or outside ones each card keeps.
+  if (config.kind === "schedule" && config.script === undefined || config.kind === "button" && config.questions.join("\n") !== BUTTON_QUESTIONS.join("\n")) store.keepFlowWords(flow.id, options.words, now);
   let secret: string | null = null;
   if (config.kind === "github" && config.delivery === "webhook") { secret = randomBytes(24).toString("hex"); saveHookSecret(dir!, id, secret); }
   // v126: a webhook starts with no secret at all (not the legacy address): it is set up on its panel, never here.
@@ -603,6 +621,8 @@ function fileOrderCard(store: Store, trigger: FlowTriggerRow, config: Extract<Tr
       }
       const card = store.addFlowCard({ flow: flow.id, title: text.title, description: text.description, stage: zone, by: "Schedule", byKind: "automation", source: item.source }, now);
       store.updateFlowCard(card, { task: fired.taskId, primaryTask: fired.taskId, waiting: "Filed as a task" }, now);
+      const added = store.getFlowCard(card)!;
+      keepTaskOrigin(store, fired.taskId, workSourceOf(store, flow, added), { flow: flow.id, card, entry: added.entry }, now);
       // The firing keeps its task: one-at-a-time and the weekly limit count it however the card moves later.
       store.recordFlowTriggerEvent(trigger.id, item.key, card, null, now, fired.taskId);
       return { made: "added" as const, note: fired.note ?? (fired.approved ? `Filed ${fired.taskId}, approved.` : `Filed ${fired.taskId}; it waits for approval.`), card };
@@ -644,7 +664,8 @@ export function prepareFlowButton(store: Store, trigger: FlowTriggerRow, answers
   if (said[0] === "") return { ok: false as const, message: `Answer “${config.questions[0]}”.` };
   const details = config.questions.slice(1).map((question, index) => said[index + 1] === "" ? null : `${question}\n${said[index + 1]}`).filter(one => one !== null).join("\n\n");
   const press = (): FlowAct => {
-    const result = makeCard(store, trigger, config, { key: `press:${now.toISOString()}:${randomUUID().slice(0, 8)}`, title: said[0]!, description: details === "" ? null : details, source: { kind: "button", label: config.label, url: null } }, actor, now, "person");
+    const own = decidingAuthority() === "person";
+    const result = makeCard(store, trigger, config, { key: `press:${now.toISOString()}:${randomUUID().slice(0, 8)}`, title: said[0]!, description: details === "" ? null : details, source: own ? { kind: "button", label: config.label, url: null } : AGENT_CARD }, actor, now, own ? "person" : "automation");
     if (result.made !== "added") return { ok: false, message: result.note ?? "That didn't make a card." };
     store.setFlowCardWatcher(result.card!, actor, true, now);
     store.updateFlowTrigger(trigger.id, { lastAt: now.toISOString(), lastOutcome: `Pressed by ${actor}.` }, now);
@@ -924,8 +945,8 @@ function followFlow(store: Store, trigger: FlowTriggerRow, config: Extract<Trigg
   if (arrivals.length === 0) return 0;
   const results = arrivals.map(({ card }) => makeCard(store, trigger, config, {
     key: `card:${card.id}`, title: card.title, description: card.description,
-    source: { kind: "flow", label: `${source!.name}: ${card.title}`.slice(0, 120), url: `/flows/${source!.id}?card=${card.id}` },
-  }, `the ${source!.name} flow`, now));
+    source: followedSource(source!, card, workSourceOf(store, source!, card)),
+  }, isDrafted(source!) ? "another workflow" : `the ${source!.name} flow`, now));
   store.updateFlowTrigger(trigger.id, { cursor: String(arrivals.at(-1)!.event), lastAt: now.toISOString(), lastOutcome: outcomeWords(results, arrivals.length === CARDS_PER_CHECK) }, now);
   return results.filter(one => one.made === "added").length;
 }

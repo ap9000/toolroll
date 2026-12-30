@@ -92,6 +92,10 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--tr-tint-action); outline-
 .lc .lc-card-body :where(dl > div) { display: flex; gap: var(--tr-space-sm); }
 .lc .lc-card-body :where(dt) { color: var(--tr-text-muted); min-width: 72px; }
 .lc .lc-card-body :where(dd) { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.lc .lc-draft { border-radius: var(--tr-radius-md); background: var(--tr-surface-raised); }
+.lc .lc-draft-said { padding: 0 14px 12px; font-size: 13px; line-height: 1.5; color: var(--tr-text-muted); overflow-wrap: anywhere; }
+.lc .lc-draft-said p { margin: 0; }
+.lc .lc-draft-said p + p { margin-top: 4px; }
 .lc .lc-card-said { margin: 0; color: var(--tr-text-done); }
 .lc .lc-card-said.bad { color: var(--tr-text-failed); }
 .lc .lc-card-note { margin: 0; color: var(--tr-text-muted); }

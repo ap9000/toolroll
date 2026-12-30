@@ -191,6 +191,7 @@ export type FlowExported = { file: FlowFile; json: string; fileName: string; lef
 export function exportFlow(store: Store, flow: FlowRow, dir: string | null): FlowExported {
   const definition = flowDefinitionOf(flow);
   if (definition === null) throw new Error("This flow's drawing can't be read. Save it again from the editor.");
+  if (definition.dynamic) throw Error("This workflow covers one request. Use its draft for a new review.");
   const parameters: FlowFileParameter[] = [];
   const ask = (parameter: FlowFileParameter) => {
     let id = parameter.id;
@@ -466,7 +467,7 @@ export function importFlow(store: Store, plan: FlowImportPlan, actor: string, no
       const draft = validateScript(script);
       store.saveFlowScript({ repo: plan.repo, ...draft, digest: scriptDigest(draft), by: actor, held: "imported" }, now);
     }
-    const id = store.createFlow({ repo: plan.repo, name: plan.name, definitionJson: JSON.stringify(plan.definition), by: actor }, now);
+    const id = store.createFlow({ repo: plan.repo, name: plan.name, definitionJson: JSON.stringify(plan.definition), by: actor, words: "import" }, now);
     for (const trigger of plan.triggers) {
       const made = addFlowTriggerTo(store, store.getFlow(id)!, trigger, actor, now, dir, { shown: false });
       if (!made.ok) throw new FlowFileError(`A ${String(trigger["kind"])} trigger: ${made.message}`);

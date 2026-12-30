@@ -7,6 +7,13 @@
  *  - task.stop (run_stop with requested_via = 'phone' + replay)
  *  - chat.card.confirm / chat.card.dismiss (solo seat check + allowlist + dismiss)
  */
+import { crewSweep } from "../../test/crew.js";
+import { Crew } from "../crew/board.js";
+import { CrewPostInputSchema } from "../contracts/crew.js";
+import { crewTools } from "../crew/tools.js";
+import { tickLiveSteer } from "../steer-live.js";
+import { openSteerMailbox, closeSteerMailbox } from "../steer-mailbox.js";
+import { crewBrief, pending } from "../crew/delivery.js";
 import { unlockPhone } from "../../test/webauthn-test-support.js";
 import { clearPasskeyLeases } from "./passkey-gate.js";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
@@ -335,6 +342,155 @@ describe("Wave 2 companion actions (v192)", () => {
     });
     expect(res).toMatchObject({ task: "t-fail", requeued: true, noteFiled: true, replayed: false });
     expect(store.getTask("t-fail")!.state).toBe("queued");
+  });
+
+  test("the receipt covers only the messages that fit in the agent's brief",()=>{
+    const {runId}=makeTaskAndRun("ios"), tasks=["ios"];
+    const crew=new Crew(store);
+    const board=crew.register({...crewSweep(store,repo,tasks,clock()),tasks,repo,owner:"alex"},clock());
+    crew.configure(board,true,clock());
+    for (let i=1;i<=4;i++) expect(crew.post(board,{kind:"person",name:"alex"},
+      CrewPostInputSchema.parse({kind:"decision",body:i+" find".repeat(399)}),String(i),clock()).ok).toBe(true);
+    const receipt:{received?:(at:Date)=>void}={};
+    const brief=crewBrief(store,"ios",runId,undefined,clock(),receipt).join("\n");
+    expect(brief).toContain("#1 alex");
+    expect(brief).not.toContain("#3 alex");
+    receipt.received!(clock());
+    const remaining=pending(store,"ios",runId,clock());
+    expect(remaining?.text).toContain("#3 alex");
+    expect(remaining?.text).not.toContain("#2 alex");
+  });
+
+  test("an agent launched before chat was enabled receives its mention across a worker handoff",async()=>{
+    const work=workHarness(),phone=pairPhone("late","alex");
+    const a=makeTaskAndRun("ios");
+    makeUnstartedTask("mac");
+    const {sweep}=crewSweep(store,repo,["ios","mac"],clock());
+    const open=()=>openSteerMailbox(dir,"notes",a.runId,a.refId,"attempt")!;
+    const box=open();
+    const tick=(box:NonNullable<ReturnType<typeof open>>)=>tickLiveSteer(store,{box,session:null},clock(),true);
+    expect(crewBrief(store,"ios",a.runId,box.folder,clock())).toEqual([]);
+    tick(box);
+    const {board}=await work.call(phone,"crew.board.configure",{sweep,enabled:true,idempotencyKey:KEY(31)}) as {board:number};
+    const mention=async(n:number)=>work.call(phone,"crew.board.post",{board,kind:"finding",body:"@ios Search "+n,idempotencyKey:KEY(31+n)});
+    await mention(1);
+    tick(box);
+    const {existsSync,renameSync}=await import("node:fs");
+    const mail=join(box.dir,"crew-1.json");
+    expect(existsSync(mail)).toBe(true);
+    renameSync(mail,join(box.dir,"handled","crew-1.json"));
+    await mention(2);
+    const adopted=open();
+    tick(adopted);
+    tick(adopted);
+    expect(existsSync(mail)).toBe(false);
+    expect(pending(store,"ios",a.runId,clock())?.text).not.toContain("Search 1");
+    expect(existsSync(join(box.dir,"crew-2.json"))).toBe(true);
+    closeSteerMailbox(store,adopted,clock());
+    expect(pending(store,"ios",a.runId,clock())?.next).toBe(2);
+  });
+
+  test("an adopted run that ends before its first tick keeps the receipt for what the agent already handled",async()=>{
+    const {runId,refId}=makeTaskAndRun("ios"), tasks=["ios"];
+    const crew=new Crew(store);
+    const board=crew.register({...crewSweep(store,repo,tasks,clock()),tasks,repo,owner:"alex"},clock());
+    crew.configure(board,true,clock());
+    const post=(n:number)=>expect(crew.post(board,{kind:"person",name:"alex"},
+      CrewPostInputSchema.parse({kind:"decision",body:"Search "+n}),String(n),clock()).ok).toBe(true);
+    const open=()=>openSteerMailbox(dir,"notes",runId,refId,"attempt")!;
+    post(1);
+    const box=open();
+    tickLiveSteer(store,{box,session:null},clock(),true);
+    const {renameSync}=await import("node:fs");
+    renameSync(join(box.dir,"crew-1.json"),join(box.dir,"handled","crew-1.json"));
+    post(2);
+    closeSteerMailbox(store,open(),clock());
+    const left=pending(store,"ios",runId,clock());
+    expect(left?.text).toContain("Search 2");
+    expect(left?.text).not.toContain("Search 1");
+  });
+
+  test("a job with no agents or one is refused plainly, and leaves nothing behind", async () => {
+    const work = workHarness(), phone = pairPhone("small", "alex");
+    makeTaskAndRun("ios");
+    for (const [n, tasks] of [[], ["ios"]].entries()) {
+      const { sweep } = crewSweep(store, repo, tasks, clock());
+      const sent = work.call(phone, "crew.board.configure", { sweep, enabled: true, idempotencyKey: KEY(41 + n) });
+      await expect.soft(sent).rejects.toMatchObject({ code: "invalid_params", message: "Crew chat needs two to five agents in one job." });
+    }
+    expect(store.handle.prepare("SELECT count(*) AS n FROM crew_board").get()!["n"]).toBe(0);
+  });
+
+  test("only this job's tasks and its paired owner share messages and resolve file overlaps", async () => {
+    const work = workHarness(), phone = pairPhone("crew", "alex");
+    const a = makeTaskAndRun("ios"), b = makeTaskAndRun("mac");
+    makeUnstartedTask("other");
+    const { sweep, thread } = crewSweep(store, repo, ["ios","mac"], clock());
+    expect(await work.call(phone, "crew.board.list", { thread })).toMatchObject({ jobs: [], available: [{ sweep }] });
+    const crew = new Crew(store);
+    expect(crewBrief(store, "ios", a.runId, undefined, clock())).toEqual([]);
+    expect(crewTools(store, a.runId, "ios", clock)).toBeUndefined();
+    const { board } = await work.call(phone, "crew.board.configure", { sweep, enabled: true, idempotencyKey: KEY(1) }) as { board: number };
+    expect(crew.boardOf({ lane: "other" })).toBeNull();
+    expect(await work.call(phone,"crew.board.list",{ thread })).toMatchObject({ jobs:[{ board, enabled:true, finished:false, title:expect.any(String), members:expect.arrayContaining([expect.objectContaining({task:"ios"})]) }], available:[] });
+    const act = async (run: number, lane: string, name: string, args: unknown) =>
+      JSON.parse(await crewTools(store, run, lane, clock)!.request(args, () => true, "board." + name));
+    expect(crewTools(store, a.runId, "mac", clock)).toBeUndefined();
+    expect(await act(a.runId, "ios", "claim", { key: "a", files: ["src/"], body: "Search logic", lane: "mac" })).toMatchObject({ ok: false });
+    const [first, second] = await Promise.all([
+      act(a.runId, "ios", "claim", { key: "a", files: ["src/"], body: "Search logic" }),
+      act(b.runId, "mac", "claim", { key: "b", files: ["src/query.ts"], body: "Empty query" }),
+    ]);
+    expect([first.seq, second.seq]).toEqual([1,2]);
+    const leadId="lead:"+thread;
+    expect(await work.call(phone,"lead.pins.set",{leadId,pinned:true,idempotencyKey:KEY(11)})).toMatchObject({pins:[{leadId}]});
+    expect(await work.call(phone,"lead.pins.read",{})).toMatchObject({pins:[{leadId}]});
+    expect(await work.call(phone,"lead.crew.read",{leadId,crewCursor:first.id})).toMatchObject({
+      crew:{groups:[{board,job:"Search",posts:[{id:second.id}]}],running:expect.arrayContaining([{task:"ios",run:a.runId,board,provider:expect.any(String),title:expect.any(String)},
+        {task:"mac",run:b.runId,board,provider:expect.any(String),title:expect.any(String)}]),meters:[{board,taskMicrousd:null}]}});
+    expect(second.overlaps).toEqual([{ lane: "ios", path: "src/", post: first.id }]);
+    expect(await work.call(phone, "crew.board.read", { board, filter: "intents", limit: 1 })).toMatchObject({
+      next: 1, posts: [{ overlaps: [{ lane: "mac", path: "src/query.ts", post: second.id }] }],
+    });
+    expect(pending(store,"ios",a.runId,clock())?.text).toContain("mac: Empty query");
+    const receipt:{received?:(now:Date)=>void}={};
+    expect(crewBrief(store,"ios",a.runId,undefined,clock(),receipt).join("\n")).toContain("mac: Empty query");
+    expect(pending(store,"ios",a.runId,clock())?.next).toBe(2);
+    expect(crewBrief(store,"ios",a.runId,undefined,clock(),{adopting:true})).toEqual([]);
+    expect(pending(store,"ios",a.runId,clock())?.next).toBe(2);
+    receipt.received!(clock());
+    expect(pending(store,"ios",a.runId,clock())).toBeNull();
+    const resolve = { board, post: first.id, path: "src/", body: "Let Mac go first.", idempotencyKey: KEY(2) };
+    expect(await work.call(phone,"crew.board.resolve",resolve)).toMatchObject({ seq: 3 });
+    expect(await work.call(phone,"crew.board.resolve",resolve)).toMatchObject({ seq: 3, replayed: true });
+    expect(await work.call(phone,"crew.board.thread",{ board, thread: first.id })).toMatchObject({ posts: [{ kind: "decision" }] });
+    const message = { board, kind:"question", body:"How does an empty query behave?", idempotencyKey:KEY(4) };
+    const sent = await work.call(phone,"crew.board.post",message) as { id:number };
+    expect(await work.call(phone,"crew.board.reply",{ ...message, body:"Please check it.", replyTo:sent.id, idempotencyKey:KEY(5) })).toMatchObject({ seq:5 });
+    expect(await work.call(phone,"crew.board.spend",{ board })).toEqual({ totalMicrousd:null, taskMicrousd:null, chatterMicrousd:0, contextPercent:null });
+    expect(await codeOf(() => work.call(phone,"crew.board.stop",{ board, task: "other", run: a.runId, idempotencyKey: KEY(3) }))).toBe("not_found");
+    const box = openSteerMailbox(dir,"notes",a.runId,a.refId,"attempt")!;
+    // The adopted process has no in-memory record of the job at launch.
+    crewBrief(store,"ios",a.runId,box.folder,clock(),{adopting:true});
+    const waiting = act(a.runId, "ios", "wait", { cursor: 5 });
+    expect(await act(b.runId, "mac", "dm", { key: "dm", toLane:"ios", body:"I found the empty query." })).toMatchObject({ seq:6 });
+    expect(await waiting).toMatchObject({ next:6, posts:[{seq:6}] });
+    expect(await work.call(phone,"crew.board.spend",{ board })).toMatchObject({ chatterMicrousd:null });
+    tickLiveSteer(store,{ box, session:null },clock(),true);
+    const { readFileSync, renameSync, existsSync } = await import("node:fs");
+    const mail = join(box.dir,"crew-6.json");
+    expect(JSON.parse(readFileSync(mail,"utf8")).text).toContain("| #6 mac: I found the empty query.");
+    expect(pending(store,"ios",a.runId,clock())?.next).toBe(6);
+    renameSync(mail,join(box.dir,"handled","crew-6.json"));
+    tickLiveSteer(store,{ box, session:null },clock(),true);
+    expect(existsSync(mail)).toBe(false);
+    expect(pending(store,"ios",a.runId,clock())).toBeNull();
+    closeSteerMailbox(store, box, clock());
+    expect(addApprover(store,"bea",clock(),{ name:"alex", token }).ok).toBe(true);
+    const bea = pairPhone("crew-bea","bea");
+    expect(await codeOf(() => work.call(bea,"crew.board.read",{ board }))).toBe("not_found");
+    store.handle.prepare("UPDATE approver SET role='viewer' WHERE name='alex'").run();
+    expect(await codeOf(() => work.call(phone,"crew.board.read",{ board }))).toBe("not_approver");
   });
 
   test("task.steer files a run-bound steering note and task.stop records requested_via='phone'", async () => {

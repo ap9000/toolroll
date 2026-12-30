@@ -113,7 +113,7 @@ export function cardOutputsFromStore(json: string): { outputs: Record<string, st
   let raw: unknown;
   try { raw = JSON.parse(json); } catch { raw = {}; }
   const read = readCardOutputs(raw);
-  if (read.ok) return { outputs: read.value.outputs, attached: read.value.attached, issues: [], newer: false };
+  if (read.ok) return { outputs: withoutKept(read.value.outputs), attached: read.value.attached, issues: [], newer: false };
   return { outputs: {}, attached: {}, issues: read.issues, newer: read.issues.some(one => one.kind === "newer-version") };
 }
 
@@ -121,6 +121,46 @@ export function cardOutputsFromStore(json: string): { outputs: Record<string, st
 export function cardOutputsForStore(outputs: Readonly<Record<string, string>>, attached: Readonly<Record<string, string>>): string {
   const kept = Object.fromEntries(Object.entries(attached).filter(([zone]) => outputs[zone] !== undefined));
   return JSON.stringify(cardOutputsSchema.parse({ version: CARD_OUTPUTS_VERSION, outputs, attached: kept }));
+}
+
+// ------------------------------------------------------------------ whose words the card holds
+
+/** Two keys kept beside the outputs that only the store writes and nothing else is handed (cardOutputsFromStore): whether
+ * what the card took in since it was made could be someone else's words ("yes" or "no"), and the tasks filed while it
+ * held only its person's own. */
+const OUTSIDE_WORDS_KEY = "__outside";
+export const OWN_TASKS_KEY = "__own_tasks";
+
+/** A card's outputs as saved, or null when they can't be read. */
+function savedOutputs(json: string): CardOutputs | null {
+  let raw: unknown;
+  try { raw = JSON.parse(json); } catch { return null; }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const read = readCardOutputs(raw);
+  return read.ok ? read.value : null;
+}
+
+/** Whether a card, as saved, holds words that could be someone else's: a step's output or a note that nobody said were
+ * its person's. A card saved before this was recorded, or that can't be read, counts when it holds any. */
+export function holdsOutsideWords(json: string, note: string | null): boolean {
+  const saved = savedOutputs(json);
+  if (saved === null) return true;
+  const said = saved.outputs[OUTSIDE_WORDS_KEY];
+  return said === undefined ? note !== null || shownOutputs(saved.outputs).length > 0 || Object.keys(saved.attached).length > 0 : said !== "no";
+}
+
+/** Outputs to save with the two keys set from what is saved, never from what a writer passed. `took`: whose words this
+ * write brings in: "own", "unsaid" (which counts as someone else's), or null for none. */
+export function withWhoseWords(outputs: Readonly<Record<string, string>>, saved: { json: string; note: string | null }, took: "own" | "unsaid" | null, ownTask?: string): Record<string, string> {
+  const before = savedOutputs(saved.json)?.outputs ?? {};
+  const said = holdsOutsideWords(saved.json, saved.note) || took === "unsaid" ? "yes" : took === "own" ? "no" : before[OUTSIDE_WORDS_KEY];
+  const tasks = [before[OWN_TASKS_KEY], ownTask].filter(one => one !== undefined).join(" ");
+  return { ...withoutKept(outputs), ...(said === undefined ? {} : { [OUTSIDE_WORDS_KEY]: said }), ...(tasks === "" ? {} : { [OWN_TASKS_KEY]: tasks }) };
+}
+
+function withoutKept(outputs: Readonly<Record<string, string>>): Record<string, string> {
+  const { [OUTSIDE_WORDS_KEY]: _said, [OWN_TASKS_KEY]: _tasks, ...rest } = outputs;
+  return rest;
 }
 
 // ------------------------------------------------------------------ template references, checked at save

@@ -5,6 +5,69 @@ the ones it has). New items start with a bold title of two to six words. Each it
 where to find it. Notes for maintainers (CI, release tooling) go on the GitHub release. Entries before 0.9.104 use
 the older format.
 
+## 0.9.265 — 2026-12-29
+
+A new For you on iPhone and Mac, workflows the Lead drafts for you, and a shared chat for agents on the same job.
+
+### New
+
+- **For you on iPhone and Mac.** Answer questions, approve or edit plans and steer agents in place.
+  See risks and changed terms before approving. Ask the Lead, start a task or run a workflow from the same box.
+- **Drafted workflows.** For a big job, the Lead can draft the steps, agents and limits. Nothing starts until you
+  approve the draft on iPhone, Mac or the web. Only you can approve it or raise its limits.
+- **Choose how a job runs.** Hold Send on iPhone, or use the arrow beside it on Mac, for a drafted workflow, crew chat
+  or both. Otherwise the Lead chooses. Set a project's default in Settings, under Lead.
+- **Workflow steps in Lead.** Follow the timeline on iPhone or open the graph on Mac to see progress, costs and
+  step controls.
+- **Crew chat.** Agents on one job can share a chat you can read and reply to in Lead. Accept the Lead's offer, or
+  choose Turn on crew chat from the Lead conversation's menu on iPhone or Mac. Turn it off at any time.
+- **Pinned Leads.** Use `toolroll lead pin` to keep a Lead in your account's ordered list across devices.
+- **Workflows from the CLI.** Add `--planning` and `--communication` to `toolroll task add`, `task new` or `chat`.
+
+### Changed
+
+- **Outside work asks first.** Tasks from GitHub, Linear or webhooks, and what follows them, ask before starting. So do
+  revisions for failed CI, and work that uses an email reply or script output or that an agent wrote.
+- **Workflows you didn't write.** One an agent wrote or changed, or you imported, asks before each task, even if you
+  signed it. So does a card or schedule an agent adds. Workflows you wrote and signed keep running.
+- **Words the Lead proposes.** Confirming a proposal for a card is your decision, but work made from its words asks you
+  first. A task you move to Roadmap keeps who wrote it.
+- **Workflow spending.** Agents that support dollar limits share a workflow's remaining budget. The approval names the
+  agents that can't enforce one. A run with an unknown cost counts at its limit.
+- **Landing in Secure mode.** Since 0.9.264, landing into your project folder from iPhone asks for your passkey each
+  time. So does undoing or recovering it.
+
+### Fixed
+
+- **Room to write on iPhone.** In For you, your words get a line of their own. The model is a logo beside Send.
+- **A crash on iPhone.** Fixed the app closing by itself on iOS 27 while it laid out its main frame.
+- **Opening a notification on iPhone.** Tapping one opens its task. The app could close by itself right after.
+- **Asking for a workflow change on iPhone.** The box is back for workflows whose steps the phone can’t show.
+- **Project pages on iPhone.** The app no longer closes when a project's pages can't be refreshed, such as while your
+  Mac is out of reach.
+- **Saves no longer wait for Git.** Applying a Lead card and saving a review free the database at once, so other work
+  isn't held up.
+- **Choosing a project's Lead on iPhone.** Lead Model and Projects stays open when you pick a project, so you can choose
+  its model.
+- **Unlock lasts on iPhone.** Starting an agent chat or changing a model no longer ends your unlocked session early.
+- **Selecting threads on iPhone.** Touching and holding a row in For you or Threads selects it again.
+- **Releasing a hold on iPhone.** The task now says when its hold is released.
+- **Copied and scheduled workflows.** They ask for approval when they should.
+- **Crew messages stay put.** On iPhone and Mac, a crew message no longer disappears when the chat message before it
+  joins a reply or waits in the queue.
+- **Crew chat on a remote Mac.** A remote connection follows crew messages instead of showing Offline.
+- **Undo after switching accounts.** On Mac, Edit > Undo no longer brings back another account’s words.
+- **Move to Roadmap from Lead.** Confirming the Lead’s card moves the task. It used to say “This action is incomplete.”
+- **Work sent to the Lead.** On Mac and iPhone, the box clears after sending, so the same work isn’t sent twice.
+- **What a task needs comes first.** On iPhone and Mac, why it is blocked, its question or its result now show above the
+  project's pages.
+- **Plans that change while you look.** On iPhone, For you reads the new terms before you can approve.
+- **Passkey prompt.** On iPhone, VoiceOver says which choice is on in Approvals and safety.
+- **Workflows with several results.** On iPhone, the steps load once and stay. On Mac, Merge goes once it’s done.
+- **Requests at the top of For you.** On Mac, open a waiting release, a setup step or a blocked project from its card.
+- **Steering a direct chat from For you.** On Mac, Stop and Send now say what happened and keep your note if it
+  didn't go.
+
 ## 0.9.264 — 2026-12-29
 
 A faster iPhone app, fewer taps to finish work, and task and sign-in fixes you can do from the phone.

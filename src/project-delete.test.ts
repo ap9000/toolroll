@@ -1,3 +1,4 @@
+import { savedSetups, setupKey } from "./task-setup.js";
 /**
  * Deleting a project: everything Toolroll holds for it goes (tasks and
  * their versions, runs, evidence, checkouts and the branches it made, chats,
@@ -17,6 +18,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
+import { TeamLeads } from "./team-leads.js";
+import { verifyApproverStanding } from "./principal.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
 import { deleteProject, holdingsWords, MODEL_SETTINGS, PROJECT_SETTINGS, projectHoldings, projectRunning } from "./project-delete.js";
@@ -246,8 +249,25 @@ test("deleting a project removes what Toolroll holds for it and keeps everything
   expect(count("SELECT COUNT(*) AS n FROM action_ledger WHERE repo = ? AND action <> 'project deleted'", repo)).toBeGreaterThan(0);
 });
 
+test("deletion removes the pins only this project had, and keeps a Lead's that still has another", async () => {
+  expect(addApprover(store, "alex", NOW).ok).toBe(true);
+  store.upsertProject(repo, "Shop", NOW);
+  const actor = { name: "alex", generation: store.accountOf("alex")!.generation };
+  const team = new TeamLeads(store, () => [repo, OTHER]);
+  const lead = (name: string, projects: string[]) => (team.execute(actor, { operation: "create-lead", args: { name, projects } }, NOW).result as { leadId: string }).leadId;
+  const who = verifyApproverStanding(store, "alex", actor.generation, [repo, OTHER], "personal");
+  if (!who.ok) throw new Error("alex");
+  const talk = (key: string) => "lead:" + store.openLeadThread("alex", who.who, NOW, { kind: "project", key }).thread.id;
+  const only = lead("Shop", [repo]), both = lead("Both", [repo, OTHER]), other = lead("Other", [OTHER]), here = talk(repo), there = talk(OTHER);
+  for (const leadId of [only, both, here, there, other]) expect(team.execute(actor, { operation: "pin", args: { leadId, pinned: true, requestId: leadId } }, NOW).ok).toBe(true);
+  expect(await deleteProject(store, repo, { actor: "alex", via: "console", now: NOW, evidenceRoot: evidence, poolRoot: pool })).toMatchObject({ ok: true });
+  expect(store.handle.prepare("SELECT COALESCE(lead, 'lead:' || thread) AS id FROM crew_pin ORDER BY position").all().map(row => row["id"])).toEqual([both, there, other]);
+});
+
 test("deletion clears Lead and indexed text before a new checkout takes the same path", async () => {
   store.upsertProject(repo, "Pineapple", NOW);
+  for (const path of [repo,"/other"]) store.handle.prepare("INSERT INTO installation_fact(key,value,created_at) VALUES(?,?,?)")
+    .run(setupKey("alex",path),JSON.stringify({ids:[],setups:{project:{planning:"auto",communication:"crew"}}}),NOW.toISOString());
   saveSubscriptionLead(store, repo, { provider: "codex-subscription", model: "default" }, "alex", NOW);
   const index = () => indexLibrary(store, evidence, path => path === repo, () => dir);
   const search = () => store.handle.prepare("SELECT rowid FROM library_search_fts WHERE library_search_fts MATCH 'Pineapple'").all();
@@ -259,6 +279,8 @@ test("deletion clears Lead and indexed text before a new checkout takes the same
   expect(await deleteProject(store, repo, { actor: "alex", via: "console", now: NOW, evidenceRoot: evidence, poolRoot: pool })).toMatchObject({ ok: true });
   expect(search()).toEqual([]);
   expect(item()).toBeUndefined();
+  expect(savedSetups(store,"alex",repo)).toEqual({});
+  expect(savedSetups(store,"alex","/other").project?.communication).toBe("crew");
   expect(projectLead(store, repo)).toBeNull();
 
   renameSync(repo, join(dir, "previous"));

@@ -64,7 +64,7 @@ if CommandLine.arguments.count == 3 {
 }
 SWIFT
 core="$root/mac/Sources/ToolrollCore"
-swiftc "$core/HardenedGit.swift" "$core/CanvasStateKey.swift" "$tmp/main.swift" -o "$tmp/inspect"
+swiftc "$core/PipeDrain.swift" "$core/HardenedGit.swift" "$core/CanvasStateKey.swift" "$tmp/main.swift" -o "$tmp/inspect"
 identity="$("$tmp/inspect")" || fail "could not read the checkout"
 read -r key commit <<<"$identity"
 if [ "$print_key" = 1 ]; then echo "$key"; exit; fi

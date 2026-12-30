@@ -77,5 +77,8 @@ export const UNATTENDED_RULE_WORDS: readonly string[] = [
   "Signing again replaces it: work it approved that hasn't started goes back to waiting for you.",
 ];
 
+/** Said first when the workflow holds words its person didn't write (recipe-origin.ts): signing doesn't cover them. */
+export const WORKFLOW_ASKS = "Part of this workflow was written by an agent, copied or imported, so it still asks you before each task.";
+
 export const unattendedEndWords = (expiry: string) => `Ends ${untilWords(expiry)}. Revoking it earlier is one click.`;
 export const unattendedEndAfterWords = (days: number) => `Ends ${days} day${days === 1 ? "" : "s"} after you sign. Revoking it earlier is one click.`;

@@ -17,11 +17,14 @@ struct AgentsModelsView: View {
     @State private var problem: String?
     @State private var checking = false
     @State private var showSetup = false
+    /// Told before a pick here changes the conversation behind this page.
+    private let onPick: ((ChatThread) -> Void)?
     @State private var didJump = false
     @State private var modelQuery: String
     @State private var signingIn: AgentSettings.Agent?
 
-    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "") {
+    init(appState: CompanionAppState, chat: LeadChatModel? = nil, project: String = "all", leadOnly: Bool = false, focus: String? = nil, modelQuery: String = "", onPick: ((ChatThread) -> Void)? = nil) {
+        self.onPick = onPick
         self.appState = appState
         self.chat = chat
         self.leadOnly = leadOnly || chat != nil
@@ -109,6 +112,12 @@ struct AgentsModelsView: View {
                     if chat?.thread.taskId == nil { roleRows(settings) }
                     if leadOnly {
                         Section {
+                            if appState.offersTaskWorkflows {
+                                let scope = appState.chatScope
+                                PhoneTaskSettings(lead: true, app: appState) {
+                                    try await appState.chatFetch(scope: scope) { try await $0.workProjects() }.projects
+                                }.id(scope).id("leadSetup")
+                            }
                             NavigationLink("Agents & Models…") {
                                 AgentsModelsView(appState: appState, project: project).id(appState.chatScope)
                             }
@@ -160,6 +169,7 @@ struct AgentsModelsView: View {
             Picker("Project", selection: Binding(get: { chat?.thread.taskId == nil ? project : "task" }, set: { id in
                 guard id != "task" else { return }
                 project = id
+                onPick?(id == "all" ? .lead : .project(id))
                 if id == "all" { chat?.open(.lead) }
                 else if let item = data.projects.first(where: { $0.id == id }) {
                     chat?.open(.project(id), title: item.name)
@@ -340,8 +350,9 @@ private extension AgentSettings.Choice {
     }
 }
 
-private struct AgentMark: View {
+struct AgentMark: View {
     let id: String?
+    var size: CGFloat = 24
 
     var body: some View {
         Group {
@@ -351,7 +362,7 @@ private struct AgentMark: View {
                 Image(systemName: Vocabulary.Symbols.agents)
             }
         }
-        .frame(width: 24, height: 24)
+        .frame(width: size, height: size)
         .foregroundStyle(.primary)
         .accessibilityHidden(true)
     }
@@ -548,24 +559,33 @@ private struct ModelList: View {
 
 struct PhoneLeadModel: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working
+        lhs.app === rhs.app && lhs.project == rhs.project && lhs.pairing == rhs.pairing && lhs.working == rhs.working &&
+            lhs.onDemand == rhs.onDemand && (lhs.told == nil) == (rhs.told == nil)
     }
 
     let app: CompanionAppState
     let project: String
     let pairing: String?
     let working: Bool
+    /// Reads nothing until it's opened. Otherwise it reads once its first frame is up.
+    var onDemand = false
+    /// Given where only the agent's logo fits: what went wrong is then said by the caller.
+    var told: ((String?) -> Void)?
+    /// The logo shown before the settings are read again: the Mac it's from, and the agent.
+    @AppStorage("home.lead.logo") private var lastLogo = ""
     @State private var read: AgentSettings?
     @State private var saving = false
     @State private var problem: String?
     @State private var visible = false
+    @State private var open = false
 
     var body: some View {
         let role = read?.roles.first { $0.role == "lead" }
         let groups = read?.groups(for: "lead", search: "") ?? []
         VStack(alignment: .leading, spacing: DesignTokens.spaceXs) {
             LeadModelMenu(groups.map { .init($0.provider, $0.label, $0.options) },
-                          digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working) { selection in
+                          digest: read?.digest, current: role?.selection, unavailable: role?.effortUnavailable == true, working: working,
+                          presented: onDemand ? $open : nil, failure: problem, mark: told == nil ? nil : mark) { selection in
                 guard let read, let role, !saving, pairing == app.chatScope else { return }
                 let auto = selection.effort == "auto" && role.effort == nil && role.effortUnavailable != true
                 let change = ModelChange(settings: read, role: "lead", provider: selection.provider,
@@ -591,19 +611,35 @@ struct PhoneLeadModel: View, Equatable {
                 }
             }
             .equatable()
-            .disabled(saving || !app.canRunActions || (read?.canChange != true && !app.isDemoMode))
-            if let problem {
+            .disabled(saving || !app.canRunActions || (!app.isDemoMode && (onDemand ? read?.canChange == false : read?.canChange != true)))
+            if let problem, told == nil {
                 Button { Task { await load() } } label: {
                     Label(problem + " Reload", systemImage: "arrow.clockwise")
                         .font(DesignTokens.typeFootnote).frame(minHeight: DesignTokens.targetTouch)
                 }
             }
         }
+        .onChange(of: problem) { told?(problem) }
+        .onChange(of: open) { if open, told != nil, problem != nil { Task { await load() } } }
+        .onChange(of: logo) { if let logo { lastLogo = (pairing ?? "") + "\n" + logo } }
         .afterLeadFrame($visible)
-        .task(id: [String(visible), String(app.leadSettingsRevision), String(app.canRunActions)]) {
-            if visible && app.canRunActions && !saving { await load(refresh: false) }
+        .task(id: [String(wanted), String(app.leadSettingsRevision), String(app.canRunActions)]) {
+            if wanted && app.canRunActions && !saving { await load(refresh: false) }
         }
     }
+
+    private var logo: String? {
+        guard let provider = read?.roles.first(where: { $0.role == "lead" })?.provider else { return nil }
+        return read?.catalog.first { $0.provider == provider }?.logo ?? provider.replacingOccurrences(of: "-subscription", with: "")
+    }
+
+    private var mark: Image {
+        let last = lastLogo.split(separator: "\n", omittingEmptySubsequences: false)
+        let known = logo ?? (last.count == 2 && last[0] == pairing ?? "" ? String(last[1]) : nil)
+        return known.flatMap { UIImage(named: "Agent-" + $0) }.map { Image(uiImage: $0) } ?? Image(systemName: Vocabulary.Symbols.agents)
+    }
+
+    private var wanted: Bool { onDemand ? open || read != nil || app.isDemoMode : visible }
 
     private func load(refresh: Bool = true) async {
         guard pairing == app.chatScope else { return }

@@ -643,7 +643,7 @@ func threadListFreshnessTrackedSeparatelyFromTails() throws {
     #expect(loaded.leadTails.isEmpty && loaded.directTails.isEmpty)
 }
 
-@Test("Cold-open snapshot load and hydration paints 40 threads and 18 message tails in low milliseconds")
+@Test("Cold-open snapshot load paints 40 threads in low milliseconds, and no message text was on disk")
 func threadSnapshotColdOpenPerformance() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("thread-snap-perf-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -710,6 +710,10 @@ func threadSnapshotColdOpenPerformance() throws {
     let fileURL = dir.appendingPathComponent(CompanionThreadSnapshotStore.fileName(machineId: "mac-perf", deviceId: "dev-perf"))
     let fileBytes = (try Data(contentsOf: fileURL)).count
 
+    let whole = try #require(store.load(machineId: "mac-perf", deviceId: "dev-perf"))
+    #expect(whole.hydratedDirectSummaries.count == CompanionThreadSnapshot.maxDirectThreads)
+    #expect(whole.leadTails.isEmpty && whole.directTails.isEmpty)
+
     let clock = ContinuousClock()
     var samplesMs: [Double] = []
     for _ in 0..<20 {
@@ -729,7 +733,7 @@ func threadSnapshotColdOpenPerformance() throws {
     let medianMs = sorted[sorted.count / 2]
     let meanMs = samplesMs.reduce(0, +) / Double(samplesMs.count)
     print(String(
-        format: "[SnapshotBench] payload=%d B (40 threads, 6 lead tails, 12 direct tails x 30 msgs) load+hydrate median=%.2fms mean=%.2fms max=%.2fms",
+        format: "[SnapshotBench] payload=%d B (40 threads, no messages) load+hydrate median=%.2fms mean=%.2fms max=%.2fms",
         fileBytes, medianMs, meanMs, sorted.last ?? 0
     ))
     #expect(medianMs < 50.0)

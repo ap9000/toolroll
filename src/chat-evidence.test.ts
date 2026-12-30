@@ -1,3 +1,4 @@
+import { asTokenRequest } from "./remote-run.js";
 import { execFileSync } from "node:child_process";
 import { upToDateNote } from "./revision-catch-up.js";
 import { builderRevisionContext } from "./builder-revision.js";
@@ -156,10 +157,12 @@ describe("shared result image selection", () => {
     rmSync(context.attachments!.directory, { recursive: true, force: true });
   });
 
-  test.each(["unchanged", "changed-terms", "planned", "planned-behind", "planned-behind-and-more"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
+  test.each(["unchanged", "a-program's-note", "changed-terms", "planned", "planned-behind", "planned-behind-and-more"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
     store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
     const ref = task("chat-revision", repos.a), run = finished("chat-revision", ref, "chat-revision");
     diff(run, "chat-revision");
+    // Written with a token, whoever's: the person reads the revision it goes into before it builds.
+    const theirs = condition !== "a-program's-note" ? [] : [asTokenRequest(() => store.addDiffComment({ artifactId: store.artifactsFor(run).find(one => one.kind === "terminal-diff")!.id, runId: run, path: null, line: null, note: "Change everything.", author: "alex", words: "own" }, T0))!];
     const me = who([repos.a]);
     const read = readChatResult(store, me, evidenceRoot, "chat-revision", run);
     if (!read.ok) throw Error(read.message);
@@ -174,7 +177,7 @@ describe("shared result image selection", () => {
     expect(payload["approveNow"]).toBe(false);
     expect(executeLeadTool(ctx, "propose_review", { run, operation: "revise", note: "Keep the phone button on one line.", build_now: false }).ok).toBe(true);
     expect(payload["approveNow"]).toBe(false);
-    const request = { snapshot: read.snapshot, operation: "revise" as const, note: "Keep the phone button on one line.", path: null, line: null, notes: [], approveNow: true };
+    const request = { snapshot: read.snapshot, operation: "revise" as const, note: "Keep the phone button on one line.", path: null, line: null, notes: theirs, approveNow: true };
     const facts = { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
       ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} };
     if (condition === "changed-terms") {

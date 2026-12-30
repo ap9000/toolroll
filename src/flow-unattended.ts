@@ -34,7 +34,8 @@ import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type ts from "typescript-parser";
 import { isProtectedWork } from "./approval-policy.js";
 import type { AcceptanceCriterion } from "./contracts/scope.js";
-import { dollarWords as dollars, scheduleWords, unattendedBudgetOf, unattendedRunsOf, UNATTENDED_RULE_WORDS, unattendedCoverWords, unattendedEndWords, unattendedHeadWords, unattendedLimitWords, untilWords } from "./flow-unattended-words.js";
+import { workflowSourceOf } from "./recipe-origin.js";
+import { dollarWords as dollars, scheduleWords, unattendedBudgetOf, unattendedRunsOf, UNATTENDED_RULE_WORDS, unattendedCoverWords, unattendedEndWords, unattendedHeadWords, unattendedLimitWords, untilWords, WORKFLOW_ASKS } from "./flow-unattended-words.js";
 import { MODE_MAX_DAYS } from "./modes.js";
 import { accountReachesSql } from "./project-access.js";
 import type { FlowRow, FlowTriggerRow, Store } from "./store.js";
@@ -702,20 +703,24 @@ export type UnattendedView = {
   ended: { why: string; at: string } | null;
 };
 
+/** Why a signed workflow still asks, for whoever signs or reads its terms; empty when it doesn't. */
+export const workflowAsks = (store: Store, flow: { id: number; repo: string }): string[] => workflowSourceOf(store, flow) === null ? [] : [WORKFLOW_ASKS];
+
 export function unattendedViewOf(store: Store, flow: FlowRow, viewer: { name: string; approver: boolean }, now: Date): UnattendedView {
   const grant = activeUnattendedGrant(store, flow.id, now);
   // A grant whose flow moved on covers nothing: say so by not showing it as running.
   const live = grant !== null && grant.terms.flowRevision === flow.revision && grant.signedBy === flow.owner ? grant : null;
   const problem = viewer.approver ? unattendedSignProblem(store, flow, viewer.name) : "Only an approver can change this.";
   const candidates = unattendedCandidates(store, flow.id);
+  const asks = workflowAsks(store, flow);
   return {
     active: live === null ? null : { until: live.absoluteExpiry, untilWords: untilWords(live.absoluteExpiry), signedBy: live.signedBy, budgetMicrousd: live.terms.perAttemptBudgetMicrousd,
-      dailyRunCap: live.terms.dailyRunCap, runsToday: unattendedRunsToday(store, live.id, now), words: unattendedWords(live.terms), covers: live.terms.triggers.map(one => one.words) },
+      dailyRunCap: live.terms.dailyRunCap, runsToday: unattendedRunsToday(store, live.id, now), words: [...asks, ...unattendedWords(live.terms)], covers: live.terms.triggers.map(one => one.words) },
     canSign: problem === null,
     problem,
     maxDays: MODE_MAX_DAYS,
     scheduled: candidates.length > 0,
-    terms: { head: unattendedHeadWords(viewer.name, FLOW_ACCEPTANCE), rules: [...UNATTENDED_RULE_WORDS] },
+    terms: { head: [...asks, ...unattendedHeadWords(viewer.name, FLOW_ACCEPTANCE)], rules: [...UNATTENDED_RULE_WORDS] },
     schedules: candidates.map(one => ({ id: one.id, words: one.words, optional: one.optional })),
     schedulesDigest: candidatesDigestOf(candidates),
     ended: live === null ? unattendedEndedOf(store, flow.id, now) : null,

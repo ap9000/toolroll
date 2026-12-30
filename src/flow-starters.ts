@@ -6,6 +6,7 @@
  */
 import { PROVENANCE_REPOSITORY } from "./toolroll-update.js";
 import { flowDefinitionOf } from "./flow-engine.js";
+import { isDrafted } from "./flow-visible.js";
 import { addFlowTriggerTo, githubRepoOf } from "./flow-triggers.js";
 import { flowFromSteps, ISSUE_LABEL, type FlowStepInput } from "./flows.js";
 import type { TriggerInput } from "./contracts/flow.js";
@@ -117,7 +118,7 @@ export const starterOf = (id: string): StarterFlow | null => STARTER_FLOWS.find(
 
 /** The flow a starter made in a project, while it is on. */
 export function starterFlowOf(store: Store, starter: StarterFlow, repo: string): FlowRow | null {
-  return store.listFlows([repo]).find(one => one.name === starter.name && one.state === "active") ?? null;
+  return store.listFlows([repo]).find(one => one.name === starter.name && one.state === "active" && !isDrafted(one)) ?? null;
 }
 
 export type StarterView = { id: StarterId; name: string; summary: string; does: string[]; never: string; on: { flow: number } | null; blocked: string | null };

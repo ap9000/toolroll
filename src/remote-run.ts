@@ -3,6 +3,7 @@
  * checks every command reaches (scope.ts) can honour it without importing the command table.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { currentActor } from "./actor.js";
 
 /** A principal re-proved against the store for one remote run. */
 export type RemoteRun = {
@@ -34,3 +35,18 @@ export function activeRemote(): RemoteRun | null {
 export function withRemote<T>(run: RemoteRun, fn: () => T): T {
   return running.run(run, fn);
 }
+
+const byToken = new AsyncLocalStorage<true>();
+
+/** Answer a console request that came with a token or a password in its header (serve.ts), not a signed-in browser. */
+export function asTokenRequest<T>(fn: () => T): T {
+  return byToken.run(true, fn);
+}
+
+/** Whether what is being written now comes from a program: a remote session, or a console request with a token. Whoever's sign-in
+ * it holds, its words aren't that person's own. */
+export const remoteWords = (): boolean => activeRemote() !== null || byToken.getStore() === true;
+
+/** Whether a note to a task's agent, or with an answer to its question, comes from outside: a program, or Grok. The Lead's own is its
+ * ordinary work on a plan its person already approved; the plans it writes are marked where they are filed. */
+export const noteFromOutside = (): boolean => remoteWords() || currentActor()?.grok === true;

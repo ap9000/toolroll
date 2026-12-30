@@ -80,6 +80,8 @@ import { relativeAge } from "./chrome-helpers.js";
 import { chatResultHref, taskChatHref, taskHref } from "./http.js";
 import { requestContext } from "./request-context.js";
 import { approvalSheetPartsData, decisionCardData, planRevisionLedgerData, profileWordsPlain, taskControlData } from "./task-view-data.js";
+import { flowReviewLabel } from "../flows.js";
+import { draftedLines } from "../workflow-card-data.js";
 
 /** The installation fact that the lead was turned on by default, once (its value: the provider). */
 export const LEAD_BY_DEFAULT_FACT = "lead-on-by-default";
@@ -495,6 +497,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     bodyBlocks = action === null ? [{ kind: "p", parts: ["This action is unavailable."] }]
       : action.operation === "task_start"
         ? [{ kind: "heading", parts: [action.title] }, ...factSpans(["project", [{ kind: "mono", text: action.repo.split(/[\\/]/).filter(Boolean).at(-1) ?? action.repo }]])]
+        : action.state["compiled"] ? draftedLines(action.request["definition"]).map((line, i) => ({ kind: "p", parts: [line], ...(i > 0 && { wrap: true }) }))
         : sharedActionNeedsReview(action) ? []
         : action.terms.map(term => ({ kind: "p", parts: [term], wrap: true }));
   } else if (view.kind === "task_action") {
@@ -686,8 +689,9 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     links: [{ label: "Open workflow", href: flowHref }],
   };
   if (pending && workflowOperation(reviewAction?.operation)) return {
-    id: view.id, kind: "action", workflow: true, label: reviewAction.operation === "flow_create" ? "Create workflow" : "Start workflow",
-    state: "pending", body: [], said: null, note: null, links: [], dismissable: true,
+    id: view.id, kind: "action", workflow: true,
+    label: reviewAction.state["compiled"] ? flowReviewLabel(String(reviewAction.request["name"])) : reviewAction.operation === "flow_create" ? "Create workflow" : "Start workflow",
+    state: "pending", body: bodyBlocks, said: null, note: null, links: [], dismissable: true,
     primary: { kind: "link", label: "Review workflow", href: sharedActionReviewPath(view.id) },
   };
   const primary: BrowserActionCard["primary"] = !pending ? null

@@ -64,6 +64,21 @@
 [data-workflow-picker] li { font-weight: 500; }
 [data-workflow-picker] li + li { margin-top: 12px; }
 [data-workflow-picker] .k-textarea { border: 0; }
+/* A drafted workflow, laid out as on the iPhone. */
+[data-workflow-picker] .wf-timeline { list-style: none; padding: 0; margin: 0; }
+[data-workflow-picker] .wf-timeline li { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; padding-bottom: 16px; margin: 0; font-weight: 400; }
+[data-workflow-picker] .wf-timeline li:last-child { padding-bottom: 0; }
+[data-workflow-picker] .wf-timeline li:not(:last-child)::before { content: ""; position: absolute; inset: 32px auto 4px 13px; width: 1px; background: var(--tr-separator); }
+.wf-mark { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: var(--tr-surface-raised); color: var(--tr-text-secondary); }
+.wf-step, .wf-price { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; }
+.wf-step { padding-top: 4px; font-weight: 500; }
+.wf-price .wf-secondary { display: inline; }
+[data-workflow-picker] .wf-content > .wf-price { border-top: 1px solid var(--tr-separator); padding-top: 16px; }
+.wf-why, .wf-terms { display: grid; gap: 4px; }
+[data-workflow-picker] .wf-why p { margin: 0; font: var(--tr-type-footnote); line-height: 1.45; }
+[data-workflow-picker] .wf-why p:nth-child(-n + 2) { color: var(--tr-text-secondary); }
+[data-workflow-picker] .wf-terms { font: var(--tr-type-subheadline); line-height: 1.45; white-space: pre-wrap; }
+[data-workflow-picker] .k-disclose > div { margin-top: 12px; }
 .wf-search { position: relative; }
 .wf-search .k-filter { width: 100%; height: 36px; border: 0; padding-inline: 12px 44px; }
 .wf-search .k-filter input, .wf-search .k-filter input:focus-visible { background: transparent; border: 0; outline: none; box-shadow: none; padding: 0; }

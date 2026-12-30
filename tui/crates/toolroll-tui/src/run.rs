@@ -788,6 +788,8 @@ impl Loop {
             Effect::FetchLeadChat => {
                 if remote.as_ref().is_some_and(|r| !r.capabilities.lead_chat) {
                     let _ = tx.send(Msg::LeadChat(Ok(toolroll_api::LeadChat {
+                        lead_id: None,
+                        crew: None,
                         opening: None,
                         version: toolroll_api::API_VERSION,
                         room: "chat".into(),

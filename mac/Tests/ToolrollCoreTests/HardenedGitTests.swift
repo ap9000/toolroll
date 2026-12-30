@@ -70,6 +70,30 @@ struct HardenedGitTests {
         }
     }
 
+    @Test("Settings that arrive after git has ended are still read")
+    func lateSettingsAreRead() throws {
+        let root = try repo()
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        try appendConfig(root, "[late]\n\tsetting = here\n")
+        let out = try #require(HardenedGit.run(["config", "--list", "-z"], in: root, output: LatePipe()))
+        #expect(out.status == 0)
+        #expect(String(decoding: out.stdout, as: UTF8.self).contains("late.setting\nhere"))
+    }
+
+    @Test("Settings that can't be read to their end are refused")
+    func incompleteSettingsRefused() {
+        let end = "protocol.ext.allow\nnever\u{0}"
+        func refused(_ text: String, status: Int32 = 0) -> Bool {
+            HardenedGit.refusal(answer: .init(status: status, stdout: Data(text.utf8), stderr: "")) != nil
+        }
+        #expect(HardenedGit.refusal(answer: nil) != nil)
+        #expect(refused(""))
+        #expect(refused("core.bare\nfalse\u{0}"))
+        #expect(refused("core.bare\nfalse\u{0}" + end.dropLast()))
+        #expect(refused("core.bare\nfalse\u{0}" + end, status: 1))
+        #expect(!refused("core.bare\nfalse\u{0}" + end))
+    }
+
     @Test("A filter pulled in through an include is refused too")
     func includedFilterRefused() throws {
         let root = try repo()
@@ -90,4 +114,44 @@ struct HardenedGitTests {
         try "hello, longer\n".write(toFile: "\(root)/a.txt", atomically: true, encoding: .utf8)
         #expect(YouiCanvasStorage.gitStateKey(projectRoot: root) != first)
     }
+}
+
+private final class LatePipe: Pipe, @unchecked Sendable {
+    private let real = Pipe()
+    private lazy var late = LateHandle(real.fileHandleForReading)
+    override var fileHandleForReading: FileHandle { late }
+    override var fileHandleForWriting: FileHandle { real.fileHandleForWriting }
+}
+
+private final class LateHandle: FileHandle, @unchecked Sendable {
+    private let real: FileHandle
+    private let stopped = DispatchSemaphore(value: 0)
+    private var handler: (@Sendable (FileHandle) -> Void)?
+
+    init(_ real: FileHandle) {
+        self.real = real
+        super.init()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override var fileDescriptor: Int32 { real.fileDescriptor }
+
+    override var readabilityHandler: (@Sendable (FileHandle) -> Void)? {
+        get { handler }
+        set {
+            let started = handler == nil && newValue != nil, ended = handler != nil && newValue == nil
+            handler = newValue
+            if started, let newValue { Thread.detachNewThread { newValue(self) } }
+            if ended { DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { self.stopped.signal() } }
+        }
+    }
+
+    override var availableData: Data {
+        let read = real.availableData
+        stopped.wait()
+        return read
+    }
+
+    override func readDataToEndOfFile() -> Data { real.readDataToEndOfFile() }
 }

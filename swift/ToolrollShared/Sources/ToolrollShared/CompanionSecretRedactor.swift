@@ -24,7 +24,7 @@ public enum CompanionSecretRedactor {
     /// The Mac's `SECRET_PATTERNS`, copied source for source (a test reads src/secret-shapes.ts and compares), so the two
     /// sides can't drift. They are translated for ICU by `icuPattern`, never hand-edited.
     public static let macPatterns: [JSPattern] = [
-        .init(source: #"-----BEGIN [A-Z ]*PRIVATE KEY-----"#),
+        .init(source: #"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"#),
         .init(source: #"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"#),
         .init(source: #"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{22,}"#),
         .init(source: #"\bxox[baprs]-[A-Za-z0-9-]{10,}(?:\b|(?![\w-]))"#),

@@ -23,8 +23,9 @@ final class NewTaskModel {
     var title = ""
     var details = ""
     var planFirst = true
+    var plainTask = false
     let workflows = TaskWorkflowSelection()
-    var preset: WorkflowPresetSummary? { link == nil && workflows.ready(project) ? workflows.preset : nil }
+    var preset: WorkflowPresetSummary? { !plainTask && link == nil && workflows.ready(project) ? workflows.preset : nil }
     var linkText = ""
     private(set) var link: LinkPreview?
     private(set) var readingLink = false
@@ -39,7 +40,7 @@ final class NewTaskModel {
         guard verified, !filing, !readingLink, phase == .ready,
               let project, projects.contains(where: { $0.id == project }) else { return false }
         if link != nil { return true }
-        return workflows.ready(project) && titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
+        return (plainTask || workflows.ready(project)) && titleCount > 0 && titleCount <= WorkLimits.titleChars && details.count <= WorkLimits.descriptionChars
     }
 
     /// The Mac (pairing) this form was opened for: its projects, link reads and the filing go there only.
@@ -137,22 +138,29 @@ final class NewTaskModel {
         linkProblem = nil
     }
 
+    private(set) var lastSetup: SendSetup?
+
     /// Files it; the new task's id on success.
-    func file(app: CompanionAppState) async -> TaskCreateResult? {
+    func file(app: CompanionAppState, setup pick: SendSetup? = nil) async -> TaskCreateResult? {
         guard scope == app.chatScope, canFile, let project else { return nil }
         let words = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let more = details.trimmingCharacters(in: .whitespacesAndNewlines)
+        let choice = pick ?? (pending == nil ? nil : lastSetup)
+        lastSetup = choice
+        let explicit = choice?.setup
         var request = TaskCreateRequest(
             project: project,
             title: link == nil ? words : nil,
             description: link == nil && !more.isEmpty ? more : nil,
             // A link's text is the plan to approve (as the console's import), and a workflow has its own steps: no
             // code-reading choice for either.
-            planFirst: link == nil && preset == nil ? planFirst : false,
+            planFirst: link == nil && preset == nil && (choice == nil || choice == .automatic) && !workflows.requiresWorkflow ? planFirst : false,
             preset: preset?.id,
             link: link.map { TaskCreateRequest.Link(url: $0.url, head: $0.head) },
             idempotencyKey: UUID().uuidString.lowercased()
         )
+        request.planning = explicit?.planning
+        request.communication = explicit?.communication
         if let pending, pending.sameAsk(request) { request = pending }
         filing = true
         problem = nil
@@ -234,16 +242,13 @@ struct NewTaskView: View {
                         if model.filing {
                             ProgressView()
                         } else {
-                            Button(model.problem != nil ? "Retry" : model.preset == nil ? "File" : "Start") {
-                                Task {
-                                    if let made = await model.file(app: appState) {
-                                        finish(made)
-                                    }
-                                }
+                            SetupSendButton(model.problem != nil ? "Retry" : model.preset == nil ? "File task" : "Start workflow",
+                                            current: model.lastSetup ?? .automatic, inBar: true, send: { file(nil) },
+                                            choose: model.link == nil ? { file($0) } : nil) {
+                                Text(model.problem != nil ? "Retry" : model.preset == nil ? "File" : "Start")
                             }
                             .fontWeight(.semibold)
                             .disabled(!model.canFile)
-                            .accessibilityLabel(model.problem != nil ? "Retry" : model.preset == nil ? "File task" : "Start workflow")
                         }
                     }
                 }
@@ -276,10 +281,17 @@ struct NewTaskView: View {
         appState.editsWorkflows && !appState.isOffline && model.workflows.ready(model.project)
     }
 
+    private func file(_ setup: SendSetup?) {
+        Task { if let made = await model.file(app: appState, setup: setup) { finish(made) } }
+    }
+
     private func finish(_ made: TaskCreateResult) {
         filedCount += 1
         if model.link == nil { onPromptFiled?() }
-        onFiled(made)
+        if made.queued == true, let project = made.project {
+            let name = model.projects.first { $0.id == project }?.name
+            appState.leadChat.open(.project(project), title: name)
+        } else { onFiled(made) }
         dismiss()
     }
 
@@ -326,7 +338,7 @@ struct NewTaskView: View {
                         .padding(DesignTokens.spaceMd)
                         .card()
                         .accessibilityLabel("Details, optional")
-                    if model.preset == nil && model.workflows.ready(model.project) { planToggle }
+                    if model.preset == nil && !model.workflows.requiresWorkflow && model.workflows.ready(model.project) { planToggle }
                     linkEntry
                 }
                 VStack(alignment: .leading, spacing: 6) {
@@ -542,17 +554,19 @@ extension CompanionAppState {
 }
 
 struct PhoneTaskSettings: View {
+    var lead = false
     let app: CompanionAppState
     let load: () async throws -> [WorkProject]
     @State private var showing = false
 
     var body: some View {
-        Button("New task") { showing = true }
-            .sheet(isPresented: $showing) { PhoneTaskSettingsSheet(app: app, load: load) }
+        Button(lead ? "Default setup" : "New task") { showing = true }
+            .sheet(isPresented: $showing) { PhoneTaskSettingsSheet(lead: lead, app: app, load: load) }
     }
 }
 
 private struct PhoneTaskSettingsSheet: View {
+    let lead: Bool
     let app: CompanionAppState
     let load: () async throws -> [WorkProject]
     @State private var projects: [WorkProject]?
@@ -560,7 +574,8 @@ private struct PhoneTaskSettingsSheet: View {
 
     var body: some View {
         if let projects {
-            NewTaskSettings(source: app.taskSource(projects))
+            if lead { LeadSetupSettings(source: app.taskSource(projects)) }
+            else { NewTaskSettings(source: app.taskSource(projects)) }
         } else if failed {
             Button("Retry loading projects") { failed = false }
         } else {

@@ -1,3 +1,4 @@
+import enum ToolrollShared.SendSetup
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
@@ -38,6 +39,7 @@ struct ChatComposer: View {
     var onSendAnyway: () -> Void = {}
     var focusRequest = 0
     var focusChanged: (Bool) -> Void = { _ in }
+    var onSetup: ((SendSetup) -> Void)?
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
@@ -81,7 +83,19 @@ struct ChatComposer: View {
                     VoiceInputButton(controller: voice, text: $text)
                     if let onStop, stopBesideSend || (count == 0 && attachments.isEmpty) { stopButton(onStop) }
                     if stopBesideSend || onStop == nil || count > 0 || !attachments.isEmpty {
-                        Button(action: send) {
+                        SetupSendButton(
+                            uploading ? "Send, waiting for attachments to upload" : onStop == nil ? "Send" : "Queue message",
+                            // ⌘↵ sends from a hardware keyboard (iPad, or an iPhone with one): a deliberate keypress, like a tap,
+                            // and only while typing in this composer (never from another screen, never on an approval).
+                            shortcut: focused ? KeyboardShortcut(.return, modifiers: .command) : nil,
+                            send: send,
+                            choose: onSetup.map { action in { choice in
+                                guard sendable else { return }
+                                if voice.isListening { voice.stop() }
+                                focused = false
+                                action(choice)
+                            } }
+                        ) {
                             Group {
                                 if uploading && canSend {
                                     ProgressView().controlSize(.small).tint(ToolrollTheme.muted)
@@ -98,12 +112,8 @@ struct ChatComposer: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(!sendable)
-                        // ⌘↵ sends from a hardware keyboard (iPad, or an iPhone with one): a deliberate keypress, like a tap,
-                        // and only while typing in this composer (never from another screen, never on an approval).
-                        .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                         .hoverEffect(.highlight)
                         .padding(.trailing, 2)
-                        .accessibilityLabel(uploading ? "Send, waiting for attachments to upload" : onStop == nil ? "Send" : "Queue message")
                     }
                 }
             }
@@ -217,12 +227,13 @@ extension View {
         modifier(ComposerFill())
     }
 
-    func composerBar<Bar: View>(surface: Color? = nil, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
-        modifier(ComposerBar(surface: surface, bar: bar))
+    /// `softEdge`: the content scrolls on under the bar and fades there, instead of ending at a filled strip.
+    func composerBar<Bar: View>(surface: Color? = nil, softEdge: Bool = false, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
+        modifier(ComposerBar(surface: surface, softEdge: softEdge, bar: bar))
     }
 
-    func softTopScrollEdge() -> some View {
-        modifier(SoftTopScrollEdge())
+    func softTopScrollEdge(toolbarBackdrop: Bool = true) -> some View {
+        modifier(SoftTopScrollEdge(toolbarBackdrop: toolbarBackdrop))
     }
 
     func composerDock() -> some View {
@@ -326,32 +337,41 @@ private struct ComposerFill: ViewModifier {
 
 private struct ComposerBar<Bar: View>: ViewModifier {
     let surface: Color?
+    let softEdge: Bool
     @ViewBuilder let bar: () -> Bar
     @Environment(\.toolrollThemeColors) private var colors
 
-    func body(content: Content) -> some View {
-        content.safeAreaInset(edge: .bottom, spacing: 0) {
-            bar()
-                .frame(maxWidth: .infinity)
-                .background {
-                    GeometryReader { bounds in
-                        if bounds.size.height > 1 {
-                            (surface ?? colors.surfaceWindow).ignoresSafeArea(edges: .bottom)
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26, *), softEdge {
+            content.scrollEdgeEffectStyle(.soft, for: .bottom)
+                .safeAreaBar(edge: .bottom, spacing: 0) {
+                    bar().frame(maxWidth: .infinity).background(alignment: .bottom) { FocusCarrier() }
+                }
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                bar()
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        GeometryReader { bounds in
+                            if bounds.size.height > 1 {
+                                (surface ?? colors.surfaceWindow).ignoresSafeArea(edges: .bottom)
+                            }
                         }
                     }
-                }
+            }
         }
     }
 }
 
 private struct SoftTopScrollEdge: ViewModifier {
+    let toolbarBackdrop: Bool
     @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
         if #available(iOS 26, *) {
             content
                 .scrollEdgeEffectStyle(.soft, for: .top)
-                .overlay(alignment: .top) { TopToolbarBackdrop() }
+                .overlay(alignment: .top) { if toolbarBackdrop { TopToolbarBackdrop() } }
                 .background(colors.surfaceWindow.ignoresSafeArea())
         } else {
             content.background(colors.surfaceWindow.ignoresSafeArea())
@@ -471,3 +491,12 @@ struct ChatKeyboardProbe: UIViewRepresentable {
     }
 }
 #endif
+
+/// iOS 26's bottom bar only reports a text field's focus while the bar holds something that scrolls. Without this,
+/// a page with no running agents never learned that its message box had the keyboard.
+private struct FocusCarrier: View {
+    var body: some View {
+        ScrollView(.horizontal) { Color.clear.frame(width: 1, height: 1) }
+            .frame(width: 1, height: 1).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}

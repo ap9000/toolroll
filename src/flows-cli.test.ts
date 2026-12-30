@@ -3,17 +3,23 @@
  * console's rules. Reads need no login; every write is an approver's,
  * previews until --yes where it must, and is a line in the ledger.
  */
+import { saveRepos } from "./repos.js";
+import { verifyApproverStanding } from "./principal.js";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
-import { runOperate } from "./operate.js";
+import { setupKey } from "./task-setup.js";
+import { runOperate, writeLoginFileDurably } from "./operate.js";
+import { envelopeProblems } from "./contracts/cli.js";
 import { main } from "./cli.js";
+import { advanceFlows } from "./flow-engine.js";
 import { flowFromSteps } from "./flows.js";
 import { browserStanding, liveBrowserGrant } from "./flow-browser.js";
 import { saveScript } from "./flow-scripts.js";
+import { compileWorkflowDraft, prepareDynamic, presetDraft, startDynamic } from "./workflow-draft.js";
 
 const NOW = new Date("2026-09-30T12:00:00.000Z");
 let dir: string, file: string, repo: string, other: string, alex: string;
@@ -52,6 +58,128 @@ function look<T>(read: (store: Store) => T): T {
   const store = openStore(file);
   try { return read(store); } finally { store.close(); }
 }
+test("task add accepts setup choices and refuses unavailable choices without filing a different task", async () => {
+  const send = (planning: string, communication: string) => runOperate("task", ["add", "Fix tax", "--repo", repo, "--planning", planning,
+    "--communication", communication, "--json", ...as()], () => {}, { databaseFile: file, now: NOW });
+  await saveRepos(join(dir, "repos.json"), [repo]);
+  expect(await send("dynamic", "crew")).not.toBe(0);
+  expect(await send("dynamic", "isolated")).not.toBe(0);
+  expect(look(store => store.handle.prepare("SELECT 1 FROM task LIMIT 1").get())).toBeUndefined();
+  look(store => {
+    const generation = store.accountOf("alex")!.generation;
+    const person = verifyApproverStanding(store, "alex", generation, [repo]);
+    if (!person.ok) throw Error("identity");
+    store.mintLeadSession({ approver: "alex", approverGeneration: generation, credentialKey: "fixture",
+      ceilingMicrousd: 1000000, ceilingDigest: person.who.ceilingDigest, termsDigest: "fixture" }, NOW);
+  });
+  expect(await send("dynamic", "isolated")).toBe(0);
+  expect(look(store => store.handle.prepare("SELECT context_json FROM lead_queue LIMIT 1").get()?.["context_json"])).toContain('"planning":"dynamic"');
+  expect(await send("auto", "isolated")).toBe(0);
+});
+
+test("task new and imports use the remembered person's project setup without --as", async () => {
+  await saveRepos(join(dir, "repos.json"), [repo]);
+  writeLoginFileDurably(join(dir, "up-login.txt"), "alex", alex);
+  look(store => {
+    store.upsertProject(repo, "shop", NOW, { remoteUrl: "git@github.com:acme/shop.git" });
+    const generation = store.accountOf("alex")!.generation;
+    const person = verifyApproverStanding(store, "alex", generation, [repo]);
+    if (!person.ok) throw Error("identity");
+    store.mintLeadSession({ approver: "alex", approverGeneration: generation, credentialKey: "fixture",
+      ceilingMicrousd: 1000000, ceilingDigest: person.who.ceilingDigest, termsDigest: "fixture" }, NOW);
+    store.recordInstallationFact(setupKey("alex", repo), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "isolated" } } }), NOW);
+  });
+  const url = "https://github.com/acme/shop/issues/7";
+  const issue = { number: 7, title: "Check totals", body: "Round cents.", html_url: url, user: { login: "someone" } };
+  const send = (...words: string[]) => runOperate("task", ["new", ...words, "--repo", repo], () => {}, {
+    databaseFile: file, now: NOW, easySeams: { terminal: true, agent: false, confirm: async () => true, askHidden: async () => alex,
+      github: { gh: "/usr/bin/gh", exec: async () => ({ code: 0, stdout: JSON.stringify(issue), stderr: "" }) } },
+  });
+  expect(await send("Fix tax")).toBe(0);
+  const queued = () => look(store => store.handle.prepare("SELECT context_json FROM lead_queue ORDER BY message LIMIT 3").all());
+  expect(queued()).toHaveLength(1);
+  expect(await send("--from", url)).toBe(0);
+  expect(queued()).toHaveLength(2);
+  for (const row of queued()) expect(JSON.parse(String(row["context_json"])).setup).toMatchObject({ planning: "dynamic", planningBy: "project" });
+  expect(look(store => store.handle.prepare("SELECT 1 FROM task LIMIT 1").get())).toBeUndefined();
+  // The issue's own words go beside the message as a quotation, with the import's record, and never as what the person said.
+  const { imported } = JSON.parse(String(queued()[1]!["context_json"]));
+  expect(imported).toMatchObject({ name: "Work on acme/shop issue #7", source: { verified: "github-import", external: { id: "acme/shop#7", url } } });
+  expect(imported.goal).toContain("> Check totals");
+  const said = look(store => store.handle.prepare("SELECT m.text FROM lead_queue q JOIN lead_message m ON m.id=q.message ORDER BY q.message DESC LIMIT 1").get()?.["text"]);
+  expect(said).toBe("Work on acme/shop issue #7\n\n" + url);
+  // With no Lead conversation, a default can't have its workflow: the item is filed the ordinary way. A choice made here is refused.
+  look(store => store.handle.prepare("UPDATE lead_session SET ended_at=?").run(NOW.toISOString()));
+  expect(await send("--from", url, "--planning", "dynamic")).not.toBe(0);
+  const tasks = () => look(store => store.handle.prepare("SELECT filed_via FROM task_ref").all().map(row => row["filed_via"]));
+  expect(tasks()).toEqual([]);
+  expect(await send("--from", url)).toBe(0);
+  expect(tasks()).toEqual(["issue-import"]);
+});
+
+test("task new reads the default of whoever signs in, when several people could", async () => {
+  await saveRepos(join(dir, "repos.json"), [repo]);
+  look(store => {
+    if (!addApprover(store, "bea", NOW, { name: "alex", token: alex }).ok) throw Error("bea");
+    const generation = store.accountOf("alex")!.generation;
+    const person = verifyApproverStanding(store, "alex", generation, [repo]);
+    if (!person.ok) throw Error("identity");
+    store.mintLeadSession({ approver: "alex", approverGeneration: generation, credentialKey: "fixture",
+      ceilingMicrousd: 1000000, ceilingDigest: person.who.ceilingDigest, termsDigest: "fixture" }, NOW);
+    store.recordInstallationFact(setupKey("alex", repo), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "isolated" } } }), NOW);
+  });
+  const lines: string[] = [];
+  const code = await runOperate("task", ["new", "Fix tax", "--repo", repo], line => { lines.push(line); }, { databaseFile: file, now: NOW,
+    easySeams: { terminal: true, agent: false, ask: async () => "alex", askHidden: async () => alex, confirm: async () => false } });
+  expect(code, lines.join("\n")).toBe(0);
+  expect(lines.join("\n")).toContain("Sent to the Lead for review.");
+  expect(look(store => store.handle.prepare("SELECT 1 FROM task LIMIT 1").get())).toBeUndefined();
+});
+
+test.each([["auto", "auto"], ["auto", "crew"], ["dynamic", "auto"], ["dynamic", "crew"]] as const)(
+  "a project default of %s planning and %s chat never refuses a task that didn't ask for it", async (planning, communication) => {
+    await saveRepos(join(dir, "repos.json"), [repo]);
+    writeLoginFileDurably(join(dir, "up-login.txt"), "alex", alex);
+    look(store => store.recordInstallationFact(setupKey("alex", repo), JSON.stringify({ setups: { project: { planning, communication } } }), NOW));
+    const lines: string[] = [];
+    const send = (title: string, ...more: string[]) => runOperate("task", ["add", title, "--repo", repo, "--json", ...as(), ...more], line => { lines.push(line); }, { databaseFile: file, now: NOW });
+    const titles = () => look(store => store.handle.prepare("SELECT title FROM task ORDER BY title").all().map(row => row["title"]));
+    expect(await send("Fix tax"), lines.join("\n")).toBe(0);
+    expect(JSON.parse(lines.join("\n"))).toMatchObject({ ok: true, task: { title: "Fix tax" } });
+    const typed = (answer: string, ...more: string[]) => runOperate("task", ["new", "Round totals", "--repo", repo, ...more], () => {}, { databaseFile: file, now: NOW,
+      easySeams: { terminal: true, agent: false, askHidden: async () => answer, confirm: async () => true } });
+    // A wrong password still files nothing.
+    expect(await typed("wrong", "--as", "alex", "--token", "wrong")).not.toBe(0);
+    expect(titles()).toEqual(["Fix tax"]);
+    expect(await typed(alex)).toBe(0);
+    expect(titles()).toEqual(["Fix tax", "Round totals"]);
+    // Asked for by name, a workflow that can't start is still refused, and nothing is filed in its place.
+    expect(await send("Sort receipts", "--planning", "dynamic")).not.toBe(0);
+    expect(await send("Sort receipts", "--communication", "crew")).not.toBe(0);
+    expect(titles()).toEqual(["Fix tax", "Round totals"]);
+  });
+
+test("a task already sent to the Lead isn't filed a second time when its command is repeated later", async () => {
+  await saveRepos(join(dir, "repos.json"), [repo]);
+  look(store => {
+    const generation = store.accountOf("alex")!.generation;
+    const person = verifyApproverStanding(store, "alex", generation, [repo]);
+    if (!person.ok) throw Error("identity");
+    store.mintLeadSession({ approver: "alex", approverGeneration: generation, credentialKey: "fixture",
+      ceilingMicrousd: 1000000, ceilingDigest: person.who.ceilingDigest, termsDigest: "fixture" }, NOW);
+    store.recordInstallationFact(setupKey("alex", repo), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "isolated" } } }), NOW);
+  });
+  const said: string[] = [];
+  const send = () => runOperate("task", ["add", "Fix tax", "--repo", repo, "--json", "--key", "once", ...as()], line => { said.push(line); }, { databaseFile: file, now: NOW });
+  expect(await send()).toBe(0);
+  const answer = JSON.parse(said.join("\n"));
+  expect(answer).toMatchObject({ ok: true, queued: true, messageId: expect.any(Number) });
+  expect(envelopeProblems(answer)).toEqual([]);
+  look(store => store.handle.prepare("UPDATE lead_session SET ended_at=?").run(NOW.toISOString()));
+  expect(await send()).not.toBe(0);
+  expect(look(store => store.handle.prepare("SELECT 1 FROM task LIMIT 1").get())).toBeUndefined();
+});
+
 const ledger = () => look(store => store.handle.prepare("SELECT actor, repo, action, outcome, source, detail FROM action_ledger WHERE action LIKE 'flows %' ORDER BY id").all());
 
 test("create previews without --yes, then makes the flow from a template and records it in the ledger", async () => {
@@ -70,6 +198,28 @@ test("create previews without --yes, then makes the flow from a template and rec
   const listed = await flows(["list", "--repo", repo]);
   expect(listed.body.flows).toEqual([expect.objectContaining({ id: made.body.flow.id, name: "Fixes", project: "shop", triggers: 0, cardsWaiting: 0 })]);
   expect(listed.body.flows[0].zones.length).toBeGreaterThan(1);
+});
+
+test("a draft review authorizes a single CLI run with that goal and budget", async () => {
+  for (const phase of ["plan", "build", "review"] as const) look(store => store.setPhaseConfig("installation", phase, "claude", "sonnet", "fixture", NOW));
+  const draft = { preset: "refactor", caps: { steps: 6, parallel: 1, items: 2, rounds: 1, runs: 3, spendMicrousd: 500000, minutes: 10 },
+    steps: [{ id: "fix", title: "Fix", kind: "task", prompt: "Correct the tax amount.", agent: "claude", model: "sonnet" }] };
+  const start = (goal: string, digest?: string) => flows(["create", "--name", "Checkout", "--repo", repo, "--steps",
+    stepsFile({ goal, draft }), ...as(), ...(digest ? ["--yes", "--digest", digest] : [])]);
+  const preview = await start("Check totals.");
+  expect(preview.body).toMatchObject({ applied: false, digest: expect.any(String) });
+  const code = preview.body.digest;
+  expect((await start("Change shipping.", code)).code).not.toBe(0);
+  expect((await start("Check totals.", code)).body).toMatchObject({ applied: true, flow: 1, card: 1 });
+  expect((await start("Check totals.", code)).code).not.toBe(0);
+  expect(look(store => store.listFlows([repo]))).toHaveLength(1);
+  look(store => advanceFlows(store, repo, new Date(NOW.getTime() + 600000)));
+  const raise = (minutes: number, digest?: string) => flows(["edit", "1", "--steps", stepsFile({ limits: 1, revision: 1,
+    caps: { ...draft.caps, minutes } }), ...as(), ...(digest ? ["--yes", "--digest", digest] : [])]);
+  const change = await raise(15);
+  expect(change.body).toMatchObject({ applied: false, digest: expect.any(String) });
+  expect((await raise(20, change.body.digest)).code).not.toBe(0);
+  expect((await raise(15, change.body.digest)).body).toMatchObject({ applied: true, revision: 2 });
 });
 
 test("writes need an approver's credentials; reads don't", async () => {
@@ -245,6 +395,22 @@ test("card approve moves a waiting approval card on as the console's Approve doe
   expect(ledger().at(-1)).toMatchObject({ action: "flows card approve", outcome: "refused" });
 });
 
+test("approving a drafted workflow's step leaves the step's name out of the ledger its project reads", async () => {
+  const { flow, card } = look(store => {
+    for (const phase of ["plan", "build", "review"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "alex", NOW);
+    const review = prepareDynamic(store, repo, "Payroll", { goal: "Check payroll", draft: { preset: "bug-fix",
+      caps: { steps: 2, parallel: 1, items: 1, rounds: 1, runs: 1, spendMicrousd: 1000000, minutes: 45 },
+      steps: [{ id: "gate", title: "Trace the payroll gap", kind: "approval" }, { id: "fix", title: "Fix it", kind: "task", agent: "claude", model: "sonnet", prompt: "Fix the total." }] } }, "alex");
+    const made = startDynamic(store, repo, "Payroll", "alex", review, NOW);
+    advanceFlows(store, repo, NOW);
+    return made;
+  });
+  expect(await flows(["card", "approve", String(flow), String(card), ...as()])).toMatchObject({ code: 0 });
+  const lines = look(store => store.handle.prepare("SELECT detail FROM action_ledger").all()).map(row => String(row["detail"]));
+  expect(lines).toContain(`command line · flow #${flow} card #${card}`);
+  expect(lines.join("\n")).not.toContain("Trace the payroll gap");
+});
+
 test("card send-back needs a note, then returns the card with it, as the console's Send back does", async () => {
   const { flow, card } = approvalCard();
   expect(await flows(["card", "send-back", String(flow), String(card), ...as()])).toMatchObject({ code: 2, body: { reason: "usage" } });
@@ -346,4 +512,52 @@ test("browser on previews its terms and digest, approves only the digest read wi
   expect((await flows(["browser", String(flow), "off", ...as()])).body).toMatchObject({ ok: true, applied: true, browser: null });
   expect(look(store => browserStanding(store, flow, "run").allowed)).toBe(false);
   expect((await flows(["browser", String(flow), "off", ...as()])).body).toMatchObject({ ok: false, reason: "not-on" });
+});
+
+test("a drafted workflow is listed, shown and exported only for the person it was drafted for; without a sign-in it isn't there", async () => {
+  const target = { id: "claude", name: "Claude", model: "sonnet", models: ["sonnet"] };
+  const input = presetDraft("bug-fix", target);
+  input.steps[0]!.title = "Trace the payroll gap";
+  const compiled = compileWorkflowDraft(input, [target]);
+  if (!compiled.ok) throw Error(JSON.stringify(compiled.errors));
+  const { bea, draft, card, ordinary } = look(store => {
+    const added = addApprover(store, "bea", NOW, { name: "alex", token: alex });
+    if (!added.ok) throw Error("bea");
+    const made = store.createFlow({ repo, by: "alex", name: "Payroll rescue", definitionJson: JSON.stringify(compiled.definition) }, NOW);
+    return { bea: added.token, draft: made, card: store.addFlowCard({ flow: made, title: "Payroll rescue", description: null, stage: compiled.definition.start, by: "alex", byKind: "person" }, NOW),
+      ordinary: store.createFlow({ repo, by: "alex", name: "Weekly totals", definitionJson: JSON.stringify(flowFromSteps([{ title: "Check totals", kind: "inbox" }])) }, NOW) };
+  });
+  const names = async () => ((await flows(["list"])).body["flows"] as { name: string }[]).map(one => one.name).sort();
+  const same = async (argv: (flow: number) => string[]) => {
+    const hidden = await flows(argv(draft)), missing = await flows(argv(99_999));
+    expect.soft([hidden.code, hidden.body], argv(draft).slice(0, 3).join(" ")).toEqual([missing.code, missing.body]);
+  };
+  const needs = async () => { const lines: string[] = []; await runOperate("needs", ["--json"], line => { lines.push(line); }, { databaseFile: file, now: NOW }); return lines.join(""); };
+  look(store => store.handle.prepare("UPDATE flow SET definition_json=? WHERE id=?").run(JSON.stringify({ ...compiled.definition, start: "accept" }), draft));
+  look(store => store.moveFlowCard(card, { to: "accept", outcome: "ok", actor: "alex" }, NOW));
+
+  // No sign-in, then another approver's remembered one.
+  for (const login of [null, "bea"]) {
+    if (login !== null) writeLoginFileDurably(join(dir, "up-login.txt"), login, bea);
+    expect.soft(await names()).toEqual(["Weekly totals"]);
+    for (const read of ["show", "export"]) await same(flow => [read, String(flow)]);
+    expect.soft(await needs()).not.toContain("Payroll rescue");
+  }
+  for (const write of [["edit", "--name", "Mine"], ["card add", "--title", "Hello"], ["unattended", "on"], ["browser", "off"]]) {
+    await same(flow => [...write[0]!.split(" "), String(flow), ...write.slice(1), "--as", "bea", "--token", bea]);
+  }
+  await same(flow => ["trigger", "add", String(ordinary), JSON.stringify({ kind: "flow", flow }), "--as", "bea", "--token", bea]);
+
+  rmSync(join(dir, "up-login.txt"));
+  writeLoginFileDurably(join(dir, "up-login.txt"), "alex", alex);
+  expect(await names()).toEqual(["Payroll rescue", "Weekly totals"]);
+  expect((await flows(["show", String(draft)])).out).toContain("Trace the payroll gap");
+  expect(await needs()).toContain("Payroll rescue");
+
+  // Whoever may stop the project's work still can, and isn't told what it was.
+  const preview = await flows(["archive", String(draft), "--as", "bea", "--token", bea]);
+  const stopped = await flows(["archive", String(draft), "--yes", "--as", "bea", "--token", bea]);
+  expect([preview.code, stopped.code]).toEqual([0, 0]);
+  expect.soft(preview.out + stopped.out).not.toContain("Payroll rescue");
+  expect(look(store => store.getFlow(draft)!.state)).toBe("archived");
 });

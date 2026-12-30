@@ -14,7 +14,7 @@ import { flowCardHref, flowDefinitionOf } from "./flow-engine.js";
 import { flowFromSteps } from "./flows.js";
 import { addFlowTriggerTo, removeFlowTrigger, runScheduleNow, scheduleFromWords, triggerConfigOf } from "./flow-triggers.js";
 import { describeSchedule, parseSchedule } from "./flow-schedule.js";
-import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
+import type { FlowWords, FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
 import { labelOf, nameOf } from "./subagent-admin.js";
 
 /** The zone on a desk where the subagent handles what it's asked. */
@@ -42,7 +42,7 @@ function ensureDesk(store: Store, mate: SubagentRow, now: Date): FlowRow {
     { id: "person", title: person, kind: "inbox" },
     { id: "done", title: "Done", kind: "done" },
   ], null);
-  const id = store.createFlow({ repo: mate.repo, name: `${name}'s desk`.slice(0, 80), definitionJson: JSON.stringify(definition), by: mate.manager }, now);
+  const id = store.createFlow({ repo: mate.repo, name: `${name}'s desk`.slice(0, 80), definitionJson: JSON.stringify(definition), by: mate.manager, words: "own" }, now);
   store.setSubagentDesk(mate.id, id);
   return store.getFlow(id)!;
 }
@@ -78,7 +78,9 @@ export function askSubagent(store: Store, given: SubagentRow, from: { who: strin
   if (zone === undefined) return { ok: false, said: `${name}'s desk can't take cards right now.` };
   const firstLine = said.split("\n")[0]!.trim();
   const title = firstLine.length <= 100 ? firstLine : `${firstLine.slice(0, 99)}…`;
-  const card = store.addFlowCard({ flow: desk.id, title, description: said === title ? null : said, stage: zone.id, by: from.who, byKind: "person", source: { kind: "message", label: `Asked through ${from.via}`, url: null } }, now);
+  // The lead wrote the words its person confirmed, so work made from them asks (task-source.ts).
+  const card = store.addFlowCard({ flow: desk.id, title, description: said === title ? null : said, stage: zone.id, by: from.who, byKind: "person",
+    source: { kind: "message", label: `Asked through ${from.via}`, url: null, verified: "read:agent" } }, now);
   store.setFlowCardWatcher(card, from.who, true, now);
   return { ok: true, said: `${name} has it. The answer comes to you when it's done.`, card, link: { label: "Open the card", path: flowCardHref(desk.id, card) } };
 }
@@ -108,7 +110,7 @@ export function routineSchedule(words: string): string | null {
 }
 
 /** A routine: on this schedule ("weekdays 09:00", "daily 17:00 Europe/London", "every 2 hours"), a card on its desk saying what to do. */
-export function addRoutine(store: Store, mate: SubagentRow, schedule: string, text: string, by: string, now: Date, dir: string | null): Done {
+export function addRoutine(store: Store, mate: SubagentRow, schedule: string, text: string, by: string, now: Date, dir: string | null, words?: FlowWords): Done {
   const what = text.replace(/\s+/g, " ").trim();
   if (what === "") return { ok: false, said: "Say what it should do each time." };
   if (what.length > 200) return { ok: false, said: "Keep a routine to 200 characters; put detail in its soul file." };
@@ -116,7 +118,7 @@ export function addRoutine(store: Store, mate: SubagentRow, schedule: string, te
   const kept = routineSchedule(schedule);
   if (kept === null) return { ok: false, said: "Say the schedule like “weekdays 09:00”, “daily 17:00”, “monday 09:00” or “every 2 hours”." };
   const desk = ensureDesk(store, mate, now);
-  const made = addFlowTriggerTo(store, desk, { kind: "schedule", schedule: kept, title: what, zone: DESK_ZONE }, by, now, dir);
+  const made = addFlowTriggerTo(store, desk, { kind: "schedule", schedule: kept, title: what, zone: DESK_ZONE }, by, now, dir, words === undefined ? {} : { words });
   return made.ok ? { ok: true, said: `${nameOf(mate)} will do that ${describeSchedule(parseSchedule(kept)!)}. Its answer goes to ${mate.manager}.` } : { ok: false, said: made.message };
 }
 

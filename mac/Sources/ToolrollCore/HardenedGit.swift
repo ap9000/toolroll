@@ -34,7 +34,8 @@ public enum HardenedGit {
         return env
     }
 
-    public static func run(_ command: [String], in cwd: String, timeout: TimeInterval = 3, forwardSSHAgent: Bool = false) -> Output? {
+    public static func run(_ command: [String], in cwd: String, timeout: TimeInterval = 3, forwardSSHAgent: Bool = false,
+                           output outPipe: Pipe = Pipe()) -> Output? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments(command)
@@ -43,12 +44,10 @@ public enum HardenedGit {
                                        home: FileManager.default.homeDirectoryForCurrentUser.path,
                                        forwardSSHAgent: forwardSSHAgent)
         proc.standardInput = FileHandle.nullDevice
-        let outPipe = Pipe(), errPipe = Pipe()
+        let errPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = errPipe
-        let out = OutputBuffer(), err = OutputBuffer()
-        outPipe.fileHandleForReading.readabilityHandler = { out.append($0.availableData) }
-        errPipe.fileHandleForReading.readabilityHandler = { err.append($0.availableData) }
+        let out = PipeDrain(outPipe), err = PipeDrain(errPipe)
         let finished = DispatchSemaphore(value: 0)
         proc.terminationHandler = { _ in finished.signal() }
         defer {
@@ -60,12 +59,8 @@ public enum HardenedGit {
             proc.terminate()
             return nil
         }
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        out.append(outPipe.fileHandleForReading.readDataToEndOfFile())
-        err.append(errPipe.fileHandleForReading.readDataToEndOfFile())
-        return Output(status: proc.terminationStatus, stdout: out.data,
-                      stderr: String(decoding: err.data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+        return Output(status: proc.terminationStatus, stdout: out.finish(),
+                      stderr: String(decoding: err.finish(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     public static func text(_ command: [String], in cwd: String, timeout: TimeInterval = 3) -> String? {
@@ -74,7 +69,12 @@ public enum HardenedGit {
     }
 
     public static func refusal(in cwd: String) -> String? {
-        guard let out = run(["config", "--list", "--includes", "-z"], in: cwd), out.status == 0 else {
+        refusal(answer: run(["config", "--list", "--includes", "-z"], in: cwd))
+    }
+
+    static func refusal(answer: Output?) -> String? {
+        let forcedEnd = Data("protocol.ext.allow\nnever\u{0}".utf8)
+        guard let out = answer, out.status == 0, out.stdout.suffix(forcedEnd.count) == forcedEnd else {
             return "Toolroll couldn't read this project's git settings, so it won't read the project with git."
         }
         return refusal(configList: out.stdout)
@@ -104,20 +104,5 @@ public enum HardenedGit {
             return raw[raw.index(after: at)..<colon].isEmpty == false
         }
         return false
-    }
-}
-
-private final class OutputBuffer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var collected = Data()
-
-    func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-        lock.lock(); collected.append(chunk); lock.unlock()
-    }
-
-    var data: Data {
-        lock.lock(); defer { lock.unlock() }
-        return collected
     }
 }

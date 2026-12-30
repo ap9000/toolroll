@@ -1,4 +1,5 @@
 import struct ToolrollShared.AlertTarget
+import struct ToolrollShared.WorkflowProgress
 import Foundation
 import struct ToolrollShared.FeedbackNote
 
@@ -73,6 +74,7 @@ public struct FlowDecisionCard: Decodable, Equatable, Sendable, Identifiable {
     public let choose: Choose?
     public let question: Question?
     public let outputs: [Output]?
+    public let progress: WorkflowProgress?
 
     public var ask: FlowCardAsk {
         if browserWait == true { return .elsewhere("This step needs browser use allowed for the workflow.") }
@@ -98,8 +100,8 @@ public enum FlowDecision: String, Sendable {
 }
 
 extension ToolrollClient {
-    public func fetchFlowDecisionView(flowId: Int) async throws -> FlowDecisionView {
-        try await send(try makeRequest(path: "/flows/\(flowId)?format=json"), as: FlowDecisionView.self)
+    public func fetchFlowDecisionView(flowId: Int, card: Int? = nil) async throws -> FlowDecisionView {
+        try await send(try makeRequest(path: "/flows/\(flowId)?format=json" + (card.map { "&card=\($0)" } ?? "")), as: FlowDecisionView.self)
     }
 
     public func decideFlowCard(flowId: Int, cardId: Int, entry: Int?, decision: FlowDecision, note: String?, draft: String?) async throws -> String {
@@ -125,4 +127,18 @@ extension ToolrollClient {
 
 public func flowCardRef(href: String?) -> (flow: Int, card: Int)? {
     AlertTarget.cardReference(href)
+}
+
+import struct ToolrollShared.StepFinish
+
+extension ToolrollClient {
+    public func mergeResult(task: String, shown: StepFinish, password: String) async throws -> String {
+        guard Self.validFiledTaskId(task), shown.step == "merge", shown.canMerge == true,
+              let run = shown.run, shown.pr != nil, !password.isEmpty else {
+            throw ToolrollClientError.refused("Review the pull request and confirm your password.")
+        }
+        var fields = [("run", String(run)), ("token", password)]
+        if shown.anyway != nil { fields.append(("anyway", "1")) }
+        return try await sendFormAct(path: "/t/\(task)/merge", fields: fields, defaultDone: "Merged.")
+    }
 }

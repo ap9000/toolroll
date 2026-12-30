@@ -104,7 +104,7 @@ public struct WorkflowSheet: View {
         Group {
             #if os(iOS)
             if let quick {
-                WorkflowIntentPage(model: quick, ask: quick.source.readOnly == nil ? adjust : nil, offline: offline, openEditor: openEditor, start: startAction, close: leaveEditor) { source, step, done in
+                WorkflowIntentPage(model: quick, ask: adjust, offline: offline, openEditor: openEditor, start: startAction, close: leaveEditor) { source, step, done in
                     WorkflowEditor(source: source, offline: offline, reload: openEdit, preview: preview, confirm: confirm, save: save,
                                    say: say, openEditor: openEditor, start: nil, initialSelected: step, close: done) { _ in
                         done()

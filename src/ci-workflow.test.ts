@@ -1548,6 +1548,19 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(read.filter(path => !swiftScope([path]).tests)).toEqual([]);
   });
 
+  // 2026-12-29: only one of the Mac app's packages was kept, so every run cloned the rest without signing in, and GitHub refused.
+  test("every pull request job that builds the Mac app keeps all of its locked Swift packages", () => {
+    const keeping = ["ci.yml", "mac-screenshots.yml", "mac-bridge.yml", "mac-computer-use.yml"].map(file => {
+      const jobs = Object.values(workflow(file).jobs).filter(job => runsOf(job).some(run => run.includes("mac/scripts/seed-ghostty.sh")));
+      return jobs.map(job => job.steps!.find(step => step.uses?.startsWith("actions/cache") && JSON.stringify(step.with).includes("org.swift.swiftpm"))?.with);
+    });
+    const kept = {
+      path: "~/Library/Caches/org.swift.swiftpm/artifacts\n~/Library/Caches/org.swift.swiftpm/repositories\n",
+      key: "mac-swiftpm-v1-${{ hashFiles('mac/scripts/seed-ghostty.sh', 'mac/Package.resolved') }}",
+    };
+    expect(keeping).toEqual([[kept], [kept], [kept], [kept]]);
+  });
+
   test("only main's nightly app job saves SwiftPM downloads under the exact Xcode and iPhone lock file key", () => {
     const ios = workflow("ios.yml").jobs, nightly = workflow("ios-nightly.yml").jobs;
     const writer = nightly["app-build"]!;

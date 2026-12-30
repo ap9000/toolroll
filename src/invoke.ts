@@ -34,6 +34,7 @@ import { launchFromJson, verifyLaunch } from "./acp-attest.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { classifyTerminal, terminalMatchesLimit } from "./exhaustion.js";
 import { captureProviderFailure } from "./provider-capture.js";
+import { adoptedWorkflowCap, workflowLaunch } from "./workflow-budget.js";
 import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallback.js";
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { providerAnswered } from "./provider-auth.js";
@@ -563,7 +564,7 @@ export async function invokeAgent(
               : "the provider session id was different from the identity durably recorded when the stream initialized"
           : null;
     const adoptUnknownCost = adoptEnvelope.costUnknown === true;
-    const adoptCap = typeof invocation.maxBudgetUsd === "number" && Number.isFinite(invocation.maxBudgetUsd) && invocation.maxBudgetUsd > 0 ? invocation.maxBudgetUsd : null;
+    const adoptCap = adoptedWorkflowCap(store, run.taskRef, runId) ?? (typeof invocation.maxBudgetUsd === "number" && Number.isFinite(invocation.maxBudgetUsd) && invocation.maxBudgetUsd > 0 ? invocation.maxBudgetUsd : null);
     const adoptCostUsd = adoptUnknownCost ? adoptCap : adoptEnvelope.costUsd;
     const adoptUsageJson = adoptUnknownCost
       ? JSON.stringify({ cost_note: adoptCap === null ? "cost unknown, no dollar cap applied: unmeasured" : "cost unknown, charged at the cap", ...usageOf(adoptEnvelope.usageRaw) })
@@ -649,7 +650,7 @@ export async function invokeAgent(
     resumeSession: requestedResumeSessionId,
     ...(startSessionId === undefined ? {} : { startSessionId }),
   };
-  const argv = adapter.argv(resolvedInvocation);
+  let appliedCap = invocation.maxBudgetUsd;
   const stdin = adapter.stdin?.(resolvedInvocation);
   // Long-running phases pass idleTimeoutMs: the process has no absolute
   // deadline and is stopped only after a full no-output interval. Bounded
@@ -1037,7 +1038,7 @@ export async function invokeAgent(
       }
     }
   }
-  const launchArgv = (tools === null && fence.length === 0) ? argv : adapter.argv({ ...buildInvocation, fenceMethod: fenced.method, ...(settingsFile === null ? {} : { settingsFile }) });
+  const command = tools === null && fence.length === 0 ? resolvedInvocation : { ...buildInvocation, fenceMethod: fenced.method, ...(settingsFile === null ? {} : { settingsFile }) };
   // An ACP agent, and Pi, run only inside the OS fence: nothing else holds them (they run commands without asking).
   if ((isAcpProvider(spec.provider) || spec.provider === "pi") && fenced.method !== "macos-sandbox" && fenced.method !== "linux-bubblewrap") {
     tools?.cleanup();
@@ -1384,9 +1385,14 @@ export async function invokeAgent(
     // THE CHAIN'S LAST LOOK (fallback.ts): the walk's place, the approval, and for a paid entry the live grant, read in
     // the one transaction that stamps the spend, after every await.
     // A host's launch stamps it with its reservation (launchWitnessedRunHost), so it looks here first and again there.
-    const chainProblem = () => invocation.phase === "review" ? null : chainCustodyProblem(store, runId);
-    const lapsed = (problem: string) => ({ kind: "refused" as const, reason: "route-authority" as const, providerVersion: attested === null ? null : attested.version,
-      diagnostic: `the fallback chain's authority lapsed before spawn — ${problem}` });
+    // A workflow's budget is read at both looks: the first sets the cap in the agent's own arguments, the second refuses a
+    // launch whose share shrank since.
+    const launchProblem = (requested: number | undefined) => {
+      const custody = invocation.phase === "review" ? null : chainCustodyProblem(store, runId);
+      if (custody !== null) return { reason: `the fallback chain's authority lapsed before spawn — ${custody}` };
+      return workflowLaunch(store, run.taskRef, run.role, spec.provider, spec.model, clock(), { run: runId, requested, authMode });
+    };
+    const lapsed = (diagnostic: string) => ({ kind: "refused" as const, reason: "route-authority" as const, providerVersion: attested === null ? null : attested.version, diagnostic });
     const stampStart = () => {
       if (attested !== null) store.stampProviderStart(runId, clock(), attested.version);
       else if (acpAttestation !== null) store.stampProviderStart(runId, clock(), acpAttestation.agent.version);
@@ -1397,11 +1403,14 @@ export async function invokeAgent(
       || import.meta.url.endsWith(".ts") || distSupportsClaudePipe(currentRuntimeDist());
     const hosted = useRunHost && canHost && databaseFileForHost !== null;
     const chainRefusal = store.transact(() => {
-      const problem = chainProblem();
-      if (problem === null && !hosted) stampStart();
-      return problem;
+      const allowance = launchProblem(invocation.maxBudgetUsd);
+      if (allowance.reason !== null) return allowance.reason;
+      appliedCap = allowance.capUsd ?? (allowance.remainingMicrousd === undefined ? invocation.maxBudgetUsd : undefined);
+      if (!hosted) stampStart();
+      return null;
     });
     if (chainRefusal !== null) return lapsed(chainRefusal);
+    const launchArgv = adapter.argv(appliedCap === undefined ? command : { ...command, maxBudgetUsd: appliedCap });
     spawnedAt = clock().getTime();
     if (hosted) {
       const stateDir = dirname(databaseFileForHost);
@@ -1567,7 +1576,9 @@ export async function invokeAgent(
           },
           () => { if (hostRecord) discardAbortedHostPointer(stateDir, store, hostRecord); },
           () => {
-            lapsedAtLaunch = chainProblem();
+            const allowance = launchProblem(appliedCap);
+            lapsedAtLaunch = allowance.reason ?? (allowance.capUsd !== undefined && appliedCap !== undefined && allowance.capUsd < appliedCap
+              ? "Other runs used part of this run's allowance before it started." : null);
             if (lapsedAtLaunch !== null) throw Error(lapsedAtLaunch);
             stampStart();
           },
@@ -1766,7 +1777,7 @@ export async function invokeAgent(
   // A run whose cost could not be read may still have spent up to its cap: it is charged the cap, never nothing, so
   // the next run's remaining budget stays honest. With no cap it is unmeasured, as a Codex run is, and says so.
   const unknownCost = envelope.costUnknown === true;
-  const cap = typeof invocation.maxBudgetUsd === "number" && Number.isFinite(invocation.maxBudgetUsd) && invocation.maxBudgetUsd > 0 ? invocation.maxBudgetUsd : null;
+  const cap = typeof appliedCap === "number" && Number.isFinite(appliedCap) && appliedCap > 0 ? appliedCap : null;
   const costUsd = unknownCost ? cap : envelope.costUsd;
   const usageJson = unknownCost
     ? JSON.stringify({ cost_note: cap === null ? "cost unknown, no dollar cap applied: unmeasured" : "cost unknown, charged at the cap", ...usageOf(envelope.usageRaw) })
@@ -2505,7 +2516,7 @@ function fenceMethod(fenced: boolean, provider?: AgentSpec["provider"]): FenceMe
 /** One launch's tools, or — when they cannot be prepared — the same isolation with none, never the operator's global servers. */
 async function runTools(store: Store, runId: number, spec: AgentSpec, phase: string, keyHome: string | undefined, clock: () => Date, readOnly: Readonly<Record<string, readonly string[]>> | undefined, withheld: Readonly<Record<string, string>> | undefined, containment: ToolContainment, broker: BrokerOptions): Promise<ToolLaunchArgs | { refused: string }> {
   try {
-    return await prepareRunTools(store, runId, spec.provider, { phase, ...(keyHome === undefined ? {} : { home: keyHome }), now: clock(), containment, ...(readOnly === undefined ? {} : { readOnly }), ...(withheld === undefined ? {} : { withheld }), broker });
+    return await prepareRunTools(store, runId, spec.provider, { phase, clock, ...(keyHome === undefined ? {} : { home: keyHome }), now: clock(), containment, ...(readOnly === undefined ? {} : { readOnly }), ...(withheld === undefined ? {} : { withheld }), broker });
   } catch (error) {
     // Sign-ins made for this run couldn't all be kept (and were revoked): it doesn't start.
     if (error instanceof RunSignInError) return { refused: error.message };

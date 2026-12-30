@@ -33,7 +33,7 @@ import type { PairedDevicePrincipal } from "./daemon.js";
 import { createCompanionDirectChat, directThreadRoom, type CompanionDirectChat, type CompanionDirectChatSessionViews } from "./direct-chat.js";
 import { TerminalRefusal } from "./terminal-access.js";
 import type { SessionViewState } from "../contracts/session-view.js";
-import { phoneSecretDigest, clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
+import { activePasskeyLease, phoneSecretDigest, clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, getDeviceIdempotency, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -254,6 +254,22 @@ test("a complete, unlocked card starts once, streams changes, queues replies, an
   await call("stop", { threadId });
   expect(custody.signaled.length).toBeGreaterThan(0);
   expect(await call("list")).toMatchObject({ chats: [{ id: threadId }] });
+});
+
+test("starting or answering a chat keeps the phone's session open while time passes", async () => {
+  await unlock();
+  let ms = now.getTime();
+  const clock = () => new Date(ms++);
+  direct = createCompanionDirectChat({ runtime: { ...runtime(), clock }, host, onMutated: () => {} });
+  const open = () => activePasskeyLease(store, phone.deviceId, "alex", clock())?.id;
+  const session = open();
+  expect(session).toBeTruthy();
+  const { threadId } = await call("start", draft());
+  expect(open()).toBe(session);
+  await call("start", draft("Check refunds", String(threadId)));
+  expect(open()).toBe(session);
+  await call("start", draft("Check taxes"));
+  expect(open()).toBe(session);
 });
 
 test("a crash between confirmation and launch resumes only that tap", async () => {

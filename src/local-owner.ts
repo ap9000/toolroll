@@ -340,7 +340,7 @@ export const CHAT_ACTION_LOCAL_ACTS: Readonly<Record<ChatAction, LocalOwnerAct |
   skill_import: null, skill_enable: null, skill_disable: null, skill_restore: null, skill_test: null,
   knowledge_instructions: null, knowledge_save: null, knowledge_remove: null, knowledge_restore: null,
   tool_add: null, tool_remove: null,
-  flow_create: null, flow_starter: null, sweep_file: null, sweep_cancel_rest: null, flow_edit: null,
+  flow_create: null, flow_starter: null, sweep_file: null, crew_enable: null, sweep_cancel_rest: null, flow_edit: null,
   flow_card_add: null, flow_card_move: null, flow_card_approve: null, flow_card_send_back: null, flow_card_choose: null,
   flow_card_cancel: null, flow_card_comment: null, flow_card_assign: null, flow_card_watch: null, flow_script_save: null,
   flow_trigger_add: null, flow_trigger_pause: null, flow_trigger_resume: null, flow_trigger_remove: null,

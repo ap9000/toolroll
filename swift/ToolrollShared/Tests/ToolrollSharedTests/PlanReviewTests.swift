@@ -27,6 +27,7 @@ func planReviewFallback() {
     let tiny = PlanReview(reading: .init(milestones: ["Save."]), terms: [
         .init(label: "Goal", words: "Save — apply the note sent back on build #2")
     ])
+    #expect(tiny.builderAndLimit.isEmpty)
     #expect(tiny.title == "Save")
     #expect(tiny.steps.first?.title == "Save")
     #expect(tiny.groups.isEmpty)
@@ -51,6 +52,13 @@ func planReviewFallback() {
     #expect(unsafe.groups.first?.checks.first?.statement == "Rotate the key.")
     #expect(unsafe.groups.first?.checks.first?.name == "No changes")
     #expect(unsafe.steps.first?.title == "Rotate keys")
+    let changes = PlanReview(
+        reading: .init(risky: ["Network"], differs: ["Time limit"], risks: ["Old tokens still work."], changes: ["Keep the old token."]),
+        terms: [.init(label: "Plan changes", words: "Change the cookie."), .init(label: "Revision", words: previous)],
+        usual: [.init(label: "Network", words: "Any host"), .init(label: "Time limit", words: "90 minutes")],
+        changed: ["files"], alerts: [.init(label: "Protected work", words: "Confirm again.")])
+    #expect(changes.warnings.map(\.words) == ["Confirm again.", "Change the cookie.", previous, "Any host", "90 minutes",
+                                             "Keep the old token.", "Old tokens still work.", "Files"])
     #expect(expanded.documentHash == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
     #expect(expanded.documentHash != PlanReading(document: "abcd").documentHash)
     let narrow = PlanReview(reading: .init(broadFiles: false), terms: [.init(label: "Files", words: "any file")])
@@ -80,6 +88,9 @@ func planReviewSnapshots() throws {
     let plan = PlanReview(reading: card.reading, terms: card.terms)
     #expect(plan.groups.map { $0.checks.count } == [1, 2, 4, 1])
     #expect(plan.steps.count == 11)
+    #expect(plan.builderAndLimit == "Claude Opus 5.5 builds · Up to $2.00")
+    #expect(plan.summary == card.reading?.brief?.lead)
+    #expect(plan.terms == card.terms)
     #expect(plan.terms[1].words.split(separator: "\n").count == 8)
     #expect(plan.warnings.contains { $0.label == "Risk" })
     #expect(plan.visible.contains { $0.words == "The agent's provider and npm only" })

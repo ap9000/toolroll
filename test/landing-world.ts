@@ -12,10 +12,13 @@ import { acceptAndCompleteAsOperator, assignmentOf } from "../src/assignment.js"
 import { verifyApproverStanding } from "../src/principal.js";
 import { readLanding, type LandAuthority, type LandingPlan } from "../src/local-landing.js";
 import type { Runner } from "../src/backend.js";
+import { useOwnEngine } from "./own-engine.js";
 
 export const NOW = new Date("2026-12-04T12:00:00.000Z");
 export const ORIGIN = "http://127.0.0.1:4180";
 const dirs: string[] = [];
+
+useOwnEngine();
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });

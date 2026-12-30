@@ -2039,6 +2039,48 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.liveLeadThreadFor("alex")?.id).toBe(live.id);
   });
 
+  test("a setup chosen on the Mac is kept with its message, and one task's chat is read only where its project is allowed", async () => {
+    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const cookie = await login();
+    const csrf = csrfFrom(await page(cookie));
+    const read = async (query: string, as = cookie) => {
+      const reply = await fetch(url("/engine/chat" + query), { headers: { cookie: as } });
+      return { status: reply.status, body: await reply.json() as { room?: string; canSend?: boolean; earlier?: unknown[]; messages?: { id: number; role: string; setup?: unknown }[] } };
+    };
+    subscriptionAnswers.push({ text: "Here is a draft.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
+    // The Lead is idle, so without a setup this would run without waiting and leave no record of the choice.
+    const sent = await (await sendJson(cookie, { csrf, message: "Make lists work offline", "request-session": "0", request: "a".repeat(32),
+      planning: "dynamic", communication: "isolated" })).json() as { message: number };
+    expect(sent.message).toBeGreaterThan(0);
+    await settle();
+    expect((await read("")).body.messages?.find(one => one.id === sent.message)?.setup).toEqual({ planning: "dynamic", communication: "isolated" });
+
+    subscriptionAnswers.push({ text: "Working.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
+    expect((await sendJson(cookie, { csrf, message: "How is it going?", task: "a", "request-session": String(store.activeLeadSession("alex")!.id), request: "b".repeat(32) })).status).toBe(202);
+    await settle();
+    const task = await read("?task=a");
+    expect(task).toMatchObject({ status: 200, body: { room: "chat?task=a", canSend: false, earlier: [] } });
+    expect(task.body.messages?.map(one => one.role)).toEqual(["operator", "assistant"]);
+    expect((await read("?task=b")).body.messages).toEqual([]);
+    for (const query of ["?task=", "?task=a&task=b", "?task=a&past=1", "?task=a&project=" + encodeURIComponent(repoDir)]) expect((await read(query)).status, query).toBe(400);
+    expect((await read("?task=nope")).status).toBe(404);
+    // A task in a project this console doesn't have open looks like no task, until the project is opened.
+    const other = w.dir("standing-orders-mate-other-", true);
+    expect(store.createConsoleTask({ id: "c", title: "task c", repo: other, goal: "do c", acceptance: [{ id: "c1", statement: "c is done.", evidence: ["manual-review"] }], filedVia: "cli" }, T0).ok).toBe(true);
+    expect(await read("?task=c")).toEqual({ status: 404, body: (await read("?task=nope")).body });
+    admittedRepos = [repoDir, other];
+    expect(await read("?task=c")).toMatchObject({ status: 200, body: { room: "chat?task=c", messages: [] } });
+    // Someone limited to a project can't read this address at all, even for their own project's task. Nor can an API token.
+    const sam = addApprover(store, "sam", T0, { name: "alex", token: approverToken });
+    if (!sam.ok) throw new Error("sam");
+    expect(store.setAccountProjects("sam", [repoDir], "alex", T0).ok).toBe(true);
+    const samCookie = (await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name: "sam", token: sam.token }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
+    const denied = await fetch(url("/engine/chat?task=a"), { headers: { cookie: samCookie } });
+    expect(denied.status).toBe(403);
+    expect(await denied.text()).not.toContain("How is it going");
+    expect((await fetch(url("/engine/chat?task=a"), { headers: { authorization: `Bearer alex:${approverToken}` } })).ok).toBe(false);
+  });
+
   test("quiet page visits: no chat, task or project page view starts a session, thread or turn, or reaches the provider", async () => {
     store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
     const cookie = await login();
@@ -2738,13 +2780,16 @@ describe("scout tasks and the digest card on the console (mate arc §10)", () =>
     expect(noFile.status).toBe(409);
     writeS(join(evidenceRoot, String(run), "report.json"), content);
 
-    // The follow-up files through the one door: same repo, the scout's authorship.
+    // The follow-up files through the one door: same repo, the scout's authorship, and where the scouted work came from.
+    const from = JSON.stringify({ label: "GitHub", verified: "read:github", external: { id: null, url: null }, receipt: null });
+    store.recordTaskSource(taskId, { flow: 0, card: 0, entry: 0 }, from, new Date());
     const followUp = await fetch(`${base}/t/${taskId}/follow-up`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, index: "0" }), redirect: "manual" });
     expect(followUp.status).toBe(303);
     const filedId = /\/t\/([^/?]+)/.exec(followUp.headers.get("location") ?? "")?.[1] ?? "";
     expect(store.getTask(filedId)?.title).toBe("Await the cookie");
     expect(store.refFor("built-in", filedId).repo).toBe("/repo/main");
     expect(store.handle.prepare("SELECT proposed_via FROM task_scope WHERE task_id = ?").get(filedId)?.["proposed_via"]).toBe("scout");
+    expect(store.taskSourceOf(filedId)?.sourceJson).toBe(from);
     const missing = await fetch(`${base}/t/${taskId}/follow-up`, { method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ csrf, index: "7" }), redirect: "manual" });
     expect(missing.status).toBe(409);
     // Idempotent (v4 review, finding 10): the same tap again lands on the same task, no twin.

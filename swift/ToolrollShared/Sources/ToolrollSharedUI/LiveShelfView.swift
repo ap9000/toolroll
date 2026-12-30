@@ -24,7 +24,8 @@ private enum ShelfHeight: EnvironmentKey {
 }
 
 public extension View {
-    func liveShelfBounds() -> some View {
+    // SwiftUI may measure on its drawing thread, where a closure bound to the main actor stops the app.
+    nonisolated func liveShelfBounds() -> some View {
         GeometryReader { pane in
             self.environment(\.liveShelfHeight, max(44, (pane.size.height * 0.45).rounded()))
                 .frame(width: pane.size.width, height: pane.size.height)

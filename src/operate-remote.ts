@@ -156,7 +156,7 @@ export function remoteAllows(store: Store, principal: Principal, repo: string | 
 /** The project a command touches, or why it may not run: --repo must be a project the server knows, by its exact path. */
 export function remoteProjectOf(
   store: Store,
-  run: { allows: (repo: string | null) => boolean },
+  run: { allows: (repo: string | null) => boolean; viewer: string },
   scope: RemoteScope,
   positional: readonly string[],
   repos: readonly string[],
@@ -166,7 +166,7 @@ export function remoteProjectOf(
 ): { ok: true; repo: string | null; taskId: string | null } | { ok: false; reason: string; message: string } {
   // Canvas resolves the name against live enrollment and checks the resulting path in both snapshots.
   if (invocation === "canvas list" || invocation === "canvas pins") {
-    return remoteArgumentsOf(store, run.allows, invocation, positional, flags, null, files);
+    return remoteArgumentsOf(store, run.allows, run.viewer, invocation, positional, flags, null, files);
   }
   const known = [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path)])];
   // The local parser keeps the last raw --repo as well as a split repoList. Require those identities
@@ -177,7 +177,7 @@ export function remoteProjectOf(
     if (!isAbsolute(given) || !known.includes(given) || !run.allows(given)) return { ok: false, reason: "unknown-project", message: REMOTE_MESSAGES.project };
   }
   const named = repos[0] ?? null;
-  const checked = remoteArgumentsOf(store, run.allows, invocation, positional, flags, named, files);
+  const checked = remoteArgumentsOf(store, run.allows, run.viewer, invocation, positional, flags, named, files);
   if (!checked.ok) return checked;
   switch (scope.kind) {
     case "global":

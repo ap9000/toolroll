@@ -1,3 +1,4 @@
+import { crewPruner, planCrewCleanup, type CrewCleanup } from "./crew/retention.js";
 import { reclaimDatabase } from "./database-reclaim.js";
 /**
  * Retention (v105): how long Toolroll keeps run evidence and logs,
@@ -103,7 +104,8 @@ export type RetentionPlan = { at: string; counts: RetentionCount[]; items: Reten
 type RetentionItems = {
   evidence: { run: number; bytes: number }[];
   checkouts: { path: string; releasedAt: string; bytes: number }[];
-  chat: { id: number; bytes: number }[];
+  chat: { id: number; bytes: number; board?: number }[];
+  crew?: CrewCleanup;
   notifications: { id: number; bytes: number }[];
 };
 
@@ -158,6 +160,9 @@ export async function retentionPlan(store: Store, evidenceRoot: string, now: Dat
       ORDER BY m.id LIMIT ?`).all(cutoff(now, periods.chat), SWEEP_BATCH + 1);
     more.chat = rows.length > SWEEP_BATCH;
     items.chat = rows.slice(0, SWEEP_BATCH).map(row => ({ id: Number(row["id"]), bytes: Number(row["bytes"]) }));
+    const crew = planCrewCleanup(store, cutoff(now,periods.chat), items.chat, SWEEP_BATCH);
+    items.crew = crew.cleanup;
+    more.chat ||= crew.more;
   }
 
   if (periods.notifications !== null) {
@@ -249,8 +254,13 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
     const searchCopy = db.prepare("DELETE FROM memory_search WHERE kind = 'conversation' AND ref = ?");
     // The lead's question goes with the reply that asked it; its buttons then say it expired.
     const ask = db.prepare("DELETE FROM lead_ask WHERE turn = ? AND NOT EXISTS (SELECT 1 FROM lead_message WHERE turn = ? AND role = 'assistant')");
+    const crew = crewPruner(store,cutoff(now,periods.chat),RETENTION_BATCH);
     for (const batch of batches(plan.items.chat)) store.transact(() => {
       for (const one of batch) {
+        if (one.board !== undefined) {
+          if (crew.post(one.board,one.id)) { done.chat.count++; done.chat.bytes += one.bytes; }
+          continue;
+        }
         team.run(one.id);
         const turn = asked.get(one.id)?.["turn"];
         if (Number(message.run(one.id, one.id).changes) === 1) {
@@ -262,6 +272,7 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
         }
       }
     });
+    if (plan.items.crew) crew.finish(plan.items.crew,now);
   }
   if (periods.notifications !== null) {
     const deliveries = db.prepare("DELETE FROM notification_delivery WHERE notification = ?");

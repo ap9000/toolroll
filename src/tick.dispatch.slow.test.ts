@@ -38,6 +38,7 @@ import { describeScope } from "./approval-summary.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
 import { setTaskCheckLevel } from "./check-levels.js";
 import { acquireIfReady, release } from "./claim.js";
+import { prepareDynamic, startDynamic } from "./workflow-draft.js";
 
 describe("tick, against real git", () => {
   let base: string;
@@ -677,6 +678,46 @@ describe("tick, against real git", () => {
       expect(after.handle.prepare("SELECT subject FROM notification WHERE kind IN ('auth-expired', 'auth-restored') ORDER BY id").all().map(one => one["subject"]))
         .toEqual(["Claude needs you to sign in again.", "Claude is signed in again, 1 task resumed"]);
     } finally { after.close(); }
+  });
+
+  test("a workflow task waits for the budget another run holds without a claim or a strike, then builds", async () => {
+    const { runnerToken, approverToken } = await credentials();
+    await queueApproved("t-1", approverToken);
+    await queueApproved("t-2", approverToken);
+    const other = registerRunner(db, "builder-2", repo);
+    const store = allowWhereUnfenced(openStore(db));
+    let held: number;
+    try {
+      const { provider: agentName, model } = store.phaseConfig("installation", "build")!;
+      const job = { kind: "task" as const, agent: agentName, model: model!, prompt: "Add a guard." };
+      const draft = { preset: "bug-fix" as const, caps: { steps: 8, parallel: 2, items: 4, rounds: 2, runs: 8, spendMicrousd: 4000000, minutes: 45 },
+        steps: [{ id: "check", title: "Check", kind: "parallel" as const, jobs: [job, job] }] };
+      const { card } = startDynamic(store, repo, "Guards", "alex", prepareDynamic(store, repo, "Guards", { goal: "Add guards", draft }, "alex"), T0);
+      store.claimFlowStep({ card, entry: 1, stage: "check", kind: "draft", script: null, scriptVersion: null }, T0);
+      store.finishFlowStep(card, 1, { state: "waiting", result: "Waiting", decisionJson: JSON.stringify({ tasks: ["t-1", "t-2"] }) }, T0);
+      for (const id of ["t-1", "t-2"]) {
+        store.handle.prepare("UPDATE task_ref SET filed_via='flow:1:1' WHERE external_id=?").run(id);
+        store.handle.prepare("INSERT INTO flow_step_task(card,entry,task_id) VALUES (?,1,?)").run(card, id);
+      }
+      const ref = store.lookupRef("t-2")!.id;
+      const claimed = acquireIfReady(store, ref, "builder-2", { now: T0, token: other, newLeaseId: () => "lease-2" });
+      const authority = store.routeAuthorityFor(ref, "builder");
+      if (!claimed.ok || !authority?.ok) throw Error("fixture");
+      held = store.startRun({ taskRef: ref, leaseId: "lease-2", runner: "builder-2", branch: "so/t-2", worktree: join(pool, "t-2"), route: authority.stamp, now: T0 });
+      store.stampProviderStart(held, T0);
+    } finally { store.close(); }
+    for (let pass = 0; pass < 4; pass++) await tick(runnerToken);
+    expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "skipped", reason: "workflow-budget", detail: "Other runs have reserved the remaining budget." }]);
+    expect(agentRan).toEqual([]);
+    const after = allowWhereUnfenced(openStore(db));
+    try {
+      expect(after.lookupRef("t-1")?.strikes).toBe(0);
+      expect(after.runsFor(after.lookupRef("t-1")!.id)).toEqual([]);
+      after.recordUsage(held, { costUsd: 1 });
+      after.finishRun(held, { outcome: "built", now: T0 });
+    } finally { after.close(); }
+    await tick(runnerToken);
+    expect(payload().dispatched).toMatchObject([{ id: "t-1", outcome: "built" }]);
   });
 
   test("a sign-in pause on one provider never holds another provider's work", async () => {

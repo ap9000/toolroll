@@ -1,3 +1,6 @@
+import { Crew } from "./crew/board.js";
+import { CrewPostInputSchema } from "./contracts/crew.js";
+import { crewSweep } from "../test/crew.js";
 import { attemptFile, doneFrom } from "../test/build-checkout.js";
 import { png } from "../test/canvas-fixture.js";
 import { PREPARED_EVIDENCE_FILE } from "./prepared-evidence.js";
@@ -1225,6 +1228,58 @@ describe("what the builder tells the agent", () => {
     // result file, nonce and all, not prose.
     expect(prompt).toMatch(/write ONE file named exactly STANDING-ORDERS-DONE-[0-9a-f]{16}\.json[\s\S]*"needs-decision"/);
     expect(prompt).toContain('"reversible": true or false');
+  });
+
+  test("crew quotes need a stream receipt even when there is no operator note", async () => {
+    const crew = new Crew(store), tasks=["t-1"];
+    const board = crew.register({...crewSweep(store,REPO,tasks,T0),tasks,repo:REPO,owner:"alex"},T0);
+    crew.configure(board,true,T0);
+    const post = (key:string) => crew.post(board,{kind:"person",name:"alex"},
+      CrewPostInputSchema.parse({kind:"decision",body:"Check "+key}),key,T0);
+    expect(post("first").ok).toBe(true);
+    const delivered=()=>store.handle.prepare("SELECT post_seq FROM crew_wake WHERE delivered_at IS NOT NULL ORDER BY post_seq").all().map(r=>Number(r.post_seq));
+    let before:number[]|undefined;
+    await build1({
+      agent:(async (_file:string,args:readonly string[],options?:{onReceipt?:()=>void})=>{
+        asked=[...args];
+        before=delivered();
+        post("later");
+        options?.onReceipt?.();
+        options?.onReceipt?.();
+        return {...OK,stdout:AGENT_SAID};
+      }) as Runner,
+    });
+    expect(asked[asked.indexOf("-p")+1]).toContain("Check first");
+    expect(before).toEqual([]);
+    expect(delivered()).toEqual([1]);
+  });
+
+  // These agents' runners never call onReceipt: their own stream is the only proof.
+  test.each([
+    ["Pi", [{ type: "message_end", message: { role: "user", content: "Build." } }, { type: "message_end", message: { role: "assistant", content: [], stopReason: "error", errorMessage: "overloaded" } }],
+      { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Reading." }], stopReason: "toolUse" } }],
+    ["ACP words", [{ acp: { sessionUpdate: "available_commands_update", availableCommands: [] } }], { acp: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Reading." } } }],
+    ["an ACP tool call", [{ acp: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Build." } } }], { acp: { sessionUpdate: "tool_call", toolCallId: "t1", title: "Read" } }],
+  ])("crew quotes in the brief are received once %s shows the agent answering", async (_agent, unproven, proof) => {
+    const crew = new Crew(store), tasks = ["t-1"];
+    const board = crew.register({ ...crewSweep(store, REPO, tasks, T0), tasks, repo: REPO, owner: "alex" }, T0);
+    crew.configure(board, true, T0);
+    expect(crew.post(board, { kind: "person", name: "alex" }, CrewPostInputSchema.parse({ kind: "decision", body: "Check first" }), "first", T0).ok).toBe(true);
+    const waiting = () => store.handle.prepare("SELECT offer_kind FROM crew_member WHERE lane_id='t-1'").get()?.offer_kind;
+    const seen: unknown[] = [];
+    await build1({
+      agent: (async (_file: string, args: readonly string[], options?: { onStreamEvent?: (event: Record<string, unknown>) => void }) => {
+        asked = [...args];
+        for (const event of unproven) options?.onStreamEvent?.(event);
+        seen.push(waiting());
+        options?.onStreamEvent?.(proof);
+        seen.push(waiting());
+        return { ...OK, stdout: AGENT_SAID };
+      }) as Runner,
+    });
+    expect(asked[asked.indexOf("-p") + 1]).toContain("Check first");
+    expect(seen).toEqual(["brief", null]);
+    expect(store.handle.prepare("SELECT 1 FROM crew_wake WHERE reason IS NOT NULL AND delivered_at IS NULL").get()).toBeUndefined();
   });
 
   test("steering notes land fenced in the brief, and delivery settles only on the stream's receipt (arc 1)", async () => {

@@ -8,7 +8,8 @@ import Testing
 final class AccountEngine: URLProtocol, @unchecked Sendable {
     struct State {
         var replies: [String: [String: Any]] = [:], holds: String?
-        var posts: [(path: String, account: String, raw: String)] = [], waiting: [() -> Void] = []
+        var afterPost: [String: [String: [String: Any]]] = [:]
+        var posts: [(path: String, account: String, raw: String)] = [], waiting: [() -> Void] = [], reads: [String] = []
     }
     nonisolated(unsafe) private static var state = State()
     private static let lock = NSLock()
@@ -23,12 +24,16 @@ final class AccountEngine: URLProtocol, @unchecked Sendable {
         let finish = { [self] in
             let data = reply?["data"] as? Data ?? (reply?["html"] as? String).map { Data($0.utf8) }
                 ?? (try! JSONSerialization.data(withJSONObject: reply ?? [:]))
-            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: reply == nil ? 404 : reply?["status"] as? Int ?? 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: (reply?["landed"] as? String).flatMap { URL(string: $0, relativeTo: url)?.absoluteURL } ?? url, statusCode: reply == nil ? 404 : reply?["status"] as? Int ?? 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: data)
             client?.urlProtocolDidFinishLoading(self)
         }
         let held = Self.with { state in
-            if request.httpMethod != "GET" { state.posts.append((url.path, account, raw)) }
+            if request.httpMethod != "GET" {
+                state.posts.append((url.path, account, raw))
+                state.replies.merge(state.afterPost[url.path] ?? [:]) { $1 }
+            }
+            if request.httpMethod == "GET" { state.reads.append(url.path + (url.query(percentEncoded: false).map { "?" + $0 } ?? "")) }
             if state.holds == url.path { state.waiting.append(finish) }
             return state.holds == url.path
         }

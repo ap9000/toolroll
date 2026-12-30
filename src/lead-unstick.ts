@@ -14,8 +14,10 @@ export function tryStuckWorkAgain(store: Store, who: VerifiedApprover, taskId: s
   return store.transact(() => {
     const ref = store.lookupRef(taskId);
     if (store.isDemo() || ref === null || ref.repo === null || !who.repos.includes(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) return no("That task is unavailable in your projects.");
-    const incident = store.handle.prepare(`SELECT incident.id, incident.kind, run.id AS run, run.role, run.reason FROM incident JOIN run ON run.id = incident.run
+    const incident = store.handle.prepare(`SELECT incident.id, incident.kind, run.id AS run, run.role, run.reason, t.filed_via
+      FROM incident JOIN run ON run.id = incident.run JOIN task_ref t ON t.id=run.task_ref
       WHERE run.task_ref = ? AND incident.resolved_at IS NULL ORDER BY incident.id DESC LIMIT 1`).get(ref.id);
+    if (/^flow:\d+:\d+$/.test(String(incident?.["filed_via"]))) return no("Ask the person to retry this step or review another workflow.");
     const planning = incident?.["role"] === "planner" && PLANNER_INCIDENT_KINDS.has(String(incident["kind"]));
     if (incident === undefined || (!planning && incident["kind"] !== "attempts-exhausted")) return no("Only work that stopped after failing several times can be tried again here. Tell the person what it needs.");
     // An agent that stopped with an error of its own is never run again without a person (claim.ts sealFailure).

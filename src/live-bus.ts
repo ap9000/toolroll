@@ -355,7 +355,7 @@ const PRESENCE_SETTLE_MS = 150;
 
 type Room<V> = {
   pending: AbortController | null; trailing: boolean; joining: Map<V, () => void>;
-  viewers: Map<V, () => void>; last: string | null; sentLast: string | null; cursor: number; timer: NodeJS.Timeout; settling: NodeJS.Timeout | null; retry: NodeJS.Timeout | null;
+  viewers: Map<V, () => void>; last: string | null; sentLast: string | null; cursor: number; timer: NodeJS.Timeout | undefined; settling: NodeJS.Timeout | null; retry: NodeJS.Timeout | null;
   saidAt: number; holding: NodeJS.Timeout | null; revision: string | null; reading: NodeJS.Timeout | null;
   /** The order of the read `last` came from; 0 before any read. `order`: the room's last order handed out
    * (liveOrderAfter). */
@@ -529,8 +529,8 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
       if (room === undefined) {
         let last: string | null = null, lastOrder = 0;
         if (typeof fingerprint === "function") try { last = fingerprint(key); lastOrder = liveOrderAfter(0); } catch { /* the next signal or the safety net reads it */ }
-        const created: Room<V> = { pending: null, joining: new Map(), trailing: false, viewers: new Map(), last, sentLast: last, cursor: 1, timer: setInterval(() => refresh(key, created, null), safetyNetMs), settling: null, retry: null, saidAt: 0, holding: null, revision: null, reading: null, lastOrder, order: lastOrder };
-        created.timer.unref();
+        const created: Room<V> = { pending: null, joining: new Map(), trailing: false, viewers: new Map(), last, sentLast: last, cursor: 1, timer: safetyNetMs === 0 ? undefined : setInterval(() => refresh(key, created, null), safetyNetMs), settling: null, retry: null, saidAt: 0, holding: null, revision: null, reading: null, lastOrder, order: lastOrder };
+        created.timer?.unref();
         room = created;
         rooms.set(key, room);
         if (bus !== null && unsubscribe === null) unsubscribe = bus.subscribe(heard);

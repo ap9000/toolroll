@@ -1,5 +1,5 @@
 import { PICK_UP_NOTE, pickUpInterrupted } from "./plan-resume.js";
-import { readSnapshot, REFERENCE_LIMIT, referenceWords } from "./task-source.js";
+import { keptReference, REFERENCE_LIMIT } from "./task-source.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -199,8 +199,7 @@ function inert(text: string, cap = 300): string {
 /** v126: the outside event a task started from, in its kept words, or null. */
 export function outsideReferenceOf(store: Store, taskId: string): string | null {
   const kept = store.taskSourceOf(taskId);
-  const snapshot = kept === null ? null : readSnapshot(kept.sourceJson);
-  return snapshot === null ? null : referenceWords(snapshot);
+  return keptReference(kept);
 }
 
 /** The scout's brief: read, ask, report — never change. */

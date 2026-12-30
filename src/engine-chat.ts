@@ -1,4 +1,7 @@
+import { workflowCardData } from "./workflow-card-data.js";
+import { personSetup } from "./task-setup.js";
 import { workflowOperation } from "./chat-actions.js";
+import { setupSnapshot } from "./contracts/task-setup.js";
 /**
  * The engine API's Lead chat read (`GET /engine/chat`, contracts/engine-api.ts): the same central Lead conversation
  * `/chat` renders, projected as structured plain text, validated `ChatCard` blocks, and confirmable proposals — never
@@ -129,6 +132,10 @@ function proposalLinesOf(
     else if (action.operation === "task_start") {
       push(action.title);
       fact("project", action.repo.split(/[\\/]/).filter(Boolean).at(-1) ?? action.repo);
+    } else if (action.operation === "sweep_file" && action.state.setup) {
+      const setup = action.state.setup as {reason?:unknown};
+      if (typeof setup.reason==="string") push(publicChatText(setup.reason,160));
+      push("Review the tasks and approval terms.");
     } else if (!sharedActionNeedsReview(action)) {
       for (const term of action.terms) push(term);
     } else {
@@ -320,6 +327,7 @@ export function phoneCardDisplay(proposal: LeadProposal, card: LeadChatCard, pre
   if (!action) return undefined;
   const context = CHAT_ACTIONS[action.operation].label;
   if (action.operation === "task_start") return { title: action.title, lines: [] };
+  if (action.operation === "sweep_file" && card.setup) return { title: card.label, lines: [card.setup.reason] };
   if (action.operation === "task_archive") return { context, title: taskTitle ?? card.label, lines: card.lines, stop: true };
   if (action.operation === "task_resume") return { context, title: taskTitle ?? card.label, lines: ["Resume saved work. Other holds and approval requirements still apply."] };
   if (action.operation === "scope_approve") {
@@ -448,6 +456,8 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
   const filedTask = outcome !== null && typeof outcome.taskId === "string" ? outcome.taskId : null;
   const flowHref = proposal.state === "confirmed" && outcome !== null && typeof outcome.href === "string" && FLOW_HREF.test(outcome.href) ? outcome.href : null;
   const reviewAction = proposal.kind === "action" ? sharedActionPayload(payload) : null;
+  const setup = reviewAction?.operation === "sweep_file" || reviewAction?.operation === "crew_enable"
+    ? setupSnapshot.safeParse(reviewAction.state.setup).data : undefined;
   const pending = proposal.state === "pending" && !inert;
   if (flowHref && workflowOperation(reviewAction?.operation)) return {
     id: proposal.id, kind: "action", label: reviewAction.operation === "flow_create" ? "Workflow created" : "Workflow started",
@@ -455,6 +465,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
     links: [parseLeadLink("Open workflow", flowHref)],
   };
   if (pending && workflowOperation(reviewAction?.operation)) return {
+    ...(!!reviewAction.state["compiled"] && { workflowDraft: workflowCardData(reviewAction.request["definition"]) }),
     id: proposal.id, kind: "action", workflow: true, label: reviewAction.operation === "flow_create" ? "Create workflow" : "Start workflow",
     state: "pending", data: false, lines: [], card: null, said: null, note: null, links: [], dismissable: true,
     primary: { kind: "link", label: "Review workflow", href: sharedActionReviewPath(proposal.id), task: null, tab: null },
@@ -513,6 +524,8 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
     id: proposal.id,
     kind: proposal.kind,
     label: proposal.state === "confirmed" && proposal.taskNeedTitle ? proposal.taskNeedTitle : label,
+    ...(setup && {setup:{...setup,reason:publicChatText(setup.reason,160),
+      alternatives:setup.alternatives.map(option=>({...option,name:publicChatText(option.name,40)}))}}),
     ...(proposal.taskHeadline ? { taskHeadline: proposal.taskHeadline, taskCurrent: proposal.taskCurrent } : {}),
     ...(proposal.taskNeed ? { taskNeed: proposal.taskNeed } : {}),
     state: proposal.state as LeadChatCard["state"],
@@ -590,8 +603,10 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
     const text = m.role === "assistant"
       ? shapeReply(m.text, askedBy.has(m.id) ? { asked: askedBy.get(m.id)! } : {})
       : m.text;
+    const setup = m.role === "operator" ? personSetup(input.queue?.get(m.id)?.context?.setup) : undefined;
     return {
       id: m.id,
+      ...(setup && { setup }),
       ...(m.pageRefs ? { pageRefs: m.pageRefs } : {}),
       role: m.role,
       text,

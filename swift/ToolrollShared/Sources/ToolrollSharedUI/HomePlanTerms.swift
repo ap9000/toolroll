@@ -17,6 +17,7 @@ public struct HomePlanTerms: View {
     private let version: String
     private let plan: PlanReview
     private let waiting: String?
+    private var cardTitle: String?
     @State private var expanded = PlanExpansion()
     @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 22
     private var adaptiveRow: AnyLayout {
@@ -25,7 +26,8 @@ public struct HomePlanTerms: View {
     }
     @Environment(\.dynamicTypeSize) private var size
 
-    public init(version: String, plan: PlanReview, waiting: String? = nil) {
+    public init(version: String, plan: PlanReview, waiting: String? = nil, cardTitle: String? = nil) {
+        self.cardTitle = cardTitle
         self.version = version
         self.plan = plan
         self.waiting = waiting
@@ -40,112 +42,18 @@ public struct HomePlanTerms: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                adaptiveRow {
-                    HStack {
-                        StatusGlyph(.needs, size: 18)
-                        Text("Plan ready").font(DesignTokens.typeCallout.weight(.semibold))
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    if let waiting { Text(verbatim: waiting).font(.footnote).foregroundStyle(.secondary) }
+        VStack(alignment: .leading, spacing: cardTitle == nil ? DesignTokens.spaceXl : DesignTokens.spaceSm) {
+            if cardTitle != nil {
+                if !plan.builderAndLimit.isEmpty {
+                    Text(verbatim: plan.builderAndLimit).font(DesignTokens.typeFootnote.weight(.medium)).foregroundStyle(.secondary)
                 }
-                if !plan.warnings.isEmpty {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.statusFailed)
-                            .accessibilityLabel("Review before approving")
-                        lines(plan.warnings)
-                    }
-                    .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(DesignTokens.diffRemovedFill, in: RoundedRectangle(cornerRadius: 16))
+                if !plan.summary.isEmpty, plan.summary != cardTitle {
+                    Text(verbatim: plan.summary).font(DesignTokens.typeCallout).lineLimit(2)
                 }
-                Text(verbatim: plan.title).font(DesignTokens.typeTitle2.bold()).accessibilityAddTraits(.isHeader)
-                if let brief = plan.reading?.brief {
-                    Text(verbatim: brief.lead).font(DesignTokens.typeBody).foregroundStyle(.secondary)
-                        .accessibilityLabel("Planner’s summary. \(brief.lead)")
-                }
-            }
-            if let brief = plan.reading?.brief {
-                benefits("What you’ll get", brief.gains)
-                if !brief.keeps.isEmpty { benefits("Stays the same", brief.keeps, keep: true) }
-            }
-            if !plan.visible.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
-                    section("Before you approve")
-                    group { lines(plan.visible).padding(.vertical, 16) }
-                }
-            }
-            VStack(spacing: 12) {
-                if plan.checkCount > 0 {
-                    group {
-                        disclosure("Done when", plan.checkCount == 1 ? "1 check" : "\(plan.checkCount) checks") {
-                            ForEach(plan.groups, id: \.title) { group in
-                                HStack(alignment: .top, spacing: 8) {
-                                    symbol(group.symbol)
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        section(group.title)
-                                        ForEach(Array(group.checks.enumerated()), id: \.offset) { _, check in
-                                            VStack(alignment: .leading, spacing: 3) {
-                                                Text(verbatim: check.name).font(DesignTokens.typeCallout.weight(.semibold))
-                                                if check.statement != check.name {
-                                                    Text(verbatim: check.statement).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                                                }
-                                            }.accessibilityElement(children: .combine)
-                                        }
-                                    }
-                                }.padding(.bottom, 16)
-                            }
-                        }
-                    }
-                }
-                if !plan.steps.isEmpty {
-                    group {
-                        disclosure("Steps", plan.steps.count == 1 ? "1 step" : "\(plan.steps.count) steps") {
-                            let count = expanded.keys.contains("all") ? plan.steps.count : min(4, plan.steps.count)
-                            ForEach(0..<count, id: \.self) { index in
-                                let step = plan.steps[index]
-                                disclosure(step.title, id: "step-\(index)", number: index + 1) {
-                                    Text(verbatim: step.detail).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
-                                        .padding(.leading, iconWidth + 8).padding(.bottom, 12)
-                                }
-                            }
-                            if plan.steps.count > count {
-                                Button { expanded.keys.insert("all") } label: {
-                                    Text("Show \(plan.steps.count - count) more")
-                                        .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                                        .padding(.leading, iconWidth + 8).contentShape(Rectangle())
-                                }.buttonStyle(.plain).foregroundStyle(DesignTokens.tintAction)
-                                    .accessibilityIdentifier("plan.more")
-                            }
-                        }
-                    }
-                }
-                group {
-                    if !plan.access.isEmpty {
-                        disclosure("Files and access") { lines(plan.access).padding(.bottom, 16) }
-                        Divider()
-                    }
-                    if !plan.cost.isEmpty {
-                        disclosure("Cost") { lines(plan.cost).padding(.bottom, 16) }
-                        Divider()
-                    }
-                    disclosure("Full plan") {
-                        VStack(alignment: .leading, spacing: 16) {
-                            lines(plan.terms)
-                            if !plan.usual.isEmpty {
-                                if let label = plan.usualLabel, !label.isEmpty { section(label) }
-                                lines(plan.usual)
-                            }
-                            if let document = plan.reading?.document {
-                                Text(verbatim: document).font(DesignTokens.typeCallout).textSelection(.enabled)
-                            }
-                            if let stamp = plan.reading?.plannedAt, let date = try? Date(stamp, strategy: .iso8601.time(includingFractionalSeconds: true)) {
-                                Text("Planned \(date, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
-                            }
-                            if !plan.details.isEmpty { lines(plan.details).foregroundStyle(.secondary) }
-                            Text(verbatim: version).font(DesignTokens.typeMono).foregroundStyle(.secondary).textSelection(.enabled)
-                        }.padding(.bottom, 16)
-                    }
-                }
+                warnings
+                fullPlan
+            } else {
+                detail
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -156,13 +64,138 @@ public struct HomePlanTerms: View {
         }
     }
 
+    @ViewBuilder private var warnings: some View {
+        if !plan.warnings.isEmpty {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(DesignTokens.statusFailed)
+                    .accessibilityLabel("Review before approving")
+                lines(plan.warnings)
+            }
+            .padding(cardTitle == nil ? DesignTokens.spaceLg : DesignTokens.spaceSm).frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.diffRemovedFill, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+
+    private var fullPlan: some View {
+        disclosure("Full plan") {
+            VStack(alignment: .leading, spacing: 16) {
+                if cardTitle != nil {
+                    if let waiting { Text(verbatim: waiting).font(.footnote).foregroundStyle(.secondary) }
+                    if let brief = plan.reading?.brief { Text(verbatim: brief.lead) }
+                    if plan.reading?.document == nil {
+                        ForEach(plan.steps.indices, id: \.self) { index in Text(verbatim: plan.steps[index].detail) }
+                    }
+                }
+                lines(plan.terms)
+                if !plan.usual.isEmpty {
+                    if let label = plan.usualLabel, !label.isEmpty { section(label) }
+                    lines(plan.usual)
+                }
+                if let document = plan.reading?.document {
+                    Text(verbatim: document).font(DesignTokens.typeCallout).textSelection(.enabled)
+                }
+                if let stamp = plan.reading?.plannedAt, let date = try? Date(stamp, strategy: .iso8601.time(includingFractionalSeconds: true)) {
+                    Text("Planned \(date, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+                }
+                if !plan.details.isEmpty { lines(plan.details).foregroundStyle(.secondary) }
+                Text(verbatim: version).font(DesignTokens.typeMono).foregroundStyle(.secondary).textSelection(.enabled)
+            }.padding(.bottom, 16)
+        }
+    }
+
+    @ViewBuilder private var detail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            adaptiveRow {
+                HStack {
+                    StatusGlyph(.needs, size: 18)
+                    Text("Plan ready").font(DesignTokens.typeCallout.weight(.semibold))
+                }.frame(maxWidth: .infinity, alignment: .leading)
+                if let waiting { Text(verbatim: waiting).font(.footnote).foregroundStyle(.secondary) }
+            }
+            warnings
+            Text(verbatim: plan.title).font(DesignTokens.typeTitle2.bold()).accessibilityAddTraits(.isHeader)
+            if let brief = plan.reading?.brief {
+                Text(verbatim: brief.lead).font(DesignTokens.typeBody).foregroundStyle(.secondary)
+                    .accessibilityLabel("Planner’s summary. \(brief.lead)")
+            }
+        }
+        if let brief = plan.reading?.brief {
+            benefits("What you’ll get", brief.gains)
+            if !brief.keeps.isEmpty { benefits("Stays the same", brief.keeps, keep: true) }
+        }
+        if !plan.visible.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                section("Before you approve")
+                group { lines(plan.visible).padding(.vertical, 16) }
+            }
+        }
+        VStack(spacing: 12) {
+            if plan.checkCount > 0 {
+                group {
+                    disclosure("Done when", plan.checkCount == 1 ? "1 check" : "\(plan.checkCount) checks") {
+                        ForEach(plan.groups, id: \.title) { group in
+                            HStack(alignment: .top, spacing: 8) {
+                                symbol(group.symbol)
+                                VStack(alignment: .leading, spacing: 6) {
+                                    section(group.title)
+                                    ForEach(Array(group.checks.enumerated()), id: \.offset) { _, check in
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(verbatim: check.name).font(DesignTokens.typeCallout.weight(.semibold))
+                                            if check.statement != check.name {
+                                                Text(verbatim: check.statement).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                                            }
+                                        }.accessibilityElement(children: .combine)
+                                    }
+                                }
+                            }.padding(.bottom, 16)
+                        }
+                    }
+                }
+            }
+            if !plan.steps.isEmpty {
+                group {
+                    disclosure("Steps", plan.steps.count == 1 ? "1 step" : "\(plan.steps.count) steps") {
+                        let count = expanded.keys.contains("all") ? plan.steps.count : min(4, plan.steps.count)
+                        ForEach(0..<count, id: \.self) { index in
+                            let step = plan.steps[index]
+                            disclosure(step.title, id: "step-\(index)", number: index + 1) {
+                                Text(verbatim: step.detail).font(DesignTokens.typeFootnote).foregroundStyle(.secondary)
+                                    .padding(.leading, iconWidth + 8).padding(.bottom, 12)
+                            }
+                        }
+                        if plan.steps.count > count {
+                            Button { expanded.keys.insert("all") } label: {
+                                Text("Show \(plan.steps.count - count) more")
+                                    .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+                                    .padding(.leading, iconWidth + 8).contentShape(Rectangle())
+                            }.buttonStyle(.plain).foregroundStyle(DesignTokens.tintAction)
+                                .accessibilityIdentifier("plan.more")
+                        }
+                    }
+                }
+            }
+            group {
+                if !plan.access.isEmpty {
+                    disclosure("Files and access") { lines(plan.access).padding(.bottom, 16) }
+                    Divider()
+                }
+                if !plan.cost.isEmpty {
+                    disclosure("Cost") { lines(plan.cost).padding(.bottom, 16) }
+                    Divider()
+                }
+                fullPlan
+            }
+        }
+    }
+
     private func section(_ title: String) -> some View {
         Text(verbatim: title).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
     }
 
-    private func group<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 0, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16)
+    @ViewBuilder private func group<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        let rows = VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        rows.padding(.horizontal, DesignTokens.spaceLg)
             #if os(macOS)
             .background(DesignTokens.textPrimary.opacity(0.05), in: RoundedRectangle(cornerRadius: 16))
             #endif
@@ -220,7 +253,7 @@ public struct HomePlanTerms: View {
                 }
                 Image(systemName: open ? "chevron.down" : "chevron.right").font(.footnote)
                     .foregroundStyle(.secondary).accessibilityHidden(true)
-            }.frame(minHeight: 48).contentShape(Rectangle())
+            }.frame(minHeight: cardTitle == nil ? 48 : homeTarget).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel([number.map(String.init), title, count].compactMap { $0 }.joined(separator: ", "))
@@ -240,6 +273,56 @@ public struct HomePlanTerms: View {
                     Text(verbatim: term.words).font(DesignTokens.typeCallout).textSelection(.enabled)
                 }.accessibilityElement(children: .combine)
             }
+        }
+    }
+}
+
+public struct HomePlanActions<Approve: View>: View {
+    private let request: (String) -> Void
+    private let approve: Approve
+    @State private var editing = false
+    @State private var draft = ""
+    @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var noteAxis: Axis {
+        #if os(macOS)
+        .horizontal
+        #else
+        .vertical
+        #endif
+    }
+
+    public init(request: @escaping (String) -> Void, @ViewBuilder approve: () -> Approve) {
+        self.request = request
+        self.approve = approve()
+    }
+
+    public var body: some View {
+        let note = FeedbackNote(draft)
+        let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) {
+            if editing {
+                TextField("What should change?", text: $draft, axis: noteAxis)
+                    .textFieldStyle(.plain).lineLimit(1...5).focused($focused)
+                    .padding(.horizontal, DesignTokens.spaceMd).frame(minHeight: homeTarget)
+                    .background(DesignTokens.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                    .accessibilityIdentifier("home.plan.note")
+                    .task { await Task.yield(); focused = true }
+                if note.tooLong { FeedbackCount(note) }
+            }
+            layout {
+                if editing {
+                    Button("Request changes") { request(note.text) }
+                        .buttonStyle(ThemeButtonStyle()).disabled(!note.canSend).accessibilityIdentifier("home.plan.request")
+                    Button("Cancel") { editing = false }.buttonStyle(ThemeButtonStyle(.secondary))
+                } else {
+                    approve
+                    Button("Edit") { editing = true }
+                        .buttonStyle(ThemeButtonStyle(.secondary)).accessibilityIdentifier("home.edit")
+                }
+            }
+            .environment(\.inlineCardActions, true)
         }
     }
 }

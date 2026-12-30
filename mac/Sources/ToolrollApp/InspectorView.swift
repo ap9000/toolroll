@@ -1,3 +1,4 @@
+import ToolrollSharedUI
 import AppKit
 import SwiftUI
 import ToolrollCore
@@ -1310,7 +1311,7 @@ private struct LeadThreadView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            LeadTranscript(store: store, wide: false)
+            LeadTranscript(store: store, wide: false, shelf: shelf)
             HairlineDivider()
             MacLiveShelf(store: store, pane: shelf).equatable().padding(.horizontal, 10)
 
@@ -1354,6 +1355,7 @@ private struct LeadThreadView: View {
                     }
                     Button(draft.isSending ? "Sending…" : draft.problem == nil ? "Send" : "Retry") { send() }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
+                        .sendSetupMenu { store.submitLeadDraft(store.leadTabDraft, setup: $0) }
                         .disabled(!canSend)
                 }
             }

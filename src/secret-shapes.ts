@@ -9,7 +9,7 @@
 // A key whose alphabet has "-" may end with one (base64url): it ends at a word boundary, or where its alphabet does
 // (a plain `\b` misses "AIza…-" followed by a space, since "-" and " " are both non-word).
 export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp }[] = [
-  { name: "private-key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+  { name: "private-key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/ },
   { name: "aws-access-key", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/ },
   { name: "github-token", pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}\b|github_pat_[A-Za-z0-9_]{22,}/ },
   { name: "slack-token", pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}(?:\b|(?![\w-]))/ },
@@ -72,7 +72,7 @@ const SLOT = /^(?:\$.*|<.*|\{.*|\[.*|%.*|\*+|pass(?:word|wd)?|pwd|secret|postgre
 
 /** A private key from its first line, up to the next one: a line someone only quotes is a key of its own, or none. */
 function privateKeyIn(kind: string, block: string, from: number, head: number): SecretSpot | null {
-  const whole = (kind === "private-key" ? /^[^]*?-----END [A-Z ]*PRIVATE KEY-----/ : /^[^]*?Private-MAC: \S+/).exec(block)?.[0]
+  const whole = (kind === "private-key" ? /^[^]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----/ : /^[^]*?Private-MAC: \S+/).exec(block)?.[0]
     ?? /^.*(?:(?:\r\n?|\n)(?:[A-Za-z-]+: .*|[ \t]*(?:[A-Za-z0-9+/=]+[ \t]*)?)(?=[\r\n]|$))*/.exec(block)![0].trimEnd();
   return /[A-Za-z0-9+/]{40}/.test(whole.slice(head)) ? { kind, start: from, end: from + whole.length } : null;
 }
@@ -186,7 +186,7 @@ export const tokenIn = (text: string): string | null => keyNameIn(text, TOKENS);
 
 /** What a screen or a terminal doesn't draw: colours, controls, joiners, marks. Lines and tabs do show. */
 const UNSEEN = /\u001b?\[[0-9;]*m|\u001b\[[0-?]*[ -/]*[@-~]|[^\P{Default_Ignorable_Code_Point}\t\n\r]|[^\P{Cf}\t\n\r]|[^\P{Cc}\t\n\r]/gu;
-const SAID: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", e: "\u001b", "033": "\u001b", "33": "\u001b" };
+export const SAID: Readonly<Record<string, string>> = { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", e: "\u001b", "033": "\u001b", "33": "\u001b" };
 const character = (code: number): string => code <= 0x10ffff ? String.fromCodePoint(code) : "";
 /** One layer of escapes read: JSON's and a terminal's, a web address's and a page's. */
 const oneLayerRead = (text: string): string => text.replace(/\\(?:u([0-9a-fA-F]{4})|u\{([0-9a-fA-F]{1,6})\}|x([0-9a-fA-F]{2})|(0?33|.))|%([0-9a-fA-F]{2})|&#(?:x([0-9a-fA-F]{1,6})|([0-9]{1,7}));/g,
@@ -194,23 +194,129 @@ const oneLayerRead = (text: string): string => text.replace(/\\(?:u([0-9a-fA-F]{
 /** More layers of escapes than anyone writes. Reading stops here, so the time grows only with the text. */
 const LAYERS = 8;
 
+const withoutUnseen = (text: string): string => text.replace(UNSEEN, "");
+
+/** The text as anyone could read it: as it stands, without what nobody sees, and behind each layer of escapes.
+ * Returns true when text is still unread after the last layer. */
+function* readings(text: string): Generator<string, boolean> {
+  let read = text;
+  for (let layer = 0; ; layer += 1) {
+    yield read;
+    const seen = withoutUnseen(read);
+    if (seen !== read) yield seen;
+    const next = oneLayerRead(seen);
+    if (next === seen) return false;
+    if (layer === LAYERS) return true;
+    read = next;
+  }
+}
+
 /**
  * The last check on exactly the text about to be kept or sent: the first key anyone reading it could find, as it stands,
  * without the characters nobody sees, and behind each layer of escapes. Null when there is none. Text still unread after
  * the last layer counts as one.
  */
 export function heldKey(text: string): string | null {
-  let read = text;
-  for (let layer = 0; ; layer += 1) {
-    const seen = read.replace(UNSEEN, "");
-    const name = keyNameIn(read) ?? (seen === read ? null : keyNameIn(seen));
+  const all = readings(text);
+  for (let one = all.next(); ; one = all.next()) {
+    if (one.done) return one.value ? "unreadable-text" : null;
+    const name = keyNameIn(one.value);
     if (name !== null) return name;
-    const next = oneLayerRead(seen);
-    if (next === seen) return null;
-    if (layer === LAYERS) return "unreadable-text";
-    read = next;
   }
 }
+
+/** Extra shapes beside the evidence scanner's: this installation's own tokens and password hashes, and bearer headers. */
+const EXTRA_SHAPES: RegExp[] = [
+  /\bso_[a-f0-9]{12}_[A-Za-z0-9_-]{43}/g,
+  /\bsor_[a-f0-9]{12}_[A-Za-z0-9_-]{43}/g,
+  /\blt_[a-f0-9]{12}_[A-Za-z0-9_-]{43}/g,
+  /\bscrypt\$[^\s"',;]+/g,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi,
+  /\bsk-[A-Za-z0-9_-]{20,}/g,
+  /\bxapp-[A-Za-z0-9-]{10,}/g,
+  /\blin_(?:api|wh)_[A-Za-z0-9]{20,}/g,
+];
+/** A whole private key, from its first line to the end line of its own kind, or to the end of the text without one: it
+ * goes first, before the scanner's header-only shape can take the header and leave the key's body behind. */
+const PRIVATE_KEY_BLOCK = /-----BEGIN ([A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?)-----[\s\S]*?(?:-----END \1-----|$)|PuTTY-User-Key-File-\d+:[\s\S]*?(?:(?:\n|\\[nr])[^\w\n]*Private-MAC:[^\n]*|$)/g;
+/** The lines private keys take up in a text, counted from 0, also where a key's first or last line only shows without
+ * unseen characters or behind escapes. A line still unread after the last layer counts too. Whoever shows only part of a
+ * text asks this about all of it: a line of a key says nothing about itself. */
+export function privateKeyLines(text: string): Set<number> {
+  const lines = new Set<number>();
+  const mark = (one: string): void => {
+    let line = 0, at = 0;
+    for (const { 0: block, index } of one.matchAll(PRIVATE_KEY_BLOCK)) {
+      line += one.slice(at, index).split("\n").length - 1;
+      const last = line + block.split("\n").length - 1;
+      for (let n = line; n <= last; n += 1) lines.add(n);
+      [line, at] = [last, index + block.length];
+    }
+  };
+  mark(text);
+  // Each line is read on its own, so its number is its place here and nothing it spells out can move another.
+  const rows = text.split("\n");
+  let unread = rows.flatMap((row, n) => withoutUnseen(row) !== row || oneLayerRead(row) !== row ? [n] : []);
+  for (let layer = 0; unread.length > 0; layer += 1) {
+    for (const n of unread) rows[n] = withoutUnseen(rows[n]!);
+    mark(rows.map(row => row.replaceAll("\n", "\\n")).join("\n"));
+    if (layer === LAYERS) { for (const n of unread) if (oneLayerRead(rows[n]!) !== rows[n]) lines.add(n); break; }
+    unread = unread.filter(n => { const seen = rows[n]!; rows[n] = oneLayerRead(seen); return rows[n] !== seen; });
+  }
+  return lines;
+}
+const SHAPES: RegExp[] = [PRIVATE_KEY_BLOCK, ...SECRET_PATTERNS.map(({ pattern }) => new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`)), ...EXTRA_SHAPES];
+
+/** Every key- or token-shaped run in `text` replaced by "[redacted]". */
+export function redactKeyShapes(text: string): string {
+  let out = text;
+  for (const shape of SHAPES) out = out.replace(shape, "[redacted]");
+  return out;
+}
+
+/** Whether any reading passes the test. Text still unread after the last layer passes too: nobody can say what it holds. */
+function inAnyReading(text: string, test: (one: string) => boolean): boolean {
+  const all = readings(text);
+  for (let one = all.next(); ; one = all.next()) {
+    if (one.done) return one.value;
+    if (test(one.value)) return true;
+  }
+}
+/** Whether any reading of this text holds a run that redactKeyShapes would take out. */
+export const holdsKeyShape = (text: string): boolean => inAnyReading(text, one => redactKeyShapes(one) !== one);
+const PRIVATE = EVERY.filter(({ name }) => isPrivate(name));
+
+/** The text with its keys out, or null when a part of one could be left: then the text without them reads differently, at
+ * some layer of escapes, from what is read there with its keys out. Null too when it can't be read to its end. */
+function wholeKeysOut(text: string): string | null {
+  const out = redactKeyShapes(text);
+  let read = text, left = out;
+  for (let layer = 0; layer <= LAYERS; layer += 1) {
+    const seen = withoutUnseen(read), next = oneLayerRead(seen);
+    left = withoutUnseen(left);
+    if (redactKeyShapes(seen) !== left) return null;
+    if (next === seen) return out;
+    [read, left] = [next, oneLayerRead(left)];
+  }
+  return null;
+}
+
+/** The text without its keys, also those that only show without unseen characters or behind escapes. Such a key takes its
+ * line, and a private key, which runs over many, the whole text. Text with no such key is unchanged, so joined emoji and
+ * scripts stay whole. */
+export function redactKeys(text: string): string {
+  if (!holdsKeyShape(text)) return text;
+  const seen = withoutUnseen(text), from = holdsKeyShape(seen) ? seen : text;
+  const whole = wholeKeysOut(from);
+  if (whole !== null) return whole;
+  const rest = from.replace(PRIVATE_KEY_BLOCK, "[redacted]");
+  if (inAnyReading(rest, one => keyNameIn(one, PRIVATE) !== null || one.search(PRIVATE_KEY_BLOCK) !== -1)) return "[redacted]";
+  const lines = rest.split("\n").map(line => wholeKeysOut(line) ?? "[redacted]").join("\n");
+  return holdsKeyShape(lines) ? "[redacted]" : lines;
+}
+
+/** For words agents pass to each other: a documented example is refused too, since nobody needs one there. */
+export const carriesKey = (text: string): boolean => heldKey(text) !== null || holdsKeyShape(text);
 
 /** The same for a file that should be JSON and isn't, so nothing says which text belongs to which name. */
 export function heldInBrokenFile(raw: string): string | null {

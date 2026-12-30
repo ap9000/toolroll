@@ -3564,13 +3564,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         return back("problem", "Save New task separately.");
       try {
         const change = JSON.parse(body.get("new-task")!);
-        if (Object.keys(change).some(k => k !== "all" && k !== "starts")) return back("problem", "Check the workflow selection.");
+        if (Object.keys(change).some(k => k !== "all" && k !== "starts" && k !== "setups")) return back("problem", "Check the workflow selection.");
         const { all, starts } = change;
         store.transact(() => {
           const person = runtime.leadPrincipal(who);
           if (!person || who.authority !== "full" || !verifyModelAuthority(store, modelsAuthority(who, proved.method), now) || !visible(scope))
             throw new EngineError("refused", "Sign in as a workspace operator.");
-          saveTaskWorkflows(store, person, scope, all, body.get("digest"), starts, now);
+          saveTaskWorkflows(store, person, scope, all, body.get("digest"), starts, now, change.setups);
         });
         return back("said", "New task saved.");
       } catch (error) {

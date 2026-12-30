@@ -6,23 +6,32 @@ import Testing
 @testable import ToolrollApp
 
 @MainActor
+enum AccessibilityReaders {
+    private static var count = 0
+
+    static func start() { count += 1; set() }
+    static func stop() { count -= 1; set() }
+    private static func set() {
+        NSApplication.shared.accessibilitySetValue(count > 0, forAttribute: .init(rawValue: "AXEnhancedUserInterface"))
+    }
+}
+
+@MainActor
 final class Screen {
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
+    private var reading = true
 
     init(_ view: some View) {
-        readable(true)
+        AccessibilityReaders.start()
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: view)
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func readable(_ on: Bool) {
-        NSApplication.shared.accessibilitySetValue(on, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-    }
-
     func close() {
         window.close()
-        readable(false)
+        if reading { AccessibilityReaders.stop() }
+        reading = false
     }
 
     private func read(_ node: NSObject, _ name: String) -> Any? {
@@ -48,7 +57,7 @@ final class Screen {
         return contains(window.contentView)
     }
 
-    func control(_ identifier: String) -> AnyObject? {
+    func control(_ identifier: String, in root: NSView? = nil) -> AnyObject? {
         func find(_ value: Any?) -> NSObject? {
             guard let node = value as? NSObject else { return nil }
             if read(node, "accessibilityIdentifier") as? String == identifier { return node }
@@ -57,6 +66,18 @@ final class Screen {
             }
             return nil
         }
+        return find(root ?? window.contentView)
+    }
+
+    func frame(of words: String) -> CGRect? {
+        func find(_ node: Any?) -> CGRect? {
+            guard let node = node as? NSObject else { return nil }
+            if ["accessibilityLabel", "accessibilityValue", "accessibilityTitle"].contains(where: { read(node, $0) as? String == words }) {
+                return (node as AnyObject).accessibilityFrame?()
+            }
+            return (read(node, "accessibilityChildren") as? [Any] ?? []).lazy.compactMap(find).first
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
         return find(window.contentView)
     }
 
@@ -102,7 +123,6 @@ private final class CountedClicks: NSObject {
     func pickHigh(_ control: AnyObject) throws {
         let button = try #require((control as? NSCell)?.controlView as? NSControl)
         NotificationCenter.default.addObserver(self, selector: #selector(pick), name: NSMenu.didBeginTrackingNotification, object: nil)
-        defer { NotificationCenter.default.removeObserver(self) }
         count += 1
         button.performClick(nil)
     }
@@ -113,10 +133,9 @@ private final class CountedClicks: NSObject {
     }
 
     @objc private func choose(_ menu: NSMenu) {
+        NotificationCenter.default.removeObserver(self)
         defer { menu.cancelTrackingWithoutAnimation() }
-        guard let index = menu.items.firstIndex(where: {
-            $0.isEnabled && !$0.isHidden && ($0 as AnyObject).accessibilityIdentifier?() == "lead.pick.codex-subscription.gpt-6.3-astra.high"
-        }) else { return }
+        guard let index = menu.items.firstIndex(where: { $0.isEnabled && !$0.isHidden && $0.title == "GPT-6.3 Astra, High" }) else { return }
         count += 1
         menu.performActionForItem(at: index)
     }
@@ -143,7 +162,7 @@ extension AccountSwitchTests {
         let clicks = CountedClicks()
         let menu = try #require(composer.control("lead.model"))
         try clicks.pickHigh(menu)
-        try #require(clicks.count == 2)
+        try await until("High in the menu") { clicks.count == 2 }
         try await until("Saved effort") { composer.exposes("GPT-6.3 Astra, High") }
         #expect(store.sampleLeadEffort == "high")
         #expect(!composer.exposes("Open on your Mac"))

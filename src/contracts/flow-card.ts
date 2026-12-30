@@ -52,6 +52,11 @@ export const flowCardChangeSchema = z.strictObject({
   outputs: flowCardSchema.shape.outputs.optional(),
   attached: flowCardSchema.shape.attached.optional(),
   state: z.enum(["done", "cancelled"]).optional(),
+  /** Said by a writer whose outputs are only the card's own words, its person's, or fixed ones. Left out, they count as
+   * someone else's (holdsOutsideWords), and so does every task the card files after. */
+  words: z.literal("own").optional(),
+  /** A task filed while the card held only its person's words (keepTaskOrigin, task-source.ts). */
+  ownTask: z.string().optional(),
 });
 
 export type FlowCardChange = z.infer<typeof flowCardChangeSchema>;

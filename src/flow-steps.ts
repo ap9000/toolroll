@@ -130,7 +130,7 @@ export async function runFlowSteps(store: Store, repo: string, started: Date, io
     let known = flows.get(card.flow);
     if (known === undefined) { const flow = store.getFlow(card.flow)!; known = { flow, definition: flowDefinitionOf(flow) }; flows.set(card.flow, known); }
     const stage = known.definition?.stages.find(one => one.id === card.stage);
-    if (stage === undefined) continue;
+    if (stage === undefined || known.definition?.dynamic) continue;
     const now = clock();
     // A card whose task is put away (v145) runs nothing — no step, subagent turn or pull request — until it's restored.
     if (cardTaskArchived(store, card.id)) continue;
@@ -369,7 +369,9 @@ function settleNow(store: Store, definition: FlowDefinition, stage: FlowStage, v
   const whole = outcome.output ?? outcome.said;
   const passed = passOn(whole, TEXT_LIMITS.stageOutput, { label: "the card's discussion", href: flowCardHref(card.flow, card.id) });
   if (passed.kept) store.addFlowComment({ card: card.id, author: "flow", body: `What ${stage.title} produced, in full (${whole.length.toLocaleString("en-US")} characters):\n\n${whole}`, mentions: [] }, now);
-  store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: passed.text }), ...(passed.kept ? { attached: { [stage.id]: whole } } : {}), waiting: null }, now);
+  store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: passed.text }), ...(passed.kept ? { attached: { [stage.id]: whole } } : {}), waiting: null,
+    // A draft and a sort are written from the card alone, with no tools. Every other step can bring in outside words.
+    ...(outcome.state === "passed" && (stage.kind === "draft" || stage.kind === "sort") ? { words: "own" as const } : {}) }, now);
   const titleOf = (id: string | null) => definition.stages.find(one => one.id === id)?.title ?? "another zone";
   if (outcome.state === "passed") {
     // A sort names where the card goes; one it isn't sure about is a person's to place.

@@ -11,6 +11,7 @@
  */
 
 import { z } from "zod";
+import { setupEvidence } from "./task-setup.js";
 import { parseContract, pickKnown, readVersioned, versioned, type ContractIssue, type ContractResult } from "./contract.js";
 
 /** An id the store minted: a positive safe integer. */
@@ -66,7 +67,9 @@ export const chatActionRequestSchemas = {
   flow_starter: z.strictObject({ repo: words, starter: words }),
   // Lead fan-out (docs/plans/lead-fan-out.md): N tasks under one brief, one yes.
   sweep_cancel_rest: z.strictObject({ sweep: id }),
-  sweep_file: z.strictObject({ repo: words, title: words, brief: words, items: z.array(z.strictObject({ title: words, item: words })).min(2).max(20),
+  crew_enable: z.strictObject({ ...setupEvidence.shape, board:id.optional(), sweep:id.optional(),
+    reason:setupEvidence.shape.reason.unwrap(), signals:setupEvidence.shape.signals.unwrap() }),
+  sweep_file: z.strictObject({ ...setupEvidence.shape, communication: z.enum(["crew","isolated"]).optional(), repo: words, title: words, brief: words, items: z.array(z.strictObject({ title: words, item: words })).min(2).max(20),
     acceptance: z.array(z.unknown()).min(1), maxParallel: z.number().int().min(1).max(8) }),
   flow_edit: z.strictObject({ flow: id, name: words.optional(), definition: nested.optional() }),
   flow_card_add: z.strictObject({ flow: id, title: words, description: z.unknown().optional(), zone: words.optional() }),

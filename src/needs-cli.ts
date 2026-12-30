@@ -48,6 +48,8 @@ export type CollectNeedsOptions = {
   evidenceRoot: string;
   access: WorkSummaryAccess;
   viewer: { name: string; approver: boolean } | null;
+  /** Whose drafted workflows may be named: `viewer` when left out. */
+  draftsOf?: string | null;
   project?: string | null;
   limit?: number;
   env?: Record<string, string | undefined>;
@@ -150,7 +152,7 @@ export function collectNeeds(store: Store, now: Date, opts: CollectNeedsOptions)
     const visibleRepos = opts.access.repos === null
       ? [...new Set([...store.knownRepos(), ...store.listProjects().map(one => one.path)])]
       : [...opts.access.repos];
-    const flows = flowAsks(store, visibleRepos, fallbackApprover, project);
+    const flows = flowAsks(store, visibleRepos, fallbackApprover, project, opts.draftsOf ?? opts.viewer?.name ?? null);
     for (const row of flows) {
       all.push(makeItem({
         id: row.id,

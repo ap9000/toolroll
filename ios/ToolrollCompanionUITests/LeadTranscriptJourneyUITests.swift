@@ -1,4 +1,5 @@
 import XCTest
+import notify
 
 /// Verifies Lead transcript improvements in light and dark mode on the demo conversation:
 /// joined mid-answer messages, waiting messages after the live row, stopped answers keeping work,
@@ -138,6 +139,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
             XCTAssertTrue(earlier.waitForExistence(timeout: 10))
             scrollIntoView(earlier, targetY: app.windows.firstMatch.frame.height * 0.25)
             XCTAssertTrue(jump.waitForExistence(timeout: 10))
+            XCTAssertTrue(earlier.isHittable, "the test never scrolled to the message")
             let readingY = earlier.frame.minY
             func checkReadingPosition() {
                 XCTAssertTrue(earlier.isHittable && jump.exists)
@@ -208,27 +210,49 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         XCTAssertTrue(project.waitForExistence(timeout: 10))
     }
 
+    /// The first screen says what the task needs. The project's page cards come after it.
+    func testWhatATaskNeedsComesBeforeItsPages() {
+        for (state, task, need) in [("blocked-task", "t-auth-refresh", "Choose a builder for this task."),
+                                    ("live-question", "t-live-watch", "Keep the lock or re-enable recall?"),
+                                    ("connected", "t-frame-limits", "What changed")] {
+            launch(["--demo", "--debug-state", state, "--screen", "task:" + task])
+            let asked = waitFor(need)
+            let bar = app.buttons["shelf.summary"].firstMatch
+            XCTAssertTrue(bar.waitForExistence(timeout: 10))
+            XCTAssertLessThanOrEqual(asked.frame.maxY, bar.frame.minY, "\(state): not on the first screen")
+            // Of these samples, only this task has pages.
+            if task == "t-auth-refresh" {
+                let page = app.buttons["Open in Canvas"].firstMatch
+                XCTAssertTrue(page.waitForExistence(timeout: 10), "\(state): no page cards")
+                XCTAssertLessThan(asked.frame.maxY, page.frame.minY, "\(state): under the page cards")
+            }
+            shot("task-needs-" + state)
+        }
+    }
+
     func testKeyboardKeepsLastRowVisible() {
         for direct in [false, true] {
             launch(["--demo", "--sample-chat-keyboard"] + (direct ? [] : ["--lead-tab"]))
+            let bar = app.buttons["shelf.summary"].firstMatch
+            let project = app.buttons["shelf.project.toolroll"].firstMatch
             if direct {
                 let threads = app.tabBars.buttons["Threads"].firstMatch
                 XCTAssertTrue(threads.waitForExistence(timeout: 20))
                 threads.tap()
-                waitFor("Check the discount helper").tap()
+                openSettledThread("Check the discount helper")
                 let page = app.buttons["Open in Canvas"].firstMatch
                 XCTAssertTrue(page.waitForExistence(timeout: 10))
-                let bar = app.buttons["shelf.summary"].firstMatch
-                let project = app.buttons["shelf.project.toolroll"].firstMatch
                 XCTAssertTrue(project.waitForExistence(timeout: 10))
                 XCTAssertTrue(page.isHittable)
                 XCTAssertLessThanOrEqual(page.frame.maxY, bar.frame.minY + 1)
                 XCTAssertFalse(app.buttons["chat.jumpToLatest"].firstMatch.exists)
-                bar.tap()
-                XCTAssertTrue(project.waitForNonExistence(timeout: 10))
             } else {
                 waitFor("Tidy the footer links")
+                XCTAssertTrue(project.waitForExistence(timeout: 10))
             }
+            // The shelf folds while typing; closed first, only the keyboard moves the last row.
+            bar.tap()
+            XCTAssertTrue(project.waitForNonExistence(timeout: 10))
             let field = messageField()
             let samples = app.descendants(matching: .any)["chat.keyboardSamples"].firstMatch
             let jump = app.buttons["chat.jumpToLatest"].firstMatch
@@ -383,6 +407,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         let top = max(app.navigationBars.firstMatch.frame.maxY, window.minY + 120) + 20
         let bottom = window.maxY - 220
         let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        // Held at the end: a list that coasts on goes past its target, back and forth, and never settles there.
+        func drag(_ end: XCUICoordinate) { middle.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1) }
         for _ in 0..<24 {
             let frame = element.frame
             if let targetY {
@@ -390,11 +416,11 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                 if abs(delta) < 48 { return }
                 let step = min(220, max(70, abs(delta) * 0.75))
                 let dragY: CGFloat = delta > 0 ? step : -step
-                middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: dragY)))
+                drag(middle.withOffset(CGVector(dx: 0, dy: dragY)))
             } else {
                 if frame.minY >= top && frame.maxY <= bottom { return }
                 let dragY: CGFloat = frame.minY < top ? 200 : -200
-                middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: dragY)))
+                drag(middle.withOffset(CGVector(dx: 0, dy: dragY)))
             }
         }
     }
@@ -405,7 +431,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         defer { device.appearance = saved }
         device.appearance = mode == "dark" ? .dark : .light
 
-        launch(["--demo", "--lead-tab", "--lead-long-answer", "--scheme", mode])
+        launch(["--demo", "--lead-tab", "--lead-long-answer", "--lead-hold-steps", "--scheme", mode])
         XCTAssertTrue(messageField().waitForExistence(timeout: 20), "\(mode): Lead tab never loaded")
 
         // 1. Inspect the joined mid-answer bubble and stopped answer with work in the demo seed.
@@ -456,7 +482,8 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
                                     "\(mode): waiting message must sit after the live row")
         shot("lead-waiting-\(mode)")
 
-        // 4. Wait for the next step boundary: the waiting message joins in place and is never duplicated.
+        // 4. The step ends now: the waiting message joins in place and is never duplicated.
+        notify_post("dev.toolroll.demo.step")
         waitGone("Will be read next", timeout: 15)
         waitFor("Check recent GitHub commits too.", timeout: 10)
         let liveJoinedCount = app.staticTexts.matching(
@@ -524,7 +551,7 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
     }
 
     func testWaitingMessageCanBeRemoved() throws {
-        launch(["--demo", "--lead-tab", "--lead-long-answer", "--scheme", "light"])
+        launch(["--demo", "--lead-tab", "--lead-hold-answer", "--scheme", "light"])
         XCTAssertTrue(messageField().waitForExistence(timeout: 20), "Lead tab never loaded")
         sendInComposer("Check what blocks the release.", buttonLabel: "Send")
         let liveRow = app.descendants(matching: .any)["lead.live"].firstMatch

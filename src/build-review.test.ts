@@ -7,6 +7,7 @@ import { liveLogPath, liveDir } from "./live.js";
 import { readMainWindow } from "./live-main-read.js";
 import { liveWindowOf } from "./engine-service.js";
 import { childHosts } from "../test/child-host.js";
+import { prepareDynamic, startDynamic } from "./workflow-draft.js";
 import * as gateway from "./invoke.js";
 import * as hosts from "./run-host.js";
 import { stubReviewRemote } from "../test/review-remotes.js";
@@ -1372,6 +1373,34 @@ describe("a review whose outcome can't be written", () => {
       expect(store.handle.prepare("SELECT count(*) AS n FROM finding WHERE source_run = ?").get(run)).toEqual({ n: 0 });
       expect(stopped).toBeGreaterThan(0);
     } finally { writes.mockRestore(); }
+  });
+
+  test("a drafted workflow's review waits for the budget its other run holds, and spends no attempt waiting", async () => {
+    store.setReviewSwitch(REPO, true, "alex", now());
+    const job = { kind: "task" as const, agent: "claude", model: "sonnet", prompt: "Cap payouts." };
+    const draft = { preset: "bug-fix" as const, caps: { steps: 8, parallel: 2, items: 4, rounds: 2, runs: 8, spendMicrousd: 4000000, minutes: 45 },
+      steps: [{ id: "check", title: "Check", kind: "parallel" as const, jobs: [job, job] }] };
+    const { card } = startDynamic(store, REPO, "Payouts", "alex", prepareDynamic(store, REPO, "Payouts", { goal: "Cap payouts", draft }, "alex"), now());
+    const tasks = ["work-budget", "work-other"];
+    store.claimFlowStep({ card, entry: 1, stage: "check", kind: "draft", script: null, scriptVersion: null }, now());
+    store.finishFlowStep(card, 1, { state: "waiting", result: "Waiting", decisionJson: JSON.stringify({ tasks }) }, now());
+    for (const id of tasks) {
+      fileTask(id);
+      store.handle.prepare("UPDATE task_ref SET filed_via='flow:1:1' WHERE external_id=?").run(id);
+      store.handle.prepare("INSERT INTO flow_step_task(card,entry,task_id) VALUES (?,1,?)").run(card, id);
+    }
+    const other = store.lookupRef("work-other")!.id, authority = store.routeAuthorityFor(other, "builder");
+    if (!authority?.ok) throw Error("fixture route");
+    const held = store.startRun({ taskRef: other, leaseId: "lease-other", runner: "builder-1", branch: "so/other", worktree: "/pool/other", route: authority.stamp, now: now() });
+    store.stampProviderStart(held, now());
+    maybeRequestAutoReview(store, REPO, finishedBuild("work-budget"), true, false, now(), root);
+    const calls: { args: string[] }[] = [];
+    expect(await pass(reviewer([], calls))).toEqual([]);
+    expect(calls).toEqual([]);
+    expect(reviewers("work-budget")).toEqual([]);
+    store.recordUsage(held, { costUsd: 1 });
+    store.finishRun(held, { outcome: "built", now: now() });
+    expect((await pass(reviewer([], calls))).map(one => one.outcome)).toEqual(["reviewed"]);
   });
 
   test("ends as stopped when a person asks for it just as its save begins, and nothing it found is used", async () => {

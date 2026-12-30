@@ -1,9 +1,12 @@
+import { readSetup, saveTeamMessageSetup, teamMessageSetup } from "./task-setup.js";
 import { createHash, randomUUID } from 'node:crypto';
 import { leadFailureText } from './lead.js';
 import type { LeadFailureDetail } from './lead-latency-schema.js';
 import type { Store } from './store.js';
 import { scanForSecrets } from './evidence.js';
-import { ceilingDigestOf } from './principal.js';
+import { conversation, crewPage, type CrewPageOptions } from './crew/conversation.js';
+import { pinRequests, orderedPins, personalPin, type PinRequest } from './crew/pins.js';
+import { ceilingDigestOf, verifyApproverStanding } from './principal.js';
 import { normalizeProjectAccess, projectAccessAllows, readProjectAccess } from './project-access.js';
 import { tokenProjects } from './api-tokens.js';
 import { teamScopeAllows, type TeamActor, type TeamConversation, type TeamLead, type TeamMessage, type TeamRequest, type TeamResponse, type TeamRole, type TeamSnapshot } from './team-contract.js';
@@ -48,7 +51,8 @@ function stable(value: unknown): unknown {
 
 /** One central database owns audiences and queued turns. No model or provider calls here. */
 export class TeamLeads {
-  constructor(readonly store: Store, readonly enrolled: () => readonly string[]) {}
+  constructor(readonly store: Store, readonly enrolled: () => readonly string[],
+    private readonly device?: { beforeChange():void; runVisible(run:NonNullable<ReturnType<Store["getRun"]>>):boolean }) {}
   private get db() { return this.store.handle; }
   /** The account as this actor may use it now. An API token's principal narrows it: a read token acts as a viewer, and a
    * project-limited token sees only its projects. Every role and project check below reads this, never the raw row. */
@@ -143,11 +147,58 @@ export class TeamLeads {
     const canManage=account.role==='approver'&&(access?access.role==='manager':leadId?this.leadAccess(actor,leadId).role==='manager':false);
     return {leads,conversations,selected,participants,messages:messages.slice(-200),canManage,canCreateLead:account.role==='approver'&&this.enrolled().some(p=>projectAccessAllows(account.projects,p)),canSend:account.role==='approver'&&access!==null&&rank(access.role)>=1&&access.lead.status==='active',cursor:this.cursor(actor,selected?.id)??0,truncated:messages.length>200,projects:this.enrolled().filter(p=>projectAccessAllows(account.projects,p)),accounts:canManage?this.store.accountFacts().filter(a=>a.revokedAt===null&&(selected?.projects??[]).every(p=>projectAccessAllows(a.projects,p))).map(a=>a.name):[]};
   }
+  private pinAccess(actor:TeamActor) {
+    const account=this.account(actor), repos=this.enrolled().filter(repo=>projectAccessAllows(account.projects,repo));
+    const proof=verifyApproverStanding(this.store,actor.name,actor.generation,repos,actor.principal?.projects != null ? "restricted" : "personal");
+    if (!proof.ok || account.role!=="approver" || this.store.isDemo()) refuse("forbidden","Sign in as an approver.");
+    const open=(id:string)=>{
+      if (id.startsWith("lead:")) return personalPin(this.store,proof.who,id);
+      try {
+        const {lead}=this.leadAccess(actor,id);
+        return lead.projects.length && lead.projects.every(repo=>this.reaches(actor,repo)) ? {leadId:id,name:lead.name} : null;
+      } catch (e) { if (e instanceof TeamRefusal) return null; throw e; }
+    };
+    return {open, read:(lead:string,page:CrewPageOptions,now:Date)=> {
+      if (!open(lead)) refuse("forbidden","That Lead is unavailable.");
+      return conversation(this.store,lead,actor.name,page,now,(repo,thread)=>{
+        if (!repos.includes(repo) || !this.reaches(actor,repo)) return false;
+        if (lead.startsWith("lead:")) return lead==="lead:"+thread;
+        const row=this.db.prepare("SELECT id FROM team_conversation WHERE lead=? AND thread=?").get(lead,thread);
+        try { return !!row && this.access(actor,String(row.id)).conversation.projects.includes(repo); }
+        catch (e) { if (e instanceof TeamRefusal) return false; throw e; }
+      },run=>this.device?.runVisible(run) ?? true);
+    }};
+  }
+  private pins(actor:TeamActor,op:PinRequest,args:Record<string,unknown>,now:Date):TeamResponse {
+    const parsed=pinRequests[op].safeParse(args);
+    if (!parsed.success) refuse("invalid","Check the Lead and the order of your pins.");
+    const access=this.pinAccess(actor), input=parsed.data;
+    const ok=(result:unknown):TeamResponse=>({version:1,ok:true,code:"ok",message:"Done.",result});
+    if (op==="crew" && "leadId" in input && !("pinned" in input)) return ok({crew:access.read(input.leadId,input,now) ?? null});
+    const limited=actor.principal?.projects != null;
+    const own=limited ? this.pinAccess({name:actor.name,generation:actor.generation}).open : access.open;
+    const read=()=>orderedPins(this.store,actor.name,access.open,own);
+    if (!("requestId" in input)) return ok({pins:read().pins});
+    // Removing a pin needs no access to what it points at, except through a token limited to some projects.
+    if ("pinned" in input && (limited || input.pinned) && !access.open(input.leadId)) refuse("forbidden","That Lead is unavailable.");
+    const digest=hash(stable([op,input,actor.principal?.projects??null]));
+    const seen=this.db.prepare("SELECT payload_hash FROM team_request WHERE account=? AND generation=? AND request_id=?").get(actor.name,actor.generation,input.requestId);
+    if (seen && seen.payload_hash!==digest) refuse("request-conflict","This request was already used for a different change.");
+    if (!seen) {
+      this.device?.beforeChange();
+      const problem=read().change("pinned" in input ? pinRequests.pin.parse(input) : pinRequests["reorder-pins"].parse(input));
+      if (problem) refuse("conflict",problem);
+      this.db.prepare("INSERT INTO team_request(account,generation,request_id,payload_hash,response_json) VALUES(?,?,?,?,?)")
+        .run(actor.name,actor.generation,input.requestId,digest,JSON.stringify(ok({})));
+    }
+    return ok({pins:read().pins,replayed:!!seen});
+  }
   execute(actor:TeamActor,request:TeamRequest,now=new Date()):TeamResponse {
     try {
       const result=this.store.transact(()=>{
         this.account(actor);
         if(!teamScopeAllows(actor,request.operation))refuse('read-only','Your token reads only. Use an act token for this.');
+        if(Object.hasOwn(pinRequests,request.operation)) return this.pins(actor,request.operation as PinRequest,request.args,now);
         const requestId=request.args['requestId'];
         const key=requestId===undefined?null:str(requestId,'Request ID',128);
         // A token's scope and project limit are part of what was asked: a narrower token never replays a wider one's receipt.
@@ -157,11 +208,21 @@ export class TeamLeads {
         if(key)this.db.prepare('INSERT INTO team_request(account,generation,request_id,payload_hash,response_json) VALUES(?,?,?,?,?)').run(actor.name,actor.generation,key,digest,JSON.stringify(response));
         return response;
       });
-      if(request.operation==='read')return result; // Personal read receipts never rebuild the shared workspace.
+      if(request.operation==='read'||Object.hasOwn(pinRequests,request.operation))return result; // Personal read receipts never rebuild the shared workspace.
       const conversationId=typeof request.args['conversationId']==='string'?request.args['conversationId']:undefined;
       const leadId=typeof request.args['leadId']==='string'?request.args['leadId']:undefined;
       // A membership operation may deliberately remove the caller; its receipt still stands.
-      try { return {...result,snapshot:this.snapshot(actor,conversationId,leadId)}; } catch(e){if(e instanceof TeamRefusal)return result;throw e;}
+      try {
+        const snapshot=this.snapshot(actor,conversationId,leadId);
+        if(request.operation==="show" && snapshot.selected && this.account(actor).role==="approver" && !this.store.isDemo()) {
+          for(const message of snapshot.messages){const setup=teamMessageSetup(this.store,message.id);if(setup)message.setup=setup;}
+          const opts=crewPage.safeParse({crewCursor:request.args.crewCursor,crewBefore:request.args.crewBefore,jobCursor:request.args.jobCursor});
+          if (!opts.success) return {version:1,ok:false,code:"invalid",message:"Check the conversation position."};
+          const crew=this.pinAccess(actor).read(snapshot.selected.leadId,opts.data,now);
+          if(crew) snapshot.crew=crew;
+        }
+        return {...result,snapshot};
+      } catch(e){if(e instanceof TeamRefusal)return result;throw e;}
     }catch(e){if(e instanceof TeamRefusal)return {version:1,ok:false,code:e.code,message:e.message};throw e;}
   }
   private perform(actor:TeamActor,request:TeamRequest,now:Date):TeamResponse {
@@ -234,11 +295,15 @@ export class TeamLeads {
     const {conversation,lead,role:memberRole}=this.access(actor,conversationId,request.operation==='read'?'viewer':'contributor');
     if(request.operation==='send'){
       if(lead.status!=='active')refuse('paused','This lead is paused. Ask someone who manages the lead to resume it.');
-      const text=messageText(a['text']),requestId=str(a['requestId'],'Request ID',128),digest=hash({conversationId,text});
+      const {setup,problem}=readSetup(this.store,a.planning,a.communication);
+      if (problem) refuse("invalid",problem);
+      if (setup?.planning==="dynamic") refuse("invalid","Drafted workflows start in your own Lead conversation.");
+      const text=messageText(a['text']),requestId=str(a['requestId'],'Request ID',128),digest=hash({conversationId,text,...(setup&&{setup})});
       const seen=this.db.prepare('SELECT * FROM team_message WHERE conversation=? AND author=? AND request_id=?').get(conversationId,actor.name,requestId);
       if(seen){if(seen['payload_hash']!==digest)refuse('request-conflict','This request ID already saved a different message.');return ok('Message already saved.',{messageId:Number(seen['message']),status:String(seen['status'])});}
       const revisions=this.memberRevisions(conversationId,actor.name)!;
       const messageId=this.store.appendLeadMessage({thread:conversation.threadId,turn:null,role:'operator',text,pending:true},now);
+      if(setup)saveTeamMessageSetup(this.store,messageId,setup);
       this.db.prepare("INSERT INTO team_message(message,conversation,author,author_generation,lead_member_revision,participant_revision,request_id,payload_hash,status) VALUES(?,?,?,?,?,?,?,?,'queued')").run(messageId,conversationId,actor.name,actor.generation,revisions.lead,revisions.participant,requestId,digest);
       this.event(lead.id,conversationId,'message-queued',actor.name,now);return ok('Message saved.',{messageId,status:'queued'});
     }

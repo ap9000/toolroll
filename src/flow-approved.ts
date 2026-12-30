@@ -6,11 +6,14 @@
 import { currentActor } from "./actor.js";
 import { flowAskedForStore, readFlowAsked, type AskedResult } from "./contracts/flow-send.js";
 import type { FlowDefinition, FlowStage } from "./flows.js";
-import { activeRemote } from "./remote-run.js";
+import { remoteWords } from "./remote-run.js";
 import type { FlowCardRow, Store } from "./store.js";
 
 /** Who is answering, from trusted context (approval policy §1.7). */
-export const decidingAuthority = () => currentActor()?.lead === true ? "lead" as const : activeRemote() !== null ? "remote" as const : "person" as const;
+export const decidingAuthority = () => currentActor()?.lead === true || currentActor()?.grok === true ? "lead" as const : remoteWords() ? "remote" as const : "person" as const;
+
+/** For a card, a note or a step's words: a person's own only when the caller knows a person wrote them, and nothing else is acting. */
+export const ownWords = (person: boolean): { words?: "own" } => person && decidingAuthority() === "person" ? { words: "own" } : {};
 
 /** The runner a build made from code handed in from someone's computer is recorded under (candidate-materialize.ts). */
 export const PROMOTED_BY = "candidate-promotion";

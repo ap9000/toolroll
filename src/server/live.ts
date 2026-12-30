@@ -16,6 +16,8 @@
  * that falls behind gets one `reload` and the stream ends, so its
  * EventSource reconnects (live-bus.ts).
  */
+import { seesFlow } from "../flow-visible.js";
+import { stepProject, stepSignal } from "../workflow-steps-live.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createHash, randomBytes } from "node:crypto";
 import { dirname } from "node:path";
@@ -94,7 +96,7 @@ export class PingBudget {
 
 /** A page asks for a few rooms at once: its workspace, what it shows, its conversation. */
 const LIVE_ROOMS_PER_PAGE = 6;
-const ROOM_NAME = /^(workspace|task|flow|chat|team|agent|summary|agents-live|direct-chat|roadmap|update)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
+const ROOM_NAME = /^(workspace|task|flow|steps|chat|team|agent|summary|agents-live|direct-chat|roadmap|update)(?::([^?]{1,400}))?(?:\?([^#]{0,600}))?$/;
 /** At most one workspace nudge a second: a burst of writes is one re-read, the first heard at once. */
 const WORKSPACE_SETTLE_MS = 1_000;
 /** How often a watched agent room looks at its run's log files: a log that grows with no database write is heard
@@ -147,6 +149,7 @@ export type LiveRoom =
   | { kind: "workspace" }
   | { kind: "summary" }
   | { kind: "task"; task: string }
+  | { kind: "steps"; card: number }
   | { kind: "flow"; flow: number; card: number | null; editing: boolean }
   | { kind: "chat"; task: string | null; project: string | null }
   | { kind: "team"; conversation: string | null }
@@ -171,6 +174,7 @@ function parseLiveRoom(name: string): LiveRoom | null {
     case "summary": return key === null && query === undefined ? { kind } : null;
     case "agents-live": return key === null && query === undefined ? { kind } : null;
     case "task": return key !== null && key !== "" && query === undefined ? { kind, task: key } : null;
+    case "steps": return key && /^[1-9][0-9]{0,9}$/.test(key) && query === undefined ? { kind, card: Number(key) } : null;
     case "flow": {
       const flow = Number(key), card = params.get("card");
       if (key === null || !/^[1-9][0-9]{0,9}$/.test(key) || !only("card", "editing") || (card !== null && !/^[1-9][0-9]{0,9}$/.test(card))) return null;
@@ -401,6 +405,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const logs = createHash("sha256").update(`${fileMark(runtime.evidenceRoot, `${run}.jsonl`)}\n${fileMark(runtime.evidenceRoot, `${run}.sub.jsonl`)}`).digest("hex").slice(0, 16);
     return `${row}|${logs}`;
   }, null, { bus: live.bus, safetyNetMs: AGENT_LOOK_MS });
+  const stepRooms = createLiveRooms<number, Viewer>(id => {
+    const card = store.getFlowCard(id);
+    return card && stepSignal(store, clock(), card.createdBy, id);
+  }, null, { bus: live.bus, safetyNetMs: 0, skipReceipts: store });
   const directChatRooms = createLiveRooms<string, Viewer>(threadId => {
     const row = store.handle.prepare(`
       SELECT th.updated_at AS updated_at,
@@ -745,10 +753,16 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           roadmapScopes.set(key, { boardId: room.boardId, repos: scopeAccess.repos, includeUnscoped: !scopeAccess.restricted });
           roadmapRooms.join(key, { name: who.name, room: name, connection, valid });
         });
+      } else if (room.kind === "steps") {
+        const project = stepProject(store, who.name, room.card);
+        if (who.via !== "cookie" || !project || !visible(project.flow.repo)) return json(response, 404, { error: "flow" });
+        const signedIn = sameBrowser(request, who), repo = project.flow.repo;
+        joins.push(connection => stepRooms.join(room.card, { name: who.name, room: name, connection,
+          valid: () => signedIn() && rowVisible(liveCeiling(), repo) && stepProject(store, who.name, room.card)?.flow.repo === repo }));
       } else if (room.kind === "flow") {
         const browser = who as Who & { via: "cookie" };
         const flow = store.getFlow(room.flow);
-        if (flow === null || flow.state !== "active" || !visible(flow.repo)) return json(response, 404, { error: "flow" });
+        if (flow === null || flow.state !== "active" || !visible(flow.repo) || !seesFlow(flow, who.name)) return json(response, 404, { error: "flow" });
         const repo = flow.repo, signedIn = sameBrowser(request, browser);
         joins.push(connection => flowRooms.join(flow.id, { name: who.name, room: name, connection, card: room.card, editing: room.editing,
           valid: () => signedIn() && rowVisible(liveCeiling(), repo) && store.accountCanAccess(who.name, repo) } satisfies FlowRoomViewer));
@@ -986,6 +1000,13 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         if (scope === null) return { ok: false, code: "not_found", message: "No such account." };
         joins.push(connection => summaryRooms.join(summaryKey(device.name, scope), { name: device.name, room: name, connection,
           valid: () => device.stands() && live.projectScopeFor(device.name) === scope }));
+      } else if (room.kind === "steps") {
+        const valid = () => {
+          const project = device.stands() && stepProject(store, device.name, room.card);
+          return !!project && seesRepo(project.flow.repo);
+        };
+        if (!valid()) { gone.push(name); continue; }
+        joins.push(connection => stepRooms.join(room.card, { name: device.name, room: name, connection, valid }));
       } else if (room.kind === "task") {
         const proveDeviceFamily = () => {
           if (!device.stands()) return null;
@@ -1193,6 +1214,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       summaryRooms.close();
       teamRooms.close();
       agentRooms.close();
+      stepRooms.close();
       directChatRooms.close();
       roadmapRooms.close();
       roadmapScopes.clear();

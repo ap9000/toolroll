@@ -175,30 +175,40 @@ extension WorkbenchStore {
     func openAsk(_ ask: NeedRow) {
         notifier.discardTap()
         isNotificationBellOpen = false
-        let href = ask.action?.href ?? ask.href
+        (destination(of: ask) ?? openWorkHome)()
+    }
+
+    func opensHere(_ ask: NeedRow) -> Bool { destination(of: ask) != nil }
+
+    private func destination(of ask: NeedRow) -> (() -> Void)? {
+        let href = ask.action?.href ?? ask.href ?? ""
         if let ref = flowCardRef(href: href), ask.id == "flow:\(ref.card)" {
-            Task { [sender] in
-                guard still(sender) != nil else { return }
-                await openFlowDecision(href: href)
+            return { [self] in
+                Task { [sender] in
+                    guard still(sender) != nil else { return }
+                    await openFlowDecision(href: href)
+                }
             }
-        } else if let href, href.hasPrefix("/t/"), let id = href.split(separator: "/").dropFirst().first,
-                  (href == "/t/\(id)" || href == "/t/\(id)/release"),
-                  id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) {
-            Task { [sender] in
-                guard still(sender) != nil else { return }
-                await selectTask(String(id))
+        }
+        if href.hasPrefix("/t/"), let id = href.split(separator: "/").dropFirst().first,
+           href == "/t/\(id)" || href == "/t/\(id)/release",
+           id.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) {
+            return { [self] in
+                Task { [sender] in
+                    guard still(sender) != nil else { return }
+                    await selectTask(String(id))
+                }
             }
-        } else if ask.id.hasPrefix("project-access:"), let name = ask.project,
-                  resolvedProjectPath(for: name) == String(ask.id.dropFirst("project-access:".count)) {
-            openProjectSettings(projectName: name)
-        } else if ask.id == "setup:project" {
-            isAddProjectSheetOpen = true
-        } else if ask.id == "setup:agent" {
-            showSettings(.agents)
-        } else if ask.id == "setup:builder" || (ask.id.hasPrefix("harness-problem:") && href == "/system") {
-            openLiveFleet()
-        } else {
-            openWorkHome()
+        }
+        if ask.id.hasPrefix("project-access:"), let name = ask.project,
+           resolvedProjectPath(for: name) == String(ask.id.dropFirst("project-access:".count)) {
+            return { [self] in openProjectSettings(projectName: name) }
+        }
+        switch ask.id {
+        case "setup:project": return { [self] in isAddProjectSheetOpen = true }
+        case "setup:agent": return { [self] in showSettings(.agents) }
+        case "setup:builder": return { [self] in openLiveFleet() }
+        default: return ask.id.hasPrefix("harness-problem:") && href == "/system" ? { [self] in openLiveFleet() } : nil
         }
     }
 }

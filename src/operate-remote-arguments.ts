@@ -1,6 +1,7 @@
 /** The audited remote argument vocabulary. Unlisted flags and extra positionals never dispatch.
  * Keep scalar inputs explicit: adding a resource argument requires classifying it here first.
  * Indices below are relative to the command row (after `task review`, `flows trigger add`, etc.). */
+import { seesFlow } from './flow-visible.js';
 import type { Store } from './store.js';
 
 type Kind = 'value' | 'task' | 'run' | 'review' | 'flow' | 'trigger' | 'trigger-json' | 'steps' | 'refused' | 'step-up';
@@ -27,7 +28,9 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
   // --person and --token-name are names compared inside the reader's own view; --token stays a refused credential.
   ['audit', args('', 'person token-name source since limit cursor')],
   ['outbox list', args('', 'all')],
-  ['task add', args('title*', 'key report checks goal body plan just-code', { id: 'refused', backend: 'refused', replaces: 'task' })],
+  ['task add', args('title*', 'key report checks goal body plan just-code', {
+    id: 'refused', backend: 'refused', replaces: 'task', planning: 'refused', communication: 'refused',
+  })],
   ['task ask', args('id:task', 'person why')],
   ['task checks', args('task:task', 'level')],
   ['task ship', args('task:task')],
@@ -90,8 +93,9 @@ export const REMOTE_ARGUMENTS: ReadonlyMap<string, RemoteArguments> = new Map([
     args(action === 'search' ? 'query*' : action === 'show' ? 'query' : '', 'why reason supersedes source all decision claim choice revision sessions no-local')] as const),
   ['flows list', args()],
   ['flows show', args('flow:flow')], ['flows export', args('flow:flow')],
-  ['flows create', args('', 'yes name template', { steps: 'steps' })],
-  ['flows edit', args('flow:flow', 'yes name', { steps: 'steps' })],
+  // The digest spends a person's one-time review of a draft or a limit increase.
+  ['flows create', args('', 'yes name template', { steps: 'steps', digest: 'refused' })],
+  ['flows edit', args('flow:flow', 'yes name', { steps: 'steps', digest: 'refused' })],
   ['flows trigger add', args('flow:flow trigger:trigger-json', 'yes')],
   ...['pause', 'resume', 'remove'].map(action => [`flows trigger ${action}`, args('flow:flow trigger:trigger')] as const),
   ['flows card add', args('flow:flow', 'title description zone')],
@@ -120,7 +124,7 @@ const positiveId = (value: string) => /^[1-9][0-9]*$/.test(value) && Number.isSa
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 
 /** Read-only authorization of every supplied reference, before the handler can disclose or mutate it. */
-export function remoteArgumentsOf(store: Store, allows: (repo: string | null) => boolean, invocation: string,
+export function remoteArgumentsOf(store: Store, allows: (repo: string | null) => boolean, viewer: string, invocation: string,
   positional: readonly string[], flags: ReadonlyMap<string, string | true>, named: string | null,
   files: Readonly<Record<string, string>>): Result {
   const audit = REMOTE_ARGUMENTS.get(invocation);
@@ -151,6 +155,7 @@ export function remoteArgumentsOf(store: Store, allows: (repo: string | null) =>
       const trigger = kind === 'trigger' ? store.getFlowTrigger(Number(value)) : null;
       const flow = kind === 'flow' ? store.getFlow(Number(value)) : trigger === null ? null : store.getFlow(trigger.flow);
       if (flow === null || flow.state !== 'active' || !admit(flow.repo) || trigger?.state === 'removed') return false;
+      if (invocation !== 'flows archive' && !seesFlow(flow, viewer)) return false;
       resolved.push({ repo: flow.repo, taskId: null, ...(kind === 'flow' ? { flow: flow.id } : { parentFlow: trigger!.flow }), kind });
       return true;
     }

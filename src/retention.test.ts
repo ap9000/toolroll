@@ -11,6 +11,9 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
+import { crewSweep } from "../test/crew.js";
+import { Crew } from "./crew/board.js";
+import { CrewPostInputSchema } from "./contracts/crew.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
 import { runOperate } from "./operate.js";
@@ -128,6 +131,54 @@ test("the sweep removes only evidence older than its period, and never what a ta
   const again = (await sweepRetention(store, root, new Date(NOW.getTime() + DAY)));
   expect(again.freed).toBe(0);
   expect(store.actionLedger({ repos: null }).find(one => one.id === again.ledgerId)!.detail).toBe("nothing was due");
+});
+
+test("chat retention keeps open jobs and recent messages, then removes finished crew history",async()=>{
+  addApprover(store,"alex",OLD);
+  const crew=new Crew(store), db=store.handle;
+  const job=(finish:Finish)=>{
+    const tasks=[work(finish).id,work("cancelled").id];
+    const board=crew.register({...crewSweep(store,REPO,tasks,OLD),tasks,repo:REPO,owner:"alex"},OLD);
+    crew.configure(board,true,OLD);
+    const post=(date:Date)=>crew.post(board,{kind:"person",name:"alex"},
+      CrewPostInputSchema.parse({kind:"decision",body:"Shared code"}),date.toISOString(),date);
+    expect(post(OLD).ok).toBe(true);
+    db.prepare("INSERT INTO crew_spend VALUES(?,?,?, ?,?)").run(board,tasks[0],"turn","task",12);
+    return {board,post,task:tasks[0]!};
+  };
+  const closed=job("completed"),open=job("ready"),recent=job("cancelled");
+  expect(recent.post(NOW).ok).toBe(true);
+  const messages=(board:number)=>db.prepare("SELECT seq FROM crew_post WHERE board_id=? ORDER BY seq").all(board).map(r=>r.seq);
+  await sweepRetention(store,root,NOW);
+  expect(messages(closed.board)).toEqual([1]);
+  store.setRetentionPeriod("chat",30,"alex",NOW);
+  await sweepRetention(store,root,NOW);
+  expect(messages(closed.board)).toEqual([]);
+  expect(messages(open.board)).toEqual([1]);
+  expect(messages(recent.board)).toEqual([2]);
+  for(const table of ["crew_member","crew_wake","crew_spend","crew_claim"]) expect(db.prepare("SELECT 1 FROM "+table+" WHERE board_id=? LIMIT 1").get(closed.board)).toBeUndefined();
+  expect(db.prepare("SELECT 1 FROM crew_board WHERE id=?").get(closed.board)).toBeUndefined();
+});
+
+test("crew chat shares the Lead message sweep limit and preserves active workflows",async()=>{
+  addApprover(store,"alex",OLD);
+  const tasks=[work("completed").id], crew=new Crew(store), db=store.handle;
+  const {thread}=crewSweep(store,REPO,tasks,OLD);
+  const flow=store.createFlow({repo:REPO,name:"Shop",by:"alex",definitionJson:"{}"},OLD);
+  const card=store.addFlowCard({flow,title:"Checkout",description:null,stage:"build",by:"alex",byKind:"person"},OLD);
+  const board=crew.register({thread,owner:"alex",repo:REPO,card,tasks},OLD);
+  db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2001)
+    INSERT INTO crew_post(board_id,lead_key,seq,author,kind,body,files_json,created_at,retry,digest)
+    SELECT ?,'job',i,'{}','status','Done','[]',?,i,'fixture' FROM n`).run(board,OLD.toISOString());
+  store.setRetentionPeriod("chat",30,"alex",NOW);
+  expect((await retentionPlan(store,root,NOW)).items.chat).toHaveLength(0);
+  db.prepare("UPDATE flow_card SET state='done' WHERE id=?").run(card);
+  store.appendLeadMessage({thread,turn:null,role:"operator",text:"Start"},OLD);
+  const swept=await sweepRetention(store,root,NOW);
+  expect(swept.counts.find(c=>c.kind==="chat")).toMatchObject({count:2000,more:true});
+  expect(db.prepare("SELECT seq FROM crew_post WHERE board_id=? ORDER BY seq LIMIT 3").all(board)).toEqual([{seq:2000},{seq:2001}]);
+  await sweepRetention(store,root,NOW);
+  expect(db.prepare("SELECT id FROM crew_board WHERE id=?").get(board)).toBeUndefined();
 });
 
 test("chat messages, notifications and finished checkout records older than their periods go; newer ones and those a task needs stay", async () => {

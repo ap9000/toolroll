@@ -36,7 +36,7 @@
  * transactions of its own: the fenced finalizers in claim.ts seal.
  */
 
-import { readSnapshot, REFERENCE_LIMIT, referenceWords } from "./task-source.js";
+import { keptReference, REFERENCE_LIMIT } from "./task-source.js";
 import { createHash } from "node:crypto";
 import type { Store } from "./store.js";
 import type { Scope } from "./scope.js";
@@ -256,8 +256,8 @@ export function plannerSourceOf(
     answers: answers.map(one => ({ question: one.question, choice: one.choice, note: one.note })),
     ...(() => {
       const kept = store.taskSourceOf(taskId);
-      const snapshot = kept === null ? null : readSnapshot(kept.sourceJson);
-      return snapshot === null ? {} : { outsideReference: referenceWords(snapshot) };
+      const words = keptReference(kept);
+      return words === null ? {} : { outsideReference: words };
     })(),
   };
   const bytes = encodePlannerSource(source).length;

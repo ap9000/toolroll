@@ -24,7 +24,7 @@ const LEAD_QUEUE_MAX_CHARS = 20_000;
 export const LEAD_QUEUE_EXPIRY_MS = 7 * 86_400_000;
 
 /** What a queued message was sent with: resolved and validated at send, re-validated before its turn. */
-export type LeadQueueContext = { task?: string; result?: number; mode?: string; project?: string; model?: string; provider?: string; channel?: string };
+export type LeadQueueContext = { setup?: import("./contracts/task-setup.js").TaskSetup; imported?: import("./contracts/workflow-draft.js").ImportedWorkflow; task?: string; result?: number; mode?: string; project?: string; model?: string; provider?: string; channel?: string };
 type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
 export type LeadQueueRow = {
   message: number; thread: number; approver: string; approverGeneration: number; session: number; ceilingDigest: string;
@@ -114,7 +114,7 @@ export class PersonalQueue {
    * queued or running, or something of theirs already waits.
    */
   sendOrQueue(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
-    requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[]; attachmentIds?: readonly string[] }, now: Date): SendDecision {
+    enqueue?: boolean; requestId: string; context: LeadQueueContext | null; images?: readonly LeadImageAttachment[]; attachmentIds?: readonly string[] }, now: Date): SendDecision {
     return this.store.transact(() => {
       const files = (input.images?.length ?? 0) > 0 ? this.attachments() : null;
       const images = files === null ? [] : input.images ?? [];
@@ -125,7 +125,7 @@ export class PersonalQueue {
       const live = this.db.prepare(`SELECT 1 FROM mate_turn WHERE approver = ? AND state IN ('queued','running')
         AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = mate_turn.thread) LIMIT 1`).get(input.approver);
       const waiting = this.backlog(input.approver);
-      if (live === undefined && waiting.length === 0) return { kind: "run" as const };
+      if (!input.enqueue && live === undefined && waiting.length === 0) return { kind: "run" as const };
       if (waiting.length >= LEAD_QUEUE_MAX_MESSAGES) return { kind: "full" as const, message: `${LEAD_QUEUE_MAX_MESSAGES} messages are already waiting. Remove one, or wait for a reply.` };
       if (waiting.reduce((sum, one) => sum + one.text.length, 0) + input.text.length > LEAD_QUEUE_MAX_CHARS) {
         return { kind: "full" as const, message: "The messages waiting are already long. Remove one, or wait for a reply." };

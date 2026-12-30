@@ -76,16 +76,13 @@ try {
   db.exec("UPDATE runner SET host = 'seen'");
   db.exec("COMMIT");
   // A project's folder is the first thing git is asked for: the change waits for a later question, if there is one.
-  if (existsSync(change) && (process.env.SO_CHANGE_AT_ONCE || !process.argv.includes("--git-common-dir"))) { renameSync(change, once); await (await import(once)).default(db); answer = "changed"; }
+  if (existsSync(change) && !process.argv.includes("--git-common-dir")) { renameSync(change, once); await (await import(once)).default(db); answer = "changed"; }
 } catch (error) { answer = String(error.message); }
 appendFileSync(${JSON.stringify(join(root, "log"))}, answer + "\\n");
 `);
   // Every read also lists the config first; looking once per read is enough.
-  for (const [bin, first] of [["bin", ""], ["bin-at-once", "SO_CHANGE_AT_ONCE=1 "]] as const) {
-    mkdirSync(join(root, bin), { recursive: true });
-    writeFileSync(join(root, bin, "git"), `#!/bin/sh\ncase " $* " in *" config "*|*" version "*) ;; *) ${first}'${process.execPath}' '${join(root, "probe.mjs")}' "$@" ;; esac\nexec '${realGit}' "$@"\n`);
-    chmodSync(join(root, bin, "git"), 0o755);
-  }
+  writeFileSync(join(root, "bin", "git"), `#!/bin/sh\ncase " $* " in *" config "*|*" version "*) ;; *) '${process.execPath}' '${join(root, "probe.mjs")}' "$@" ;; esac\nexec '${realGit}' "$@"\n`);
+  chmodSync(join(root, "bin", "git"), 0o755);
   git("init", "-q"); writeFileSync(join(repo, "mobile.md"), "# Mobile design\nUse short labels.\n"); writeFileSync(join(repo, "f.ts"), "export const n = 1;\n");
   git("add", "."); git("commit", "-qm", "seed"); head = git("rev-parse", "HEAD");
   writeFileSync(join(repo, "mobile.md"), "# Mobile design\nUse longer labels.\n"); git("commit", "-qam", "later"); later = git("rev-parse", "HEAD"); git("reset", "-q", "--hard", head);
@@ -119,10 +116,10 @@ afterEach(() => {
 afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 /** Run `body` with the stand-in git; `change` runs once, while git is running. Every git run must have found the database free. */
-function whileGitRuns<T>(body: () => T, change?: string, bin: "bin" | "bin-at-once" = "bin"): T {
+function whileGitRuns<T>(body: () => T, change?: string): T {
   rmSync(join(root, "log"), { force: true });
   if (change !== undefined) writeFileSync(join(root, "change.mjs"), change);
-  process.env["PATH"] = `${join(root, bin)}${delimiter}${path ?? ""}`;
+  process.env["PATH"] = `${join(root, "bin")}${delimiter}${path ?? ""}`;
   try { return body(); }
   finally {
     process.env["PATH"] = path;
@@ -130,6 +127,12 @@ function whileGitRuns<T>(body: () => T, change?: string, bin: "bin" | "bin-at-on
     if (change === undefined) expect(seen).toEqual(new Set(["written"]));
     else { expect(seen).toContain("changed"); expect([...seen].filter(one => one !== "written" && one !== "changed")).toEqual([]); }
   }
+}
+/** Run `body` with the stand-in git, which it must never start. */
+function withoutGit<T>(body: () => T): T {
+  rmSync(join(root, "log"), { force: true });
+  process.env["PATH"] = `${join(root, "bin")}${delimiter}${path ?? ""}`;
+  try { return body(); } finally { process.env["PATH"] = path; expect(existsSync(join(root, "log"))).toBe(false); }
 }
 /** Run `change` once, after everything was read and before the write transaction opens. */
 function justBeforeTheWrite(change: () => void): void {
@@ -148,15 +151,15 @@ const elsewhere = (): unknown => JSON.parse(readFileSync(join(root, "other"), "u
 
 test("another connection can write every time git runs for a start, and a resume gets the same bytes", () => {
   const run = planner, phase = "plan";
-  const skills = whileGitRuns(() => freezeSkills(store, run));
+  const skills = withoutGit(() => freezeSkills(store, run));
   expect(skills).toMatchObject({ revision: 1, packages: [{ name: "copy-review" }] });
   const context = whileGitRuns(() => knowledgeContext(store, run));
   expect(context).toContain("Keep copy concise."); expect(context).toContain("Use short labels.");
   const advice = whileGitRuns(() => learningContext(store, evidence, run, phase, NOW));
   expect(advice).toContain("Check f.");
-  expect(whileGitRuns(() => freezeSkills(store, run))).toEqual(skills);
-  expect(whileGitRuns(() => knowledgeContext(store, run))).toBe(context);
-  expect(whileGitRuns(() => learningContext(store, evidence, run, phase, NOW))).toBe(advice);
+  expect(withoutGit(() => freezeSkills(store, run))).toEqual(skills);
+  expect(withoutGit(() => knowledgeContext(store, run))).toBe(context);
+  expect(withoutGit(() => learningContext(store, evidence, run, phase, NOW))).toBe(advice);
 });
 
 describe("project knowledge", () => {
@@ -222,13 +225,15 @@ describe("project knowledge", () => {
 });
 
 describe("skills", () => {
-  test("none are saved when the run ends while git runs", () => {
-    expect(() => whileGitRuns(() => freezeSkills(store, builder), endRun(builder), "bin-at-once")).toThrow("unavailable for this run");
+  test("none are saved when the run ends just before the write", () => {
+    justBeforeTheWrite(() => { store.handle.prepare("UPDATE run SET outcome = 'failed', finished_at = ? WHERE id = ?").run(NOW.toISOString(), builder); });
+    expect(() => freezeSkills(store, builder)).toThrow("unavailable for this run");
     expect(rows("skill_snapshot", builder)).toEqual([]);
   });
   test("two starts of one run at once save one choice and get the same skills", () => {
-    const skills = whileGitRuns(() => freezeSkills(store, builder), startElsewhere("project-skills.js", "freezeSkills", builder), "bin-at-once");
-    expect(skills).toEqual(elsewhere());
+    let first: unknown;
+    justBeforeTheWrite(() => { const other = openStore(db); try { first = freezeSkills(other, builder); } finally { other.close(); } });
+    expect(freezeSkills(store, builder)).toEqual(first);
     expect(rows("skill_snapshot", builder)).toHaveLength(1);
   });
   test("a skill turned off just before the write is not given", () => {

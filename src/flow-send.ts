@@ -16,9 +16,11 @@
 import { assignmentOf } from "./assignment.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { withActor } from "./actor.js";
+import { isDrafted, ledgerPlace } from "./flow-visible.js";
 import { flowCardHref, flowDefinitionOf, revisionWithNote, type FlowDecision } from "./flow-engine.js";
 import { itemPlug, itemSource } from "./flow-items.js";
-import { askAgain, askedAbout, asksAgain, cardBuild, decidingAuthority, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
+import { askAgain, askedAbout, asksAgain, cardBuild, decidingAuthority, ownWords, NEWER_COMING, staleAnswer, visitStands } from "./flow-approved.js";
+import { wordsOfTasks } from "./task-source.js";
 import { withStageHandoff } from "./contracts/stage-output.js";
 import { flowSendForStore, readFlowChoiceAnswer, readFlowSendPayload, type FlowChoiceAnswer, type FlowSendContent, type FlowSendItem, type FlowSendLink } from "./contracts/flow-send.js";
 import { notifyPeople } from "./flow-people.js";
@@ -174,11 +176,14 @@ function enqueue(store: Store, flow: FlowRow, card: FlowCardRow, person: string,
   });
 }
 
-/** A "Send to me" visit: what the step before produced, to the person once; the card moves on after. */
+/** A "Send to me" visit: what the step before produced, to the person once; the card moves on after. It adds no words: whose they are was
+ * kept when they came in. */
 export function sendStep(store: Store, flow: FlowRow, definition: FlowDefinition, stage: FlowStage, card: FlowCardRow, now: Date, evidenceRoot?: string): void {
   const { content, person, first } = keep(store, flow, definition, stage, card, now, evidenceRoot);
   first(() => {
-    store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: flowSendText(content) }) }, now);
+    // Its text is read from the card's own task and result, whichever revision that is now.
+    const read = [card.task, card.primaryTask].flatMap(one => one === null ? [] : [one, store.taskFamilyOf(one, [store.lookupRef(one)?.repo ?? flow.repo], false)?.current.id]);
+    store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: flowSendText(content) }), ...wordsOfTasks(store, read) }, now);
     enqueue(store, flow, card, person, content, { key: `flow-send:${card.id}:${card.entry}`, kind: "flow-card", attention: false,
       subject: `${flow.name}: ${content.title}`, body: [content.summary, ...content.links.filter((one): one is { label: string; url: string } => "url" in one).map(one => `${one.label}: ${one.url}`)].join("\n\n") }, now);
   });
@@ -227,9 +232,12 @@ const via = (where: string) => where === "" ? "" : ` in ${where}`;
  * reply (`choice` null) that becomes the note for where replies go. `where` names the place it was made, for the card's
  * history and the ledger: "Telegram", "Slack", "the console".
  */
-export function chooseFlowCard(store: Store, input: FlowChoiceAnswer & { actor: string; where: string; repos: readonly string[]; evidenceRoot?: string }, now: Date): FlowDecision {
+export function chooseFlowCard(store: Store, input: FlowChoiceAnswer & { actor: string; where: string; repos: readonly string[]; evidenceRoot?: string;
+  /** The caller knows a person wrote the reply (flow-approved.ts ownWords). Left out, the work made from them asks. */
+  words?: "own";
+}, now: Date): FlowDecision {
   // The answer itself (src/contracts/flow-send.ts): an option that isn't one of the places offered is a changed option.
-  const { actor: _actor, where: _where, repos: _repos, evidenceRoot: _root, ...given } = input;
+  const { actor: _actor, where: _where, repos: _repos, evidenceRoot: _root, words: said, ...given } = input;
   const answer = readFlowChoiceAnswer(given);
   if (!answer.ok) return { ok: false, message: answer.issues.every(one => one.path === "choice") ? "Those options changed since; nothing was changed." : "That card is no longer waiting." };
   const card = store.getFlowCard(answer.value.card);
@@ -243,7 +251,7 @@ export function chooseFlowCard(store: Store, input: FlowChoiceAnswer & { actor: 
   if (answer.value.entry === undefined && asksAgain(store, card)) return { ok: false, message: "The result changed. Reload the page or update the app, then choose again." };
   const titleOf = (id: string) => definition.stages.find(one => one.id === id)?.title ?? id;
   const ledger = (outcome: "chosen" | "ignored" | "replied", said: string) => store.recordAction({ at: now.toISOString(), actor: input.actor, repo: flow.repo, taskId: card.primaryTask, runId: null,
-    action: "flow choice", outcome, source: "request", detail: `${flow.name} · card ${card.id} · ${stage.title}: ${said} · via ${input.where || "Toolroll"}` });
+    action: "flow choice", outcome, source: "request", detail: `${ledgerPlace(flow, card.id, stage.title)}: ${isDrafted(flow) ? outcome : said} · via ${input.where || "Toolroll"}` });
   if (input.choice !== null) {
     const option = (stage.options ?? [])[input.choice];
     if (option === undefined || (input.label !== undefined && option.label !== input.label) || (input.to !== undefined && option.to !== input.to)) return { ok: false, message: "Those options changed since; nothing was changed." };
@@ -276,9 +284,10 @@ export function chooseFlowCard(store: Store, input: FlowChoiceAnswer & { actor: 
   if (input.to !== undefined && target !== input.to) return { ok: false, message: "Where replies go changed since; nothing was changed." };
   if (note === "") return { ok: false, message: "Say what you'd change." };
   if (note.length > TEXT_LIMITS.note) return { ok: false, message: `Keep it to ${TEXT_LIMITS.note.toLocaleString("en-US")} characters; this is ${note.length.toLocaleString("en-US")}.` };
-  const revision = revisionWithNote(store, card, definition.stages.find(one => one.id === target), note, input.actor, input.repos, input.evidenceRoot, now);
+  const words = ownWords(said === "own");
+  const revision = revisionWithNote(store, card, definition.stages.find(one => one.id === target), note, words, input.actor, input.repos, input.evidenceRoot, now);
   const moved = store.transact(() => {
-    if (!store.moveFlowCard(card.id, { to: target, outcome: "sent-back", actor: input.actor, note, ...(revision === null ? {} : { task: revision }), expectEntry: card.entry }, now)) return false;
+    if (!store.moveFlowCard(card.id, { to: target, outcome: "sent-back", actor: input.actor, note, ...words, ...(revision === null ? {} : { task: revision }), expectEntry: card.entry }, now)) return false;
     store.retireFlowChoices(card.id, card.entry, now);
     ledger("replied", `a reply to ${titleOf(target)}`);
     return true;

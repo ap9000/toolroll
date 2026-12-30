@@ -1011,7 +1011,7 @@ public actor CompanionRelayClient {
         }
         let hello: DeviceHello
         do {
-            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature] + (confirmation == nil ? [] : ["passkey.act.v1", "task.recovery.v1"])
+            let features = (acceptTerminals ? ["terminals.v1"] : []) + [DirectChat.secretFeature, "task.queued.v1"] + (confirmation == nil ? [] : ["passkey.act.v1", "task.recovery.v1"])
             hello = try await call("device.hello", params: ["features": features], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
             if directHelloPending == gen { directHelloPending = nil }
         } catch {

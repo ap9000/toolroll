@@ -250,12 +250,17 @@ struct HostedListActions<Extra: View, Preview: View>: ViewModifier {
     }
 }
 
+/// A card holds buttons of its own: its words take the hold, and the whole row takes the swipes, which a list
+/// reads only from the row itself.
+enum RowActionPart { case all, hold, swipe }
+
 /// A shared menu for the three ways to invoke a row action. Only Archive (or Restore)
 /// leads the trailing edge. A destructive role on a swipe would animate removal before consent.
 struct ListActions<Extra: View, Preview: View>: ViewModifier {
     let app: CompanionAppState
     let id: String
     let title: String
+    var part = RowActionPart.all
     var link: URL?
     var archived = false
     var pinnedOverride: Bool? = nil
@@ -284,10 +289,18 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
         }
     }
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        let base = context(content)
-            .accessibilityActions { menu }
+    @ViewBuilder private func parts(_ content: Content) -> some View {
+        switch part {
+        case .all: swipes(held(content))
+        case .hold: held(content)
+        case .swipe: swipes(content)
+        }
+    }
+
+    private func held(_ content: Content) -> some View { context(content).accessibilityActions { menu } }
+
+    private func swipes(_ content: some View) -> some View {
+        content
             .swipeActions(edge: .leading) { pinButton.tint(.orange) }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if canFile && canSwipe && app.canRunActions {
@@ -297,6 +310,11 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
                     }
                 }
             }
+    }
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        let base = parts(content)
         if dialogs != nil {
             base
         } else {

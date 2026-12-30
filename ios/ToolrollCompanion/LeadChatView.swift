@@ -1,4 +1,5 @@
 import os
+import struct ToolrollShared.WorkflowEditError
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -8,6 +9,9 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 import class ToolrollShared.ThreadOpening
 import struct ToolrollShared.LeadTaskMention
+#if DEBUG
+import enum ToolrollShared.CrewSample
+#endif
 
 extension EnvironmentValues {
     @Entry var threadCovered = false
@@ -397,6 +401,8 @@ struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
+    /// Picked on that page: the conversation follows, and the page stays for its model.
+    @State private var pickedInSettings: ChatThread?
     @State private var showConversations = false
     @State private var workflow: PhoneChatCard?
     @State private var showWorkflows = false
@@ -493,11 +499,53 @@ struct LeadChatView: View {
         return chat.chat?.opening
     }
 
+    @State private var crew = CrewChatModel()
+
+    private var crewKey: String {
+        "\(appState.chatScope ?? "")-\(chat.chat?.leadId ?? "")-\(chat.savedAt?.timeIntervalSince1970 ?? 0)-\(chat.stale)-\(appState.canRunActions)"
+    }
+
+    private func openCrew() async {
+        let read = chat.chat
+        let anchors = ChatTimeline.anchors(chat.timeline)
+        #if DEBUG
+        if appState.isDemoMode, let state = CrewDemo.selected {
+            let on = read?.messages.flatMap(\.cards).contains { $0.id == CrewSample.card && $0.state == "confirmed" } == true
+            await crew.demo(state, messages: state == "crew-card" ? anchors : [], cardOn: on)
+            return
+        }
+        #endif
+        let scope = appState.chatScope
+        await crew.open(leadId: read?.leadId, seed: read?.crew, allowed: appState.canRunActions && read?.canSend == true,
+                        stale: chat.stale, messages: anchors, scope: scope ?? "") { [weak appState] request in
+            guard let appState, let scope, scope == appState.chatScope else { throw URLError(.userAuthenticationRequired) }
+            return try await appState.chatFetch(scope: scope) { try await $0.crewChat(request) }
+        }
+    }
+
     private var navigation: some View {
         NavigationStack(path: $path) {
             content
+                .task(id: crewKey) { await openCrew() }
+                .onChange(of: ChatTimeline.anchors(chat.timeline).map(\.0)) { _, _ in
+                    if !crew.isDemo { Task { await crew.follow(ChatTimeline.anchors(chat.timeline)) } }
+                }
+                .onChange(of: crew.settingsRevision) { _, _ in
+                    if !crew.isDemo { Task { await chat.refresh() } }
+                }
+                .onChange(of: appState.threadRefresh) { _, _ in
+                    if crew.active && !chat.stale { Task { await crew.reload() } }
+                }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .softTopScrollEdge()
+                // Above the toolbar's fade, so the pinned words stay sharp.
+                .safeAreaInset(edge: .top, spacing: 0) { CrewBar(crew: crew, follow: scrollFollow) }
+                .environment(\.providerMark) { id, size in
+                    id == "lead" ? nil : AnyView(AgentMark(id: id.replacingOccurrences(of: "-subscription", with: ""), size: size))
+                }
+                .onChange(of: crew.active, initial: true) { _, active in
+                    if active { appState.shelfSelection = .init(expanded: false) }
+                }
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
@@ -560,7 +608,9 @@ struct LeadChatView: View {
                     .id(appState.chatScope)
             }
             .navigationDestination(isPresented: $showThreads) {
-                AgentsModelsView(appState: appState, chat: chat)
+                AgentsModelsView(appState: appState, chat: chat) { picked in
+                    pickedInSettings = picked == chat.thread ? nil : picked
+                }
                     .id(appState.chatScope)
             }
             .navigationDestination(for: Route.self) { route in
@@ -694,13 +744,11 @@ struct LeadChatView: View {
         }
     }
 
-    var body: some View {
-        let _ = {
-            #if DEBUG
-            DebugScrollBenchMetrics.recordRedraw("LeadChatView")
-            #endif
-        }()
+    private var pageSheets: some View {
         conversationSheets
+        #if DEBUG
+        .frame(width: appState.isDemoMode ? CrewDemo.phoneWidth : nil)
+        #endif
         .sheet(item: $workflow, onDismiss: {
             Task { await chat.refresh() }
         }) { card in
@@ -718,6 +766,10 @@ struct LeadChatView: View {
             }
         }
         .task(id: appState.macFeatures) { await chat.loadTeamLeads() }
+    }
+
+    private var terminalSheet: some View {
+        pageSheets
         .sheet(isPresented: $showNewShell) {
             let store = appState.phoneTerminals
             NewShellSheet(store: store, fixedTarget: shellProject.map { .project($0, macName: store.macName) }) { created in
@@ -728,6 +780,15 @@ struct LeadChatView: View {
         .alert("Terminal unavailable", isPresented: $terminalUnavailable) {
             Button("View terminals") { path.append(.terminals(project: terminalProjectName)) }
         }
+    }
+
+    var body: some View {
+        let _ = {
+            #if DEBUG
+            DebugScrollBenchMetrics.recordRedraw("LeadChatView")
+            #endif
+        }()
+        terminalSheet
         .background {
             LeadTaskStepsObserver(appState: appState, chat: chat)
         }
@@ -753,8 +814,10 @@ struct LeadChatView: View {
             guard target == chat.thread else { return }
             clearDestinations()
         }
-        .onChange(of: chat.thread) { _, _ in
-            clearCardNavigation(keepingDirect: true)
+        .onChange(of: chat.thread) { _, thread in
+            let picked = pickedInSettings == thread
+            pickedInSettings = nil
+            clearCardNavigation(keepingDirect: true, keepingSettings: picked)
             editingQueue = false
         }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
@@ -766,16 +829,16 @@ struct LeadChatView: View {
         }
     }
 
-    private func clearDestinations(keepingDirect: Bool = false) {
+    private func clearDestinations(keepingDirect: Bool = false, keepingSettings: Bool = false) {
         if !path.isEmpty { path = [] }
         linkedResult = nil
         configureLead = false
-        showThreads = false
+        if !keepingSettings { showThreads = false }
         if !keepingDirect { chat.direct.openLead() }
     }
 
-    private func clearCardNavigation(keepingDirect: Bool = false) {
-        clearDestinations(keepingDirect: keepingDirect)
+    private func clearCardNavigation(keepingDirect: Bool = false, keepingSettings: Bool = false) {
+        clearDestinations(keepingDirect: keepingDirect, keepingSettings: keepingSettings)
         showQuestions = false
         showSignIn = false
         visibleUpdates = []
@@ -889,6 +952,7 @@ struct LeadChatView: View {
     /// project's conversation and recent task conversations, and opens the lead's model and project settings.
     @ViewBuilder
     private var conversationMenu: some View {
+        CrewMenu(crew)
         if appState.supportsPhoneTerminals {
             let store = appState.phoneTerminals
             let thread = chat.thread
@@ -1138,6 +1202,7 @@ struct LeadChatView: View {
 
     /// Only what the title alone doesn't say: demo, an unreachable Mac, which Mac, or the kind of conversation.
     private var subtitle: String? {
+        if crew.active && crew.filter != .all { return "\(crew.filter.rawValue) only" }
         if appState.isDemoMode { return "Demo · scripted replies" }
         // With several Macs, the title names the one this conversation (and anything typed or sent here) belongs to.
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
@@ -1217,7 +1282,7 @@ struct LeadChatView: View {
     }
 
     private var conversation: some View {
-        let items = chat.timeline
+        let items = crew.hidesChat ? [] : chat.timeline
         let layout = ChatTimeline.partition(
             items: items,
             hasLive: showsLiveFooter,
@@ -1248,20 +1313,25 @@ struct LeadChatView: View {
                                 .id([appState.chatScope ?? "", chat.thread.key, String(cursor)])
                         } else { Text("Earlier messages couldn’t be loaded.") }
                     }
-                    if items.isEmpty && !chat.isStreaming && chat.chat?.busy != true {
+                    if !crew.active && items.isEmpty && !chat.isStreaming && chat.chat?.busy != true {
                         startHint
                     }
-                    ForEach(before[..<turn]) { row($0) }
+                    CrewPageStart(crew)
+                    CrewRows(crew)
+                        // With no conversation after it, the empty turn below would leave a gap.
+                        .padding(.bottom, items.isEmpty ? -LeadSpacing.rows - 12 : 0)
+                    ForEach(before[..<turn]) { conversationRow($0) }
                     LeadTurn(room: asked != nil, answering: chat.isStreaming || chat.live != nil) {
-                        ForEach(before[turn...]) { row($0) }
+                        ForEach(before[turn...]) { conversationRow($0) }
                         ending
-                        ForEach(layout.afterLive) { row($0) }
+                        ForEach(layout.afterLive) { conversationRow($0) }
                     }
                     #if DEBUG
                     .background {
                         if ProcessInfo.processInfo.arguments.contains("--sample-chat-keyboard") { ChatKeyboardProbe() }
                     }
                     #endif
+                    CrewPageEnd(crew)
                     Color.clear
                         .frame(height: LeadSpacing.end)
                         .id(Self.bottomID)
@@ -1313,9 +1383,13 @@ struct LeadChatView: View {
                 CardApprovalSheet(pending: pending, onConfirm: { chat.confirmPendingApproval() }, onCancel: { chat.cancelPendingApproval() })
             }
             .scrollDismissesKeyboard(.interactively)
-            .refreshable { await chat.manualRefresh() }
+            .refreshable { await chat.manualRefresh(); await crew.reload() }
+            .onChange(of: crew.latest) { old, latest in
+                guard latest > old, scrollFollow.state.noteReplyUpdate(userScrolling: userScrolling) else { return }
+                scroll(proxy, animated: false)
+            }
             .overlay(alignment: .bottom) {
-                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: !items.isEmpty, scrolling: { userScrolling }) { scroll(proxy) }
+                LeadJumpButtonOverlay(scrollFollow: scrollFollow, hasItems: !items.isEmpty || crew.active, scrolling: { userScrolling }, crew: crew.active) { scroll(proxy) }
             }
             .background {
                 LeadScrollObserver(
@@ -1330,6 +1404,11 @@ struct LeadChatView: View {
                 )
             }
         }
+    }
+
+    @ViewBuilder private func conversationRow(_ item: ChatTimelineItem) -> some View {
+        row(item)
+        if case .message(let message) = item { CrewRows(crew, after: message.id) }
     }
 
     @ViewBuilder private func row(_ item: ChatTimelineItem) -> some View {
@@ -1377,6 +1456,11 @@ struct LeadChatView: View {
                 else { chat.direct.id = id }
             } : nil,
             threads: rowThreads, offline: appState.isOffline,
+            proposalView: { card in
+                AnyView(PhoneWorkflowProposal(app: appState, card: card, openWorkflowSteps: openWorkflowRun) {
+                    Task { await chat.refresh() }
+                })
+            },
             onWorkflow: { workflow = $0 },
             onConfirmCard: { chat.confirmCard($0) },
             onDismissCard: { chat.dismissCard($0) },
@@ -1592,6 +1676,7 @@ private struct LeadComposerDock: View {
                     stopping: stoppingReply,
                     canStop: chat.canStopTurn,
                     focusRequest: focusRequest,
+                    onSetup: { chat.send(setup: $0) },
                     onSend: { chat.send() }
                 )
                 .onChange(of: chat.canvasFocusTarget, initial: true) { _, target in
@@ -1769,6 +1854,16 @@ final class ChatScrollThrottler {
 }
 
 /// Isolated task-steps live observer so `LeadChatView.body` does not subscribe to `appState.liveWorkTick`.
+private struct CrewBar: View {
+    let crew: CrewChatModel
+    let follow: ChatScrollFollowModel
+    @Environment(\.toolrollThemeColors) private var colors
+    var body: some View {
+        // Reading further up needs the room. The line comes back with the newest message.
+        CrewHeader(crew, folded: follow.showsJumpButton).padding(.horizontal, 16).background(colors.surfaceWindow)
+    }
+}
+
 private struct LeadTaskStepsObserver: View {
     let appState: CompanionAppState
     let chat: LeadChatModel
@@ -1788,6 +1883,7 @@ struct LeadJumpButtonOverlay: View {
     let scrollFollow: ChatScrollFollowModel
     let hasItems: Bool
     let scrolling: () -> Bool
+    var crew = false
     let action: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -1795,7 +1891,7 @@ struct LeadJumpButtonOverlay: View {
         let visible = scrollFollow.showsJumpButton && hasItems
         Group {
             if visible {
-                JumpToLatestButton(newReply: scrollFollow.newReply, action: action)
+                JumpToLatestButton(newReply: scrollFollow.newReply, crew: crew, action: action)
                     .padding(.bottom, 8)
                     .transition(.opacity)
             }
@@ -1950,6 +2046,7 @@ struct AskLeadButton: View {
 /// arrived while you were reading back.
 struct JumpToLatestButton: View {
     let newReply: Bool
+    var crew = false
     let action: () -> Void
     @State private var taps = 0
 
@@ -1962,7 +2059,7 @@ struct JumpToLatestButton: View {
                 Image(systemName: "arrow.down")
                     .font(.system(size: 15, weight: .semibold))
                 if newReply {
-                    Text("New reply").font(.subheadline.weight(.semibold))
+                    Text(crew ? "New messages" : "New reply").font(.subheadline.weight(.semibold))
                 }
             }
             .foregroundStyle(ToolrollTheme.ink)
@@ -1973,7 +2070,7 @@ struct JumpToLatestButton: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
-        .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
+        .accessibilityLabel(newReply ? (crew ? "New messages" : "New reply") : "Jump to latest")
         .accessibilityHint("Scrolls to the newest message")
         .accessibilityIdentifier("chat.jumpToLatest")
         #if DEBUG
@@ -2266,6 +2363,32 @@ private struct EarlierLeadMessages: View {
                 }
             }
             .disabled(busy).frame(maxWidth: .infinity, minHeight: DesignTokens.targetTouch)
+        }
+    }
+}
+
+struct PhoneWorkflowProposal: View {
+    let app: CompanionAppState
+    let card: PhoneChatCard
+    let openWorkflowSteps: (String) -> Void
+    let refresh: () -> Void
+
+    var body: some View {
+        if let draft = card.workflowDraft, card.workflow {
+            let scope = app.chatScope
+            WorkflowProposalCard(proposal: card.id, title: card.label, draft: draft, offline: app.isOffline,
+                preview: { input in
+                    guard app.chatScope == scope else { throw CancellationError() }
+                    do { return try await app.workflowPreview(input) }
+                    catch let error as CompanionRPCError { throw WorkflowEditError(said: error.message) }
+                },
+                confirm: { input, review in
+                    guard app.chatScope == scope else { throw CancellationError() }
+                    do { return try await app.workflowConfirm(input, review) }
+                    catch let error as CompanionRPCError { throw WorkflowEditError(said: error.message) }
+                },
+                openWorkflowSteps: openWorkflowSteps, refresh: refresh)
+                .id(card.id).id(app.chatScope)
         }
     }
 }

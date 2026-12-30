@@ -3,7 +3,6 @@ import { inReadOnlyRequest } from "./read-only-request.js";
 import { checkoutGitSync, recordedCommonDir } from './teardown-git.js';
 import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
 import type { Store } from './store.js';
 import { syncProjectMemoryFiles } from './memory-snapshot.js';
 import { readVerifiedArtifact, scanForSecrets } from './evidence.js';
@@ -39,8 +38,8 @@ export const legacyIdentityOf = (repo: string, common: string, st: IdentityFacts
   learningSha(JSON.stringify([repo, common, sameValue(st.dev), sameValue(st.ino), st.birthtimeMs]));
 function identityFacts(repo: string, seen?: PreparedReads): { common: string; st: IdentityFacts } {
   if (canonicalProject(repo) !== repo) throw new Error('Project identity changed.');
-  // A page visit starts no git (docs/plans/get-side-effects.md): it reads the same answer from the folder itself.
-  const common = realpathSync(resolve(repo, inReadOnlyRequest() ? recordedCommonDir(repo) : git(repo, ['rev-parse', '--git-common-dir'], seen)));
+  // Read from the folder itself, never asked of git: saves come here holding the database (docs/plans/get-side-effects.md).
+  const common = realpathSync(recordedCommonDir(repo));
   const st = statSync(common);
   // The folders themselves are looked at every time: what git said was asked of this repository.
   seen?.unchanged(['identity', repo], JSON.stringify([common, String(st.dev), String(st.ino), st.birthtimeMs]));

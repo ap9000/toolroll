@@ -67,6 +67,7 @@ import { adoptTurbo, turboShapeProblem, V237_STEPS } from "./turbo-schema.js";
 import { adoptPhaseEffort, phaseEffortShapeProblem, V236_STEPS } from "./phase-effort-schema.js";
 import type { EffortLevel } from "./contracts/provider.js";
 import { adoptLeadWork, leadWorkShapeProblem, V234_STEPS } from "./lead-work-schema.js";
+import { adoptCrew, crewShapeProblem, V240_STEPS } from "./crew/schema.js";
 import { adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, V239_STEPS } from "./memory-session-schema.js";
 import { adoptWebLoginPasskeys, V233_STEPS, webLoginPasskeyShapeProblem } from "./web-login-passkey-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
@@ -100,7 +101,7 @@ import { validateTaskText } from "./task-text.js";
 import { flippedJson, RUN_OPTIONS_KEY, runOptions, withStoredValues, type OptionFlip } from "./flow-options.js";
 import { flowDefinitionForStore, flowDefinitionFromStore } from "./flows.js";
 import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
-import { cardOutputsForStore, cardOutputsFromStore } from "./contracts/stage-output.js";
+import { cardOutputsForStore, cardOutputsFromStore, shownOutputs, withWhoseWords } from "./contracts/stage-output.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
 import { actorLabel, currentActor, type Actor } from "./actor.js";
 import { scanForSecrets } from "./evidence.js";
@@ -185,7 +186,8 @@ import { parseCheckProgressSnapshot, type CheckProgressSnapshot } from "./check-
 
 import { authorityStandsSql } from "./approval-authority.js";
 import { clearRetryEpisode, settleVanished } from "./vanished-retry.js";
-import { issueImported, roadmapQuarantineOf } from "./task-source.js";
+import { issueImported, keepAgentWords, quarantinesOf } from "./task-source.js";
+import { noteFromOutside, remoteWords } from "./remote-run.js";
 import { releasePolicyDigest, serializeReleaseCheckPurpose, storedReleaseCheckPurpose, storedReleaseTerms, readReleaseTerms, type ReleaseCheckPurpose, type ReleaseTerms } from "./contracts/release-terms.js";
 import { accountReachesSql, normalizeProjectAccess, projectAccessAllows, readProjectAccess, type ProjectAccess } from "./project-access.js";
 import { recordActionWhole, type LedgerEntry } from "./action-ledger.js";
@@ -352,7 +354,7 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 239;
+export const SCHEMA_VERSION = 240;
 
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
@@ -380,10 +382,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239, 240]);
 /** v201, v202, v204, v207, v208, v211, v222 and v235 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS, V239_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number] | (typeof V239_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS, V236_STEPS, V237_STEPS, V238_STEPS, V239_STEPS, V240_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number] | (typeof V236_STEPS)[number] | (typeof V237_STEPS)[number] | (typeof V238_STEPS)[number] | (typeof V239_STEPS)[number] | (typeof V240_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -451,6 +453,7 @@ export type Task = {
 };
 
 export type TaskRef = {
+  workflowTask?: true;
   id: number;
   backend: string;
   externalId: string;
@@ -778,6 +781,9 @@ export type FlowCardSource = { kind: string; label: string; url: string | null; 
   /** v126: a webhook delivery's sender that proved it ("none": unsigned), the outside thing it names, and its receipt's key. */
   verified?: string; external?: { id: string | null; url: string | null }; receipt?: string;
   chat?: { app: string; installation: string; chat: string; conversation: string; thread: string; binding: number } };
+/** Whose words a workflow's steps hold: its person's own, an agent's or another session's, or an imported file's. */
+export type FlowWords = "own" | "agent" | "import";
+const FLOW_WORDS: readonly FlowWords[] = ["own", "agent", "import"];
 /** A flow card as read (src/contracts/flow-card.ts), and where it came from. */
 export type FlowCardRow = FlowCardFields & { source: FlowCardSource | null };
 /** One line of a card's discussion: a comment (and whom it @mentioned), or who became its owner. */
@@ -1742,7 +1748,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db) ?? geminiMemorySessionsShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db) ?? phaseEffortShapeProblem(db) ?? turboShapeProblem(db) ?? leadPagesShapeProblem(db) ?? geminiMemorySessionsShapeProblem(db) ?? crewShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1820,6 +1826,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("turbo", adoptTurbo, turboShapeProblem);
   runStep("lead-pages", adoptLeadPages, leadPagesShapeProblem);
   runStep("gemini-memory-sessions", adoptGeminiMemorySessions, geminiMemorySessionsShapeProblem, true);
+  runStep("crew-chat", adoptCrew, crewShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -3931,39 +3938,36 @@ export class Store {
           // ceremony is. Nothing automatic (a mode, a grant, a schedule) ever gets through the walls below.
           const liveScope = basis.kind === "chat" && basis.card === "shown" ? this.getScope(taskId) : null;
           personReadTerms = liveScope !== null && typeof basis.shownTerms === "string" && basis.cardDigest === cardTermsDigest(basis.shownTerms) && cardShowsScope(liveScope, basis.shownTerms);
-          const filedByCoordinator = this.getOne("SELECT 1 AS hit FROM task_ref WHERE backend = ? AND external_id = ? AND coordinator_cid IS NOT NULL", BUILT_IN, taskId);
-          if (filedByCoordinator !== undefined && !personReadTerms) return false;
+          const held = quarantinesOf(this, taskId);
+          if (held.coordinator && !personReadTerms) return false;
           // COMMITTEE MODE QUARANTINE (rm-88): a committee plan NEVER auto-approves under any automatic basis
           // (`mode`, `grant`, `schedule`, `auto-check`, `auto-green`, `lead-for-owner`). Only a person's explicit yes
           // (or chat seal where the person read the terms) may seal it.
-          if (this.isCommitteePlanTask(taskId) && !personReadTerms) return false;
+          if (held.committee && !personReadTerms) return false;
           // THE MATE QUARANTINE (mate arc, ruling 2): a scope a confirmed
           // lead proposal wrote is model-authored text; mode coverage never
           // seals it. Only the password ceremony — which shows the operator
           // every word — approves it. Exception: `lead-for-owner` in Fast mode
           // with a single owner admits `proposed_via = 'mate'` (the owner's own
           // lead's filings), while still refusing `coordinator` and `scout`.
-          const writtenByLead = leadForOwner
-            ? this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('coordinator','scout')", taskId)
-            : this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND proposed_via IN ('mate','coordinator','scout')", taskId);
-          if (writtenByLead !== undefined && !personReadTerms) return false;
+          if (held.author !== null && !(leadForOwner && held.author === "mate") && !personReadTerms) return false;
           // THE OUTSIDE-REQUEST QUARANTINE (youiyoux-intake.ts): a task filed from a youiyoux change request is text
           // anyone who can write the project's folder wrote, so only a person who read every word of it approves it.
           // Its provenance is immutable, so no road around this exists. A mode, a grant, a schedule, auto-check and
           // auto-green (approvals no person read) never seal it. A person's own ceremony does. So does their paired-
           // chat tap, only with the digest of every word the card showed (`terms`, chat-terms.ts), recomputed below
           // from the live scope: a card that cut a word, or terms that changed since, seal nothing.
-          if (basis.kind !== "chat" && this.filedViaOf(taskId) === YOUIYOUX_FILED_VIA) return false;
-          // Grok Bot filings stay quarantined from every automatic approval basis; only a person approves them.
-          if (basis.kind !== "chat" && this.filedViaOf(taskId) === "grok") return false;
-          // THE IMPORT QUARANTINE (github-import.ts): a task filed from a GitHub issue or pull request, or a revision of
-          // one, is outside text too. Its provenance is immutable and copied through revisions, so no automatic basis
-          // ever seals it, here, whatever road it came by.
-          if (basis.kind !== "chat" && issueImported(this, taskId)) return false;
+          // Grok Bot filings stay quarantined from every automatic approval basis too; only a person approves them.
+          if (basis.kind !== "chat" && held.request) return false;
+          // THE OUTSIDE-WORK QUARANTINE (task-source.ts): a task whose words came from outside (an import, a GitHub or
+          // Linear card, a webhook, what is chained from or follows one) always asks a person, here, whatever road it came
+          // by. One exception: a grant its owner signed for exactly that script or plane review (flow-unattended.ts).
+          const outside = basis.kind === "chat" ? null : held.outside;
+          if (outside !== null && !(basis.kind === "grant" && outside === "signable")) return false;
           // THE ROADMAP QUARANTINE (roadmap plan §4): non-person roadmap provenance persists across edits, promotion,
           // and revisions (task_source copied by markRevision). No automatic mode/grant seals it, and lead-for-owner
           // never seals agent or external provenance.
-          const roadmapQuarantine = roadmapQuarantineOf(this, taskId);
+          const roadmapQuarantine = held.roadmap;
           if (roadmapQuarantine === "agent" || roadmapQuarantine === "external") {
             if (!personReadTerms) return false;
           } else if (roadmapQuarantine === "lead") {
@@ -6265,6 +6269,8 @@ export class Store {
       /** Ingested comments carry their origin id — the idempotency key (M8.17). */
       sourceKey?: string;
       image?: FeedbackImage | null;
+      /** The caller knows a person wrote it. Left out, a revision made from it asks a person (result-actions.ts). */
+      words?: "own";
     },
     now: Date,
   ): number | null {
@@ -6281,8 +6287,14 @@ export class Store {
     // The unique index is the real concurrent guard (audit C-9): a race on
     // the same source key lands in DO NOTHING, not in a thrown constraint.
     const inserted = this.runSql(`INSERT INTO diff_comment (artifact, artifact_sha, run, path, line, note, author, created_at, source_key, image_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (source_key) WHERE source_key IS NOT NULL DO NOTHING`, args.artifactId, artifact.sha256, args.runId, args.path, args.line, args.note, args.author, now.toISOString(), args.sourceKey ?? null, image === null ? null : JSON.stringify(image));
-    return Number(inserted.changes) === 0 ? null : Number(inserted.lastInsertRowid);
+    if (Number(inserted.changes) === 0) return null;
+    const id = Number(inserted.lastInsertRowid);
+    if (args.words === "own" && !machineActing() && !remoteWords()) this.setServiceCursor(`own-comment:${id}`, 1, now);
+    return id;
   }
+
+  /** Whether a person is known to have written this note: one saved with no record of it isn't. */
+  ownDiffComment(id: number): boolean { return this.serviceCursor(`own-comment:${id}`) === 1; }
 
   /** Live (unsuperseded, unconsumed) comments on a run's terminal diff. */
   liveDiffComments(runId: number): DiffComment[] { return this.mapAll("SELECT * FROM diff_comment WHERE run = ? AND superseded_by IS NULL AND consumed_by IS NULL ORDER BY id", readDiffComment, runId); }
@@ -6979,8 +6991,9 @@ export class Store {
   }
 
   /** Stamp a task as the revision it is: source task + immutable brief. */
-  markRevision(taskRef: number, revisionOf: string, briefArtifact: number): void {
+  markRevision(taskRef: number, revisionOf: string, briefArtifact: number, keeps?: { flow: number; card: number; entry: number; sourceJson: string }, now?: Date): void {
     this.transact(() => {
+      if (keeps !== undefined) this.recordTaskSource(this.externalIdFor(taskRef)!, keeps, keeps.sourceJson, now!);
       this.runSql("UPDATE task_ref SET revision_of = ?, revision_brief_artifact = ? WHERE id = ?", revisionOf, briefArtifact, taskRef);
       // v126: a revision keeps where the work came from, copied whole from the task it revises.
       this.runSql(`INSERT OR IGNORE INTO task_source (task_id, flow, card, card_entry, source_json, at) SELECT r.external_id, s.flow, s.card, s.card_entry, s.source_json, s.at FROM task_ref r JOIN task_source s ON s.task_id = ? WHERE r.id = ?`, revisionOf, taskRef);
@@ -7060,6 +7073,8 @@ export class Store {
       /** When true (repair drafts), pin the child to the source build run's provider and model so repair always stays
        * on the agent that built the work (owner decision 5). */
       pinToSourceRun?: boolean;
+      /** Where the revision came from when its note is outside text (noteOriginOf, task-source.ts); left out, it keeps what the source task does. */
+      keeps?: { flow: number; card: number; entry: number; sourceJson: string };
     },
     now: Date,
   ): { ok: true; id: string; artifactId: number; terms: RevisionTerms } | { ok: false; reason: RevisionRefusal; detail: string } {
@@ -7178,7 +7193,7 @@ export class Store {
           const artifactId = this.saveArtifact({ run: args.source.run, kind: "revision-brief", key: args.brief.key, bytesOriginal: args.brief.bytes, bytesStored: args.brief.bytes, truncated: false, sha256: args.brief.sha256, capture: args.brief.capture }, now);
           const ref = this.lookupRef(made.id);
           if (ref === null) throw new Error("the task this transaction just created has no ref — impossible, roll back");
-          this.markRevision(ref.id, args.source.task, artifactId);
+          this.markRevision(ref.id, args.source.task, artifactId, args.keeps, now);
           if (args.commentIds !== null) {
             const consumed = this.consumeDiffComments(args.source.run, args.commentIds, made.id);
             if (consumed !== args.commentIds.length) throw new RevisionRaced("another seal took part of this batch — nothing is half-sealed, roll back");
@@ -7749,7 +7764,7 @@ export class Store {
     expect?: { run: number; scopeDigest: string },
     /** A Retry pressed on a page: the build and plan the person saw (its latest build and the scope's digest), read
      * inside this transaction, whatever the task's state (a failed task as much as a finished one); "stale" otherwise. */
-    pins?: { run: number; digest: string },
+    pins?: { run: number; digest: string; workflowReport?: boolean },
     /** `renewsFastStart: false`: not a person's new act (a paired phone's retry), so a fast start's window stays as it is. */
     options: { renewsFastStart?: boolean } = {},
   ):
@@ -7767,7 +7782,12 @@ export class Store {
           scope["approved_digest"] !== scope["digest"]) return { ok: false as const, reason: "moved" as const };
       }
       if (pins !== undefined) {
-        const latest = this.lastBuilderRun(taskRef);
+        const latest = pins.workflowReport && state === "failed"
+          ? this.mapOne(`SELECT r.id FROM run r JOIN task_ref t ON t.id=r.task_ref
+            WHERE r.id=? AND r.task_ref=? AND r.role='scout' AND r.finished_at IS NOT NULL AND t.deliverable='report'
+            AND t.filed_via LIKE 'flow:%' AND r.id=(SELECT id FROM run WHERE task_ref=t.id ORDER BY id DESC LIMIT 1)`,
+            row => this.getRun(Number(row["id"])), pins.run, taskRef)
+          : this.lastBuilderRun(taskRef);
         const scope = this.getOne("SELECT digest FROM task_scope WHERE task_id = ?", taskId);
         if (latest === null || latest.id !== pins.run || scope === undefined || String(scope["digest"]) !== pins.digest ||
           this.retryRunMoved(taskRef, pins.run)) return { ok: false as const, reason: "stale" as const };
@@ -11285,6 +11305,7 @@ export class Store {
   /** One verified note, with the identity a running build's stdin copy is sent under: filing it is also what queues
    * its live delivery, in the same transaction (the builder's dispatcher sends whatever is filed and unsent). */
   private insertSteerNote(taskRef: number, author: VerifiedAuthor, note: string, now: Date): number {
+    if (noteFromOutside()) keepAgentWords(this, this.externalIdFor(taskRef)!, now);
     return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, author as unknown as string, note, now.toISOString(), randomUUID());
   }
 
@@ -11373,8 +11394,14 @@ export class Store {
    * already quoted in this run's brief, and not already in its folder. The
    * pulse mails exactly these, in filing order.
    */
-  mailableSteerNotes(taskRef: number, runId: number): SteerNote[] {
-    return this.mapAll(`SELECT * FROM task_steer WHERE task_ref = ? AND authorship_state = 'verified' AND delivered_at IS NULL AND superseded_at IS NULL AND (attached_run IS NULL OR attached_run <> ?) AND (mailed_run IS NULL OR mailed_run <> ?) ORDER BY id`, readSteerNote, taskRef, runId, runId);
+  mailableSteerNotes(taskRef: number, runId: number) {
+    // Discover newly enabled chat in the existing steering read, without another query on every idle tick.
+    const rows = this.getAll(`SELECT s.*,m.lane_id AS crew_lane FROM (SELECT ? AS ref) t
+      LEFT JOIN crew_member m ON m.task_ref=t.ref AND EXISTS (SELECT 1 FROM crew_board WHERE id=m.board_id AND enabled=1)
+      LEFT JOIN task_steer s ON s.task_ref=t.ref AND s.authorship_state='verified' AND s.delivered_at IS NULL
+        AND s.superseded_at IS NULL AND (s.attached_run IS NULL OR s.attached_run<>?) AND (s.mailed_run IS NULL OR s.mailed_run<>?)
+      ORDER BY s.id`, taskRef, runId, runId);
+    return { lane: rows[0]?.crew_lane as string | null, notes: rows.filter(r=>r.id!=null).map(readSteerNote) };
   }
 
   /** The pulse wrote this note into the run's steering folder. Mailing is not
@@ -11674,6 +11701,9 @@ export class Store {
         : { ok: false as const, reason: "already-answered" as const };
     }
 
+    // A note with the answer goes to the agent, as a steering note does.
+    const asked = answer.note === undefined || answer.note.trim() === "" || !noteFromOutside() ? null : this.getRun(existing.run);
+    if (asked !== null) keepAgentWords(this, this.externalIdFor(asked.taskRef)!, now);
     this.releaseOwnedHold("decision", String(answer.id));
     this.resolveEpisode(`decision:${answer.id}`, now);
     if (waitTaskId !== null && waitFor !== null) {
@@ -12497,11 +12527,26 @@ export class Store {
 
   // ---- flows (v81) -------------------------------------------------------------
 
-  createFlow(flow: { repo: string; name: string; definitionJson: string; by: string }, now: Date): number {
+  createFlow(flow: { repo: string; name: string; definitionJson: string; by: string; words?: FlowWords }, now: Date): number {
     const stamp = now.toISOString();
     // A saved script launch needs the access terms in force when its flow was created.
-    return this.insertId("INSERT INTO flow (repo, name, definition_json, revision, state, created_by, created_at, updated_by, updated_at, fence_policy) VALUES (?, ?, ?, 1, 'active', ?, ?, ?, ?, ?)", flow.repo, flow.name, flowDefinitionForStore(flow.definitionJson), flow.by, stamp, flow.by, stamp, USE_TOOLROLL_GUARD ? 3 : 2);
+    return this.transact(() => {
+      const id = this.insertId("INSERT INTO flow (repo, name, definition_json, revision, state, created_by, created_at, updated_by, updated_at, fence_policy) VALUES (?, ?, ?, 1, 'active', ?, ?, ?, ?, ?)", flow.repo, flow.name, flowDefinitionForStore(flow.definitionJson), flow.by, stamp, flow.by, stamp, USE_TOOLROLL_GUARD ? 3 : 2);
+      this.keepFlowWords(id, flow.words, now);
+      return id;
+    });
   }
+
+  /** Keep that a workflow holds words its person didn't write (recipe-origin.ts): from the first save or schedule that brought them, for
+   * good. A machine's save counts as one, whatever its caller says about it, unless the drawing is Toolroll's own. */
+  keepFlowWords(id: number, words: FlowWords | undefined, now: Date): void {
+    const kept = words ?? (machineActing() || remoteWords() ? "agent" : "own"), key = `flow-words:${id}`;
+    if (kept !== "own" && this.serviceCursor(key) === 0) this.setServiceCursor(key, FLOW_WORDS.indexOf(kept), now);
+  }
+
+  /** Whose words a workflow's steps hold. One made before this was kept is its person's. */
+  flowWords(id: number): FlowWords { return FLOW_WORDS[this.serviceCursor(`flow-words:${id}`)] ?? "agent"; }
+
 
   /** Hand a flow to another person: its "the owner decides" zones ask them from now on. */
   setFlowOwner(id: number, owner: string, now: Date): void { this.runSql("UPDATE flow SET owner = ?, updated_at = ? WHERE id = ?", owner, now.toISOString(), id); }
@@ -12514,10 +12559,15 @@ export class Store {
   }
 
   /** Save a new drawing of the flow only over the revision the editor saw (two editors never overwrite each other silently). */
-  saveFlow(id: number, change: { name: string; definitionJson: string; sawRevision: number; by: string }, now: Date): boolean {
+  saveFlow(id: number, change: { name: string; definitionJson: string; sawRevision: number; by: string; words?: FlowWords }, now: Date): boolean {
     // The one road for a changed flow (flow-changed.ts): what a person approved for the flow as it was ends with it.
     return flowChanged(this, { flow: id }, change.by, now, () => {
-      return this.changedOne("UPDATE flow SET name = ?, definition_json = ?, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'active'", change.name, flowDefinitionForStore(withStoredValues(this.getFlow(id)?.definitionJson ?? "", change.definitionJson)), change.by, now.toISOString(), id, change.sawRevision);
+      const saved = this.getFlow(id)?.definitionJson ?? "";
+      if (saved && JSON.parse(saved)?.dynamic) return false;
+      const changed = this.changedOne("UPDATE flow SET name = ?, definition_json = ?, revision = revision + 1, updated_by = ?, updated_at = ? WHERE id = ? AND revision = ? AND state = 'active'", change.name, flowDefinitionForStore(withStoredValues(saved, change.definitionJson)), change.by, now.toISOString(), id, change.sawRevision);
+      // A new name alone brings no words into its steps.
+      if (changed && this.getFlow(id)?.definitionJson !== saved) this.keepFlowWords(id, change.words, now);
+      return changed;
     });
   }
 
@@ -12569,6 +12619,8 @@ export class Store {
   moveFlowCard(id: number, move: { to: string; outcome: FlowEventOutcome; actor: string; note?: string | null; task?: string | null; expectEntry?: number;
     /** v91: said in the card's history only; the card's note ({{note}}) is left as it is. */
     historyNote?: string;
+    /** The note is a person's own words, or fixed ones. Left out, it counts as someone else's (updateFlowCard). */
+    words?: "own";
     /** v134: who decided a decision move (approval policy §1.7): a person, a subagent, or a machine credential. Only a
      * person's approval lets a Pull request zone merge. Absent on other moves. */
     authority?: FlowDecisionAuthority }, now: Date): boolean {
@@ -12577,6 +12629,8 @@ export class Store {
       if (card === null || card.state !== "active" || (move.expectEntry !== undefined && card.entry !== move.expectEntry)) return false;
       this.resolveCardEntry(id, card.entry, now);
       const stamp = now.toISOString();
+      const outputs = move.note == null ? null : this.whoseWords(card, card.outputs, move.words ?? "unsaid");
+      if (outputs !== null) this.runSql("UPDATE flow_card SET outputs_json = ? WHERE id = ?", cardOutputsForStore(outputs, card.attached), id);
       this.runSql("UPDATE flow_card SET stage = ?, entry = entry + 1, task = ?, waiting = NULL, note = COALESCE(?, note), updated_at = ? WHERE id = ?", move.to, move.task ?? null, move.note ?? null, stamp, id);
       this.runSql("INSERT INTO flow_event (card, from_stage, to_stage, outcome, actor, note, at, authority) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", id, card.stage, move.to, move.outcome, move.actor, move.historyNote ?? move.note ?? null, stamp, move.authority ?? null);
       return true;
@@ -12599,13 +12653,20 @@ export class Store {
       if (card === null) return;
       if (change.state) this.resolveCardEntry(id, card.entry, now);
       this.runSql("UPDATE flow_card SET task = ?, primary_task = ?, waiting = ?, state = ?, updated_at = ? WHERE id = ?", change.task === undefined ? card.task : change.task, change.primaryTask ?? card.primaryTask, change.waiting === undefined ? card.waiting : safeWaiting(change.waiting), change.state ?? card.state, now.toISOString(), id);
-      if (change.outputs === undefined && change.attached === undefined) return;
-      const saved = this.getOne("SELECT outputs_json FROM flow_card WHERE id = ?", id);
-      if (cardOutputsFromStore(String(saved?.["outputs_json"] ?? "{}")).newer) return;
-      const outputs = change.outputs ?? card.outputs;
+      if (change.outputs === undefined && change.attached === undefined && change.ownTask === undefined) return;
+      const took = change.words ?? "unsaid", next = change.outputs ?? card.outputs;
+      const brings = change.attached !== undefined || shownOutputs(next).some(([zone, words]) => words !== card.outputs[zone]);
+      const outputs = this.whoseWords(card, next, brings ? took : null, change.ownTask);
+      if (outputs === null) return;
       const attached = { ...Object.fromEntries(Object.entries(card.attached).filter(([zone]) => outputs[zone] === card.outputs[zone])), ...change.attached };
       this.runSql("UPDATE flow_card SET outputs_json = ? WHERE id = ?", cardOutputsForStore(outputs, attached), id);
     });
+  }
+
+  /** The card's outputs with whose words they are kept beside them (stage-output.ts); null for a row a newer Toolroll wrote. */
+  private whoseWords(card: FlowCardRow, next: Readonly<Record<string, string>>, took: "own" | "unsaid" | null, ownTask?: string): Record<string, string> | null {
+    const json = String(this.getOne("SELECT outputs_json FROM flow_card WHERE id = ?", card.id)?.["outputs_json"] ?? "{}");
+    return cardOutputsFromStore(json).newer ? null : withWhoseWords(next, { json, note: card.note }, took, ownTask);
   }
 
   flowEvents(card: number): { fromStage: string | null; toStage: string; outcome: FlowEventOutcome; actor: string; note: string | null; at: string; authority: FlowDecisionAuthority | null }[] {
@@ -16397,6 +16458,7 @@ function readTask(row: Record<string, unknown>): Task {
 
 function readTaskRef(row: Record<string, unknown>): TaskRef {
   return {
+           ...(/^flow:\d+:\d+$/.test(String(row["filed_via"])) && { workflowTask: true }),
            id: Number(row["id"]), backend: String(row["backend"]), externalId: String(row["external_id"]), repo: optStr(row["repo"]),
            coordinatorCid: optStr(row["coordinator_cid"]), assignedRunner: optStr(row["assigned_runner"]), zones: readStoreTextList("task_ref.zones", row["zones"]),
            capabilityRequirements: readStoreTextList("task_ref.capability_requirements", row["capability_requirements"]), parkRate: Number(row["park_rate"]),
@@ -17817,6 +17879,7 @@ export function dropFeedbackImage(store: Store, runId: number, commentId: number
     if (problem === null) return { ok: false as const, reason: "image-usable" as const };
     const copy = dbRun(store.handle, `INSERT INTO diff_comment (artifact, artifact_sha, run, path, line, note, author, created_at, reviewer_run, severity) SELECT artifact, artifact_sha, run, path, line, note, author, ?, reviewer_run, severity FROM diff_comment WHERE id = ?`, now.toISOString(), commentId);
     const id = Number(copy.lastInsertRowid);
+    if (store.ownDiffComment(commentId)) store.setServiceCursor(`own-comment:${id}`, 1, now);
     const moved = dbRun(store.handle, "UPDATE diff_comment SET superseded_by = ? WHERE id = ? AND superseded_by IS NULL AND consumed_by IS NULL", id, commentId);
     if (Number(moved.changes) !== 1) throw new Error("The saved note changed while its screenshot was being removed.");
     store.recordAction({ at: now.toISOString(), actor, repo,

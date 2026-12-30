@@ -980,6 +980,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
     public private(set) var opening: String?
     public let version: Int
     public private(set) var fileOverlap: String?
+    public private(set) var setup: ChosenSetup?
     public private(set) var waitsFor: [LinkedWords]?
     public let task: StepTaskSummary
     public let headline: String?
@@ -1006,7 +1007,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case opening
-        case recovery, version, task, headline, cards, review, finish, fileOverlap, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
+        case recovery, version, task, headline, cards, review, finish, fileOverlap, setup, failure, plan, retry, held, question, models, scopeDigest, agentChoices, pendingAgentChange, check, movedToRoadmap, waitsFor
         case liveProgress, steer
         case liveRun = "live_run"
         case latestRun = "latest_run"
@@ -1074,6 +1075,7 @@ public struct StepCardsResponse: Codable, Sendable, Equatable {
         fileOverlap = try c.decodeIfPresent(String.self, forKey: .fileOverlap)
         liveProgress = try c.decodeIfPresent(StepLiveProgress.self, forKey: .liveProgress)
         steer = try c.decodeIfPresent(StepSteer.self, forKey: .steer)
+        setup = try c.decodeIfPresent(ChosenSetup.self, forKey: .setup)
         liveRun = (try? c.decodeIfPresent(Int.self, forKey: .liveRun))
             ?? (try? alt.decodeIfPresent(Int.self, forKey: .liveRun))
         latestRun = (try? c.decodeIfPresent(Int.self, forKey: .latestRun))
@@ -1537,6 +1539,7 @@ public struct StartRemoteTerminalResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
+    public var workflowDraft: LeadWorkflowDraft?
     public let workflow: Bool?
     public let id: Int
     public let taskHeadline: String?
@@ -1548,6 +1551,7 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public let data: Bool
     public let card: ChatCard?
     public let lines: [String]
+    public let setup: LeadSetup?
     public let said: String?
     public let note: String?
     public let primary: LeadCardPrimary?
@@ -1565,8 +1569,11 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
         note: String? = nil,
         primary: LeadCardPrimary? = nil,
         dismissable: Bool = false,
-        links: [LeadChatLink] = [], taskHeadline: String? = nil, taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, workflow: Bool? = nil
+        links: [LeadChatLink] = [], taskHeadline: String? = nil, taskCurrent: String? = nil, taskNeed: LeadTaskNeed? = nil, workflow: Bool? = nil,
+        workflowDraft: LeadWorkflowDraft? = nil, setup: LeadSetup? = nil
     ) {
+        self.setup = setup
+        self.workflowDraft = workflowDraft
         self.workflow = workflow
         self.id = id
         self.taskHeadline = taskHeadline
@@ -1588,7 +1595,9 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
+        workflowDraft = try c.decodeIfPresent(LeadWorkflowDraft.self, forKey: .workflowDraft)
         workflow = try? c.decodeIfPresent(Bool.self, forKey: .workflow)
+        setup = try? c.decodeIfPresent(LeadSetup.self, forKey: .setup)
         taskHeadline = try? c.decodeIfPresent(String.self, forKey: .taskHeadline)
         taskCurrent = try? c.decodeIfPresent(String.self, forKey: .taskCurrent)
         taskNeed = try? c.decodeIfPresent(LeadTaskNeed.self, forKey: .taskNeed)
@@ -1610,6 +1619,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
     public let updateTitle: String?
     public let earlierUpdate: Bool?
     public let automatic: Bool?
+    public private(set) var setup: JobSetup?
     public let id: Int
     public let role: String
     public let text: String
@@ -1621,7 +1631,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
     public let ask: LeadChatAsk?
 
     enum CodingKeys: String, CodingKey {
-        case pageRefs, id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
+        case setup, pageRefs, id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
     }
 
     public init(
@@ -1633,8 +1643,9 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         work: LeadWork? = nil,
         automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil,
         cards: [LeadChatCard] = [],
-        ask: LeadChatAsk? = nil, pageRefs: [LeadPageRef]? = nil
+        ask: LeadChatAsk? = nil, pageRefs: [LeadPageRef]? = nil, setup: JobSetup? = nil
     ) {
+        self.setup = setup
         self.id = id
         self.role = role
         self.text = text
@@ -1653,6 +1664,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(Int.self, forKey: .id)
         role = try c.decode(String.self, forKey: .role)
+        setup = try? c.decodeIfPresent(JobSetup.self, forKey: .setup)
         text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         at = (try? c.decodeIfPresent(String.self, forKey: .at))
             ?? (try? c.decodeIfPresent(String.self, forKey: .createdAt))
@@ -1670,6 +1682,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
         try c.encode(role, forKey: .role)
+        try c.encodeIfPresent(setup, forKey: .setup)
         try c.encode(text, forKey: .text)
         try c.encodeIfPresent(at, forKey: .at)
         try c.encodeIfPresent(activity, forKey: .activity)
@@ -1734,6 +1747,8 @@ public struct LeadTakeBackResponse: Codable, Sendable, Equatable {
 }
 
 public struct LeadChatResponse: Codable, Sendable, Equatable {
+    public private(set) var leadId: String?
+    public private(set) var crew: LeadCrew?
     public private(set) var opening: String?
     public let version: Int
     public let room: String
@@ -1750,6 +1765,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
     public let past: LeadPastConversation?
 
     enum CodingKeys: String, CodingKey {
+        case crew, leadId
         case opening
         case version, room, busy, messages, problem, recovery, session, queued, earlier, past
         case leadName = "lead_name"
@@ -1791,6 +1807,8 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        leadId = try c.decodeIfPresent(String.self, forKey: .leadId)
+        crew = try c.decodeIfPresent(LeadCrew.self, forKey: .crew)
         opening = try c.decodeIfPresent(String.self, forKey: .opening)
         let alt = try decoder.container(keyedBy: CamelKeys.self)
         version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1

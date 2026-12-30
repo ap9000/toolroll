@@ -1,3 +1,5 @@
+import enum ToolrollShared.SendSetup
+import ToolrollSharedUI
 import AppKit
 import SwiftUI
 import ToolrollCore
@@ -344,6 +346,7 @@ public struct NewWorkCanvasView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(composer.isSending ? "Sending" : composer.problem == nil ? "Send" : "Retry")
+        .sendSetupMenu(mode == .chat ? nil : { submit(setup: $0) })
         .disabled(!canSubmit)
     }
 
@@ -562,7 +565,7 @@ public struct NewWorkCanvasView: View {
         .help("Open Central Lead to coordinate across repos or customize your workspace (⌘L)")
     }
 
-    private func submit() {
+    private func submit(setup: SendSetup? = nil) {
         guard canSubmit else { return }
         let project = resolvedProject
         switch mode {
@@ -575,9 +578,9 @@ public struct NewWorkCanvasView: View {
         case .askLead:
             store.isInspectorVisible = true
             store.inspectorTab = .lead
-            store.submitLeadDraft(store.newWorkDraft, project: project)
+            store.submitLeadDraft(store.newWorkDraft, project: project, setup: setup)
         case .planFirst, .justCode:
-            store.submitTaskDraft(store.newWorkDraft, project: project, planFirst: mode == .planFirst)
+            store.submitTaskDraft(store.newWorkDraft, project: project, planFirst: mode == .planFirst && (setup == nil || setup == .automatic), setup: setup)
         }
     }
 }

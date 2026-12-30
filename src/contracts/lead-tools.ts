@@ -9,9 +9,11 @@
  * that succeeds is never refused because of one (an output schema is a record of the contract, not a gate).
  */
 
+import { alternativeCosts, setupSignals, workflowDraft } from "./workflow-draft.js";
 import { PAGE_GENRES } from "./canvas-page.js";
 import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
+import { setupEvidence } from "./task-setup.js";
 import { int, list, LISTED_TASK_STATES, nullable, rows, str, taskRef, text } from "./task-fields.js";
 import { CHAT_ACTIONS } from "../chat-actions.js";
 import { RESULT_IMAGES_PER_TURN_CAP } from "../chat-evidence.js";
@@ -72,10 +74,22 @@ export const repoId = z.string().regex(/^r[0-9]{1,3}$/);
 /** A task's goal or what it leaves out: the length a model is told before it writes, and refused (not cut) beyond. */
 export const scopeText = z.string().max(TEXT_LIMITS.goal, { error: issue => overBy(TEXT_LIMITS.goal, issue.input) })
   .describe(`At most ${TEXT_LIMITS.goal.toLocaleString("en-US")} characters (UTF-16 code units) and ${TEXT_LIMITS.goalBytes.toLocaleString("en-US")} UTF-8 bytes; no control or disguised text. Longer text is refused with its length, not cut: shorten it and call again.`);
+/** The same in the Lead's own tools, where the refusal says to shorten it. */
+const leadText = scopeText.describe(scopeText.description!.replace("Longer text is refused with its length, not cut: shorten it and call again.", "Longer is refused with its length, not cut."));
 /** The paths a task expects to touch. */
 export const touches = z.array(text("taskTouch")).max(50);
+const criterion = acceptanceCriterionSchema.shape;
+/** Said once per tool that takes criteria, so it is kept short: a call over a limit is refused with its length. */
+const bytes = (most: number) => `At most ${most.toLocaleString("en-US")} bytes; longer is refused, not cut.`;
 /** The rubric a task is accepted against: the plan's own criterion schema; duplicate ids and byte limits are checked after. */
-export const acceptance = z.array(acceptanceCriterionSchema).min(1).max(ACCEPTANCE_LIMITS.criteria);
+export const acceptance = z.array(acceptanceCriterionSchema.extend({
+  id: criterion.id.describe(bytes(ACCEPTANCE_LIMITS.id)), statement: criterion.statement.describe(bytes(ACCEPTANCE_LIMITS.statement)),
+  how: criterion.how.unwrap().unwrap().describe(bytes(ACCEPTANCE_LIMITS.how)).nullable().optional(),
+})).min(1).max(ACCEPTANCE_LIMITS.criteria);
+/** What each way of running the job would cost. One left out is unknown. */
+const micro = z.int().min(0).max(1_000_000_000).optional();
+const estimates = z.strictObject({ presetIsolated: micro, presetCrew: micro, dynamicIsolated: micro, dynamicCrew: micro })
+  .describe("Millionths of a dollar, only if known").optional();
 /** A note the operator's own words fill (revise feedback, steering, a flow card's note). */
 const note = z.string().max(LIMITS.note, { error: issue => overBy(LIMITS.note, issue.input) }).describe(`At most ${LIMITS.note} characters; longer is refused with its length, not cut.`);
 export const CODE_MAP_VIEWS = ["overview", "area", "file", "search"] as const;
@@ -116,6 +130,7 @@ export const LEAD_TOOL_INPUTS = {
   get_action_status: z.strictObject({ proposal: id }),
   get_actions: z.strictObject({}),
   propose_action: z.strictObject({
+    signals:setupEvidence.shape.signals, estimates, sweep:id.optional(), board:id.optional(),
     operation: enumOf(ACTION_OPERATIONS), repo: z.string().optional(), task: taskRef.optional(), version: z.string().optional(), restore: id.optional(),
     sample: text("actionSample").optional(), content: text("actionContent").optional(), instructions: text("flowInstructions").optional(),
     title: text("actionTitle").optional(), id: z.string().optional(), run: id.optional(), note: note.optional(), catalog: text("actionName").optional(),
@@ -198,9 +213,9 @@ export const LEAD_TOOL_INPUTS = {
   get_decision: z.strictObject({ decision: id }),
   queue: z.strictObject({ repo: repoId }),
   propose_task: z.strictObject({
-    repo: repoId, title: text("taskTitle"), goal: scopeText,
+    repo: repoId, title: text("taskTitle"), goal: leadText,
     // Exclusions left as null read as none, as they always have.
-    not: scopeText.nullable().optional(), touches: touches.optional(), acceptance,
+    not: leadText.nullable().optional(), touches: touches.optional(), acceptance,
     planning: planning.optional(), report: z.boolean().optional(), checks: text("checksWords").optional(),
     builder: z.string().max(120).optional(), reviewer: z.string().max(120).optional(),
     mode: handoffMode.optional(),
@@ -210,8 +225,9 @@ export const LEAD_TOOL_INPUTS = {
   propose_start: z.strictObject({ repo: repoId, title: text("taskTitle") }),
   // Lead fan-out (docs/plans/lead-fan-out.md): 2 to 20 independent items under one shared brief and one success test.
   propose_sweep: z.strictObject({
-    repo: repoId, title: text("taskTitle"), brief: scopeText,
-    items: z.array(z.strictObject({ title: text("taskTitle"), item: scopeText })).min(2).max(20),
+    ...setupEvidence.shape, estimates, communication:z.enum(["crew","isolated"]).optional(),
+    repo: repoId, title: text("taskTitle"), brief: leadText,
+    items: z.array(z.strictObject({ title: text("taskTitle"), item: leadText })).min(2).max(20),
     acceptance, max_parallel: z.number().int().min(1).max(8).optional(),
   }),
   get_sweep: z.strictObject({ sweep: id }),
@@ -226,7 +242,7 @@ export const LEAD_TOOL_INPUTS = {
   propose_steer: z.strictObject({ task: taskRef, note: note.optional(), mode: z.enum(["note", "pause", "pause-and-steer", "resume"]).optional(),
     question: z.number().int().positive().optional().describe("A running agent's open question (get_task agentQuestions): the note becomes its reply and closes it.") }),
   propose_dependency_repair: z.strictObject({ task: taskRef, blocker: taskRef, operation: z.enum(["retry", "unlink", "replace"]), replacement: taskRef.optional() }),
-  propose_scope: z.strictObject({ task: taskRef, goal: scopeText, not: scopeText.nullable().optional(), touches: touches.optional(), acceptance }),
+  propose_scope: z.strictObject({ task: taskRef, goal: leadText, not: leadText.nullable().optional(), touches: touches.optional(), acceptance }),
   propose_agents: z.strictObject({
     task: taskRef,
     size: z.enum(TASK_SIZES as readonly string[] as ["small", "medium", "large"]).optional(), risky: z.boolean().optional(),
@@ -296,7 +312,7 @@ export const LEAD_TOOL_INPUTS = {
     effort: dcEffort.nullable().optional(),
     mode: z.enum(["ship", "keep-branch"]).optional(),
     title: text("taskTitle").optional(),
-    goal: scopeText.optional(),
+    goal: leadText.optional(),
     planning: planning.optional(),
   }),
   propose_report_followups: z.strictObject({
@@ -316,7 +332,7 @@ export const LEAD_TOOL_INPUTS = {
     toAgent: text("agentProvider"),
     toModel: text("agentModel").optional(),
     note: note.optional(),
-    objective: scopeText.optional(),
+    objective: leadText.optional(),
     mode: handoffMode.optional(),
     acceptance: z.array(z.string()).optional(),
     ...handoffIntentCommon,
@@ -325,14 +341,14 @@ export const LEAD_TOOL_INPUTS = {
     repo: repoId,
     title: text("taskTitle"),
     mode: z.enum(["sequential", "parallel"]).optional(),
-    goal: scopeText,
+    goal: leadText,
     steps: z.array(z.strictObject({
       title: text("taskTitle"),
       agent: text("agentProvider"),
       model: text("agentModel").optional(),
       role: z.enum(["build", "review", "test", "research"]).optional(),
       mode: handoffMode.optional(),
-      instructions: scopeText,
+      instructions: leadText,
       handoffFromPrevious: z.boolean().optional(),
       constraints: z.array(z.string()).optional(),
       boundaries: handoffBoundaries.optional(),
@@ -431,6 +447,12 @@ export const LEAD_TOOL_INPUTS = {
   search_code: z.strictObject({ repo: repoId, text: z.string().min(1).max(200), folder: z.string().max(512).optional(), regex: z.boolean().optional(), page: z.int().min(1).max(10_000).optional() }),
   read_code: z.strictObject({ repo: repoId, path: z.string().min(1).max(512), from: z.int().min(1).max(1_000_000).optional(), lines: z.int().min(1).max(400).optional() }),
 } as const;
+
+export const dynamicOrchestration = z.strictObject({
+  signals: setupSignals.optional(), alternatives: alternativeCosts.optional(),
+  reason: z.string().min(1).max(160).regex(/^[^\r\n]+$/).optional(),
+  repo: repoId, title: z.string().min(1).max(80), goal: z.string().min(1).max(2000), draft: workflowDraft,
+});
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
 

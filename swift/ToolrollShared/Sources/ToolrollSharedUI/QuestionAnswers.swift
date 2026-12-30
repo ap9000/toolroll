@@ -26,17 +26,21 @@ public struct QuestionAnswers: View {
     let note: Binding<String>?
     let busy: Bool
     let direct: Bool
+    let compact: Bool
+    @State private var addingNote = false
+    @FocusState private var noteFocused: Bool
     @Environment(\.self) private var env
     let save: (String) -> Void
     @State private var selected: String?
     @State private var closed = false
     @FocusState private var focused: Bool
 
-    public init(_ options: [Option], note: Binding<String>? = nil, busy: Bool = false, direct: Bool = false, save: @escaping (String) -> Void) {
+    public init(_ options: [Option], note: Binding<String>? = nil, busy: Bool = false, direct: Bool = false, compact: Bool = false, save: @escaping (String) -> Void) {
         self.options = options
         self.note = note
         self.busy = busy
         self.direct = direct
+        self.compact = compact
         self.save = save
     }
 
@@ -45,39 +49,19 @@ public struct QuestionAnswers: View {
             Button("Show choices") { closed = false }
         } else {
             let choice = options.first { $0.id == selected }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                    if direct {
-                        answerButton(option)
-                    } else {
-                        Button {
-                            selected = option.id
-                            focused = true
-                        } label: {
-                            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                                Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(verbatim: option.label).font(.headline)
-                                    if option.recommended { Text("Recommended").font(.caption) }
-                                    if !option.detail.isEmpty { Text(verbatim: option.detail).font(.callout).foregroundStyle(.secondary) }
-                                    if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
-                                }
-                                .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 0)
-                                if option.id == selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
-                            }
-                            .multilineTextAlignment(.leading)
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(option.id == selected ? .isSelected : [])
+            Group {
+                if compact {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: DesignTokens.spaceSm) { compactChoices }.fixedSize()
+                        VStack(alignment: .leading, spacing: DesignTokens.spaceSm) { compactChoices }
                     }
+                } else {
+                    choices
                 }
             }
             .focusable()
             .focused($focused)
-            .onAppear { focused = true }
+            .onAppear { if !compact { focused = true } }
             .onKeyPress(phases: .down) { key in
                 guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
                 if key.key == .escape { selected = nil; closed = !direct; return .handled }
@@ -92,13 +76,16 @@ public struct QuestionAnswers: View {
                 return .ignored
             }
             if direct {
-                if let note {
+                if let note, !compact || addingNote {
                     TextField("Add a note…", text: note,
                               prompt: Text("Add a note…").foregroundColor(.primary.opacity(0.74)), axis: .vertical)
                         .textFieldStyle(.plain)
+                        .focused($noteFocused)
+                        .onAppear { if compact { noteFocused = true } }
                         .accessibilityIdentifier("question.note")
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 44)
+                        .padding(.horizontal, DesignTokens.spaceLg)
+                        .frame(minHeight: compact ? homeTarget : DesignTokens.targetTouch)
+                        .background(compact ? DesignTokens.surfaceField : .clear, in: RoundedRectangle(cornerRadius: DesignTokens.Radius.field))
                 }
             } else {
                 if let note {
@@ -116,14 +103,56 @@ public struct QuestionAnswers: View {
         }
     }
 
+    @ViewBuilder private var compactChoices: some View {
+        ForEach(options) { answerButton($0) }
+        if note != nil && !addingNote {
+            Button("Add a note") { addingNote = true }
+                .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
+        }
+    }
+
+    private var choices: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
+                if direct {
+                    answerButton(option)
+                } else {
+                    Button {
+                        selected = option.id
+                        focused = true
+                    } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(verbatim: option.label).font(.headline)
+                                if option.recommended { Text("Recommended").font(.caption) }
+                                if !option.detail.isEmpty { Text(verbatim: option.detail).font(.callout).foregroundStyle(.secondary) }
+                                if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                            if option.id == selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                        }
+                        .multilineTextAlignment(.leading)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(option.id == selected ? .isSelected : [])
+                }
+            }
+        }
+    }
+
     /// On the task page each choice submits through the same confirmation and passkey flow.
     private func answerButton(_ option: Option) -> some View {
         let colors = env.toolrollThemeColors
         let accent = env.colorScheme == .dark && env.toolrollButtonAccent == DesignTokens.tintAction
             ? ToolrollColor.mix(DesignTokens.tintAction, .white, 0.5, in: env) : env.toolrollButtonAccent
-        let pair = colors.buttons.pair(.primary, accent: accent, cell: colors.surfaceCell, in: env)
         let detail = option.recommended ? "Recommended. " + option.detail : option.detail
         let primary = options.first(where: \.recommended)?.id ?? options.first?.id
+        let filled = compact ? option.id == primary : option.recommended
+        let pair = colors.buttons.pair(filled ? .primary : .secondary, accent: accent, cell: colors.surfaceCell, in: env)
         return Button {
             save(option.id)
         } label: {
@@ -134,17 +163,18 @@ public struct QuestionAnswers: View {
                 }
                 if !detail.isEmpty {
                     Text(verbatim: detail).font(.subheadline)
-                        .foregroundStyle(option.recommended ? pair.text : Color.primary.opacity(0.74))
+                        .foregroundStyle(filled ? pair.text : Color.primary.opacity(0.74))
                 }
                 if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
             }
             .multilineTextAlignment(.leading)
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 16).padding(.vertical, 14)
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .foregroundStyle(option.recommended ? pair.text : Color.primary)
-            .background(option.recommended ? pair.fill : env.colorScheme == .dark ? Color.white.opacity(0.1) : DesignTokens.surfaceCell,
-                        in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl))
+            .padding(.horizontal, compact ? DesignTokens.spaceMd : DesignTokens.spaceLg)
+            .padding(.vertical, compact ? DesignTokens.spaceSm : 14)
+            .frame(maxWidth: compact ? nil : .infinity, minHeight: compact ? homeTarget : DesignTokens.targetTouch, alignment: .leading)
+            .foregroundStyle(filled || compact ? pair.text : Color.primary)
+            .background(filled || compact ? pair.fill : env.colorScheme == .dark ? Color.white.opacity(0.1) : DesignTokens.surfaceCell,
+                        in: RoundedRectangle(cornerRadius: compact ? DesignTokens.Radius.field : DesignTokens.radiusXl))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

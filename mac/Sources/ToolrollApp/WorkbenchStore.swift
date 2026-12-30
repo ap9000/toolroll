@@ -1,4 +1,8 @@
+import enum ToolrollShared.SharedDemoFixtures
+import enum ToolrollShared.HomeSample
 import struct ToolrollShared.TaskRecovery
+import struct ToolrollShared.DemoProposal
+import enum ToolrollShared.SendSetup
 import AppKit
 import Combine
 import CryptoKit
@@ -8,6 +12,9 @@ import SwiftUI
 import ToolrollCore
 import class ToolrollShared.LeadSettingsCache
 import class ToolrollShared.LiveRead
+#if DEBUG
+import enum ToolrollShared.CrewSample
+#endif
 import enum ToolrollShared.CanvasNote
 import class ToolrollShared.CanvasPageDraftStore
 import enum ToolrollShared.ChatImageLimits
@@ -592,6 +599,9 @@ public final class WorkbenchStore {
     @ObservationIgnored private(set) var usageTiles: [LiveFleetTile] = []
     var mountedShelves = 0
     var demoShelfSeen = false
+    #if DEBUG
+    @ObservationIgnored var crewSample: String?
+    #endif
     let primaryShelf = MacShelfPane()
     var focusedShelf: MacShelfPane?
     public private(set) var liveFleetTiles: [LiveFleetTile] = []
@@ -716,6 +726,7 @@ public final class WorkbenchStore {
     var leadSettingsRevision = 0 {
         didSet { leadSettings.clear() }
     }
+    private(set) var crewRefresh = 0
     private var pendingModelFields: (id: UUID, fields: [String: String], digest: String?, pressed: Pressed)?
     public private(set) var candidatesResponse: CandidatesListResponse?
     public private(set) var diffResponse: ResultDiffResponse?
@@ -1167,7 +1178,7 @@ public final class WorkbenchStore {
         modelPickerTaskId = nil
         pendingModelPick = nil
         demoStepHistory = [:]
-        workRowsResponse = DemoFixtures.workRows
+        workRowsResponse = Self.demoHome
         agentsRead = DemoFixtures.agents
         modelsRead = DemoFixtures.models
         directChatModels = AgentChatProvider.fallbackCatalogModels
@@ -3391,15 +3402,16 @@ public final class WorkbenchStore {
         ensureDirectChatPolling()
     }
 
-    public func sendChatMessage(threadId: String) {
-        guard let thread = chatThreads.first(where: { $0.id == threadId }), readyToSend(in: threadId) else { return }
+    @discardableResult
+    public func sendChatMessage(threadId: String) -> Task<Void, Never>? {
+        guard let thread = chatThreads.first(where: { $0.id == threadId }), readyToSend(in: threadId) else { return nil }
         let running = runningChatThreadIds.contains(threadId) || thread.running
         let turn = thread.messages.last.flatMap { running && $0.isStreaming && !threadId.hasPrefix("pending-") ? $0.turnID : nil }
         guard let sent = chatReplyDrafts[threadId]?.begin(running: running, turn: turn) else {
             ensureDirectChatPolling()
-            return
+            return nil
         }
-        deliverChatMessage(threadId: threadId, sent: sent)
+        return deliverChatMessage(threadId: threadId, sent: sent)
     }
 
     func finishDemoTurboTurn(_ id: String) {
@@ -3409,23 +3421,24 @@ public final class WorkbenchStore {
         deliverChatMessage(threadId: id, sent: sent)
     }
 
+    @discardableResult
     func deliverChatMessage(threadId: String, sent: ComposerDraft.Submission, anyway: ChatSecrets.Question? = nil,
-                            cut: ChatSecrets.Cut? = nil) {
+                            cut: ChatSecrets.Cut? = nil) -> Task<Void, Never>? {
         if activeProfile.isDemo, let idx = chatThreads.firstIndex(where: { $0.id == threadId }) {
             let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
             chatThreads[idx].messages.append(AgentChatMessage(role: .user, text: composed.combinedMessage))
             chatThreads[idx].messages.append(AgentChatMessage(role: .assistant, text: "Demo reply recorded in isolated clone `\(chatThreads[idx].branch)`."))
             chatThreads[idx].updatedAt = Date()
             chatReplyDrafts[threadId]?.finish(sent, .sent)
-            return
+            return nil
         }
         let chats = chats, unsent = chats.unsent[threadId]
         guard let client, isLocalSession, unsent != nil || !threadId.hasPrefix("pending-") else {
             chats.drafts[threadId]?.finish(sent, .failed("Connect to your local Toolroll engine to send a message."))
-            return
+            return nil
         }
 
-        Task {
+        return Task {
             var prompt = ""
             let request = anyway?.request ?? sent.key
             do {
@@ -3524,6 +3537,41 @@ public final class WorkbenchStore {
         }
     }
 
+    private func stopDirectChat(_ id: String) async throws -> String? {
+        guard let client, isLocalSession else { throw ToolrollClientError.refused(Self.chatNeedsThisMac) }
+        let reply = try await client.stopDirectChat(threadId: id)
+        if self.client === client { await refreshDirectChatDetail(threadId: id) }
+        guard reply.ok else { throw ToolrollClientError.refused(reply.error ?? "Couldn’t stop this chat.") }
+        return reply.said
+    }
+
+    private static let chatNeedsThisMac = "Nothing was sent. Connect to Toolroll on this Mac first."
+
+    func actOnDirectChat(_ id: String, note: String?) async throws -> String {
+        guard activeProfile.isDemo || client != nil && isLocalSession else { throw ToolrollClientError.refused(Self.chatNeedsThisMac) }
+        guard let note else {
+            if activeProfile.isDemo {
+                stopChatThread(threadId: id)
+                return "Stopped."
+            }
+            if chatReplyDrafts[id]?.isQueued == true { chatReplyDrafts[id]?.failQueue("You requested a stop.") }
+            return try await stopDirectChat(id) ?? "Stopped."
+        }
+        let before = chatReplyDrafts[id]
+        let again = before?.text == note && before?.attachments.isEmpty == true && before?.problem != nil
+        guard again || before?.isEmpty != false else {
+            throw ToolrollClientError.refused("There’s a draft in this chat. Check it before sending.")
+        }
+        if !again { chatReplyDrafts[id, default: ComposerDraft()].text = note }
+        let sending = sendChatMessage(threadId: id)
+        await sending?.value
+        guard let draft = chatReplyDrafts[id], !draft.isEmpty else { return "Sent." }
+        if draft.isQueued { return "Sends when this reply finishes." }
+        if draft.isSending || pastedQuestion(in: id) != nil { throw ToolrollClientError.refused("Open the chat to finish sending this note.") }
+        if sending == nil { chatReplyDrafts[id] = before }
+        throw ToolrollClientError.refused(draft.problem ?? "The note wasn’t sent.")
+    }
+
     public func stopChatThread(threadId: String) {
         if chatReplyDrafts[threadId]?.isQueued == true {
             chatReplyDrafts[threadId]?.failQueue("You requested a stop.")
@@ -3536,17 +3584,12 @@ public final class WorkbenchStore {
             }
             return
         }
-        guard let client, isLocalSession else { return }
+        guard client != nil, isLocalSession else { return }
         Task { [sender = sender] in
             do {
-                let res = try await client.stopDirectChat(threadId: threadId)
+                let said = try await stopDirectChat(threadId)
                 guard still(sender) != nil else { return }
-                if !res.ok, let err = res.error {
-                    notice = WorkbenchNotice(kind: .refusal, message: err)
-                } else if let said = res.said {
-                    notice = WorkbenchNotice(kind: .info, message: said)
-                }
-                await refreshDirectChatDetail(threadId: threadId)
+                if let said { notice = WorkbenchNotice(kind: .info, message: said) }
             } catch {
                 guard still(sender) != nil else { return }
                 notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
@@ -4685,10 +4728,21 @@ public final class WorkbenchStore {
         )
     }
 
+    static let demoHome: WorkRowsResponse = {
+        guard HomeSample.current != nil,
+              let sample = try? SharedDemoFixtures.decode("work-rows", as: WorkRowsResponse.self) else { return DemoFixtures.workRows }
+        return sample
+    }()
+
     #if DEBUG
     private(set) var demoScreen: String?
 
     func applyDemoScreen(_ arguments: [String]) -> Bool {
+        if activeProfile.isDemo, HomeSample.current != nil {
+            demoScreen = "home"
+            isSetupOpen = false
+            return true
+        }
         guard activeProfile.isDemo, arguments.contains("--demo"),
               let index = arguments.firstIndex(of: "--screen"), arguments.indices.contains(index + 1)
         else { return false }
@@ -5401,7 +5455,7 @@ public final class WorkbenchStore {
         loadCachedGeminiSubscription()
 
         if activeProfile.isDemo {
-            let base = DemoFixtures.workRows
+            let base = Self.demoHome
             let rows = base.rows.map { row -> WorkRow in
                 if demoApprovedTasks.contains(row.id) {
                     return WorkRow(
@@ -6519,22 +6573,26 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil, preset: WorkflowPresetSummary? = nil) -> Task<Void, Never>? {
+    func submitTaskDraft(_ draft: Binding<ComposerDraft>, project: String?, planFirst: Bool, details: String? = nil, preset: WorkflowPresetSummary? = nil, setup: SendSetup? = nil, onFiled: ((String?) -> Void)? = nil) -> Task<Void, Never>? {
+        let setup = setup ?? draft.wrappedValue.retrySetup
+        let planFirst = planFirst && (setup == nil || setup == .automatic)
         let destination = ["task", activeProfile.origin, activeProfile.account, project, String(planFirst), details, preset?.id]
-        guard let sent = draft.wrappedValue.begin(destination: destination) else { return nil }
+        guard let sent = draft.wrappedValue.begin(destination: destination, setup: setup) else { return nil }
         let composed = ComposerAttachmentStore.composeSubmission(text: sent.text, attachments: sent.attachments)
         return Task { [sender] in
             do {
                 guard self.client === sender.client else { throw ToolrollClientError.refused("The connection changed. Check the project and retry.") }
-                _ = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key, preset: preset, from: sender)
+                let id = try await fileTask(title: composed.title, project: project, body: details ?? composed.goal, planFirst: planFirst, key: sent.key, preset: preset, setup: setup, from: sender)
                 draft.wrappedValue.finish(sent, .sent)
+                guard still(sender) != nil else { return }
+                if let onFiled { onFiled(id) } else if let id, id.hasPrefix(Self.leadReceipt) { openFiledLead(id) }
             } catch {
                 draft.wrappedValue.finish(sent, .failed(error.localizedDescription))
             }
         }
     }
 
-    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: WorkflowPresetSummary? = nil, from sender: Sender) async throws -> String? {
+    func fileTask(title: String, project: String?, body: String, planFirst: Bool, key: String = DirectChatDateParser.makeHex32RequestId(), canvasKey: String? = nil, preset: WorkflowPresetSummary? = nil, setup: SendSetup? = nil, from sender: Sender) async throws -> String? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a task title.") }
         busyLabel = "Filing task…"
@@ -6547,16 +6605,16 @@ public final class WorkbenchStore {
             return nil
         }
         guard let client = sender.client else { throw ToolrollClientError.refused("Not connected to Toolroll.") }
-        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey, preset: preset?.id)
+        let reply = try await client.fileTask(title: trimmed, project: project, body: body, planFirst: planFirst, key: key, canvasKey: canvasKey, preset: preset?.id, setup: setup?.setup)
         guard still(sender) != nil else { return reply.taskId }
         if canvasKey != nil && reply.taskId == nil {
             throw ToolrollClientError.refused("Task creation wasn’t confirmed. Check Tasks before retrying the pin.")
         }
         isNewTaskSheetOpen = false
         isComposingNewWork = false
-        notice = WorkbenchNotice(kind: .info, message: preset.map { "Started \($0.name)." } ?? reply.message)
+        notice = WorkbenchNotice(kind: .info, message: setup.map { [reply.message, $0.setup.receipt].compactMap { $0 }.joined(separator: " · ") } ?? (reply.leadProject != nil ? nil : preset.map { "Started \($0.name)." }) ?? reply.message)
         await refreshAll()
-        return reply.taskId
+        return reply.leadProject.map { Self.leadReceipt + $0 } ?? reply.taskId ?? reply.flowHref
     }
 
     func handOffTask(taskId: String, to person: String, from sender: Sender) async {
@@ -7867,6 +7925,16 @@ public final class WorkbenchStore {
         workDraftText = prompt
     }
 
+    static let leadReceipt = "lead:"
+
+    func openFiledLead(_ receipt: String) {
+        let path = String(receipt.dropFirst(Self.leadReceipt.count)), projects = projectsRead?.projects ?? []
+        if let project = projects.first(where: { $0.path == path }) {
+            selectedProject = projects.filter { $0.name == project.name }.count > 1 ? path : project.name
+        }
+        openLeadCanvas()
+    }
+
     public func openLeadCanvas() {
         openWorkHome()
         showLeadConversation = true
@@ -7976,7 +8044,22 @@ public final class WorkbenchStore {
         }
     }
 
+    #if DEBUG
+    func openCrewSample(on: Bool) {
+        let card = LeadChatCard(id: CrewSample.card, kind: "action", label: CrewSample.title, state: on ? "confirmed" : "pending",
+                                lines: CrewSample.lines, said: on ? "Crew chat is on." : nil,
+                                primary: on ? nil : LeadCardPrimary(kind: "confirm", label: "Turn on"), dismissable: !on, setup: CrewSample.setup)
+        leadChat = LeadChatResponse(messages: [
+            LeadMessage(id: 55, role: "operator", text: CrewSample.question, at: CrewSample.asked),
+            LeadMessage(id: 56, role: "assistant", text: CrewSample.answer, at: CrewSample.answered, cards: [card]),
+        ], session: 7)
+    }
+    #endif
+
     func confirmLeadProposal(_ card: LeadChatCard, from sender: Sender) async {
+        #if DEBUG
+        if activeProfile.isDemo, card.id == CrewSample.card { return openCrewSample(on: true) }
+        #endif
         guard let client = still(sender)?.client, !activeProfile.isDemo else { return }
         busyLabel = "\(card.primary?.label ?? "Confirming")…"
         defer { busyLabel = nil }
@@ -8033,6 +8116,7 @@ public final class WorkbenchStore {
     }
 
     public func openLeadLink(_ link: LeadChatLink) async {
+        if flowCardRef(href: link.href) != nil { await openFlowDecision(href: link.href); return }
         let destination = URLComponents(string: link.href)
         if destination?.fragment == "findings" || destination?.queryItems?.contains(where: { ["run", "result"].contains($0.name) }) == true {
             openInBrowser(path: link.href)
@@ -8261,21 +8345,23 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
-    func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil) -> Task<Void, Never>? {
+    func submitLeadDraft(_ draft: Binding<ComposerDraft>, text: String? = nil, project: String? = nil, setup: SendSetup? = nil, onSent: (() -> Void)? = nil) -> Task<Void, Never>? {
         let message = ComposerAttachmentStore.composeSubmission(text: text ?? draft.wrappedValue.text,
                                                                attachments: draft.wrappedValue.attachments).combinedMessage
         let target = leadDestination(message, project: project)
+        let setup = setup ?? draft.wrappedValue.retrySetup
         let destination = ["lead", activeProfile.origin, activeProfile.account, target.path, target.message]
         guard leadChat.canSend || activeProfile.isDemo,
-              let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0) else { return nil }
+              let sent = draft.wrappedValue.begin(destination: destination, leadSession: leadChat.session ?? 0, setup: setup) else { return nil }
         return Task { [sender] in
             guard self.client === sender.client else {
                 draft.wrappedValue.finish(sent, .failed("The connection changed. Check the conversation and retry."))
                 return
             }
             let outcome = await sendLeadMessage(target, attachments: sent.attachments,
-                                                homeRequestID: sent.key, draftSession: sent.leadSession, from: sender)
+                                                homeRequestID: sent.key, draftSession: sent.leadSession, setup: setup, from: sender)
             draft.wrappedValue.finish(sent, outcome)
+            if outcome == .sent, still(sender) != nil { onSent?() }
         }
     }
 
@@ -8292,16 +8378,18 @@ public final class WorkbenchStore {
     }
 
     private func sendLeadMessage(_ target: (path: String?, message: String), attachments: [ComposerAttachment],
-                                 homeRequestID: String?, draftSession: Int?, from sender: Sender) async -> SendOutcome {
+                                 homeRequestID: String?, draftSession: Int?, setup: SendSetup? = nil, from sender: Sender) async -> SendOutcome {
         let (scopedProjectPath, baseMessage) = target
         busyLabel = "Sending to Lead…"
         defer { busyLabel = nil }
 
         if activeProfile.isDemo {
             var msgs = leadChat.messages
-            let nextId = (msgs.last?.id ?? 0) + 1
-            msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now"))
-            msgs.append(LeadMessage(id: nextId + 1, role: "assistant", text: "Demo mode: start local Toolroll (`toolroll up`) or connect a remote workspace (`⌘⇧P`) to chat with your real central Lead.", at: "now"))
+            let nextId = (msgs.map(\.id).max() ?? 0) + 1
+            msgs.append(LeadMessage(id: nextId, role: "user", text: baseMessage, at: "now", setup: setup?.setup))
+            msgs.append(LeadMessage(id: nextId + 1, role: "assistant", text: "Demo mode: start local Toolroll (`toolroll up`) or connect a remote workspace (`⌘⇧P`) to chat with your real central Lead.", at: "now",
+                                    cards: setup?.setup.planning == "dynamic" ? [LeadChatCard(id: DemoProposal.id, kind: "action", label: DemoProposal.title,
+                                                                                              workflow: true, workflowDraft: DemoProposal().summary)] : []))
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
             return .sent
         }
@@ -8312,7 +8400,7 @@ public final class WorkbenchStore {
         let pendingId = startsAnswer ? nil : UUID().uuidString
         if startsAnswer {
             leadTurnStartedAt = Date()
-            chats.sendingLeadMessage = LeadMessage(id: (chats.leadChat.messages.map(\.id).max() ?? 0) + 1, role: "operator", text: baseMessage)
+            chats.sendingLeadMessage = LeadMessage(id: (chats.leadChat.messages.map(\.id).max() ?? 0) + 1, role: "operator", text: baseMessage, setup: setup?.setup)
         } else if let pendingId {
             chats.pendingWaitingLeadMessages.append(LeadPendingMessage(id: pendingId, text: baseMessage))
         }
@@ -8321,13 +8409,13 @@ public final class WorkbenchStore {
             if let pendingId { chats.pendingWaitingLeadMessages.removeAll { $0.id == pendingId } }
         }
         let outcome = await deliverLeadMessage(baseMessage, to: scopedProjectPath, attachments: attachments, from: sender,
-                                               homeRequestID: homeRequestID, draftSession: draftSession)
+                                               homeRequestID: homeRequestID, draftSession: draftSession, setup: setup)
         if outcome != .sent, startsAnswer, still(sender) != nil { leadTurnStartedAt = nil }
         return outcome
     }
 
     private func deliverLeadMessage(_ baseMessage: String, to scopedProjectPath: String?, attachments: [ComposerAttachment],
-                                    from sender: Sender, homeRequestID: String?, draftSession: Int?) async -> SendOutcome {
+                                    from sender: Sender, homeRequestID: String?, draftSession: Int?, setup: SendSetup?) async -> SendOutcome {
         guard let client = sender.client else { return .failed("Not connected to Toolroll.") }
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
@@ -8361,7 +8449,7 @@ public final class WorkbenchStore {
 
         do {
             _ = try await client.sendLeadMessage(
-                message: finalMessage,
+                message: finalMessage, setup: setup?.setup,
                 project: scopedProjectPath,
                 session: draftSession ?? sender.chats.leadChat.session,
                 images: imageUploads,
@@ -9476,6 +9564,7 @@ public final class WorkbenchStore {
         case .everything:
             await refreshAll()
         case .workList:
+            if leadChat.crew != nil { crewRefresh &+= 1 }
             liveWorkRead.request { [weak self] in
                 guard let self else { return }
                 let cutoff = Date.now
@@ -9501,6 +9590,7 @@ public final class WorkbenchStore {
         case .run(let runId):
             await pollLiveRunIncremental(runId: runId, includeDiff: true)
         case .leadChat:
+            if leadChat.crew != nil { crewRefresh &+= 1 }
             guard let client else { return }
             if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)), self.client === client {
                 leadChat = chat

@@ -24,6 +24,7 @@ import { captureRunLiveDetail, openStore, type Store } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
 import { canvasIdKey } from "./canvas.js";
 import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
+import { activePasskeyLease } from "./passkey-gate.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { createCompanionWork } from "./work.js";
 import { EngineWire, PairingPhone, PhoneSession } from "../../test/companion-phone.js";
@@ -60,7 +61,8 @@ let visibleRun: number;
 let hiddenRun: number;
 let sealedRun: number;
 let clockAt = T0.getTime();
-const clock = () => new Date(clockAt);
+let tick = 0;
+const clock = () => new Date(clockAt += tick);
 
 function startRun(id: string, repo: string, worktree: string, role: "builder" | "scout" = "builder"): number {
   store.createTask({ id, title: `Task ${id}`, ...(role === "scout" ? { deliverable: "report" } : {}) }, T0);
@@ -82,6 +84,7 @@ function startRun(id: string, repo: string, worktree: string, role: "builder" | 
 
 beforeEach(() => {
   clockAt = T0.getTime();
+  tick = 0;
   dir = realpathSync(mkdtempSync(join(tmpdir(), "so-p3a-comp-")));
   evidenceRoot = join(dir, "evidence");
   repoA = join(dir, "repo-a");
@@ -507,6 +510,26 @@ describe("Companion task.pause & task.resume + daemon dispatch", () => {
     await expect(reads.taskResult!(beaPrincipal, { task: "t-hid" })).rejects.toMatchObject({ code: "not_found" });
     await expect(reads.taskResult!(beaPrincipal, { task: "t-missing" })).rejects.toMatchObject({ code: "not_found" });
   });
+});
+
+test("changing a model twice keeps the phone's session open while time passes", async () => {
+  const actions = phoneActionsOf(server)!, phone = { ...beaPrincipal, deviceId: "alex-phone", accountName: "alex" };
+  savePendingDevice(store.handle, { ...phone, deviceName: "Phone", phoneStaticPub: Buffer.alloc(32, 7), deviceRelayPub: Buffer.alloc(32, 8),
+    devicePsk: Buffer.alloc(32, 9), accountGeneration: store.accountOf("alex")!.generation, createdAt: clock().toISOString() });
+  expect(activatePendingDevice(store, phone.deviceId, clock())).toBe("activated");
+  await enrollAndUnlock(actions, phone, simulatedPasskey(), derivePasskeyUserHandle(phone.workspaceId, "alex"), { coverage: 1 });
+  tick = 1;
+  const open = () => activePasskeyLease(store, phone.deviceId, "alex", clock())?.id;
+  const session = open();
+  expect(session).toBeTruthy();
+  for (const role of ["plan", "review"]) {
+    const { digest, catalog } = actions.agents!.read(phone, { project: "all" }) as { digest: string; catalog: { provider: string; options: { value: string }[] }[] };
+    const change = { project: "all", digest, role, provider: "claude", model: catalog.find(group => group.provider === "claude")!.options[0]!.value };
+    const { challenge } = await actions.approvalChallenge(phone, { verb: "policy", action: "models", ...change }) as { challenge: string };
+    actions.agents!.set(phone, { ...change, challenge, useFreshSession: true });
+    expect(store.phaseConfig("installation", role as "plan")).toMatchObject({ model: change.model });
+    expect(open()).toBe(session);
+  }
 });
 
 test("paired model settings use the console roles and exact single-use passkey, even while approvals are unlocked", async () => {

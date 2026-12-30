@@ -30,6 +30,9 @@ import { derivePasskeyUserHandle } from "./webauthn.js";
 import { decisionsFlow } from "../../test/flow-decisions.js";
 import { phoneTerminal } from "../../test/phone-terminal.js";
 import { TerminalConnection } from "./terminals.js";
+import { Crew } from "../crew/board.js";
+import { CrewPostInputSchema } from "../contracts/crew.js";
+import { crewSweep } from "../../test/crew.js";
 import { FrameType, TerminalTag, type CompanionFrame } from "./framing.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { ownerModeSetting, setOwnerMode } from "../owner-mode.js";
@@ -58,6 +61,20 @@ test("every phone method has a policy and unknown routes fail closed", () => {
     ["task.recover", { action: "route" }, "policy.models"], ["task.recover", { action: "place" }, "policy"],
     ["task.recover", { action: "resume" }, "policy"], ["task.recover", { action: "unlink" }, "policy"],
     ["chat.direct.send", { sendAnyway: true }, "policy.secret"], ["models.set.v1", {}, "policy.models"],
+    ["lead.pins.read", {}, "none"],
+    ["lead.pins.set", {}, "none"],
+    ["lead.pins.reorder", {}, "none"],
+    ["lead.crew.read", {}, "none"],
+    ["crew.board.list", {}, "none"],
+    ["crew.board.read", {}, "none"],
+    ["crew.board.thread", {}, "none"],
+    ["crew.board.spend", {}, "none"],
+    ["crew.board.configure", {}, "none"],
+    ["crew.board.post", {}, "none"],
+    ["crew.board.reply", {}, "none"],
+    ["crew.board.resolve", {}, "none"],
+    ["crew.board.redirect", {}, "none"],
+    ["crew.board.stop", {}, "none"],
     ["chat.stop", {}, "none"], ["task.stop", {}, "none"], ["task.decline", {}, "decline"],
   ] as const) expect(phoneAct(method, params), method).toBe(expected);
   expect(cardAct("hold", undefined)).toBe("control");
@@ -178,6 +195,44 @@ test("Ask every time refuses control aliases without a live proof", async () => 
   // Stop takes no passkey, even here and on a protected project.
   store.setApprovalRules(repo, { notRequester: false, protectProject: true, protectedPaths: [] }, "alex", clock());
   expect(await w.call(phone, "task.stop", { task: "control", run, idempotencyKey: KEY(9) })).toMatchObject({ stopping: true });
+});
+
+test.each([false, true])("a locked phone can stop and redirect follows task steering (protected %s)", async protectedWork => {
+  const phone = pairPhone("control"), handlers = actions(), key = simulatedPasskey(), w = work();
+  const { runId: run } = taskWithRun("control");
+  await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
+  store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 0, by: "alex", via: "phone", now: clock() }));
+  taskWithRun("other");
+  const { sweep } = crewSweep(store, repo, ["control", "other"], clock());
+  const { board } = await w.call(phone, "crew.board.configure", { sweep, enabled: true, idempotencyKey: KEY(2) }) as { board: number };
+  const steer = { task: "control", run, note: "Focus on search first." };
+  const claim = new Crew(store).post(board,{kind:"lane",lane:"control"},
+    CrewPostInputSchema.parse({kind:"claim",body:"Checking search",files:["src/search.ts"]}),"first",clock());
+  if (!claim.ok) throw Error(claim.reason);
+  store.setApprovalRules(repo, { notRequester: false, protectProject: protectedWork, protectedPaths: [] }, "alex", clock());
+  const base = await codeOf(() => w.call(phone, "task.steer", { ...steer, idempotencyKey: KEY(3) }));
+  expect(base).toBe(protectedWork ? "passkey_step_up_required" : "ok");
+  const changes = work();
+  const writes = [
+    ["configure",{enabled:true}], ["post",{kind:"finding",body:"Check empty results."}],
+    ["reply",{replyTo:claim.post.id,kind:"question",body:"Where?"}],
+    ["resolve",{post:claim.post.id,path:"src/search.ts",body:"Go ahead."}],
+  ] as const;
+  for (const [i,[act,fields]] of writes.entries()) {
+    const code = await codeOf(() => changes.call(phone,"crew.board."+act,{board,...fields,idempotencyKey:KEY(21+i)}));
+    expect.soft(code,act).toBe(base);
+  }
+  expect(await codeOf(() => w.call(phone, "crew.board.redirect", { ...steer, board, idempotencyKey: KEY(5) }))).toBe(base);
+  if (protectedWork) {
+    const method = "crew.board.redirect", body = JSON.stringify({ ...steer, board, idempotencyKey: KEY(6) }), salt = "s".repeat(32);
+    const digest = createHash("sha256").update([salt, method, body].join("\n")).digest("hex");
+    const { challenge } = await handlers.approvalChallenge(phone, { verb: "policy", action: "phone", digest }) as { challenge: string };
+    const assertion = assertionPayload(key, challenge, handle());
+    const redirect = (body: string) => w.call(phone, method, phoneParams(method, { phoneAct: { body, salt, challenge, assertion } }));
+    expect(await codeOf(() => redirect(body.replace("search", "storage")))).toBe("passkey_step_up_required");
+    expect(await redirect(body)).toMatchObject({ task: "control", run });
+  }
+  expect(await w.call(phone, "crew.board.stop", { board, task: "control", run, idempotencyKey: KEY(8) })).toMatchObject({ stopping: true });
 });
 
 test("session idle, absence, dropped link, explicit lock and hard deadlines never depend on polling", async () => {

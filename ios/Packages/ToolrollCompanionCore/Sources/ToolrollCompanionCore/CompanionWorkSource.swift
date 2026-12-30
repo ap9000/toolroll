@@ -1,3 +1,4 @@
+import enum ToolrollShared.HomeSample
 import struct ToolrollShared.TaskRecovery
 import Foundation
 import CryptoKit
@@ -279,7 +280,7 @@ extension LiveCompanionSource {
 
     public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult {
         let reply: TaskCreateResult = try await client.call("task.create", params: request)
-        guard [reply.task, reply.flowHref].contains(where: { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) else {
+        guard (reply.queued == true && (reply.message ?? 0) > 0 && reply.project == request.project) || [reply.task, reply.flowHref].contains(where: { $0?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }) else {
             throw CompanionRPCError(code: CompanionRPCError.invalidResponse, message: "Your Mac didn't confirm the task.")
         }
         return reply
@@ -410,7 +411,19 @@ extension DemoCompanionSource {
     }
 
     public func readLink(project: String, url: String) async throws -> LinkPreview { throw Self.demoCantWrite }
-    public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult { throw Self.demoCantWrite }
+    public func createTask(_ request: TaskCreateRequest) async throws -> TaskCreateResult {
+        #if DEBUG
+        if HomeSample.current == .leadTask, request.preset == nil, request.planning == nil {
+            var made = TaskCreateResult(task: nil, title: nil, planning: false, replayed: false)
+            (made.queued, made.message, made.project) = (true, 1, request.project)
+            return made
+        }
+        if HomeSample.current == .quiet, request.title == "Show live output for a running build", request.preset == nil {
+            return TaskCreateResult(task: CompanionDemoFixtures.runningTask, title: request.title, planning: request.planFirst, replayed: false)
+        }
+        #endif
+        throw Self.demoCantWrite
+    }
     public func reviseTask(_ request: TaskReviseRequest) async throws -> TaskReviseResult { throw Self.demoCantWrite }
 
     public func taskDiffFilePart(task: String, run: Int, file: Int, part: Int) async throws -> ResultDiffFilePart {
@@ -456,7 +469,10 @@ extension DemoCompanionSource {
     }
 
     public func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult {
-        ChatCardConfirmResult(card: request.card, ok: true, state: "confirmed", said: "Confirmed in demo.", task: nil, replayed: false)
+        #if DEBUG
+        await DemoChatBook.shared.confirm(request.card)
+        #endif
+        return ChatCardConfirmResult(card: request.card, ok: true, state: "confirmed", said: "Confirmed in demo.", task: nil, replayed: false)
     }
 
     public func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult {

@@ -10,6 +10,8 @@ struct FlowDecisionView: View {
     let read: FlowCardRead
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
+    @State private var reads = WorkflowStepReads()
+    @State private var finish: FinishSheetItem?
     @State private var sending: FlowDecisionChoice?
     @State private var problem: String?
     @State private var doneText: String?
@@ -17,30 +19,34 @@ struct FlowDecisionView: View {
 
     private var card: FlowCardRead.Card { read.card }
 
+    private var merges: [WorkflowSteps.Job] { reads.merges(card.progress) }
+
     var body: some View {
+        let merges = merges
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    header
-                    if let draft = card.draft, read.kind == .decide {
-                        section(draft.title.isEmpty ? "Draft" : draft.title, text: draft.text)
-                    } else if let output = card.outputs.last, !output.text.isEmpty {
-                        section(output.title.isEmpty ? "Latest step" : output.title, text: output.text)
-                    }
-                    if let choose = card.choose, !choose.summary.isEmpty, read.kind == .choose || read.kind == .reply {
-                        Text(choose.summary)
-                            .font(.subheadline)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            Group {
+                if read.kind == .none, merges.count == 1, let job = merges.first,
+                   let offer = job.finish, offer.step == "merge", let run = offer.run,
+                   appState.supportsChangeSessions || appState.isDemoMode {
+                    FinishSheet(appState: appState, request: .ship(task: job.id, runId: run, anyway: offer.anyway != nil),
+                                workflow: AnyView(timeline))
+                        .id([job.id, String(run), read.digest])
+                } else {
+                    ScrollView { timeline }.composerBar { dock }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .refreshable {
+                if let error = await appState.openFlowDecision(flow: read.flow.id, card: card.id) {
+                    problem = error
+                } else {
+                    reads = WorkflowStepReads()
+                }
+            }
+            .onChange(of: read.digest) { reads = WorkflowStepReads() }
+            .sheet(item: $finish, onDismiss: { merges.forEach { reads.reload($0.id) } }) { item in
+                FinishSheet(appState: appState, request: item.request)
             }
             .background(ToolrollTheme.paper)
-            .composerBar { dock }
             .phoneTitle(read.flow.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -56,8 +62,32 @@ struct FlowDecisionView: View {
             }
         }
         .themedSheetBackground()
-        .presentationDetents([.medium, .large])
+        .presentationDetents(card.progress == nil ? [.medium, .large] : [.large])
         .presentationDragIndicator(.visible)
+    }
+
+    private var timeline: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            header
+            if let progress = card.progress {
+                WorkflowSteps(progress, reads: reads, read: load, act: act)
+            }
+            if let draft = card.draft, read.kind == .decide {
+                section(draft.title.isEmpty ? "Draft" : draft.title, text: draft.text)
+            } else if let output = card.outputs.last, !output.text.isEmpty {
+                section(output.title.isEmpty ? "Latest step" : output.title, text: output.text)
+            }
+            if let choose = card.choose, !choose.summary.isEmpty, read.kind == .choose || read.kind == .reply {
+                Text(choose.summary)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var header: some View {
@@ -106,6 +136,15 @@ struct FlowDecisionView: View {
                     .foregroundStyle(ToolrollTheme.danger)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if appState.supportsChangeSessions || appState.isDemoMode {
+                ForEach(merges) { job in
+                    if let offer = job.finish, let run = offer.run, offer.step == "merge" {
+                        Button((offer.anyway == nil ? "Merge " : "Merge anyway ") + (offer.pr.map { "#\($0)" } ?? job.title)) {
+                            finish = FinishSheetItem(request: .ship(task: job.id, runId: run, anyway: offer.anyway != nil))
+                        }.buttonStyle(ThemeButtonStyle()).accessibilityIdentifier("step.merge." + job.id)
+                    }
+                }
+            }
             switch read.kind {
             case .decide:
                 noteField("Note for the workflow (optional)")
@@ -130,6 +169,8 @@ struct FlowDecisionView: View {
                 }
             case .reply:
                 replyRow(placeholder: "Your reply")
+            case .none where card.progress != nil:
+                EmptyView()
             case .elsewhere, .none:
                 Label(read.said ?? (read.kind == .none ? "Nothing on this card waits on you now." : "This step isn’t supported in this version of Toolroll."),
                       systemImage: read.kind == .none ? "checkmark.circle" : "info.circle")
@@ -176,6 +217,26 @@ struct FlowDecisionView: View {
                 .accessibilityLabel("Send reply")
             }
         }
+    }
+
+    private func load(_ id: String) async throws -> WorkflowSteps.Job {
+        guard appState.flowDecision == read else { throw CancellationError() }
+        let steps = try await appState.chatFetch(scope: appState.chatScope) { try await $0.taskSteps(task: id) }
+        guard steps.task.id == id, appState.flowDecision == read else { throw CancellationError() }
+        return .init(id: id, title: steps.task.title, state: steps.headline ?? steps.task.state,
+                     output: steps.cards?.filter { $0.state == .done || $0.state == .stuck || $0.state == .current }.map(\.sentence) ?? [], done: steps.task.state == "done",
+                     run: steps.liveRun, retry: steps.retry, finish: steps.movedToRoadmap == nil ? steps.finish : nil)
+    }
+
+    private func act(_ job: WorkflowSteps.Job) async throws -> String {
+        guard appState.flowDecision == read else { throw CancellationError() }
+        if let run = job.run {
+            _ = try await appState.stopTask(taskId: job.id, run: run)
+            return "Stop requested"
+        }
+        guard let retry = job.retry else { throw CancellationError() }
+        let ok = await appState.requeueTask(taskId: job.id, run: retry.run, digest: retry.digest, note: nil)
+        return appState.notice(for: job.id)?.text ?? (ok ? "Retry requested" : "Couldn’t retry this step.")
     }
 
     private func send(_ choice: FlowDecisionChoice) {

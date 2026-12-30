@@ -21,6 +21,7 @@ import { failingCheckOf, mergePullRequest, owePullRequest, pullRequestBlocker, p
 import { requestResultChanges } from "./result-actions.js";
 import { revisionSourceOf } from "./result-review.js";
 import { cardTaskArchived } from "./task-archive.js";
+import { ciSource } from "./task-source.js";
 import type { FlowCardRow, FlowRow, Store } from "./store.js";
 
 export type PullRequestIo = { gh: Runner; evidenceRoot?: string };
@@ -54,7 +55,7 @@ export async function pullRequestStep(store: Store, flow: FlowRow, definition: F
     return true;
   });
   const passed = (said: string, output: string): boolean => unlessHeld(() => {
-    store.updateFlowCard(card.id, { outputs: { ...card.outputs, [stage.id]: output }, waiting: null }, now);
+    store.updateFlowCard(card.id, { outputs: { ...card.outputs, [stage.id]: output }, waiting: null, words: "own" }, now);
     if (stage.next === null) return waiting(`${said} Move the card on when you're ready.`);
     return store.moveFlowCard(card.id, { to: stage.next, outcome: "ok", actor: "flow", historyNote: said, expectEntry: card.entry }, now);
   });
@@ -124,6 +125,7 @@ export async function pullRequestStep(store: Store, flow: FlowRow, definition: F
       const revised = runTask === null ? null : requestResultChanges(store, io.evidenceRoot, {
         run: runId, source: revisionSourceOf(store.getScope(runTask)?.digest ?? null), actor: "toolroll", repos: [flow.repo], batch: "",
         note: found?.note ?? said, path: "", line: "", allowMode: true, origin: "flow",
+        noteSource: ciSource(publication.prNumber, publication.prUrl), card: { flow: flow.id, card: card.id, entry: card.entry },
         request: createHash("sha256").update(`flow-ci ${card.id} ${card.entry} ${publication.id}`).digest("hex").slice(0, 32),
       }, now);
       if (revised?.ok === true) revision = revised.id;

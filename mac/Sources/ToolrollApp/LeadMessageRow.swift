@@ -4,6 +4,7 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.LeadTaskMention
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.LeadSetup
 import enum ToolrollShared.RelativeTime
 
 private struct LocalImageGallerySelection: Identifiable {
@@ -324,6 +325,7 @@ struct LeadMessageRow: View {
 
     @State private var previewGallery: LocalImageGallerySelection? = nil
     @State private var detailsOpen = false
+    @State private var openedTerms: Set<Int> = []
 
     private static let clock: DateFormatter = {
         let formatter = DateFormatter()
@@ -413,21 +415,26 @@ struct LeadMessageRow: View {
     @ViewBuilder private var content: some View {
         if message.isOperator {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
-            LeadOperatorBubble(
-                text: parsed.body,
-                attachments: parsed.attachments,
-                wide: wide,
-                delivery: delivery,
-                canTakeBack: canTakeBack,
-                takeBackSecondsLeft: takeBackSecondsLeft,
-                isTakingBack: isTakingBack,
-                onTakeBack: onTakeBack
-            ) { imgs, idx in
-                previewGallery = LocalImageGallerySelection(images: imgs, initialIndex: idx)
-            }
-            .sheet(item: $previewGallery) { gallery in
-                LocalAttachmentLightbox(images: gallery.images, initialIndex: gallery.initialIndex)
-                    .dismissSheetOnOutsideClick()
+            VStack(alignment: .trailing, spacing: 4) {
+                if let receipt = message.setup?.receipt {
+                    Text(receipt).font(.footnote).foregroundStyle(ToolrollPalette.muted)
+                }
+                LeadOperatorBubble(
+                    text: parsed.body,
+                    attachments: parsed.attachments,
+                    wide: wide,
+                    delivery: delivery,
+                    canTakeBack: canTakeBack,
+                    takeBackSecondsLeft: takeBackSecondsLeft,
+                    isTakingBack: isTakingBack,
+                    onTakeBack: onTakeBack
+                ) { imgs, idx in
+                    previewGallery = LocalImageGallerySelection(images: imgs, initialIndex: idx)
+                }
+                .sheet(item: $previewGallery) { gallery in
+                    LocalAttachmentLightbox(images: gallery.images, initialIndex: gallery.initialIndex)
+                        .dismissSheetOnOutsideClick()
+                }
             }
         } else if let work = message.work {
             VStack(alignment: .leading, spacing: 8) {
@@ -508,6 +515,9 @@ struct LeadMessageRow: View {
             return true
         }
 
+        let terms = LeadSetup.terms(Array(details), title: card.label, setup: card.setup)
+        let opened = openedTerms.contains(card.id)
+
         return VStack(alignment: .leading, spacing: 8) {
             if isApprovalPending { LeadNeedHeading() }
             HStack(spacing: 7) {
@@ -529,7 +539,7 @@ struct LeadMessageRow: View {
 
             if !details.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    ForEach(Array(details.enumerated()), id: \.offset) { idx, line in
+                    ForEach(Array((opened ? terms.shown + terms.more : terms.shown).enumerated()), id: \.offset) { idx, line in
                         Text(line)
                             .font(.system(size: idx == 0 ? 13 : 12, weight: idx == 0 ? .medium : .regular))
                             .foregroundStyle(idx == 0 ? ToolrollPalette.ink : ToolrollPalette.muted)
@@ -577,6 +587,21 @@ struct LeadMessageRow: View {
                             onDismissProposal?(card)
                         } label: {
                             Text("Dismiss")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(ToolrollPalette.muted)
+                                .padding(.horizontal, 9)
+                                .frame(height: 26)
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
+                    }
+
+                    if !terms.more.isEmpty {
+                        Button {
+                            if opened { openedTerms.remove(card.id) } else { openedTerms.insert(card.id) }
+                        } label: {
+                            Text(opened ? "Hide details" : "Show details")
                                 .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.muted)
                                 .padding(.horizontal, 9)

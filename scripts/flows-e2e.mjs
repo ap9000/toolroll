@@ -38,7 +38,7 @@ import { checkedEnv, flag, keyedHeaders, kitSave, groupList, mailSink, option, R
  * those are real-model, and how many scripted ones every group shares (checked at the end of every run). */
 const GROUPS = {
   build: { journeys: 4, real: 3, shared: 1, about: "The lead saves a script and draws a flow from plain words, and a card goes all the way through a real build" },
-  lead: { journeys: 5, real: 2, shared: 1, about: "The lead draws a sorting flow and a reply-and-approve flow from plain words" },
+  lead: { journeys: 6, real: 2, shared: 1, about: "A drafted workflow is read to its end and approved, and The lead draws a sorting flow and a reply-and-approve flow from plain words" },
   steps: { journeys: 10, real: 1, shared: 1, about: "Weekly upkeep is made from its page, A workflow is edited as blocks, the next step is said, steps are added, copied, moved, deleted and brought back, Jev sorts through OpenRouter, a Draft step writes with the lead's agent, web request, email and tool steps reach outside, and a workflow carries on after Toolroll is killed in the middle of it" },
   triggers: { journeys: 10, real: 1, shared: 1, about: "A failing script and Insights, a script that waits for browser use until a person allows it, then a public form, a webhook, GitHub, a schedule, mentions, and the lead on where flows break" },
 };
@@ -174,6 +174,71 @@ await journey("lead", SCRIPTED, draftJourney, ["Sign in and turn the lead chat o
       if (saved.length !== 1) throw Error("Expected one workflow");
       await propose("Start " + name, { operation: "add_card", flow: saved[0].id, title: "Order 52" }, "Start", "Order 52");
       if (rows("SELECT id FROM flow_card WHERE flow = " + saved[0].id + " AND title='Order 52'").length !== 1) throw Error("Expected one run");
+    }
+  } finally { await page.setViewportSize(original); }
+});
+
+await journey("lead", SCRIPTED, "Read a drafted workflow to its end before approving it", [draftJourney], async () => {
+  const always = "Written by the Lead. It may include text from outside Toolroll.";
+  const { openStore } = await import("../dist/store.js");
+  const fixture = openStore(w.db);
+  try {
+    const now = new Date(), task = "issue-7";
+    fixture.createTask({ id: task, title: "Totals are off by a cent" }, now);
+    fixture.placeTask(fixture.lookupRef(task).id, repo, {}, now);
+    fixture.recordTaskSource(task, { flow: 0, card: 0, entry: 0 }, JSON.stringify({ label: "Issue #7 on acme/shop", verified: "github-import",
+      external: { id: "acme/shop#7", url: "https://github.com/acme/shop/issues/7" }, receipt: null }), now);
+  } finally { fixture.close(); }
+  const caps = { steps: 8, parallel: 1, items: 1, rounds: 1, runs: 8, spendMicrousd: 4_000_000, minutes: 45 };
+  const step = (id, title, prompt) => ({ kind: "task", id, title, agent: w.agentProvider, model: w.agentModel, prompt });
+  // One tool call holds up to 8 KB, and one page of a review 6 KB: the long draft fits the first and not the second.
+  const drafts = {
+    short: [step("fix", "Repair the total", "Round each line once, then add the lines.")],
+    long: Array.from({ length: 7 }, (_, i) => step("part-" + (i + 1), "Check part " + (i + 1), `Part ${i + 1} starts here. ` + "Compare the saved total with the receipt. ".repeat(19) + `Part ${i + 1} ends here.`)),
+  };
+  const original = page.viewportSize();
+  try {
+    for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) for (const [name, steps] of Object.entries(drafts)) {
+      await page.setViewportSize(size);
+      const title = `Fix totals ${name} ${size.width}`;
+      const prompt = `Draft a dynamic workflow for task issue-7, ${name} ${size.width}.`;
+      script({ role: "lead", when: [new RegExp("^Draft a dynamic workflow for task issue-7, " + name + " " + size.width)], answer: { steps: [
+        { text: "", calls: [{ name: "orchestrate_workflow", arguments: { repo: "r1", title, goal: "Make every total match its receipt.", reason: "Totals are rounded in one place.", draft: { preset: "bug-fix", caps, steps } } }] },
+        { text: "Review the steps before continuing.", calls: [] },
+      ] } });
+      const { reply } = await askLead(prompt);
+      // On the card, before anything is opened.
+      const issue = "From “Issue #7 on acme/shop”";
+      await reply.getByText(always, { exact: true }).waitFor();
+      await reply.getByText(issue, { exact: false }).waitFor();
+      await shot(`workflow-draft-${name}-card-${size.width}`);
+      const requests = [];
+      const seen = request => { if (request.url().endsWith("/engine/workflows")) requests.push(request); };
+      page.on("request", seen);
+      await reply.locator("[data-workflow]").click();
+      const review = page.locator("[data-workflow-picker]");
+      const approve = review.getByRole("button", { name: "Approve", exact: true });
+      await approve.waitFor();
+      page.off("request", seen);
+      if (name === "long" ? requests.length < 2 : requests.length !== 1) throw Error(`The ${name} draft came in ${requests.length} pages`);
+      if (!await approve.isEnabled()) throw Error("Approve is off");
+      if (await review.getByText("Demo only").count()) throw Error("A real draft says Demo only");
+      const terms = await review.locator(".wf-terms").innerText();
+      for (const one of steps) if (!terms.includes(one.prompt.replace(/ $/, ""))) throw Error(`“${one.title}” is cut short`);
+      for (const words of [always, issue]) {
+        const line = review.locator("[data-outside]").filter({ hasText: words });
+        await line.waitFor();
+        if (await line.evaluate(el => el.closest("details") !== null)) throw Error("Who wrote it is behind a fold");
+      }
+      if (await review.evaluate(el => [el, ...el.querySelectorAll("*")].some(one => one.scrollWidth > one.clientWidth + 1 && getComputedStyle(one).display !== "inline"))) throw Error("The review overflows");
+      await workflowShots("draft-" + name, size);
+      await review.getByText("Ask you to accept the result.", { exact: true }).scrollIntoViewIfNeeded();
+      await workflowShots("draft-" + name + "-end", size);
+      await approve.click();
+      await reply.locator('[data-card-state="confirmed"]').waitFor();
+      await review.getByRole("button", { name: "Done", exact: true }).click();
+      await review.waitFor({ state: "hidden" });
+      if (rows("SELECT id FROM flow WHERE name = '" + title + "'").length !== 1) throw Error("Expected one workflow");
     }
   } finally { await page.setViewportSize(original); }
 });

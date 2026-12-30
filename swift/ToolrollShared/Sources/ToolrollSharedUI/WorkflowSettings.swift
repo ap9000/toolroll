@@ -417,11 +417,14 @@ struct WorkflowSetting: View {
         let text = current?.text ?? ""
         let unset = index < 0 ? [(-1, text.isEmpty ? field.empty ?? "Choose" : text)] : []
         return menu(field.label, selection: Binding(get: { index }, set: { choice in
-            guard options.indices.contains(choice) else { return }
-            var updated = item
-            updated.patch(options[choice].set)
-            value[String(prefix.dropLast())] = updated
+            if options.indices.contains(choice) { choose(options[choice]) }
         }), unset + options.indices.map { ($0, options[$0].label) })
+    }
+
+    func choose(_ option: WorkflowEdit.Field.Option) {
+        var updated = item
+        updated.patch(option.set)
+        value[String(prefix.dropLast())] = updated
     }
 
     private func destination(_ key: String, label: String, empty: String?) -> some View {

@@ -17,6 +17,7 @@ import { flowPersonOf } from "./flow-send.js";
 import { fillFlowText } from "./flows.js";
 import { briefMarkdown, type SkillWords } from "./skill-step-write.js";
 import type { FlowCardRow, FlowRow, Store } from "./store.js";
+import { decidingAuthority } from "./flow-approved.js";
 
 /** Reserved key in `flow_card.outputs` for the open step: never shown as a step's output. */
 const SKILL_SESSION_KEY = "__skill_session";
@@ -110,7 +111,8 @@ export function applySkillStepAction(store: Store, flow: FlowRow, definition: Fl
       session.status = "handed-off";
       const outputs = withStageHandoff(card.outputs, stage.id, handoff);
       delete outputs[SKILL_SESSION_KEY];
-      store.updateFlowCard(card.id, { outputs, waiting: stage.next === null ? "Finished here. Move the card on when you're ready." : null }, now);
+      // The words come from the card (Claude writes them with no tools) and from the person's own answers.
+      store.updateFlowCard(card.id, { outputs, ...(decidingAuthority() === "person" ? { words: "own" as const } : {}), waiting: stage.next === null ? "Finished here. Move the card on when you're ready." : null }, now);
       if (stage.next !== null && !store.moveFlowCard(card.id, { to: stage.next, outcome: "ok", actor, expectEntry: card.entry, historyNote: note }, now)) throw new SkillStepError("stale", STALE);
       store.recordAction({ at: now.toISOString(), actor, repo: flow.repo, taskId: card.primaryTask, runId: null, action: "flow answers", outcome: "answered", source: "request", detail: `${flow.name} · card ${card.id} · ${stage.title}: ${note}` });
       return { session, nextSession: null, movedTo: stage.next };

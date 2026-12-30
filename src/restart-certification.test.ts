@@ -7,7 +7,7 @@
  * force what it cannot prove, and never reboots anything.
  */
 
-import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test } from "vitest";
 import type { ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
@@ -24,8 +24,6 @@ import { assertNoSecret, recordRestartBaseline as recordBaseline, RESTART_LIMITS
 import { runOperate, EXIT } from "./operate.js";
 // `tick` loads this whole graph before its first step: loaded here with the rest, never on one test's clock.
 import "./operate-services.js";
-import { OwnEngine } from "./engine-launch.js";
-import { setActiveGitEngineClient } from "./teardown-git.js";
 import { run as exec } from "./exec.js";
 import type { Runner } from "./builder.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
@@ -39,6 +37,7 @@ import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
 import { AGENT_SAID, concludeDone, OK as TICK_OK, registerRunner } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { fakePid } from "../test/fake-pid.js";
+import { useOwnEngine } from "../test/own-engine.js";
 
 const BOOT_A = "4cdea6bb-1ac8-4e7c-bfcf-646f89b8a8a7";
 const BOOT_B = "9b1d0e2f-3a4b-4c5d-8e6f-a1b2c3d4e5f6";
@@ -263,23 +262,8 @@ describe("worker restart auto-resume on no-budget tasks", () => {
   let pool: string;
   let lines: string[] = [];
 
-  // A worker's own engine answers its git guards' checks (operate.ts startEngineDispatch). Without one, every git
-  // command starts three or more one-shot check processes: hundreds a build, seconds on a busy computer. This one's
-  // database is its own, so it takes no part in the ticks themselves.
-  let engine: OwnEngine;
-  let engineDir: string;
-  beforeAll(async () => {
-    engineDir = realpathSync(mkdtempSync(join(tmpdir(), "so-restart-engine-")));
-    const dbPath = join(engineDir, "engine.db");
-    openStore(dbPath).close();
-    engine = await OwnEngine.start({ dbPath, stateDir: engineDir, disableCheckpointer: true });
-    setActiveGitEngineClient(engine);
-  });
-  afterAll(async () => {
-    setActiveGitEngineClient(null);
-    await engine?.stop();
-    rmSync(engineDir, { recursive: true, force: true });
-  });
+  // A worker's own engine answers its git guards' checks.
+  useOwnEngine();
 
   /** Every process started off this thread's loop while `work` ran, as its command line. */
   async function processesDuring(work: () => Promise<void>): Promise<string[]> {

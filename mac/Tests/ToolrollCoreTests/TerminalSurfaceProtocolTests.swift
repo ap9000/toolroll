@@ -1616,6 +1616,15 @@ struct GhosttyTerminalSurfaceProtocolTests {
         #expect(inputs.count == 3)
     }
 
+    private func waitForGridToMatchReportedSize(_ surface: GhosttySurface) throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        func cursorRowIsVisible() -> Bool { surface.plainText().hasSuffix("history\n") }
+        while !cursorRowIsVisible(), ContinuousClock.now < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        }
+        try #require(cursorRowIsVisible(), "\(surface.plainText())")
+    }
+
     private func configurationAndLifecycle() throws {
         _ = NSApplication.shared
         #expect(makeTerminalSurface(engine: .swiftTerm) is SwiftTermSurface)
@@ -1626,6 +1635,7 @@ struct GhosttyTerminalSurfaceProtocolTests {
         let session = try #require(surface.session)
         surface.feed(Data(String(repeating: "history\r\n", count: 100).utf8))
         try #require(session.waitForPendingOutput())
+        try waitForGridToMatchReportedSize(surface)
         surface.showFindBar()
         #expect(view.performBindingAction("search:history"))
         #expect(view.performBindingAction("end_search"))

@@ -18,6 +18,7 @@ import { checkPublishing, followPullRequests, pullRequestViewOf, savePublishing 
 import { FLOW_TEMPLATES, flowFromSteps, flowTerms, validateFlowDefinition, type FlowDefinition } from "./flows.js";
 import { decideFlowCard } from "./flow-engine.js";
 import { runFlowSteps, type StepIo } from "./flow-steps.js";
+import { originOf } from "./task-source.js";
 import type { Runner } from "./backend.js";
 
 const T0 = new Date("2026-09-30T09:00:00.000Z");
@@ -195,6 +196,9 @@ describe("the Pull request zone", () => {
     expect(after.task).not.toBeNull();
     expect(after.task).not.toBe("fix-total");
     expect(store.revisionSourceOf(store.lookupRef(after.task!)!.id)).not.toBeNull();
+    // What CI printed is outside text: the revision says so, and no saved setting approves it.
+    expect(originOf(store, after.task!, () => true)?.source).toMatchObject({ label: "CI on PR #12", proved: "read from GitHub" });
+    expect(store.sealScopeApproval(after.task!, "alex", at(9), {}, { kind: "mode", modeDigest: "d" })).toBe(false);
     expect(store.listNotifications("all").some(one => one.subject === "Issues to PRs: Pull request didn't pass for “Checkout total is wrong”")).toBe(true);
   });
 

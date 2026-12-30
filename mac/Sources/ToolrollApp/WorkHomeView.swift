@@ -1,8 +1,12 @@
 import AppKit
+import struct ToolrollShared.HomePriority
+import struct ToolrollShared.LiveShelfModel
+import struct ToolrollShared.StepFinish
 import SwiftUI
 import ToolrollCore
 import struct ToolrollRoadmapUI.ResultProofLine
 import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.SendSetup
 import ToolrollSharedUI
 import struct ToolrollShared.ForYou
 import struct ToolrollShared.HomeDecision
@@ -52,24 +56,31 @@ struct LocalSignInStrip: View {
 struct WorkHomeView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: WorkbenchStore
+    @State private var showingPages = false
     @State private var isComposerDropTargeted = false
     @FocusState private var quickPromptFocused: Bool
     @State private var deck: [DecideCard] = []
     @State private var deckClient: ObjectIdentifier?
     @State private var demoDeck = false
-    @State private var focusedCard: String?
-    @State private var reviewDetails: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)?
+    @State private var interacting = false
+    @State private var editing = false
+    @State private var workflows = TaskWorkflowSelection()
+    @State private var receipt: String?
+    private var workflowProject: String? { store.resolvedProjectPath(for: activeProject) ?? activeProject }
+    private var agents: [LiveShelfModel.Lane] { MacLiveShelf(store: store).model.agents }
+    @State private var reviews: [String: (key: [String], steps: StepCardsResponse, diff: ResultDiffResponse?, figure: HomeFigure?)] = [:]
 
     private enum ComposerGear: String {
         case lead
         case chat
-        case task
+        case task, workflow
     }
 
     private var currentGear: ComposerGear {
         switch store.preferredOrchestrationMode {
         case "chat": return .chat
         case "task": return .task
+        case "workflow": return .workflow
         default: return .lead
         }
     }
@@ -83,14 +94,13 @@ struct WorkHomeView: View {
     }
     private var hasActiveWork: Bool { !running.isEmpty || !queued.isEmpty || !activeChats.isEmpty }
     private var asks: [NeedRow] { store.otherAsks + store.turboNeeds }
-    private var others: [WorkRow] { store.forYou == nil ? waiting : store.otherWaitingRows }
     private var needsTotal: Int { store.forYou == nil ? waiting.count + asks.count : store.needsCount }
-    private enum NeedItem: Identifiable {
+    private enum NeedItem: Identifiable, Equatable {
         case task(WorkRow), ask(NeedRow)
         var id: String { switch self { case .task(let row): "task:\(row.id)"; case .ask(let need): "ask:\(need.id)" } }
         var at: String? { switch self { case .task(let row): row.need?.at; case .ask(let need): need.at } }
     }
-    private var needItems: [NeedItem] { store.needsOrder.sorted(others.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
+    private var needItems: [NeedItem] { store.needsOrder.sorted(store.needsRows.map(NeedItem.task) + asks.map(NeedItem.ask)) { $0.at } }
     private var activeProject: String? {
         store.activeProject ?? store.selectedProject ?? store.allProjects.first
     }
@@ -154,7 +164,6 @@ struct WorkHomeView: View {
                 store.workDraftText = store.workDraftText.isEmpty ? pending : "\(store.workDraftText)\n\(pending)"
                 store.pendingComposerDraft = nil
             }
-            quickPromptFocused = true
             Task { await store.refreshLeadChat() }
         }
         .onChange(of: store.pendingComposerDraft) { _, pending in
@@ -218,7 +227,22 @@ struct WorkHomeView: View {
                     }
                 }
             }
-            if currentGear == .lead || store.showLeadConversation { MacLiveShelf(store: store).equatable() }
+            if store.showLeadConversation { MacLiveShelf(store: store).equatable() }
+            else {
+                HomeAgents(agents, send: agentAction)
+                    .id(store.accountMark)
+                    .onAppear { store.mountedShelves += 1 }
+                    .onDisappear { store.mountedShelves = max(0, store.mountedShelves - 1) }
+                if let receipt {
+                    let filed = receipt.hasPrefix(WorkbenchStore.leadReceipt)
+                    Button(receipt.isEmpty || filed ? "Sent · Open Lead" : "Started · Open thread") {
+                        if receipt.isEmpty { store.openLeadCanvas() }
+                        else if filed { store.openFiledLead(receipt) }
+                        else if flowCardRef(href: receipt) != nil { Task { await store.openFlowDecision(href: receipt) } }
+                        else { Task { await store.selectTask(receipt) } }
+                    }.buttonStyle(.link).accessibilityIdentifier("home.receipt")
+                }
+            }
             unifiedComposer
         }
         .padding(.horizontal, 24)
@@ -229,37 +253,43 @@ struct WorkHomeView: View {
 
     private var homeCanvas: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: 22) {
-                HStack(alignment: .top) {
-                    if needsTotal > 0 {
-                        HStack(spacing: 6) {
-                            Text("Needs you")
-                            Text("\(needsTotal)")
-                                .monospacedDigit()
-                                .foregroundStyle(.tertiary)
+            LazyVStack(alignment: .leading, spacing: DesignTokens.spaceMd) {
+                HStack(spacing: DesignTokens.spaceSm) {
+                    Text("For you").font(DesignTokens.typeLargeTitle).fixedSize().accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    projectSelectorMenu.frame(maxWidth: 160)
+                    HomeCrewTitleSlot(count: needsTotal) { store.openLeadCanvas() }
+                    Button {
+                        if store.resolvedProjectPath(for: activeProject) != nil { showingPages = true }
+                        else { store.openCanvas(for: activeProject) }
+                    } label: {
+                        Image(systemName: "doc.on.doc").frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
+                    }
+                    .accessibilityLabel("Pages").help("Pages")
+                    .sheet(isPresented: $showingPages) {
+                        if let repo = store.resolvedProjectPath(for: activeProject) {
+                            CanvasPageLibrary(store: store, repo: repo).id(repo)
                         }
-                        .font(.headline)
-                        .accessibilityElement(children: .combine)
-                        .accessibilityAddTraits(.isHeader)
                     }
-                    Spacer()
-                    if store.forYou == nil, needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
-                    if needsTotal > 0, store.decideController.isEnabled {
-                        Button { store.openDecideDeck() } label: {
-                            Image(systemName: "rectangle.stack").frame(width: 32, height: 32)
+                    Menu {
+                        if needsTotal > 1 { NeedsOrderMenu(order: $store.needsOrder) }
+                        if needsTotal > 0, store.decideController.isEnabled {
+                            Button("Open Decide deck") { store.openDecideDeck() }
                         }
-                        .buttonStyle(.plain)
-                        .background(ToolrollPalette.paper, in: Circle())
-                        .accessibilityLabel("Open Decide deck").help("Open Decide deck")
+                        Button("Lead conversation") { store.openLeadCanvas() }
+                        Button("New task") {
+                            store.chats.newTask.prefill = \.home
+                            store.isNewTaskSheetOpen = true
+                        }
+                        composerMenuItems
+                    } label: {
+                        Image(systemName: "ellipsis").frame(width: DesignTokens.targetDesktop, height: DesignTokens.targetDesktop)
                     }
-                    Button { store.openLeadCanvas() } label: {
-                        Image(systemName: "bubble.left.and.bubble.right").frame(width: 32, height: 32)
-                    }
-                    .buttonStyle(.plain)
-                    .background(ToolrollPalette.paper, in: Circle())
-                    .help("Open lead conversation")
-                    .accessibilityLabel("Lead conversation")
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("More").help("More")
                 }
+                .buttonStyle(.plain)
+                if store.client != nil || store.activeProfile.isDemo || !needItems.isEmpty { needsAttentionSection }
                 if store.leadChat.pendingProposals > 0 || store.leadChat.busy {
                     Button { store.openLeadCanvas() } label: {
                         HStack {
@@ -273,7 +303,6 @@ struct WorkHomeView: View {
                     }
                     .buttonStyle(.plain)
                 }
-                if let forYou = store.forYou { upFirst(forYou) } else if needsTotal > 0 { needsAttentionSection }
                 if store.allProjects.isEmpty && !store.unconnectedGitRepos.isEmpty {
                     discoveredReposHomeCard
                 }
@@ -289,9 +318,10 @@ struct WorkHomeView: View {
                         .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
                     }
                 }
-                if needsTotal == 0 && !hasActiveWork
-                    && store.leadChat.pendingProposals == 0 && store.notice == nil && (store.client != nil || store.activeProfile.isDemo) {
-                    Text("Nothing waiting on you").foregroundStyle(ToolrollPalette.muted)
+                if !store.settledRows.isEmpty {
+                    DisclosureGroup("Done", isExpanded: $store.isSettledExpanded) {
+                        ForEach(store.settledRows) { row in taskRow(row) }
+                    }
                 }
                 ScrollView(.horizontal) {
                     compactQuotaBar
@@ -304,7 +334,14 @@ struct WorkHomeView: View {
             .frame(maxWidth: 848, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { composerDock }
+        .background(DesignTokens.surfaceField)
+        .homeTracking($interacting)
+        .onReceive(NotificationCenter.default.publisher(for: NSText.didBeginEditingNotification)) { _ in editing = true }
+        .onReceive(NotificationCenter.default.publisher(for: NSText.didEndEditingNotification)) { _ in editing = false }
+        .onChange(of: store.accountMark) { receipt = nil; workflows = TaskWorkflowSelection() }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            composerDock.background(DesignTokens.surfaceField)
+        }
     }
 
     private var working: some View {
@@ -448,8 +485,12 @@ struct WorkHomeView: View {
                 )
             }
 
-            if currentGear == .lead { LeadComposerControls(store: store) }
+            if currentGear == .lead, store.showLeadConversation { LeadComposerControls(store: store) }
             VoiceListeningPill(controller: VoiceDictationController.shared)
+            if currentGear == .workflow, let project = workflowProject {
+                TaskWorkflowField(workflows, project: project, source: store.taskSource, customize: nil)
+                    .task(id: project) { await workflows.load(store.taskSource, project: project) }
+            }
 
             if currentGear != .lead || store.leadChat.canSend || store.activeProfile.isDemo, let problem = store.workDraft.problem {
                 Text(verbatim: problem)
@@ -471,7 +512,7 @@ struct WorkHomeView: View {
                 }
 
                 TextField(
-                    "Plan, ask, build…",
+                    currentGear == .lead ? "Ask the Lead…" : "Describe the task…",
                     text: $store.workDraftText,
                     axis: .vertical
                 )
@@ -480,21 +521,13 @@ struct WorkHomeView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .lineLimit(1...4)
                 .focused($quickPromptFocused)
+                .accessibilityIdentifier("work.prompt")
                 .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
                 .onSubmit { submitQuickPrompt() }
                 .frame(minWidth: 120, minHeight: 28)
                 .padding(.vertical, 3)
 
-                ViewThatFits(in: .horizontal) {
-                    composerSettings
-                    HStack(spacing: 6) {
-                        projectSelectorMenu.frame(maxWidth: 110)
-                        gearSwitch
-                    }
-                    gearSwitch
-                }
-                .fixedSize(horizontal: true, vertical: false)
-
+                if store.showLeadConversation { composerSettings }
                 if store.workDraft.isSending { working }
 
                 VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
@@ -516,7 +549,8 @@ struct WorkHomeView: View {
                     .disabled(!store.leadCanStop)
                 }
 
-                let sendDisabled = store.workDraft.isEmpty || store.workDraft.isSending
+                let sendDisabled = (currentGear == .workflow && (!workflows.ready(workflowProject) || workflows.preset == nil))
+                    || store.workDraft.isEmpty || store.workDraft.isSending
                     || (currentGear == .lead && !store.leadChat.canSend && !store.activeProfile.isDemo)
                 Button { submitQuickPrompt() } label: {
                     Image(systemName: "arrow.up").font(.system(size: 12.5, weight: .bold))
@@ -525,14 +559,28 @@ struct WorkHomeView: View {
                         .background(sendDisabled ? ToolrollPalette.raised : ToolrollPalette.tint, in: Circle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("home.send")
                 .accessibilityLabel(submitLabel)
                 .help(submitLabel)
+                .sendSetupMenu(currentGear == .chat ? nil : { submitQuickPrompt(setup: $0) })
                 .disabled(sendDisabled)
+            }
+            if !store.showLeadConversation {
+                HStack {
+                    HomeModes($store.preferredOrchestrationMode)
+                    if currentGear == .task { planFirstToggle }
+                    if currentGear == .chat { ChatModelMenu(store: store); chatEffortMenu }
+                    Spacer(minLength: 0)
+                    if currentGear == .lead, store.modelsRead.canChange {
+                        let scope = store.activeProfile.isDemo ? "installation" : (store.resolvedProjectPath(for: store.selectedProject) ?? "installation")
+                        MacLeadModel(store: store, scope: scope, onDemand: true).equatable().id(scope).id(store.accountMark)
+                    }
+                }
             }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
+        .background(store.showLeadConversation ? ToolrollPalette.field : ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: store.workDraftAttachments.isEmpty ? DesignTokens.radiusComposer : DesignTokens.radiusXl, style: .continuous))
         .overlay {
             if isComposerDropTargeted {
                 RoundedRectangle(cornerRadius: DesignTokens.radiusComposer, style: .continuous)
@@ -576,32 +624,33 @@ struct WorkHomeView: View {
             return "Ask \(store.leadChat.leadName)"
         case .chat:
             return "Chat"
+        case .workflow: return "Start workflow"
         case .task:
             return store.workDraftPlanFirst ? "Plan" : "Build"
         }
     }
 
-    private var gearSwitch: some View {
-        Menu {
-            Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
-            Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
-            Button("New task") { store.preferredOrchestrationMode = "task" }
-            Button("Manage workflows…") { store.isWorkflowListOpen = true }
-            Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
-                .disabled(!store.supportsProjectTerminals)
-            Divider()
-            Menu("Lead prompts") {
-                ForEach(["Catch me up on my tasks and chats", "What needs my attention?",
-                         "Check my subscription usage and agents"], id: \.self) { prompt in
-                    Button(prompt) { store.prepareLeadPrompt(prompt) }
-                }
+    @ViewBuilder private var composerMenuItems: some View {
+        if store.showLeadConversation { Button("Ask the lead") { store.preferredOrchestrationMode = "lead" } }
+        Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
+        if store.showLeadConversation { Button("New task") { store.preferredOrchestrationMode = "task" } }
+        Button("Manage workflows…") { store.isWorkflowListOpen = true }
+        Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
+            .disabled(!store.supportsProjectTerminals)
+        Divider()
+        Menu("Lead prompts") {
+            ForEach(["Catch me up on my tasks and chats", "What needs my attention?",
+                     "Check my subscription usage and agents"], id: \.self) { prompt in
+                Button(prompt) { store.prepareLeadPrompt(prompt) }
             }
-            .disabled(!store.workDraft.isEmpty || store.workDraft.isSending)
-        } label: {
-            Text(currentGear == .task ? "New task" : submitLabel).font(.callout.weight(.medium)).lineLimit(1)
         }
+        .disabled(!store.workDraft.isEmpty || store.workDraft.isSending)
+    }
+
+    private var gearSwitch: some View {
+        Menu { composerMenuItems } label: { Text(submitLabel).lineLimit(1) }
         .menuStyle(.borderlessButton)
-        .frame(maxWidth: 128)
+        .fixedSize()
         .accessibilityLabel("Send to")
         .accessibilityValue(submitLabel)
     }
@@ -817,95 +866,84 @@ struct WorkHomeView: View {
         return "Refresh Claude, Codex, and Gemini usage"
     }
 
-    @ViewBuilder private func upFirst(_ forYou: ForYou) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            sectionLabel(forYou.labels.first)
-            ForEach(forYou.groups, id: \.id) { group in
-                ForYouCard(group, lead: group.id == forYou.groups.first?.id, folds: $store.forYouFolds,
-                           act: { store.open(.task(group.id)) }, open: store.open)
-                    .contextMenu { if let row = store.workRowsResponse.rows.first(where: { $0.id == group.id }) { TaskRowMenuItems(store: store, row: row) } }
-            }
+    private func priority(_ item: NeedItem) -> HomePriority {
+        switch item {
+        case .task(let row):
+            let group = store.forYou?.groups.first { $0.id == row.id }
+            return HomePriority(item.id, ask: row.need?.ask ?? group?.kind.rawValue, at: item.at ?? group?.at,
+                                question: row.need?.question != nil, blocked: row.status == .failed || row.check == .failed || row.problem != nil ||
+                                row.group == "unblock" || group?.kind == .failed, review: isReview(row))
+        case .ask(let need):
+            return HomePriority(item.id, ask: need.ask, at: need.at, question: need.question != nil)
         }
-        .onChange(of: forYou.groups, initial: true) { store.forYouFolds.keep(forYou.groups) }
-        let items = needItems
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    sectionLabel(forYou.labels.other, count: forYou.others(shown: items.count))
-                    Spacer()
-                    if items.count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
-                }
-                needsAttentionSection
-            }
-        }
-    }
-
-    private func sectionLabel(_ words: String, count: Int? = nil) -> some View {
-        HStack(spacing: 6) {
-            Text(verbatim: words)
-            if let count { Text("\(count)").monospacedDigit().foregroundStyle(.tertiary) }
-        }
-        .font(.headline)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
     }
 
     private var needsAttentionSection: some View {
         let items = needItems
-        let current = items.first { $0.id == focusedCard } ?? items.first
-        let key: [String]
-        if case .task(let row) = current {
-            key = reviewKey(row)
-        } else {
-            key = []
-        }
-        return HomePager(items, selection: $focusedCard, animate: !reduceMotion && !WorkspaceThemeEngine.shared.config.reducedMotion) { item in
+        return HomeStack(items, lanes: agents, paused: interacting || editing || (quickPromptFocused && !store.workDraft.isEmpty),
+                         priority: priority) { item, first in
             switch item {
-            case .task(let row): decisionCard(row, detailsKey: key, visible: item.id == current?.id)
+            case .task(let row):
+                decisionCard(row, detailsKey: reviewKey(row), visible: first)
+                if let group = store.forYou?.groups.first(where: { $0.id == row.id }) {
+                    ForEach(store.forYouFolds.items(group).dropFirst(), id: \.id) { child in
+                        ForYouItemView(child, of: group, lead: false, folds: $store.forYouFolds,
+                                       act: { store.open(.task(group.id)) }, open: store.open)
+                    }
+                }
             case .ask(let need):
                 if let id = need.turboThreadId {
                     Button { store.openTurboChat(id) } label: {
                         HomeDecisionLabel(title: "Allow this step?", decision: HomeDecision(kind: .decision, summary: store.turboTitle(need)),
-                                          action: "Open chat", lead: store.forYou == nil, metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                                          action: "Open chat", lead: first, metadata: WorkMetadata(nil, project: need.project, age: need.age),
                                           tone: .needs, ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
-                    }
-                    .buttonStyle(.plain)
-                } else {
+                    }.buttonStyle(.plain)
+                } else if need.id.hasPrefix("harness-problem:") || flowCardRef(href: need.action?.href) != nil {
                     askRow(need)
+                } else {
+                    Button {
+                        if store.opensHere(need) { store.openAsk(need) }
+                        else { store.openInBrowser(path: need.action?.href ?? need.href ?? "/") }
+                    } label: { askLabel(need, action: need.action?.label ?? "Open", lead: first) }
+                    .buttonStyle(.plain).accessibilityIdentifier("home.ask.open")
                 }
             }
         }
-        .task(id: key) {
-            reviewDetails = nil
-            guard case .task(let row) = current, isReview(row), let client = store.client,
-                  let steps = try? await client.fetchSteps(taskId: row.id),
-                  steps.task.id == row.id, steps.task.title == row.title, let run = steps.review?.run,
-                  row.need?.action?.homeRun == nil || row.need?.action?.homeRun == run,
-                  !Task.isCancelled, client === store.client else { return }
-            reviewDetails = (key, steps, nil, nil)
-            async let resultRead = client.fetchTaskResult(taskId: row.id, runId: run)
-            let diff = try? await client.fetchDiff(taskId: row.id, runId: run)
-            guard !Task.isCancelled, client === store.client else { return }
-            reviewDetails = (key, steps, diff, nil)
-            guard diff?.current != false,
-                  let result = try? await resultRead,
-                  let shot = result.homeScreenshot(task: row.id, run: run),
-                  !Task.isCancelled, client === store.client,
-                  let data = try? await client.fetchAuthenticatedBytes(path: shot.url),
-                  !Task.isCancelled, client === store.client else { return }
-            reviewDetails = (key, steps, diff, HomeFigure(data: data, caption: shot.caption))
-        }
+        .id(store.accountMark)
+        .onChange(of: store.forYou?.groups, initial: true) { _, groups in store.forYouFolds.keep(groups ?? []) }
         .task(id: deckKey) {
+            let keep = Set(items.map(\.id))
+            reviews = reviews.filter { keep.contains("task:" + $0.key) }
             deck = []
             let client = store.client
             let demo = store.activeProfile.isDemo
-            guard !others.isEmpty else { return }
+            guard !waiting.isEmpty else { return }
             let response = demo ? DemoFixtures.decideDeck : (try? await client?.fetchDecideDeck())
             guard !Task.isCancelled, store.client === client, demo == store.activeProfile.isDemo else { return }
             deckClient = client.map(ObjectIdentifier.init)
             demoDeck = demo
             deck = response?.cards ?? []
         }
+    }
+
+    private func loadEvidence(_ row: WorkRow, key: [String], hero: Bool) async {
+            guard isReview(row), let client = store.client,
+                  let steps = try? await client.fetchSteps(taskId: row.id),
+                  steps.task.id == row.id, steps.task.title == row.title,
+                  !Task.isCancelled, client === store.client else { return }
+            guard row.need?.action?.homeRun == nil || row.need?.action?.homeRun == steps.review?.run else { return }
+            reviews[row.id] = (key, steps, nil, nil)
+            guard hero, let run = steps.review?.run else { return }
+            async let resultRead = client.fetchTaskResult(taskId: row.id, runId: run)
+            let diff = try? await client.fetchDiff(taskId: row.id, runId: run)
+            guard !Task.isCancelled, client === store.client else { return }
+            reviews[row.id] = (key, steps, diff, nil)
+            guard diff?.current != false, let result = try? await resultRead,
+                  let shot = result.homeScreenshot(task: row.id, run: run),
+                  !Task.isCancelled, client === store.client,
+                  let data = try? await client.fetchAuthenticatedBytes(path: shot.url),
+                  !Task.isCancelled, client === store.client else { return }
+            reviews[row.id] = (key, steps, diff, HomeFigure(data: data, caption: shot.caption))
     }
 
     private func reviewKey(_ row: WorkRow) -> [String] {
@@ -915,7 +953,7 @@ struct WorkHomeView: View {
 
     private var deckKey: [String] {
         let client = store.client.map { String(describing: ObjectIdentifier($0)) } ?? ""
-        return [client, String(store.activeProfile.isDemo)] + others.flatMap { row in
+        return [client, String(store.activeProfile.isDemo)] + waiting.flatMap { row in
             [row.id, row.title, row.need?.at ?? "", row.need?.action?.href ?? "",
              row.group, row.check?.rawValue ?? "", row.problem ?? ""]
         }
@@ -929,6 +967,7 @@ struct WorkHomeView: View {
         let review = isReview(row)
         let action = row.need?.question != nil ? "Answer" : review ? Vocabulary.Verbs.openResult :
             row.need?.ask == "approve" || row.chip == "Plan ready" ? Vocabulary.Verbs.reviewPlan : "Open task"
+        let reviewDetails = reviews[row.id]
         let details = reviewDetails?.key == detailsKey && reviewDetails?.steps.task.id == row.id ? reviewDetails : nil
         let steps = details?.steps
         let run = steps?.review?.run
@@ -943,7 +982,7 @@ struct WorkHomeView: View {
         let build = steps?.cards.first { $0.key == "build" && $0.state == "done" }?.sentence
         let message = failed ? "Review the failed checks before continuing." : "Check the latest result."
         let summary = row.need?.question?.text ?? problem
-            ?? (failed || issue != nil ? message : row.homeSummary(preview: preview?.summary ?? build))
+            ?? (failed || issue != nil ? message : row.need?.ask == "approve" && store.isLocalSession ? nil : row.homeSummary(preview: preview?.summary ?? build))
         var facts = preview?.facts ?? []
         if let run { facts.append("Build #\(run)") }
         if let chip = row.chip, chip.hasPrefix("PR #") { facts.append(chip) }
@@ -956,29 +995,41 @@ struct WorkHomeView: View {
                                     pr: steps?.finish?.run == run ? steps?.finish?.pr : nil, failures: failures)
         let totals = run.flatMap { details?.diff?.homeChanges(task: row.id, run: $0) }
         let changes = review ? totals : store.liveTile(forTaskId: row.id)?.homeChanges(for: row)
+        let merge = store.isLocalSession && steps?.finish?.canMerge == true && steps?.finish?.step == "merge"
+            && steps?.movedToRoadmap == nil && row.movedToRoadmap == nil && steps?.finish?.pr != nil
         let inline = store.isLocalSession && store.client != nil && (row.need?.ask == "approve" || row.need?.ask == "answer")
+        let ready = merge && steps?.finish?.anyway == nil && !failed && row.status != .failed && problem == nil
+        let prefix = ready ? "Ready to merge · " : inline && row.need?.ask == "approve" ? "Plan ready · " : ""
         return VStack(alignment: .leading, spacing: 0) {
             Button {
                 Task { await store.selectTask(row.id) }
             } label: {
-                HomeDecisionLabel(title: row.title, decision: decision, action: inline ? nil : action, lead: store.forYou == nil,
+                HomeDecisionLabel(title: prefix + row.title, decision: decision, action: inline || merge ? nil : action, lead: visible,
                                   metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
-                                  tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
+                                  tone: failed || row.status == .failed ? .failed : .needs, ready: ready,
+                                  compactPlan: inline && row.need?.ask == "approve" && summary == nil && preview?.caveats.isEmpty != false,
                                   ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
                                   paper: .clear)
             }
             .buttonStyle(.plain)
             .contextMenu { TaskRowMenuItems(store: store, row: row) }
+            if merge, let finish = steps?.finish, let client = store.client {
+                HomeMerge(store: store, client: client, task: row.id, title: row.title, finish: finish, ready: ready)
+                    .id(detailsKey)
+                    .padding([.horizontal, .bottom], DesignTokens.spaceLg)
+            }
             if inline, let client = store.client {
-                HomeTaskActions(store: store, client: client, row: row, visible: visible, lead: store.forYou == nil)
-                    .id([String(describing: ObjectIdentifier(client)), row.id, row.need?.at ?? "", row.need?.action?.href ?? ""])
+                HomeTaskActions(store: store, client: client, row: row, visible: true, lead: visible, preload: true)
+                    .id([String(describing: ObjectIdentifier(client)), row.id, row.need?.ask ?? ""])
             }
             if review, let run, let client = store.client {
-                ResultProofLine(client: client, task: row.id, run: run)
-                    .padding([.horizontal, .bottom], 16)
+                ResultProofLine(client: client, task: row.id, run: run, figure: details?.figure)
+                    .padding(.horizontal, DesignTokens.spaceLg).padding(.bottom, DesignTokens.spaceXs)
             }
         }
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
+        .background(!visible && row.need?.question != nil ? DesignTokens.surfaceQuestion : DesignTokens.surfaceCell,
+                    in: RoundedRectangle(cornerRadius: DesignTokens.Radius.card))
+        .task(id: detailsKey + [String(visible)]) { if review { await loadEvidence(row, key: detailsKey, hero: visible) } }
     }
 
     private var activeRunsSection: some View {
@@ -986,7 +1037,7 @@ struct WorkHomeView: View {
         let chats = activeChats
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("In progress").font(.headline)
+                Text("Working").font(DesignTokens.typeHeadline)
                 Spacer()
                 Button { store.openLiveFleet() } label: {
                     Image(systemName: "square.grid.2x2").frame(width: 32, height: 32)
@@ -1084,18 +1135,22 @@ struct WorkHomeView: View {
         .buttonStyle(.plain)
     }
 
-    private func askRow(_ need: NeedRow) -> some View {
+    private func askLabel(_ need: NeedRow, action: String? = nil, lead: Bool = true) -> some View {
         let heading = need.title?.isEmpty == false
             ? need.title!
             : (need.line ?? need.ask ?? need.reason ?? "Waiting on you")
-        let canDismiss = need.id.hasPrefix("harness-problem:")
-        let decision = HomeDecision(kind: canDismiss || need.ask == "wrong" ? .attention : .note,
+        let decision = HomeDecision(kind: need.id.hasPrefix("harness-problem:") || need.ask == "wrong" ? .attention : .note,
                                     summary: need.line ?? need.reason)
+        return HomeDecisionLabel(title: heading, decision: decision, action: action, lead: lead,
+                                 metadata: WorkMetadata(nil, project: need.project, age: need.age),
+                                 tone: need.ask == "wrong" ? .failed : .needs,
+                                 ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
+    }
+
+    private func askRow(_ need: NeedRow) -> some View {
+        let canDismiss = need.id.hasPrefix("harness-problem:")
         return VStack(alignment: .leading, spacing: 6) {
-            HomeDecisionLabel(title: heading, decision: decision, action: nil,
-                              metadata: WorkMetadata(nil, project: need.project, age: need.age),
-                              tone: need.ask == "wrong" ? .failed : .needs,
-                              ink: ToolrollPalette.ink, muted: ToolrollPalette.muted, paper: ToolrollPalette.paper)
+            askLabel(need)
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1
                     ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
@@ -1140,13 +1195,39 @@ struct WorkHomeView: View {
         WorkMetadata(store.liveTile(forTaskId: row.id)?.homeChanges(for: row), project: row.project, age: row.age)
     }
 
-    private func submitQuickPrompt() {
+    private func agentAction(_ lane: LiveShelfModel.Lane, note: String?) async throws -> String {
+        guard agents.contains(where: { $0.id == lane.id && $0.thread == lane.thread && $0.task == lane.task }) else {
+            throw ToolrollClientError.refused("The agent changed. Choose it again.")
+        }
+        switch lane.thread {
+        case .task(let root):
+            let task = lane.task ?? root
+            guard let client = store.client, store.isLocalSession, let run = lane.run else {
+                throw ToolrollClientError.refused("Open this task to check the current run.")
+            }
+            if let note {
+                return try await client.steerTask(taskId: task, note: note, liveRun: run)
+            }
+            let words = try await client.stopTask(taskId: task, runId: run)
+            if store.client === client { await store.refreshAll() }
+            return words
+        case .direct(let id):
+            return try await store.actOnDirectChat(id, note: note)
+        }
+    }
+
+    private func submitQuickPrompt(setup: SendSetup? = nil) {
         let project = activeProject
+        receipt = nil
         switch currentGear {
         case .lead:
-            if store.submitLeadDraft(store.homeDraft, project: project) != nil { store.openLeadCanvas() }
-        case .task:
-            store.submitTaskDraft(store.homeDraft, project: project, planFirst: store.workDraftPlanFirst)
+            store.submitLeadDraft(store.homeDraft, project: project, setup: setup, onSent: { receipt = "" })
+        case .task, .workflow:
+            let workflow = currentGear == .workflow
+            guard !workflow || (workflows.ready(workflowProject) && workflows.preset != nil) else { return }
+            store.submitTaskDraft(store.homeDraft, project: workflow ? workflowProject : project,
+                                  planFirst: !workflow && store.workDraftPlanFirst,
+                                  preset: workflow ? workflows.preset : nil, setup: setup, onFiled: { receipt = $0 })
         case .chat:
             let sender = store.sender, chats = sender.chats
             guard let sent = chats.home.begin(destination: store.chatDestination(project)) else { return }
@@ -1239,7 +1320,8 @@ struct MacWorkflowSheet: View {
                 return
             }
         }
-        store.openInBrowser(path: href)
+        if flowCardRef(href: href) != nil { Task { await store.openFlowDecision(href: href) } }
+        else { store.openInBrowser(path: href) }
     }
 
     var body: some View {

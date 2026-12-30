@@ -11,6 +11,7 @@ import type { BrowserTaskView, BrowserWorkspace } from "./browser-workspace.js";
 import { presented, T0 } from "../test/serve-kit.js";
 import { mintApiToken } from "./api-tokens.js";
 import { flowFromSteps } from "./flows.js";
+import { compileWorkflowDraft, presetDraft } from "./workflow-draft.js";
 import { LIVE_FRAMES_HEADER } from "./browser/live-supervisor.js";
 import { PING_BUDGET, PingBudget } from "./server/live.js";
 
@@ -217,6 +218,20 @@ describe("the task room on the bus", () => {
     await robinChat.until(all => all.some(one => one.event === "ended"), 2_000);
     expect(robinChat.events.slice(-2).map(one => one.event)).toEqual(["gone", "ended"]);
     robinChat.close();
+  });
+
+  test("a drafted workflow's room opens only for the person it was drafted for", async () => {
+    const target = { id: "claude", name: "Claude", model: "sonnet", models: ["sonnet"] };
+    const compiled = compileWorkflowDraft(presetDraft("bug-fix", target), [target]);
+    if (!compiled.ok) throw new Error("draft");
+    const flow = store.createFlow({ repo: repoB, by: "alex", name: "Payroll rescue", definitionJson: JSON.stringify(compiled.definition) }, T0);
+    const statuses = [];
+    for (const [name, token] of [["alex", alexToken], ["robin", robinToken]] as const) {
+      const page = await stream(live(`flow:${flow}`), await login(name, token));
+      statuses.push(page.response.status);
+      page.close();
+    }
+    expect(statuses).toEqual([200, 404]);
   });
 
   test("redaction holds: a key-shaped string written at runtime never reaches the stream", async () => {

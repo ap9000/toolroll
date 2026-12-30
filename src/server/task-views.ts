@@ -589,7 +589,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
           repo: ref?.repo ?? null,
           filedVia: runtime.store.filedViaOf(taskId),
           // v126: where the work came from (a flow, an outside event), from what was kept when it was filed.
-          origin: (() => { const repos = runtime.workAccess().repos; return originOf(runtime.store, taskId, repo => repos === null || repos.includes(repo)); })(),
+          origin: (() => { const { repos, viewer } = runtime.workAccess(); return originOf(runtime.store, taskId, repo => repos === null || repos.includes(repo), viewer); })(),
           coordinator: (() => {
             const who = runtime.store.coordinatorProvenanceOf(taskId);
             if (who === null) return null;

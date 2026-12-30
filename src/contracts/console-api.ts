@@ -174,7 +174,7 @@ export const CONSOLE_FORMS = {
   subagents: formContract("POST /settings/lead/subagents/new, /settings/lead/subagents/<id>/<part>, /settings/lead/subagents/questions/<id>/answer", ["choice", "text", "repo", "template", "name", "soul", "op", "id", "schedule", "tool", "state", "note", "model", "dailyTurns", "manager", "password", "backupPresent", "codexBackupModel"], { prefixes: ["use.", "undo.", "field.", "over."] }),
   galleryUse: formContract("POST /flows/new/<template>", ["repo", "send-result", "name", "intent", "previewed", "password"], { dynamic: true }),
   workflow: formContract("POST /engine/workflows", ["workflow", "digest", "nonce", "step", "act", "project", "id", "revision", "edit", "flow", "card", "action"]),
-  flows: formContract("POST /flows/new, /flows/example, /flows/import, /flows/<id>/<act>, /flows/<id>/cards/<card>/<act>, /flows/<id>/triggers/<trigger>/<act>", ["repo", "document", "url", "confirm", "previewed", "template", "name", "answers", "password", "secret", "sender", "project", "team", "trigger", "approve", "remove", "about", "body", "timeoutMinutes", "language", "file", "address", "key", "definition", "owner", "revision", "value", "title", "description", "stage", "decision", "note", "draft", "choice", "entry", "label", "watching", "days", "budget", "runs", "include", "schedules", "digest", "version"], { prefixes: ["param."] }),
+  flows: formContract("POST /flows/new, /flows/example, /flows/import, /flows/<id>/<act>, /flows/<id>/cards/<card>/<act>, /flows/<id>/triggers/<trigger>/<act>", ["repo", "document", "url", "confirm", "previewed", "template", "name", "answers", "password", "secret", "sender", "project", "team", "trigger", "approve", "remove", "about", "body", "timeoutMinutes", "language", "file", "address", "key", "definition", "owner", "revision", "value", "title", "description", "stage", "decision", "note", "draft", "step", "choice", "entry", "label", "watching", "days", "budget", "runs", "include", "schedules", "digest", "version"], { prefixes: ["param."] }),
   spendBudget: formContract("POST /spend/budget", ["password", "target", "action", "usd", "stop"]),
   openRouterKeyKeep: formContract("POST /settings/openrouter-key/keep", ["password", "keep"]),
   projectConcurrency: formContract("POST /settings/project/concurrency", ["repo", "concurrency"]),
@@ -272,7 +272,7 @@ export const CONSOLE_FORMS = {
   keepGrown: formContract("POST /t/<id>/keep-grown", []),
   followThrough: formContract("POST /t/<id>/follow-through", ["act", "note", "file", "line", "finding", "round", "run", "head", "scope_digest", "pointer", "capture", "label"]),
   releaseGoOn: formContract("POST /t/<id>/release/go-on", ["password"]),
-  tasksAdd: formContract("POST /tasks/add", ["filing-key", "projectRevision", "plain", "from", "from-head", "from-read", "id", "title", "repo", "goal", "not", "touches", "scout", "permission-mode", "quality-mode", "after", "acceptance", "planning-policy", "plan-first", "preset"]),
+  tasksAdd: formContract("POST /tasks/add", ["filing-key", "projectRevision", "plain", "from", "from-head", "from-read", "id", "title", "repo", "goal", "not", "touches", "scout", "permission-mode", "quality-mode", "after", "acceptance", "planning-policy", "plan-first", "preset", "planning", "communication"]),
   queue: formContract("POST /queue/move, /queue/note", ["runner", "note", "from", "projectRevision", "respond", "task", "column", "before", "queueRevision"]),
   runnerRegister: formContract("POST /fleet/runner/register", ["token", "name", "capacity", "nonce"]),
   mode: formContract("POST /mode/confirm, /mode/sign", ["name", "days", "auto-approve", "plan-auto", "chat-approve", "publication", "expiry", "nonce", "digest", "token", "review-auto", "review-retry-auto", "repair-auto"]),
@@ -283,7 +283,7 @@ export const CONSOLE_FORMS = {
   runnerRetire: formContract("POST /fleet/runner/retire", ["token", "name"]),
   decisionAnswer: formContract("POST /d/<id>/answer", ["return", "choice", "confirm", "note"]),
   recheckStopped: formContract("POST /t/<task>/recheck-stopped", ["run", "return"]),
-  merge: formContract("POST /t/<task>/merge", ["run", "token", "anyway"]),
+  merge: formContract("POST /t/<task>/merge", ["run", "token", "anyway", "step"]),
   onboard: formContract("POST /projects/onboard-preview, /projects/onboard-confirm", ["repo", "root", "token", "nonce", "big-ok"]),
   pushSubscribe: formContract("POST /push/subscribe", ["token", "endpoint", "p256dh", "auth"]),
   pushRemove: formContract("POST /push/remove", ["id"]),
@@ -303,6 +303,7 @@ export const CONSOLE_FORMS = {
   leadNew: formContract("POST /chat/mate/new", ["return", "project", "task"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
   // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
+  crewChat: formContract("POST /engine/chat/crew", ["method", "params"]),
   leadReorder: formContract("POST /engine/chat/reorder", ["expected", "order", "task", "project"]),
   engineLeadQueuedRemove: formContract("POST /engine/chat/queued-remove", ["message"]),
   leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
@@ -337,7 +338,7 @@ export const CONSOLE_FORMS = {
   leadProposal: formContract("POST /chat/proposal/<id>/confirm|dismiss", ["return", "nonce", "confirm", "token"]),
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
   // The engine API's send is the same message, read the same way (a JSON body becomes these fields).
-  chat: formContract("POST /chat, /engine/chat/send", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token"]),
+  chat: formContract("POST /chat, /engine/chat/send", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token", "planning", "communication"]),
   // Chat v2: a lead's open question answered or dismissed in its thread, and a question's saved answer in the tray
   // (a JSON body becomes these fields; approvals are never saved).
   chatAsk: formContract("POST /engine/chat/ask/<id>/answer|dismiss", ["option", "text"]),
@@ -372,7 +373,7 @@ export const CONSOLE_FORMS = {
   taskNext: formContract("POST /t/<task>/next", ["undo"]),
   taskReopen: formContract("POST /t/<task>/reopen", ["token"]),
   // Local-owner slice 3: the build and approved plan the page read (`run`, `digest`), read only for the laptop's local owner.
-  taskRequeue: formContract("POST /t/<task>/requeue", ["context", "note", "return", "run", "digest", "shown"]),
+  taskRequeue: formContract("POST /t/<task>/requeue", ["context", "note", "return", "run", "digest", "shown", "step"]),
   // Local-owner slice 2: the planning source the page read (planner-source.ts), read only for the laptop's local owner.
   // `note`: optional guidance from the decision card ("Plan it differently") to restart planning on an unapproved draft;
   // `digest`: the approval-form digest of the draft that card showed, refused when the current draft differs.
@@ -392,7 +393,7 @@ export const CONSOLE_FORMS = {
   taskComplete: formContract("POST /t/<task>/complete", ["receipt", "run", "accept", "note", "publish", "return"]),
   // Land on main (everyday-8 #1): the key the page showed (absent: show what lands), another branch, or an undo.
   taskLand: formContract("POST /t/<task>/land", ["key", "into", "undo", "when-clean", "resolve", "intent", "intent-commit", "intent-old"]),
-  taskStop: formContract("POST /t/<task>/stop", ["run", "return"]),
+  taskStop: formContract("POST /t/<task>/stop", ["run", "return", "step"]),
   taskRetryReview: formContract("POST /t/<task>/retry-review", ["run", "return"]),
   // Pause, or Pause and steer when a note rides along, or Resume (mode=resume): the exact run shown, and the page's own
   // request id.

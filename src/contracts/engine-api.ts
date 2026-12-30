@@ -37,9 +37,12 @@
  * models and their contract-digest.txt from it, and engine-api.test.ts holds them to this contract's digest.
  */
 
+import { setupSnapshot, taskSetup } from "./task-setup.js";
+import { chatUpdate, resolvedSetup, setupSignals, alternativeCosts } from "./workflow-draft.js";
 import { createHash } from "node:crypto";
 import { planBriefSchema } from "./plan-brief.js";
 import { z } from "zod";
+import { CrewKindSchema } from "./crew.js";
 import { versionPattern, type NoteText, type WhatsNew } from "../whats-new.js";
 import { chatCardSchema } from "./chat-card.js";
 import { parseContract, type ContractIssue } from "./contract.js";
@@ -474,6 +477,8 @@ export const stepCardsSchema = z.object({
   }).optional(),
   opening: z.string().optional(),
   fileOverlap: z.string().optional(),
+  /** What a person chose for the workflow this task belongs to (as a message's `setup`), who, and whether that is the reader. */
+  setup: taskSetup.extend({ by: z.string(), you: z.boolean() }).optional(),
   version,
   task: z.object({ id: z.string(), root: z.string(), title: z.string(), state: z.string(), project: z.string().nullable() }),
   chain: z.enum(["plan-first", "just-code"]),
@@ -834,7 +839,22 @@ const leadCardPrimarySchema = z.discriminatedUnion("kind", [
 /** One card attached to a Lead reply: either a Toolroll data card (`data: true`, with `card` carrying the validated
  * `ChatCard` blocks) or an actionable proposal (`data: false`, plain-text `lines`, confirmable via POST /chat/proposal/<id>/confirm). */
 export const leadChatCardSchema = z.object({
+  setup: setupSnapshot.optional(),
   workflow: z.boolean().optional(),
+  workflowDraft: z.object({
+    requested: resolvedSetup.optional(), setupFrom: z.string().optional(), signals: setupSignals.optional(), alternatives: alternativeCosts.optional(),
+    change: chatUpdate.extend({ button: z.string(), from: z.string(), to: z.string(), estimateMicrousd: z.number().nullable() }).optional(),
+    kind: z.enum(["draft", "replan", "setup"]), replaces: z.number().optional(), preset: z.string(),
+    planning: z.enum(["dynamic", "preset"]), communication: z.enum(["isolated", "crew"]),
+    planningBy: z.enum(["person", "lead", "workflow", "project"]), communicationBy: z.enum(["person", "lead", "workflow", "project"]), reason: z.string(),
+    costRange: z.object({ minMicrousd: z.number(), maxMicrousd: z.number() }),
+    steps: z.array(z.object({ id: z.string(), title: z.string(), kind: z.string(), uncappedAgents: z.array(z.string()).optional(),
+      /** In a new plan for a paused job, against the plan it replaces; `removed` names the steps left out. */
+      change: z.string().optional() })),
+    removed: z.array(z.string()).optional(),
+    /** Where the draft's words came from, a line each, as its terms say it. A card never folds these away. */
+    outside: z.array(z.string()).optional(),
+  }).optional(),
   taskHeadline: z.string().optional(),
   taskCurrent: z.string().optional(),
   taskNeed: z.object({
@@ -884,6 +904,8 @@ const leadMessageSchema = z.object({
   updateTitle: z.string().optional(),
   earlierUpdate: z.boolean().optional(),
   automatic: z.boolean().optional(),
+  /** What the person chose when they sent it; `auto` is a part they left to the Lead. Absent when they chose nothing. */
+  setup: taskSetup.optional(),
   id: z.number().int(),
   role: z.enum(["operator", "assistant"]),
   text: z.string(),
@@ -904,7 +926,27 @@ const leadQueuedSchema = z.object({
 /** `GET /engine/chat[?project=]`: the person's central Lead conversation (the same thread `/chat` renders, as structured
  * plain text, validated `ChatCard` blocks, and confirmable proposals — never HTML). Sends go to `POST /chat` and live
  * reply updates arrive on `GET /live?room=<room>` as `event: turn` and `event: change`. */
+const crewPost = z.object({
+  replies:z.int(),activeFiles:z.array(z.string()),
+  id:z.int(), board:z.int(), seq:z.int(), kind:CrewKindSchema, body:z.string(), files:z.array(z.string()),
+  threadRoot:z.int().nullable(), toLane:z.string().nullable(), at:z.string(),
+  author:z.discriminatedUnion("kind",[
+    z.object({kind:z.literal("person"), name:z.string()}), z.object({kind:z.literal("lane"), lane:z.string()}),
+    z.object({kind:z.literal("workflow"), card:z.int(), step:z.string()}), z.object({kind:z.literal("lead")}),
+  ]),
+  overlaps:z.array(z.object({lane:z.string(), path:z.string(), post:z.int()})),
+});
 export const leadChatSchema = z.object({
+  leadId:z.string().optional(),
+  crew:z.object({
+    leadId:z.string(), next:z.int(), more:z.boolean(), nextJob:z.int().nullable(),
+    /** Older messages end here. Absent once the first message is loaded. */
+    before:z.int().optional(),
+    groups:z.array(z.object({board:z.int(),job:z.string(),posts:z.array(crewPost)})),
+    running:z.array(z.object({board:z.int(),task:z.string(),run:z.int(),provider:z.string(),title:z.string()})),
+    meters:z.array(z.object({board:z.int(),job:z.string(),totalMicrousd:z.int().nullable(),taskMicrousd:z.int().nullable(),chatterMicrousd:z.int().nullable(),
+      contextPercent:z.number().nullable()})),
+  }).optional(),
   opening: z.string().optional(),
   version,
   room: z.string(),

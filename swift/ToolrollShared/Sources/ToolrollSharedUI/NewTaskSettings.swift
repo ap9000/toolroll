@@ -39,6 +39,14 @@ import ToolrollShared
         return selected == nil || legacy.contains { $0.id == selected }
     }
 
+    public var requiresWorkflow: Bool {
+        let selectedSetup = options?.choice(selected)?.setup
+        let project = options?.projectSetup
+        let plan = selectedSetup?.planning == "auto" ? project?.planning : selectedSetup?.planning ?? project?.planning
+        let chat = selectedSetup?.communication == "auto" ? project?.communication : selectedSetup?.communication ?? project?.communication
+        return plan == "dynamic" || plan == "preset" || chat == "crew"
+    }
+
     public var preset: WorkflowPresetSummary? {
         if let options { return options.choice(selected)?.preset }
         return legacy.first { $0.id == selected }
@@ -104,6 +112,11 @@ public struct TaskWorkflowField: View {
             } else if let options = selection.options {
                 let offered = options.offered.compactMap(options.choice)
                 let active = options.choice(selection.selected)
+                if let active, let setup = active.setup?.chosen {
+                    Text(setup + " · From " + active.name).font(.footnote).foregroundStyle(.secondary)
+                } else if let setup = options.projectSetup?.chosen {
+                    Text(setup + " · Project default").font(.footnote).foregroundStyle(.secondary)
+                }
                 let available = offered.filter { $0.start != nil }
                 let alternatives = offered.count == 1 || available.isEmpty
                 if selection.unavailable {

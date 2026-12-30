@@ -627,23 +627,28 @@ extension View {
     @MainActor
     func draftHistory(store: WorkbenchStore, thread: String, focused: Bool, draft: Binding<ComposerDraft>) -> some View {
         let key = store.savesDrafts ? store.draftHistoryKey(thread) : nil
+        let place = DraftPlace(key: key, account: store.accountMark)
         return self
-            .onChange(of: DraftPlace(key: key, account: store.accountMark), initial: true) { _, place in
+            .onChange(of: place, initial: true) { _, place in
                 if let key = place.key { draft.wrappedValue.restoreHistory(key: key) }
             }
             .background {
                 if focused {
-                    UndoKeys { draft.wrappedValue.stepHistory(redo: $0) }.frame(width: 0, height: 0).accessibilityHidden(true)
+                    UndoKeys(place: place) { draft.wrappedValue.stepHistory(redo: $0) }.frame(width: 0, height: 0).accessibilityHidden(true)
                 }
             }
     }
 }
 
 private struct UndoKeys: NSViewRepresentable {
+    let place: DraftPlace
     let step: (_ redo: Bool) -> Void
 
     final class Keys: NSView {
+        var place: DraftPlace?
         var step: (Bool) -> Void = { _ in }
+
+        func forgetTyping() { (window?.firstResponder as? NSTextView)?.undoManager?.removeAllActions() }
 
         override func performKeyEquivalent(with event: NSEvent) -> Bool {
             let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
@@ -654,5 +659,9 @@ private struct UndoKeys: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> Keys { Keys() }
-    func updateNSView(_ keys: Keys, context: Context) { keys.step = step }
+    func updateNSView(_ keys: Keys, context: Context) {
+        keys.step = step
+        if let earlier = keys.place, earlier != place { keys.forgetTyping() }
+        keys.place = place
+    }
 }

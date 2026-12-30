@@ -1,3 +1,4 @@
+import enum ToolrollShared.HomeSample
 import SwiftUI
 import ToolrollCore
 import struct ToolrollShared.LiveShelfModel
@@ -71,11 +72,12 @@ struct MacLiveShelf: View, Equatable {
     var model: LiveShelfModel { store.shelfFeed.model { snapshot } }
 
     private var snapshot: LiveShelfModel {
+        if store.activeProfile.isDemo, let sample = HomeSample.current { return sample.shelf }
         if store.activeProfile.isDemo { return store.demoShelfSeen ? .sampleSeen : .sample }
         guard store.client != nil else { return LiveShelfModel([]) }
         let tiles = (store.liveFleetUnavailable ? [] : store.liveFleetTiles).compactMap { tile in
             let paused = tile.runId.map { store.pausedRunIds.contains($0) } == true
-            return LiveShelfModel.Lane(thread: .task(tile.rootId ?? tile.taskId), run: tile.runId,
+            return LiveShelfModel.Lane(thread: .task(tile.rootId ?? tile.taskId), run: tile.runId, task: tile.taskId, provider: tile.provider,
                                        title: tile.title, project: tile.project, state: paused && tile.isWorking ? "paused" : tile.state,
                                        seen: tile.seen, quiet: tile.why == "quiet", now: tile.current?.text ?? tile.now,
                                        steps: tile.plan?.items.map { .init($0.text, $0.status) } ?? [],
@@ -137,7 +139,7 @@ extension AgentChatThread {
         let current = tools.last { $0.status == "running" }
         let writing = message?.isStreaming == true && message?.text.isEmpty == false && current == nil
         let activity = writing ? "Writing reply…" : AgentChatToolEvent.liveStepHeadline(tool: current ?? tools.last)
-        return .init(thread: .direct(self.id), title: self.title, project: self.projectName,
+        return .init(thread: .direct(self.id), provider: self.provider.rawValue, title: self.title, project: self.projectName,
                      state: asking ? "needs-you" : "working", now: asking ? self.pendingStep?.title : activity,
                      steps: asking ? [] : tools.map {
                          .init(AgentChatToolEvent.liveStepHeadline(tool: $0), $0.status == "running" ? "active" : $0.status)

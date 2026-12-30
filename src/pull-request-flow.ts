@@ -15,6 +15,7 @@
  * the race; the branch is deleted; the merge commit and who merged are recorded in the ledger.
  */
 
+import { stepMatches } from "./workflow-steps-live.js";
 import { fastPublishProblem } from "./fast-start.js";
 import { whyNotRun } from "./program-folders.js";
 import { MERGED_ACTION } from "./result-completion.js";
@@ -25,6 +26,7 @@ import { bodyHashOf, publicationBody, publicationGrantOf, type ObservedPullReque
 import { failingChecks, summarizeChecks } from "./pulls.js";
 import { assignmentOf, checkAssignmentAsOperator, resultSessionAllowed } from "./assignment.js";
 import { requestResultChanges } from "./result-actions.js";
+import { ciSource } from "./task-source.js";
 import { revisionSourceOf } from "./result-review.js";
 import { authenticateApprover, personProof } from "./scope.js";
 import { fastOwnerMay, type FastOwnerPrincipal } from "./owner-mode.js";
@@ -359,7 +361,7 @@ export async function followPullRequests(
       const filed = store.transact(() => {
         const revised = requestResultChanges(store, options.evidenceRoot, {
           run: publication.run, batch: "", source: revisionSourceOf(scope?.digest ?? null), actor: CI_ACTOR, repos: null, includeUnplaced: true,
-          allowMode: false, note, path: "", line: "", request, origin: "flow",
+          allowMode: false, note, path: "", line: "", request, origin: "flow", noteSource: ciSource(pr, publication.prUrl),
         }, now);
         if (!revised.ok) return revised;
         updateFollow(store, publication.id, { revisions: follow.revisions + 1, red_head: one.headOid, revision_task: revised.id }, now);
@@ -423,7 +425,7 @@ export const MERGED_ELSEWHERE_ACTION = "merged elsewhere";
 /** A person's merge: their password or a verified Passkey assertion (ADR 0005), then the same checked merge. */
 export async function mergeAsPerson(
   store: Store,
-  input: { runId: number; name: string; password?: string; passkey?: PasskeyActionProof; evidenceRoot?: string; fastOwner?: FastOwnerPrincipal | null; exec?: PublishExec; clock?: () => Date;
+  input: { runId: number; name: string; step?: unknown; password?: string; passkey?: PasskeyActionProof; evidenceRoot?: string; fastOwner?: FastOwnerPrincipal | null; exec?: PublishExec; clock?: () => Date;
     /** A person's choice to merge without waiting for the full check (Quick or Off results). */
     anyway?: boolean },
 ): Promise<Result<{ commit: string | null }>> {
@@ -432,6 +434,9 @@ export async function mergeAsPerson(
   const repo = taskRef?.repo ?? null;
   const clock = input.clock ?? (() => new Date());
 
+  const guard = input.step === undefined ? {} : { stepCurrent: () => !input.anyway && !!taskRef &&
+    stepMatches(store, clock(), input.name, input.step, "task.ship", { task: taskRef.externalId, run: input.runId }) };
+  if (guard.stepCurrent?.() === false) return refuse("changed", "The step changed. Refresh the workflow.");
   if (input.passkey !== undefined) {
     const publication = store.publicationForRun(input.runId);
     const grant = repo === null ? null : store.publicationGrantFor(repo);
@@ -454,7 +459,7 @@ export async function mergeAsPerson(
     /** What the verified passkey signed: the base (proved by the check above) and the head. Every merged observation
      * GitHub reports — an already-merged pull request as much as this merge's answer — is held to it. */
     const signed = { base: typeof bound === "string" ? bound : "", head: publication.headSha };
-    const merged = await mergePullRequest(store, {
+    const merged = await mergePullRequest(store, { ...guard,
       runId: input.runId,
       by: input.name,
       ...(input.anyway === true ? { anyway: true } : {}),
@@ -515,7 +520,7 @@ export async function mergeAsPerson(
   if (fastAuthorized) {
     if (!store.accountCanAccess(input.name, repo)) return refuse("password", "You can't merge in this project.");
     const fastOwner = input.fastOwner!;
-    return mergePullRequest(store, {
+    return mergePullRequest(store, { ...guard,
       runId: input.runId,
       by: input.name,
       ...(input.anyway === true ? { anyway: true } : {}),
@@ -538,7 +543,7 @@ export async function mergeAsPerson(
   // A merge by hand is a person's (approval policy §1.7): the lead's token or a remote API token proves a credential,
   // not a person — `--anyway` included.
   if (!personProof(proved.method)) return refuse("person-required", MERGE_NEEDS_PERSON);
-  return mergePullRequest(store, { runId: input.runId, by: input.name, ...(input.anyway === true ? { anyway: true } : {}), ...(input.exec === undefined ? {} : { exec: input.exec }), ...(input.clock === undefined ? {} : { clock: input.clock }) });
+  return mergePullRequest(store, { ...guard, runId: input.runId, by: input.name, ...(input.anyway === true ? { anyway: true } : {}), ...(input.exec === undefined ? {} : { exec: input.exec }), ...(input.clock === undefined ? {} : { clock: input.clock }) });
 }
 
 /**
@@ -555,6 +560,7 @@ export async function mergePullRequest(
     anyway?: boolean;
     /** An automatic pass's standing, read in the write that reserves the merge: false refuses ("halted") and merges nothing.
      * It is told what GitHub said of the pull request just before (its base branch and its address). */
+    stepCurrent?: () => boolean;
     proceed?: (seen: PullRequestSeen) => boolean;
     /** The Flexible Ship whose armed merge this is (flexible-ship.ts mergeArmedFlexible, the only caller that passes it,
      * after re-proving that authority). A Flexible result merges by no other road. */
@@ -661,11 +667,12 @@ export async function mergePullRequest(
   // one that comes after waits for GitHub's answer (the reservation counts as work going on).
   // One merge at a time, each owning its reservation by its token: a second caller is refused, and each releases only its own.
   const token = randomUUID();
-  let reserved: "ok" | "archived" | "merging" | "deleting" | "halted" | "recovery-held" | "passkey-refused";
+  let reserved: "changed" | "ok" | "archived" | "merging" | "deleting" | "halted" | "recovery-held" | "passkey-refused";
   let passkeyRefusedMsg = "Passkey verification failed.";
   let passkeyRefusedReason = "password";
   try { reserved = store.transact((): typeof reserved => {
     if (fullCheckGate(store, publication.run, clock()).state === "recovery-held") return "recovery-held";
+    if (input.stepCurrent?.() === false) return "changed";
     if (input.proceed?.({ base: before.base, url: before.url, head: before.head }) === false) return "halted";
     // A Flexible result: its Ship reserved (merging) under exactly this token, in this same transaction (the armed
     // merge's `proceed` takes the reservation); a cancel or revocation that landed first leaves nothing to merge.
@@ -687,6 +694,7 @@ export async function mergePullRequest(
   }
   if (reserved === "passkey-refused") return refuse(passkeyRefusedReason, passkeyRefusedMsg);
   if (reserved === "recovery-held") return refuse("recovery-held", "Checks are on hold after recovery. Earlier execution is unverified.");
+  if (reserved === "changed") return refuse("changed", "The step changed. Refresh the workflow.");
   if (reserved === "halted") return refuse("halted", "The worker is stopping or paused, so this merge waits for its next pass.");
   if (reserved === "archived") return refuse("archived", "This task is put away. Restore it before merging.");
   if (reserved === "deleting") return refuse("deleting", "This task's project is being deleted, so nothing merges.");

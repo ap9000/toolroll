@@ -1,3 +1,4 @@
+import enum ToolrollShared.HomeSample
 import SwiftUI
 import ToolrollCompanionCore
 import enum ToolrollShared.HostBadgePolicy
@@ -793,7 +794,10 @@ struct PhoneLiveShelf: View, Equatable {
     @Environment(\.liveShelfHeight) private var height
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    var feed: LiveShelfModel { app.shelfFeed.model { model } }
+
     private var model: LiveShelfModel {
+        if app.isDemoMode, let sample = HomeSample.current { return sample.shelf }
         if app.isDemoMode { return app.demoShelfSeen ? .sampleSeen : .sample }
         guard !app.isOffline else { return LiveShelfModel([]) }
         let direct = app.leadChat.shelfLanes(asking: app.shelfAsks)
@@ -801,7 +805,7 @@ struct PhoneLiveShelf: View, Equatable {
     }
 
     var body: some View {
-        LiveShelfView(app.shelfFeed.model { model }, selection: folded || typeSize.isAccessibilitySize ? $own : Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
+        LiveShelfView(feed, selection: folded || typeSize.isAccessibilitySize ? $own : Bindable(app).shelfSelection, compact: app.shelfKeyboardUp,
                       dismissInput: { dismissKeyboard() }, resizing: { app.shelfResizing = $0 }) { thread in
             let chat = app.leadChat
             switch thread {

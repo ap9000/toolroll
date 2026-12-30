@@ -16,17 +16,15 @@ import { pullRequestMerge, COMPLETION_ACTION } from "./result-completion.js";
 import { propose } from "./scope.js";
 import { PARENT_WAIT_OVERRIDDEN_ACTION, type Store } from "./store.js";
 import { refArchived } from "./task-archive.js";
+import { carryTaskSource, PARENT_LANDED_ACTION, PARENT_MOVED_ACTION, PARENT_WAIT_ACTION } from "./task-source.js";
 
 /** The hold reason's prefix; the rest is the parent's task id. */
 export const PARENT_WAIT_PREFIX = "waiting for its parent to land on main — ";
 /** The hold owner id's prefix; the rest is the follow-up's task_ref id. */
 export const PARENT_WAIT_OWNER = "parent:";
-/** The ledger row that records a wait was placed (outcome: the parent). */
-export const PARENT_WAIT_ACTION = "follow-up waits on parent";
-/** The ledger row that records a wait moved to a parent's replacement (outcome: the replacement). */
-const PARENT_MOVED_ACTION = "follow-up parent moved";
-/** The ledger row that records a follow-up's parent landed (outcome: the landed parent). */
-const PARENT_LANDED_ACTION = "follow-up parent landed";
+/** The ledger rows: a wait was placed (outcome: the parent), moved to a parent's replacement (outcome: the replacement),
+ * or its parent landed (outcome: the landed parent). */
+export { PARENT_WAIT_ACTION };
 const TRACKED_PARENT_ACTIONS = [PARENT_WAIT_ACTION, PARENT_MOVED_ACTION, PARENT_LANDED_ACTION] as const;
 /** The ledger actions that file a follow-up of a result (outcome: the follow-up's id; task_id: its parent). */
 const FOLLOW_UP_FILING_ACTIONS = ["review-follow-up", "tests task filed"] as const;
@@ -231,9 +229,11 @@ export function followUpParentBlocker(store: Store, taskId: string, taskRef: num
 /**
  * Makes `followUpId` wait on `parentId` while the parent's work isn't on main. Preserves any explicit human Start now
  * override, resolves supersession before accepting landing, and retains the parent relationship even when already
- * landed so later supersession is caught. Call inside the filing transaction. Returns whether it now waits.
+ * landed so later supersession is caught. It also keeps where the parent's work came from (task-source.ts). Call inside
+ * the filing transaction. Returns whether it now waits.
  */
 export function waitOnParent(store: Store, followUpId: string, parentId: string, now: Date): boolean {
+  carryTaskSource(store, parentId, followUpId, now);
   return placeWait(store, followUpId, parentId, now, false) !== "none";
 }
 

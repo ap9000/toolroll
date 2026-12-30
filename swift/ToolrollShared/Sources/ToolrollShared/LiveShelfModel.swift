@@ -25,6 +25,9 @@ public struct LiveShelfModel: Equatable, Sendable {
     public struct Lane: Identifiable, Equatable, Sendable {
         public let id: String
         public let thread: Thread
+        public let run: Int?
+        public let task: String?
+        public let provider: String
         public let title: String
         public let project: String
         public let steps: [Step]
@@ -35,11 +38,14 @@ public struct LiveShelfModel: Equatable, Sendable {
         public let runningSince: Date?
         let updated: Date
 
-        public init?(thread: Thread, run: Int? = nil, title: String, project: String?, state: String = "needs-you",
+        public init?(thread: Thread, run: Int? = nil, task: String? = nil, provider: String = "", title: String, project: String?, state: String = "needs-you",
                      seen: Bool? = nil, quiet: Bool = false, now: String? = nil, steps: [Step] = [],
                      startedAt: String? = nil, activeStepAt: String? = nil, signalAt: String? = nil, endedAt: String? = nil) {
             guard endedAt == nil, ["working", "needs-you"].contains(state) else { return nil }
             self.thread = thread
+            self.run = run
+            self.task = task
+            self.provider = provider
             id = run.map { "run-\($0)" } ?? thread.key
             self.title = Self.clean(title) ?? "Untitled thread"
             self.project = Self.clean(project)?.split(separator: "/").last.map(String.init) ?? ""
@@ -122,6 +128,7 @@ public struct LiveShelfModel: Equatable, Sendable {
     }
 
     public let projects: [Project]
+    public let agents: [Lane]
     public let hasLive: Bool
     public let summary: String
     public let needsYou: Bool
@@ -139,6 +146,9 @@ public struct LiveShelfModel: Equatable, Sendable {
         }
         needsYou = projects.contains(where: \.unseen)
         let live = lanes.filter { !$0.waiting }
+        var runs = Set<String>()
+        agents = (tiles + fallback).filter { !$0.waiting && runs.insert($0.id).inserted }
+            .sorted { ($0.thread.key, $0.id) < ($1.thread.key, $1.id) }
         let count = Set(live.map(\.project)).count
         hasLive = !live.isEmpty
         summary = hasLive ? "\(live.count) live · \(count) " + (count == 1 ? "project" : "projects")

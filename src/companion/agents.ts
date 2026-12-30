@@ -201,8 +201,8 @@ export function createCompanionAgents(runtime: ServerRuntime, settings: ReturnTy
         if (canonicalJson(params["repairFollowed"] ?? []) !== canonicalJson(binding.repairFollowed)) {
           return refuse("stale", "Review the repair models before saving this change.");
         }
-        const actor = p.accountName, now = runtime.clock();
-        const proof = proofOf(p, params);
+        // The time comes after the session's lookup: an older one reads as a clock set back, and ends the session.
+        const actor = p.accountName, proof = proofOf(p, params), now = runtime.clock();
         if (proof.kind === "lease") sessionId = proof.sessionId;
         const verified = verifyBoundPhoneAction(store, { accountName: actor, repo, ...(repo === null ? { anyProject: true } : {}),
           verb: "policy", expectedBinding: binding, proof, now });

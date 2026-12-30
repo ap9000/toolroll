@@ -59,8 +59,10 @@ public struct FlowCardRead: Codable, Equatable, Sendable, Identifiable {
         public let draft: Draft?
         public let choose: Choose?
         public let outputs: [Output]
+        public private(set) var progress: WorkflowProgress? = nil
 
-        public init(id: Int, title: String, waiting: String?, stage: String, draft: Draft?, choose: Choose?, outputs: [Output]) {
+        public init(id: Int, title: String, waiting: String?, stage: String, draft: Draft?, choose: Choose?, outputs: [Output], progress: WorkflowProgress? = nil) {
+            self.progress = progress
             self.id = id; self.title = title; self.waiting = waiting; self.stage = stage
             self.draft = draft; self.choose = choose; self.outputs = outputs
         }
@@ -307,13 +309,15 @@ extension LiveCompanionSource {
 
 /// The demo's one workflow decision: a reply to approve or send back.
 public enum CompanionDemoFlow {
+    private static let sample = HomeSample.current
     public static let href = "/flows/3?card=6"
     public static let read = FlowCardRead(
-        ask: "decide",
+        ask: sample == .workflowMerge || sample == .workflowTwo ? "none" : "decide",
         flow: .init(id: 3, name: "Customer replies", project: "web-console", href: "/flows/3"),
         card: .init(id: 6, title: "Refund for order 42?", waiting: "Waiting for you to approve or send it back", stage: "approve",
                     draft: .init(title: "Write the reply", text: "Hi Priya,\n\nSorry about that! We've refunded the duplicate charge for order 42; it should be back on your card within 5 days.\n\nThe team"),
-                    choose: nil, outputs: []),
+                    choose: nil, outputs: [],
+                    progress: sample.flatMap { [.workflow, .workflowMerge, .workflowTwo].contains($0) ? .sample($0) : nil }),
         digest: "demo-flow-6")
 
     /// A request at a step that asks questions (DemoSkillSteps).

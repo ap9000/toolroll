@@ -1,3 +1,4 @@
+import { readSetup } from "../task-setup.js";
 import { leadCatalog, effortProblem } from "../lead-effort.js";
 import { dispatchDirectCard } from "../direct-chat-card.js";
 import { chatMicrousd } from "../reported-usage.js";
@@ -97,6 +98,9 @@ import { type Chrome,type Screen } from "./screen.js";
 import { chatMoney } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
 import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,jsonBodyOf,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
+import { phoneCrew } from "../crew/phone.js";
+import { crewRequests, type CrewRequest } from "../crew/wire.js";
+import { EngineError, refuse as refuseCrew } from "../engine-service.js";
 import { rereadBrowser } from "./live.js";
 import { chatRecovery,coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
 import { hardBlockerOf,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
@@ -1155,6 +1159,10 @@ export function createChatHandlers(
     const attachmentIds = parsedAttach.ids;
     const userImages = parseLeadImagesField(body.get("images"));
     const hasAttachments = attachmentIds.length > 0 || userImages.length > 0;
+    // Only what the person chose for this message. A project's default waits until work is drafted or filed (lead-tools.ts).
+    const { setup, problem } = readSetup(store, body.get("planning") ?? undefined, body.get("communication") ?? undefined);
+    if (problem || body.getAll("planning").length > 1 || body.getAll("communication").length > 1)
+      return said(400, problem ?? "Choose one setup.");
     const rawMessage = (body.get("message") ?? "").trim();
     const effectiveMessage = rawMessage === "" && hasAttachments ? ATTACHMENTS_ONLY_MESSAGE : rawMessage;
     const resultValue = body.get("result");
@@ -1234,13 +1242,16 @@ export function createChatHandlers(
       const opened = store.openLeadThread(who.name, principal, now, chatScopeOf(focusTask, chatProject));
       // The personal queue (docs/plans/lead-message-queue.md): while this person's lead is busy, or something of theirs
       // waits, the message waits its turn instead of being refused. A request the engine already took replays as before.
-      const queueContext: LeadQueueContext | null = focusTask !== null
+      const scopeContext: LeadQueueContext | null = focusTask !== null
         ? { task: focusTask.id, ...(viewedRun === null ? {} : { result: viewedRun.id }), ...(modeValue === null ? {} : { mode: modeValue }) }
         : chatProject !== null ? { project: chatProject } : null;
       // The images and uploaded attachments sent with it wait with it (kept beside the database as the message's
       // attachments; the queue gives them to its turn), exactly as they go with a message that runs now.
+      const queueContext = setup ? { ...scopeContext, setup } : scopeContext;
       const queueIt = () => runtime.personalQueue.queue.sendOrQueue({ approver: who.name, approverGeneration: principal.generation, session: leadSession.id,
         ceilingDigest: principal.ceilingDigest, thread: opened.thread.id, text: rawMessage, requestId, context: queueContext,
+        // A chosen setup is kept with its message, so every device can show it.
+        ...(setup ? { enqueue: true } : {}),
         ...(userImages.length > 0 ? { images: userImages } : {}),
         ...(attachmentIds.length > 0 ? { attachmentIds } : {}) }, clock());
       // A message the engine would refuse for a secret never waits (nothing stored): it goes straight to the engine,
@@ -1922,6 +1933,42 @@ export function createChatHandlers(
     "coordinator.proposal.dismiss": coordinatorProposalAct("dismiss"),
     "chat.send": chatSend,
     "chat.attachments": chatUploadAttachment,
+    "engine.chat.crew": async ctx => {
+      const { request, response, who } = ctx;
+      const raw = jsonBodyOf(ctx.posted);
+      const {method, params} = raw?.ok ? raw.data : {};
+      if (typeof method !== "string" || !Object.hasOwn(crewRequests,method)
+        || !params || typeof params !== "object" || Array.isArray(params)) return askSaid(response,400,"Check the request.");
+      const person = () => {
+        const current = who.via === "cookie" && rereadBrowser(runtime,request,who);
+        return (current && current.role === "approver" && leadPrincipal(who,"act")) || refuseCrew("session","Sign in again.");
+      };
+      try {
+        if (method === "crew.board.configure" && who.via === "cookie" && who.authority === "local-owner") {
+          return askSaid(response,403,localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true,"/chat").message);
+        }
+        const result = phoneCrew(store, method as keyof CrewRequest, params as Record<string,unknown>, clock, {
+          who: person, visible: repo => visible(repo) && person().repos.includes(repo), runVisible,
+          control: () => refuseCrew("refused","Use the task controls."),
+          authorize: repo => { if (!visible(repo) || !person().repos.includes(repo)) refuseCrew("refused","Project unavailable."); },
+          write: (key,hash,act) => store.transact(() => {
+            const { name, generation } = person();
+            let replayed = true;
+            const receipt = store.replay({actor:name, at:clock(), idempotencyKey:`crew-chat:${name}:${generation}:${key}`},method,() => {
+              replayed = false;
+              return { hash, value: act(signal => store.afterCommit(key,signal)) };
+            });
+            if (receipt.hash !== hash) return refuseCrew("conflict","This request has changed.");
+            return { ...receipt.value, replayed };
+          }),
+        });
+        person();
+        respond(response,200,"application/json",JSON.stringify(result));
+      } catch (error) {
+        if (!(error instanceof EngineError)) throw error;
+        askSaid(response,403,error.message);
+      }
+    },
     "engine.chat.send": engineChatSend,
     "engine.chat.ask-answer": engineChatAskAnswer,
     "engine.chat.ask-dismiss": engineChatAskDismiss,

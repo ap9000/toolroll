@@ -175,7 +175,7 @@ test("only untracked files are in the way: a renamed, retyped or replaced tracke
       expect(await untrackedInTheWay(run, repo, withFolder, upper)).toMatchObject({ dirtyFiles: ["FOLDER/notes.log"] });
     }
     // A name that can't be read back exactly is refused, not skipped.
-    const odd: typeof run = async args => ({ ...await run(args), ...(args.includes("--diff-filter=A") ? { stdout: "a\uFFFDb\0" } : {}) });
+    const odd: typeof run = async args => ({ ...await run(args), ...(args.includes("--diff-filter=AD") ? { stdout: "A\0a\uFFFDb\0" } : {}) });
     expect(await untrackedInTheWay(odd, repo, withFolder, to)).toMatchObject({ ok: false, reason: "git" });
     // An ignored file where the update needs a folder.
     rmSync(join(repo, "folder"), { recursive: true }); git("checkout", "-q", "-f", from);

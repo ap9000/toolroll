@@ -10,6 +10,8 @@ import { mkdirSync, rmSync } from "node:fs";
 import { savedLoginFile } from "./login-secrets.js";
 import { PASSWORDLESS_ACTION } from "./passwordless.js";
 import { installFilingSizer } from "./task-sizing.js";
+import { runAsLocalOwner } from "./local-owner.js";
+import { setupKey } from "./task-setup.js";
 import { openLocalWorld, LOCAL_WORLD_SETUP_MS, type LocalWorld } from "../test/local-owner-world.js";
 import { runOperate, EXIT, writeLoginFileDurably } from "./operate.js";
 import { fastStarted } from "./fast-start.js";
@@ -119,6 +121,22 @@ describe("task new", () => {
       expect((await run(argv)).code).toBe(EXIT.refused);
     }
     expect(world.store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"]).toBe(before);
+  });
+
+  test("a project's workflow default leaves the terminal UI's own terms and Build working, since it can't approve one", async () => {
+    world.store.recordInstallationFact(setupKey("alex", world.repo), JSON.stringify({ setups: { project: { planning: "dynamic", communication: "isolated" } } }), new Date());
+    const answer = async (...argv: string[]) => {
+      const lines: string[] = [];
+      await runAsLocalOwner(() => runOperate("task", ["new", ...argv, "--json", "--db", join(world.configDir, "state.db")], line => { lines.push(line); }, {}));
+      return JSON.parse(lines.join("\n"));
+    };
+    const shown = await answer("Fix the typo in the footer", "--repo", world.repo, "--preview");
+    expect(shown).toMatchObject({ ok: true, eligible: true });
+    expect(await answer("Fix the typo in the footer", "--repo", world.repo, "--preview", "--planning", "dynamic")).toMatchObject({ ok: false });
+    expect(await answer("--build", shown.preview, "--digest", shown.digest)).toMatchObject({ ok: true });
+    const session = await world.localSession();
+    const filed = await world.post("/tasks/add", session.cookie, { csrf: session.csrf, title: "Refactor the checkout", repo: world.repo, "planning-policy": "choice", "plan-first": "1" });
+    expect(filed.status).toBe(303);
   });
 
   test("with a password set, it asks for it at the terminal, then shows the exact terms; a cancel or a wrong password files nothing (everyday-9 C5)", async () => {

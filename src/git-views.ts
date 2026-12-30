@@ -40,7 +40,7 @@ export function ensureGitViewsRoot(home: string): string {
  * crash between create and write, no takeover two waiters could both make, and a release can only ever let go of its
  * own connection's lock (Codex round 2 on F2a, finding D). Separate connections in one process exclude each other too
  * (SQLite tracks its locks per file across them). Waits up to `timeoutMs`, a poll every 25 ms that never blocks this
- * thread; returns the release.
+ * thread (0: one try, no wait); returns the release.
  */
 export async function lockCheckout(home: string, checkout: string, timeoutMs = 10 * 60_000): Promise<() => void> {
   const folder = join(ensureGitViewsRoot(home), "locks");
@@ -58,7 +58,7 @@ export async function lockCheckout(home: string, checkout: string, timeoutMs = 1
     for (;;) {
       try { db.exec("BEGIN IMMEDIATE"); break; }
       catch (error) { if (!/locked|busy/i.test(error instanceof Error ? error.message : String(error))) throw error; }
-      if (Date.now() > deadline) throw new CheckoutBusy();
+      if (Date.now() >= deadline) throw new CheckoutBusy();
       await new Promise(done => setTimeout(done, 25));
     }
   } catch (error) { db.close(); throw error; }

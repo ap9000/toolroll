@@ -79,6 +79,8 @@ struct FinishSheet: View {
     @State var request: FinishRequest
     @State private var alternative: FinishRequest?
 
+    var workflow: AnyView?
+
     private enum Phase: Equatable {
         case loading
         case ready(PreparedFinish)
@@ -92,31 +94,19 @@ struct FinishSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    switch phase {
-                    case .loading:
-                        HStack { Spacer(); ProgressView(); Spacer() }.padding(.vertical, 40)
-                    case .ready(let prepared):
-                        terms(prepared.terms)
-                    case .changed(let message):
-                        noticeCard(title: "This changed — review again", text: message)
-                    case .failed(let message):
-                        noticeCard(title: failedTitle, text: message, danger: true)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 8)
-                .padding(.bottom, 16)
-            }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom) { actions }
-            .phoneTitle(navigationTitle)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }.disabled(appState.actionInFlight)
+        Group {
+            if workflow != nil {
+                review
+            } else {
+                NavigationStack {
+                    review
+                        .phoneTitle(navigationTitle)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Cancel") { dismiss() }.disabled(appState.actionInFlight)
+                            }
+                        }
                 }
             }
         }
@@ -125,6 +115,29 @@ struct FinishSheet: View {
         .presentationDetents([.large])
         .interactiveDismissDisabled(appState.actionInFlight)
         .task { await prepare() }
+    }
+
+    private var review: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                workflow
+                switch phase {
+                case .loading:
+                    HStack { Spacer(); ProgressView(); Spacer() }.padding(.vertical, 40)
+                case .ready(let prepared):
+                    terms(prepared.terms)
+                case .changed(let message):
+                    noticeCard(title: "This changed — review again", text: message)
+                case .failed(let message):
+                    noticeCard(title: failedTitle, text: message, danger: true)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 16)
+        }
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom) { actions }
     }
 
     // MARK: Terms

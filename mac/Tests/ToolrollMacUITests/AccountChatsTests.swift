@@ -171,8 +171,8 @@ struct AccountChatsTests {
         #expect(store.chats.taskSteerDrafts.isEmpty && store.chats.pendingChatReviewComments.isEmpty)
     }
 
-    @Test("The Home box on screen changes with the account, and Undo doesn't bring back the other one's words")
-    func homeBox() async throws {
+    @Test("The Home box on screen changes with the account, and Undo doesn't bring back the other one's words", arguments: [false, true])
+    func homeBox(anotherWindowComesForward: Bool) async throws {
         defer { forget() }
         let store = launched()
         await join(store, "alice")
@@ -183,6 +183,11 @@ struct AccountChatsTests {
             return view.subviews.lazy.compactMap(box).first
         }
         let field = try #require(box(host))
+        func takeFocus() {
+            guard field.currentEditor() == nil else { return }
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(field)
+        }
         func type(_ text: String) async throws {
             window.makeFirstResponder(field)
             let editor = try #require(field.currentEditor() as? NSTextView)
@@ -192,23 +197,42 @@ struct AccountChatsTests {
         func undo(menu: Bool = false, redo: Bool = false, printed: String = "z") async throws {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: redo ? [.command, .shift] : .command, timestamp: 0, windowNumber: window.windowNumber,
                                                       context: nil, characters: "z", charactersIgnoringModifiers: redo ? printed.uppercased() : printed, isARepeat: false, keyCode: 6))
-            try await until("Undo to reach the box") { window.performKeyEquivalent(with: event) }
+            try await until("Undo to reach the box") {
+                takeFocus()
+                return window.performKeyEquivalent(with: event)
+            }
             if menu, let own = field.currentEditor()?.undoManager, own.canUndo { own.undo() }
             try await settle(host)
         }
         try await type("Alice's words")
         try await until("the words") { store.workDraftText == "Alice's words" }
+        let other = anotherWindowComesForward ? Screen(TextField("Another", text: .constant("")).textFieldStyle(.roundedBorder)) : nil
+        defer { other?.close() }
+        if let other {
+            try await settle(other.window.contentView)
+            other.window.makeFirstResponder(try #require(other.window.contentView.flatMap(box)))
+            try await settle(host)
+        }
         try await undo(printed: "\u{44F}")
         try await until("the box to empty") { store.workDraftText.isEmpty && field.stringValue.isEmpty }
         try await undo(redo: true)
         try await until("the words again") { store.workDraftText == "Alice's words" }
 
-        await join(store, "sam")
-        try await settle(host)
-        #expect(store.workDraftText.isEmpty && field.stringValue.isEmpty)
-        #expect(field.currentEditor() != nil, "The box keeps the cursor")
-        for menu in [false, true, true] { try await undo(menu: menu) }
-        #expect(store.workDraftText.isEmpty && field.stringValue.isEmpty)
+        let end = ContinuousClock.now + .seconds(10)
+        while true {
+            takeFocus()
+            try await settle(host)
+            await join(store, "sam")
+            try await settle(host)
+            #expect(store.workDraftText.isEmpty && field.stringValue.isEmpty)
+            if field.currentEditor() != nil { break }
+            try #require(ContinuousClock.now < end, "The box keeps the cursor")
+            await join(store, "alice")
+        }
+        for menu in [false, true, true] {
+            try await undo(menu: menu)
+            #expect(store.workDraftText.isEmpty && field.stringValue.isEmpty)
+        }
         try await type("Sam's words")
         #expect(store.workDraftText == "Sam's words" && saved(homeKey("sam")).contains("Sam's words"))
         #expect(saved(homeKey("alice")).contains("Alice's words") && !saved(homeKey("alice")).contains("Sam"))

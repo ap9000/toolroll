@@ -1,6 +1,6 @@
 /** One paired phone, its owner and a real repository, new for every test: what the Gate 2 files share. */
 import { planApprovalFor } from "../src/plan-approval.js";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -14,7 +14,7 @@ import type { CompanionReadRuntime } from "../src/companion/reads.js";
 import type { PairedDevicePrincipal } from "../src/companion/daemon.js";
 import { activatePendingDevice, savePendingDevice } from "../src/companion/store.js";
 import { encodeCbor } from "./webauthn-test-support.js";
-import { PASSKEY_ORIGIN, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "../src/companion/webauthn.js";
+import { derivePasskeyUserHandle, PASSKEY_ORIGIN, PASSKEY_RP_ID, type WebAuthnAssertionPayload } from "../src/companion/webauthn.js";
 import { storeEvidence } from "../src/evidence.js";
 import { sealVerificationReceipt } from "../src/verification-evidence.js";
 import { recordRunCheckLevel } from "../src/check-levels.js";
@@ -319,3 +319,14 @@ afterEach(() => {
 });
 
 export function setNow(at: Date): void { now = at; }
+
+export const userHandle = () => derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
+/** An accepted result, with the phone's approvals locked again. */
+export async function accepted(taskId: string, key: SimulatedPasskey): Promise<{ runId: number; headSha: string }> {
+  const { runId, receiptDigest, headSha } = seedReviewableResult(taskId);
+  const ch = (await actions.approvalChallenge(principal, { verb: "accept", task: taskId, runId, receiptDigest, forceFresh: true })) as { challenge: string };
+  await actions.taskAccept(principal, { task: taskId, runId, receiptDigest, challenge: ch.challenge, idempotencyKey: randomUUID(), assertion: buildAssertionPayload(key, ch.challenge, userHandle()) });
+  await actions.passkeyLock(principal);
+  return { runId, headSha };
+}
+export const mainHead = () => execFileSync("git", ["-C", REPO, "rev-parse", "main"]).toString("utf8").trim();

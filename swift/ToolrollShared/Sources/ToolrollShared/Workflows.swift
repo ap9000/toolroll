@@ -46,6 +46,13 @@ public struct WorkflowInput: Codable, Sendable, Equatable {
     public let revision: Int?
     public let answers: [String]?
     public let proposal: Int?
+    public var cursor: ReviewCursor?
+    public var replace: ProposalDrawing?
+    public init(proposal: Int, stamp: String, replace: ProposalDrawing) {
+        self.init(proposal: proposal)
+        self.stamp = stamp
+        self.replace = replace
+    }
     public let edit: WorkflowEdit.Draft?
     /// What was on screen when the change was made, and the change.
     public private(set) var stamp: String?
@@ -96,6 +103,9 @@ public struct WorkflowFieldError: Error, Decodable, Sendable {
 }
 
 public struct WorkflowReview: Codable, Sendable {
+    public var stamp, source: String?
+    public var next: ReviewCursor?
+    public var workflowDraft: LeadWorkflowDraft?
     public struct Route: Codable, Sendable {
         public let answer, destination: String
         public let meaning: String?

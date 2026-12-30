@@ -5,13 +5,18 @@
  * still applies), reads task state, posts messages through the outbox, and
  * waits for people. See flows.ts for what each zone does.
  */
+import { advanceWorkflow, type WorkflowIO } from "./workflow-run.js";
 import { assignmentOf } from "./assignment.js";
+import { joinWorkflowCrew } from "./crew/workflow.js";
 import { diagnoseTaskDispatch } from "./dispatch.js";
+import { isDrafted, ledgerPlace } from "./flow-visible.js";
 import { passOn, TEXT_LIMITS } from "./text-limits.js";
 import { scaledMs } from "./flow-clock.js";
 import { withRunOptions } from "./flow-options.js";
-import { deciderOf, durationWords, fillFlowText, flowGoal, flowValueLabel, flowWorkTemplate, validateFlowDefinition, withinHours, type FlowDefinition, type FlowStage } from "./flows.js";
-import { readSnapshot, referenceWords, snapshotOf } from "./task-source.js";
+import { flowDigest, deciderOf, durationWords, fillFlowText, flowGoal, flowValueLabel, flowWorkTemplate, validateFlowDefinition, withinHours, type FlowDefinition, type FlowStage } from "./flows.js";
+import { keepTaskOrigin, keptReference, wordsOfTasks } from "./task-source.js";
+import { workflowSourceOf, workSourceOf } from "./recipe-origin.js";
+import { WORKFLOW_ASKS } from "./flow-unattended-words.js";
 import { reportFillIns, reportSummaryFor } from "./report-summary.js";
 import { fileTaskProposal } from "./proposal.js";
 import { FLOW_ACCEPTANCE, unattendedCoverageFor } from "./flow-unattended.js";
@@ -21,10 +26,10 @@ import { revisionSourceOf } from "./result-review.js";
 import { readVerifiedReport, scanForSecrets } from "./evidence.js";
 import { cardFollowers, flowPeople, notifyPeople } from "./flow-people.js";
 import { DRAFT_CHARS, wholeDraft } from "./flow-draft.js";
-import { askAgain, askedAbout, decidingAuthority, NEWER_COMING, resultForStep, sendToLook, staleAnswer, visitStands } from "./flow-approved.js";
+import { askAgain, askedAbout, decidingAuthority, ownWords, NEWER_COMING, resultForStep, sendToLook, staleAnswer, visitStands } from "./flow-approved.js";
 import { chooseStep, flowPersonOf, sendStep } from "./flow-send.js";
 import { parseSoul, subagentLabel } from "./subagents.js";
-import type { FlowCardRow, FlowRow, Store, SubagentRow } from "./store.js";
+import type { FlowCardRow, FlowCardSource, FlowRow, Store, SubagentRow } from "./store.js";
 import { cardTaskArchived, taskArchived } from "./task-archive.js";
 import { STAGE_FIELD_PATTERN, withStageHandoff, type StageHandoff } from "./contracts/stage-output.js";
 import type { WorkflowPreset } from "./workflow-presets.js";
@@ -69,7 +74,7 @@ function handoffWords(mate: SubagentRow, turn: { state: string; result: string |
 }
 
 /** Advance every active card in one project's flows. */
-export function advanceFlows(store: Store, repo: string, now: Date, options: { evidenceRoot?: string } = {}): FlowAdvance {
+export function advanceFlows(store: Store, repo: string, now: Date, options: WorkflowIO = {}): FlowAdvance {
   const outcome: FlowAdvance = { moved: 0, filed: [], problems: [] };
   const flows = new Map<number, { flow: FlowRow; definition: FlowDefinition | null }>();
   for (const card of store.activeFlowCards(repo)) {
@@ -89,8 +94,13 @@ export function advanceFlows(store: Store, repo: string, now: Date, options: { e
   return outcome;
 }
 
-function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | null, card: FlowCardRow, now: Date, options: { evidenceRoot?: string }, outcome: FlowAdvance): void {
+function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | null, card: FlowCardRow, now: Date, options: WorkflowIO, outcome: FlowAdvance): void {
   if (definition === null) { store.updateFlowCard(card.id, { waiting: "This flow's drawing can't be read. Open the flow and save it again." }, now); return; }
+  if (definition.dynamic && (card.outputs["__approved"] !== flowDigest(definition) || flow.owner !== card.createdBy || !store.accountCanAccess(card.createdBy, flow.repo))) {
+    const waiting = "The workflow or project access changed. Review a new draft.";
+    if (card.waiting !== waiting) store.updateFlowCard(card.id, { waiting }, now);
+    return;
+  }
   const stage = definition.stages.find(one => one.id === card.stage);
   // A put-away task (v145, task-tidy.md) holds its card where it is, whatever the zone: nothing moves on, files, sends
   // or notifies until the task is restored.
@@ -115,7 +125,7 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
     }
     // The move and its notice are one write: a database that turns busy between them would lose the notice for good.
     if (store.transact(() => {
-      if (!store.moveFlowCard(card.id, { to, outcome: result, actor: "flow", ...(note === undefined ? {} : { note }), ...(task === undefined ? {} : { task }), expectEntry: card.entry }, now)) return false;
+      if (!store.moveFlowCard(card.id, { to, outcome: result, actor: "flow", words: "own", ...(note === undefined ? {} : { note }), ...(task === undefined ? {} : { task }), expectEntry: card.entry }, now)) return false;
       if (result === "fail" && card.owner !== null) notifyPeople(store, card, [card.owner], null, { key: `failed:${card.entry}`, subject: `“${card.title}” went back to ${titleIn(definition, to)}`, body: `${note ?? "Its step didn't finish."} It's in ${titleIn(definition, to)} now.`, attention: true }, now);
       return true;
     })) outcome.moved++;
@@ -217,11 +227,11 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
         store.enqueueNotification({
           dedupeKey: `flow-decide:${card.id}:${card.entry}`, kind: "flow-decision", pushClass: "attention", ...(decider === null ? {} : { recipient: decider }),
           subject: (handoff !== null ? `${handoff.label}: ${card.title} needs ${decider === null ? "a decision" : `${decider}'s decision`}` : `${flow.name}: ${card.title} needs ${decider === null ? "a decision" : `${decider}'s decision`}`).slice(0, 200),
-          body: `${about === "" ? "" : `${askedAbout(store, card, asked)}\n\n`}${handoff === null ? "" : `${handoff.said}\n\n`}${text === undefined ? `${stage.title}: approve it, or send it back with a note.`
+          body: `${about === "" ? "" : `${askedAbout(store, card, asked)}\n\n`}${handoff === null ? "" : `${handoff.said}\n\n`}${definition.dynamic ? `Review “${stage.title}” to continue.` : text === undefined ? `${stage.title}: approve it, or send it back with a note.`
             : `${stage.title}: approve this draft to send it as written, edit it, or send it back with a note.\n\n${text}`}`,
           link: flowCardHref(flow.id, card.id), source: { project: flow.repo },
         }, now);
-        store.updateFlowCard(card.id, { waiting: `${about === "" ? "" : `${about} `}Waiting for ${who} to approve or send it back` }, now);
+        store.updateFlowCard(card.id, { waiting: definition.dynamic ? `Waiting for ${who} to approve` : `${about === "" ? "" : `${about} `}Waiting for ${who} to approve or send it back` }, now);
       }
       return;
     }
@@ -236,7 +246,8 @@ function advanceCard(store: Store, flow: FlowRow, definition: FlowDefinition | n
       return;
     case "task":
     case "report":
-      workStage(store, flow, definition, stage, card, now, options, outcome, onward);
+      if (definition.dynamic) advanceWorkflow(store, flow, definition, stage, card, now, options, outcome);
+      else workStage(store, flow, definition, stage, card, now, options, outcome, onward);
       return;
     case "check":
     case "pull-request":
@@ -294,11 +305,14 @@ function workStage(store: Store, flow: FlowRow, definition: FlowDefinition, stag
         ...(grant?.terms.perAttemptBudgetMicrousd == null ? {} : { budgetMicrousd: grant.terms.perAttemptBudgetMicrousd }),
         admittedRepos: [repo],
       }, now);
-      // v126: a card an outside event's delivery made gives its task a snapshot of where it came from, in this transaction.
-      const snapshot = made.ok ? snapshotOf(fresh.source) : null;
-      if (made.ok && snapshot !== null) store.recordTaskSource(made.id, { flow: flow.id, card: fresh.id, entry: fresh.entry }, JSON.stringify(snapshot), now);
+      const source = workSourceOf(store, flow, fresh);
+      // v126: the task keeps where its card's words came from, in this transaction, before anything can approve it.
+      if (made.ok) keepTaskOrigin(store, made.id, source, { flow: flow.id, card: fresh.id, entry: fresh.entry }, now);
       const ranOnItsOwn = made.ok && grant !== null && sealFlowFilingUnderGrant(store, made.id, grant, fresh, now);
-      if (made.ok) store.updateFlowCard(card.id, { task: made.id, ...(report || fresh.primaryTask !== null ? {} : { primaryTask: made.id }), waiting: ranOnItsOwn ? "Filed as a task, approved: this flow runs on its own" : "Filed as a task" }, now);
+      const said = ranOnItsOwn ? "Filed as a task, approved: this flow runs on its own" : grant !== null && workflowSourceOf(store, flow) !== null ? `Filed as a task. ${WORKFLOW_ASKS}` : "Filed as a task";
+      if (made.ok) store.updateFlowCard(card.id, { task: made.id, ...(report || fresh.primaryTask !== null ? {} : { primaryTask: made.id }), waiting: said }, now);
+      const full = made.ok && repo === flow.repo ? joinWorkflowCrew(store, card.id, [made.id], now) : "";
+      if (full) store.updateFlowCard(card.id, { waiting: `${said.replace(/\.$/, "")}. ${full}` }, now);
       return made;
     });
     if (filed === null) return;
@@ -323,7 +337,7 @@ function workStage(store: Store, flow: FlowRow, definition: FlowDefinition, stag
       const checks = assignmentOf(store, current, now, { principal: "operator", repos: [repo] }, options.evidenceRoot)?.receipt?.checks ?? null;
       if (checks?.status === "failed") {
         const said = `The checks failed on its result: ${checks.detail}`;
-        store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: `${said} (task ${current})` }), primaryTask: current }, now);
+        store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, { text: `${said} (task ${current})` }), ...wordsOfTasks(store, [current]), primaryTask: current }, now);
         if (stage.onFail !== null) onward("fail", said);
         else if (card.waiting !== `${said} Look at the result, then move the card on or back.`) store.updateFlowCard(card.id, { waiting: `${said} Look at the result, then move the card on or back.` }, now);
         return;
@@ -343,7 +357,7 @@ function workStage(store: Store, flow: FlowRow, definition: FlowDefinition, stag
         ...(found.items === "" ? {} : { items: found.items }), ...(found.report === "" ? {} : { report: found.report }),
       };
     }
-    store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, handoff), ...(stage.kind === "task" ? { primaryTask: current } : {}), waiting: null }, now);
+    store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, stage.id, handoff), ...(stage.kind === "task" ? { primaryTask: current, ...wordsOfTasks(store, [current]) } : {}), waiting: null }, now);
     // A "Send to me" or "Person chooses" zone next reads what this task produced: the task goes with the card there.
     const following = stage.next === null ? undefined : flowDefinitionStage(definition, stage.next);
     onward("ok", undefined, following?.kind === "send" || following?.kind === "choose" ? current : undefined);
@@ -377,9 +391,8 @@ export function flowGoalCuts(store: Store, taskId: string, goal: string): { labe
   // current task link or zone, which move on. Given whole whenever the goal itself couldn't carry it.
   try {
     const kept = store.taskSourceOf(taskId);
-    const snapshot = kept === null ? null : readSnapshot(kept.sourceJson);
-    const words = snapshot === null ? "" : referenceWords(snapshot);
-    if (words !== "" && !goal.includes(words) && !cuts.some(one => one.text === words)) cuts.push({ label: flowValueLabel("card.source"), text: words });
+    const words = keptReference(kept);
+    if (words !== null && !goal.includes(words) && !cuts.some(one => one.text === words)) cuts.push({ label: flowValueLabel("card.source"), text: words });
   } catch { /* context, never a reason a build can't start */ }
   return cuts;
 }
@@ -429,14 +442,21 @@ export function flowCardText(title: unknown, description: unknown): { title: str
   return { title: cleanTitle, description: cleanDescription };
 }
 
+/** What a card holds when a person didn't write it. */
+export const AGENT_CARD: FlowCardSource = { kind: "agent", label: "An agent", url: null };
+
 /** Add a card to a flow, in its start zone unless a zone is named. */
-export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unknown; description: unknown; stage: string | null }, actor: string, now: Date): FlowAct {
+export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unknown; description: unknown; stage: string | null;
+  /** The caller knows a person wrote these (flow-approved.ts ownWords). Left out, the card's work asks a person. */
+  words?: "own" }, actor: string, now: Date): FlowAct {
   const definition = flowDefinitionOf(flow);
+  if (definition?.dynamic) return { ok: false, message: "Ask the Lead to draft another run." };
   if (definition === null || flow.state !== "active") return { ok: false, message: "This flow can't take cards right now." };
   const text = flowCardText(input.title, input.description);
   if ("problem" in text) return { ok: false, message: text.problem };
   const stage = definition.stages.find(one => one.id === input.stage) ?? definition.stages.find(one => one.id === definition.start)!;
-  const card = store.addFlowCard({ flow: flow.id, title: text.title, description: text.description, stage: stage.id, by: actor, byKind: "person" }, now);
+  const card = store.addFlowCard({ flow: flow.id, title: text.title, description: text.description, stage: stage.id, by: actor,
+    ...(ownWords(input.words === "own").words === "own" ? { byKind: "person" as const } : { byKind: "automation" as const, source: AGENT_CARD }) }, now);
   // Whoever adds a card follows it; owning it is a separate, deliberate step.
   store.setFlowCardWatcher(card, actor, true, now);
   return { ok: true, said: `Card added to ${zoneWords(stage.title)}`, card };
@@ -444,8 +464,9 @@ export function addCardToFlow(store: Store, flow: FlowRow, input: { title: unkno
 
 // Only unchanged, unconnected copies can stand in for a built-in. A name alone never authorizes a start.
 export function recentPresetFlow(store: Store, repo: string, preset: WorkflowPreset) {
-  const row = store.handle.prepare(`SELECT id FROM (SELECT id, repo, state, name, updated_at FROM flow ORDER BY id DESC LIMIT 100)
-    WHERE repo=? AND state='active' AND name=? ORDER BY updated_at DESC, id DESC LIMIT 1`).get(repo, preset.name);
+  const rows = store.handle.prepare(`SELECT id, definition_json FROM (SELECT id, repo, state, name, updated_at, definition_json FROM flow ORDER BY id DESC LIMIT 100)
+    WHERE repo=? AND state='active' AND name=? ORDER BY updated_at DESC, id DESC`).all(repo, preset.name);
+  const row = rows.find(one => !isDrafted({ definitionJson: String(one.definition_json) }));
   const copy = row ? store.getFlow(Number(row.id)) : null;
   const unchanged = copy !== null && copy.revision === 1 && copy.definitionJson === JSON.stringify(preset.definition)
     && !store.handle.prepare(`SELECT 1 FROM flow_trigger WHERE flow=?
@@ -482,6 +503,7 @@ export function startPresetWorkflow(
     title: title || flow.name,
     description: description || null,
     stage: null,
+    words: "own",
   }, actor, now);
   if (!added.ok) return added;
   if (added.card === undefined) return { ok: false, message: "That card couldn't be added. Try again." };
@@ -494,6 +516,7 @@ export function startPresetWorkflow(
 export function moveCardInFlow(store: Store, card: FlowCardRow, to: string, actor: string, now: Date): FlowAct {
   const flow = store.getFlow(card.flow);
   const definition = flow === null ? null : flowDefinitionOf(flow);
+  if (definition?.dynamic) return { ok: false, message: "Follow the approved steps or request a new workflow." };
   const stage = definition?.stages.find(one => one.id === to);
   if (stage === undefined) return { ok: false, message: "Choose a zone in this flow." };
   if (card.state !== "active") return { ok: false, message: "That card is finished." };
@@ -527,7 +550,7 @@ export function draftFor(definition: FlowDefinition, stage: FlowStage): FlowStag
 }
 
 /** Back to a build zone with a finished result: a revision of that same work, carrying the note; null when it isn't one. */
-export function revisionWithNote(store: Store, card: FlowCardRow, target: FlowStage | undefined, note: string, actor: string, repos: readonly string[], evidenceRoot: string | undefined, now: Date): string | null {
+export function revisionWithNote(store: Store, card: FlowCardRow, target: FlowStage | undefined, note: string, words: { words?: "own" }, actor: string, repos: readonly string[], evidenceRoot: string | undefined, now: Date): string | null {
   if (target?.kind !== "task" || card.primaryTask === null || evidenceRoot === undefined) return null;
   // The build's own project (a zone may build in another) must be one the person can reach.
   const repo = store.lookupRef(card.primaryTask)?.repo ?? null;
@@ -538,12 +561,14 @@ export function revisionWithNote(store: Store, card: FlowCardRow, target: FlowSt
   if (runId === undefined || runTask === null) return null;
   const revised = requestResultChanges(store, evidenceRoot, {
     run: runId, source: revisionSourceOf(store.getScope(runTask)?.digest ?? null), actor, repos,
-    batch: "", note, path: "", line: "", request: `flow-${card.id}-${card.entry}`, allowMode: true, origin: "flow",
+    batch: "", note, path: "", line: "", request: `flow-${card.id}-${card.entry}`, allowMode: true, origin: "flow", ...words, card: { flow: card.flow, card: card.id, entry: card.entry },
   }, now);
   return revised.ok ? revised.id : null;
 }
 
 export function decideFlowCard(store: Store, input: { card: number; decision: "approve" | "send-back"; note: string | null; actor: string; repos: readonly string[]; evidenceRoot?: string;
+  /** The caller knows a person wrote the note and the draft (flow-approved.ts ownWords). Left out, the work made from them asks. */
+  words?: "own";
   /** The draft as the person left it: approving sends this version on. */
   draft?: string | null;
   /** The visit the person saw (a chat button's): a card that moved on since is refused. */
@@ -570,7 +595,7 @@ function decideIt(store: Store, input: Parameters<typeof decideFlowCard>[1], now
   if (input.subagent !== undefined && store.approvalRules(flow.repo).protectProject) return { ok: false, message: "This project is protected: a person decides here." };
   // Every decision is one ledger line, the same wherever it was made; only `via` says where.
   const ledger = (outcome: "approved" | "sent-back") => store.recordAction({ at: now.toISOString(), actor: input.actor, repo: flow.repo, taskId: card.primaryTask, runId: null,
-    action: "flow decision", outcome, source: "request", detail: `${flow.name} · card ${card.id} · ${stage.title}${input.subagent === undefined ? "" : ` · subagent ${input.subagent}`} · via ${input.where ?? "Toolroll"}` });
+    action: "flow decision", outcome, source: "request", detail: `${ledgerPlace(flow, card.id, stage.title)}${input.subagent === undefined ? "" : ` · subagent ${input.subagent}`} · via ${input.where ?? "Toolroll"}` });
   if (input.decision === "approve") {
     // Only the result this visit asked about is approved: one that changed since is looked at first.
     const stands = visitStands(store, card, stage, decider ?? input.actor, now);
@@ -581,8 +606,10 @@ function decideIt(store: Store, input: Parameters<typeof decideFlowCard>[1], now
     if (draft !== null && input.subagent === undefined && typeof input.draft === "string" && input.draft.trim().length > DRAFT_CHARS) {
       return { ok: false, message: `Keep the draft to ${DRAFT_CHARS.toLocaleString("en-US")} characters; this is ${input.draft.trim().length.toLocaleString("en-US")}.` };
     }
+    // Who decided, from trusted context (approval policy §1.7): only a person's approval lets a Pull request zone merge.
+    const authority = input.subagent !== undefined ? "subagent" as const : decidingAuthority(), words = input.subagent === undefined ? ownWords(input.words === "own") : {};
     if (draft !== null && typeof input.draft === "string" && input.draft.trim() !== "" && input.draft.trim() !== card.outputs[draft.id]?.trim()) {
-      store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, draft.id, { text: wholeDraft(input.draft) }) }, now);
+      store.updateFlowCard(card.id, { outputs: withStageHandoff(card.outputs, draft.id, { text: wholeDraft(input.draft) }), ...words }, now);
       store.addFlowComment({ card: card.id, author: input.actor, body: "Edited the draft before approving it.", mentions: [] }, now);
     }
     if (stage.next === null) {
@@ -590,22 +617,22 @@ function decideIt(store: Store, input: Parameters<typeof decideFlowCard>[1], now
       ledger("approved");
       return { ok: true, said: "Approved. The card is done." };
     }
-    // Who decided, from trusted context (approval policy §1.7): only a person's approval lets a Pull request zone merge.
-    const authority = input.subagent !== undefined ? "subagent" as const : decidingAuthority();
-    if (!store.moveFlowCard(card.id, { to: stage.next, outcome: "approved", actor: input.actor, note: input.note, expectEntry: card.entry, authority }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
+    if (!store.moveFlowCard(card.id, { to: stage.next, outcome: "approved", actor: input.actor, note: input.note, ...words, expectEntry: card.entry, authority }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
     ledger("approved");
     const title = definition.stages.find(one => one.id === stage.next)?.title ?? stage.next;
     if (card.owner !== null) notifyPeople(store, card, [card.owner], input.actor, { key: `approved:${card.entry}`, subject: `${input.actor} approved “${card.title}”`, body: `${stage.title}: approved. It moves to ${title}.${input.note === null || input.note.trim() === "" ? "" : `\n\n${input.note.trim()}`}` }, now);
     return { ok: true, said: `Approved. Moved to ${title}${/[.?!]$/.test(title) ? "" : "."}` };
   }
-  if (stage.onFail === null) return { ok: false, message: "This zone has nowhere to send work back to." };
+  if (stage.onFail === null) return { ok: false, message: definition.dynamic ? "Ask the Lead for a new workflow with your changes." : "This zone has nowhere to send work back to." };
   if (input.note === null || input.note.trim() === "") return { ok: false, message: "Say what should change." };
   const target = definition.stages.find(one => one.id === stage.onFail);
-  const revision = revisionWithNote(store, card, target, input.note.trim(), input.actor, input.repos, input.evidenceRoot, now);
+  // Whose words the note is, settled before anything is filed from it.
+  const words = input.subagent === undefined ? ownWords(input.words === "own") : {};
+  const revision = revisionWithNote(store, card, target, input.note.trim(), words, input.actor, input.repos, input.evidenceRoot, now);
   const back = stage.onFail, note = input.note.trim();
   // The revision above is made once per visit by its own key; the rest is one write.
   return store.transact((): FlowDecision => {
-    if (!store.moveFlowCard(card.id, { to: back, outcome: "sent-back", actor: input.actor, note, ...(revision === null ? {} : { task: revision }), expectEntry: card.entry }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
+    if (!store.moveFlowCard(card.id, { to: back, outcome: "sent-back", actor: input.actor, note, ...words, ...(revision === null ? {} : { task: revision }), expectEntry: card.entry }, now)) return { ok: false, message: "That card has moved on since; nothing was changed." };
     ledger("sent-back");
     if (card.owner !== null) notifyPeople(store, card, [card.owner], input.actor, { key: `sent-back:${card.entry}`, subject: `${input.actor} sent “${card.title}” back`, body: `Sent back to ${target?.title ?? back}:\n\n${note}`, attention: true }, now);
     return { ok: true, said: revision === null ? `Sent back to ${target?.title ?? back} with your note.` : `Sent back to ${target?.title ?? back}: a revision was made with your note.` };

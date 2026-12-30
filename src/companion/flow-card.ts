@@ -12,12 +12,16 @@ import { createHash } from "node:crypto";
 import type { BrowserFlowCard } from "../browser-workspace.js";
 import { HIDDEN_QUESTION, flaggedQuestion } from "../helper-question.js";
 import { phoneChatText } from "./direct-chat.js";
+import { flowDefinitionOf } from "../flow-engine.js";
+import { seesFlow } from "../flow-visible.js";
+import { runTasks } from "../workflow-budget.js";
 import { flowCardWaitsOn, flowView } from "../flow-view-data.js";
 import type { FlowCardRow, FlowRow, Store } from "../store.js";
 
 type PhoneFlowAsk = "decide" | "choose" | "reply" | "elsewhere" | "none";
 
 export type PhoneFlowCard = {
+  workflow?: { entry: number; state: FlowCardRow["state"]; revision: number; tasks: string[]; caps: import("../contracts/workflow-draft.js").WorkflowDraft["caps"]; paused: boolean };
   flow: FlowRow;
   row: FlowCardRow;
   card: BrowserFlowCard;
@@ -71,16 +75,18 @@ export function phoneFlowCard(store: Store, flowId: number, cardId: number, view
   /** The console's config folder, so the card's task words redact saved flow secrets as the flow page does. */
   configDir: string | null, questions = false): PhoneFlowCard | null {
   const flow = store.getFlow(flowId);
-  if (flow === null || flow.state !== "active" || !repos.includes(flow.repo) || !store.accountCanAccess(viewer.name, flow.repo)) return null;
+  if (flow === null || flow.state !== "active" || !repos.includes(flow.repo) || !store.accountCanAccess(viewer.name, flow.repo) || !seesFlow(flow, viewer.name)) return null;
   const row = store.getFlowCard(cardId);
   if (row === null || row.flow !== flow.id) return null;
+  const dynamic = flowDefinitionOf(flow)?.dynamic;
+  if (dynamic && row.createdBy !== viewer.name) return null;
   const view = flowView(store, flow, { name: viewer.name, approver: true }, cardId, { dir: configDir, repos });
   const card = view.cards.find(one => one.id === cardId);
   if (card === undefined) return null;
   // Waiting text can be a prefix cut before the sensitive part. Inspect the entire saved question first.
   const saved = store.openSubagentQuestionOn(row.id, row.entry);
   if (saved && flaggedQuestion(saved)) {
-    const hidden = { ...card, title: "Question hidden", question: null, waiting: null, draft: null, outputs: [], choose: null };
+    const hidden = { ...card, progress: undefined, title: "Question hidden", question: null, waiting: null, draft: null, outputs: [], choose: null };
     return { flow, row, card: hidden, project: view.flow.project, href: view.flow.href,
       ask: saved.askedOf === viewer.name ? "elsewhere" : "none", said: HIDDEN_QUESTION, digest: flowCardDigest(flow, row, hidden) };
   }
@@ -114,7 +120,9 @@ export function phoneFlowCard(store: Store, flowId: number, cardId: number, view
     ask = "elsewhere";
     said = "This step waits for a reply. Reply on your Mac.";
   }
-  return { flow, row, card, project: view.flow.project, href: view.flow.href, ask, said, digest: flowCardDigest(flow, row, card) };
+  return { ...(dynamic ? { workflow: { entry: row.entry, state: row.state, revision: flow.revision, tasks: runTasks(store, row.id), caps: dynamic.caps,
+    paused: row.waiting?.endsWith("Review the limits to continue.") === true } } : {}),
+    flow, row, card, project: view.flow.project, href: view.flow.href, ask, said, digest: flowCardDigest(flow, row, card) };
 }
 
 /** What `flow.card.read` answers: the card's words, never its internals. */
@@ -125,9 +133,11 @@ export function phoneFlowCardWire(read: PhoneFlowCard): Record<string, unknown> 
     text: one.text.length > OUTPUT_CHARS ? `${one.text.slice(0, OUTPUT_CHARS)}…` : one.text,
   }));
   return {
+    ...(read.workflow ? { workflow: read.workflow } : {}),
     flow: { id: flow.id, name: flow.name, project: read.project, href: read.href },
     card: {
       id: card.id,
+      ...("progress" in card && card.progress !== undefined ? { progress: card.progress } : {}),
       title: card.title,
       waiting: card.waiting === null ? null : phoneChatText(card.waiting, 2000),
       stage: card.stage,

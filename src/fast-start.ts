@@ -260,8 +260,10 @@ export async function prepareFastStart(store: Store, input: FastInput & { via: E
   if (!read.ok && rule === "small" && solo && (read.reason === "size" || read.reason === "classifier" || read.reason === "sizing-off" || read.reason === "plan")) read = readUnder(rule = "solo");
   if (!read.ok) return { eligible: false, reason: read.reason };
   const preview = randomBytes(16).toString("hex");
-  store.handle.prepare(`INSERT INTO fast_preview (id, actor, via, task_id, repo, title, permission, sizing_json, digest, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+  store.transact(() => {
+    store.handle.prepare(`INSERT INTO fast_preview (id, actor, via, task_id, repo, title, permission, sizing_json, digest, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(preview, input.actor, input.via, taskId, input.repo, input.title, input.permissionMode ?? null, JSON.stringify(sizing), previewDigest(read.scope.digest, read.termsKey, rule), now.toISOString(), new Date(now.getTime() + FAST_PREVIEW_MS).toISOString());
+  });
   return { eligible: true, preview, digest: read.scope.digest, scope: read.scope, taskId };
 }
 

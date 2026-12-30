@@ -392,7 +392,7 @@ actor FakeMac {
                 }
                 let paths = helloPaths.map { #","paths":\#($0)"# } ?? ""
                 let console = helloConsoleUrl.map { #","consoleUrl":"\#($0)""# } ?? ""
-                let offered = (req["params"] as? [String: [String]])?["features"]
+                let offered = (req["params"] as? [String: [String]])?["features"]?.filter { $0 != "task.queued.v1" }
                 let terminals = behaviors["terminal.settings.v1"] == nil
                     ? #","features":["terminals.v1"]"# : #","features":["terminals.v1","terminal.settings.v1"]"#
                 let features = offered == ["terminals.v1", DirectChat.secretFeature] ? terminals :

@@ -85,9 +85,28 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
     private var receives = 0
     private var sendBarrier: CheckedContinuation<Void, Never>?
     private var blockInput = false
+    private var textWaiters: [(text: String, seen: AsyncStream<Void>.Continuation)] = []
+    private var heldWaiters: [AsyncStream<Void>.Continuation] = []
 
     var receiveCount: Int { lock.withLock { receives } }
-    var isSending: Bool { lock.withLock { sendBarrier != nil } }
+
+    func sends(_ text: String) async throws {
+        let (stream, seen) = AsyncStream<Void>.makeStream()
+        lock.withLock {
+            if sentTexts.contains(where: { $0.contains(text) }) { seen.yield() } else { textWaiters.append((text, seen)) }
+        }
+        for await _ in stream { return }
+        try Task.checkCancellation()
+    }
+
+    func holdsASend() async throws {
+        let (stream, seen) = AsyncStream<Void>.makeStream()
+        lock.withLock {
+            if sendBarrier != nil { seen.yield() } else { heldWaiters.append(seen) }
+        }
+        for await _ in stream { return }
+        try Task.checkCancellation()
+    }
 
     func holdInput() { lock.withLock { blockInput = true } }
     func resumeInput() {
@@ -135,14 +154,22 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
 
     func sendText(_ text: String) async throws {
         let closed: Bool = lock.withLock {
-            if !closedFlag { sentTexts.append(text) }
+            if !closedFlag {
+                sentTexts.append(text)
+                for waiter in textWaiters where text.contains(waiter.text) { waiter.seen.yield() }
+                textWaiters.removeAll { text.contains($0.text) }
+            }
             return closedFlag
         }
         if closed { throw CancellationError() }
         if text.contains(#""t":"in""#) {
             await withCheckedContinuation { continuation in
                 let wait = lock.withLock {
-                    if blockInput { sendBarrier = continuation }
+                    if blockInput {
+                        sendBarrier = continuation
+                        for waiter in heldWaiters { waiter.yield() }
+                        heldWaiters = []
+                    }
                     return blockInput
                 }
                 if !wait { continuation.resume() }
@@ -298,7 +325,7 @@ private func makeSummary(
     )
 }
 
-@Suite("TerminalSessionStore")
+@Suite("TerminalSessionStore", .timeLimit(.minutes(1)))
 @MainActor
 struct TerminalSessionStoreTests {
     private func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
@@ -398,7 +425,7 @@ struct TerminalSessionStoreTests {
         surface.onUserInput?("unfocused")
         surface.hasInputFocus = true
         surface.onUserInput?("allowed")
-        try await until { socket.sent.contains { $0.contains("allowed") } }
+        try await socket.sends("allowed")
         #expect(socket.sent.filter { $0.contains(#""t":"in""#) }.count == 1)
         session.applyControlFrame(text: granted)
         #expect(!session.isControlling)
@@ -418,7 +445,7 @@ struct TerminalSessionStoreTests {
         let paste = "\u{1B}[200~" + String(repeating: "\u{1}😀", count: 12_300) + "\u{1B}[201~"
         surface.onUserInput?(paste)
         surface.onUserInput?("done")
-        try await until { socket.sent.contains { $0.contains("done") } }
+        try await socket.sends("done")
         let chunks = try socket.sent.compactMap { frame -> String? in
             #expect(frame.utf8.count <= 65_536)
             let obj = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: String]
@@ -429,13 +456,13 @@ struct TerminalSessionStoreTests {
         for refusal in [#"{"t":"input-full"}"#, #"{"t":"control","role":"observer","controller":"sam","viewers":["sam"],"epoch":2}"#] {
             socket.holdInput()
             surface.onUserInput?(paste)
-            try await until { socket.isSending }
+            try await socket.holdsASend()
             session.applyControlFrame(text: refusal)
             socket.resumeInput()
         }
         session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":3}"#)
         surface.onUserInput?("fresh")
-        try await until { socket.sent.contains { $0.contains("fresh") } }
+        try await socket.sends("fresh")
         #expect(socket.sent.dropFirst(before).filter { $0.contains(#""t":"in""#) }.count == 3)
     }
 
@@ -454,7 +481,7 @@ struct TerminalSessionStoreTests {
         socket.holdInput()
         surface.onUserInput?(paste)
         surface.onUserInput?("queued-after-paste")
-        try await until { socket.isSending }
+        try await socket.holdsASend()
         #expect(session.hasInProgressPaste)
 
         surface.hasInputFocus = false
@@ -474,7 +501,7 @@ struct TerminalSessionStoreTests {
         let beforeLeaseChange = socket.sent.count
         socket.holdInput()
         surface.onUserInput?(paste)
-        try await until { socket.isSending }
+        try await socket.holdsASend()
         #expect(session.hasInProgressPaste)
 
         surface.hasInputFocus = false
@@ -484,7 +511,7 @@ struct TerminalSessionStoreTests {
 
         surface.hasInputFocus = true
         surface.onUserInput?("post-lease")
-        try await until { socket.sent.contains { $0.contains("post-lease") } }
+        try await socket.sends("post-lease")
         let afterLeaseInputs = try socket.sent.dropFirst(beforeLeaseChange).compactMap { frame -> String? in
             let obj = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: String]
             return obj?["t"] == "in" ? obj?["d"] : nil
@@ -524,7 +551,7 @@ struct TerminalSessionStoreTests {
         session.applyControlFrame(text: granted)
         stale?("old")
         surface.onUserInput?("current")
-        try await until { last.sent.contains { $0.contains("current") } }
+        try await last.sends("current")
         #expect(!last.sent.contains { $0.contains("old") })
         last.fail(URLError(.timedOut))
         try await until { last.isClosed }
@@ -574,7 +601,7 @@ struct TerminalSessionStoreTests {
         #expect(sockets.all.count == 1 && !socket.isClosed)
         stale?("old pane")
         surface.onUserInput?("new pane")
-        try await until { socket.sent.contains { $0.contains("new pane") } }
+        try await socket.sends("new pane")
         #expect(!socket.sent.contains { $0.contains("old pane") })
         store.releasePaneTerminals(keeping: [occupied])
         #expect(socket.isClosed && store.liveTerminalIds.contains(id))

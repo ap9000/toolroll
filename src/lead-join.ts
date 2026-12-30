@@ -34,6 +34,8 @@ export const STOPPED_HISTORY_CAP_BYTES = 2_048;
 
 /** Saved context on a `lead_queue` row (mirrors `LeadQueueContext` in `lead-queue.ts`). */
 export type JoinableContext = {
+  setup?: import("./contracts/task-setup.js").TaskSetup;
+  imported?: import("./contracts/workflow-draft.js").ImportedWorkflow;
   task?: string;
   result?: number;
   mode?: string;
@@ -311,6 +313,7 @@ function checkJoinEligibility(
   }
   const candCtx = candidate.context ?? null;
   const runCtx = running.context ?? null;
+  if (candCtx?.setup || runCtx?.setup) return { joinable: false, reason: "mode", detail: "Waiting for its own turn" };
   const candChannel = candCtx?.channel ?? "console";
   const runChannel = running.channel || "console";
   if (candChannel !== runChannel) {

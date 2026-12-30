@@ -20,7 +20,8 @@ import { QUICK_READ_TOOLS } from "./lead-route.js";
 import { executeLocalInstantProposal } from "./lead-doors.js";
 import { teamRoomOf } from "./lead-people.js";
 import { LEAD_FOLDER_UNAVAILABLE, leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
-import { executeLeadTool, isLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { leadCrewCall } from "./crew/lead.js";
+import { executeLeadTool, redactForLead, isLeadTool, codeReadInputOf, isLeadCodeTool, loadLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
 // Code
 import { hasCodeReadAccess } from "./lead-code.js";
 import { runLeadCodeOffLoop, type LeadCodeOffLoopOptions } from "./lead-code-off-loop.js";
@@ -53,6 +54,8 @@ type LeadDispatchTurn<Ended> = {
   clock: () => Date;
   deadlineLeft?: () => number;
   progress: (event: LeadProgress) => void;
+  /** A person's message started this turn, not an update. */
+  asked?: boolean;
   /** Someone is watching: the labels of finished calls are kept for the saved activity. */
   watched: boolean;
   recheck: () => Promise<Ended | null>;
@@ -75,7 +78,7 @@ type LeadDispatcher<Ended> = {
   finished: readonly LeadLiveTool[];
 };
 
-export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readonly LeadHistoryMessage[], steps: number): LeadToolCall[] {
+export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readonly LeadHistoryMessage[], steps: number, crew = false): LeadToolCall[] {
   const usedIds = new Set(history.flatMap(entry => entry.role === "assistant" ? entry.calls.map(call => call.id) : []));
   return calls.map((one, index) => {
     let id = one.id;
@@ -85,7 +88,7 @@ export function prepareLeadCalls(calls: readonly LeadToolCall[], history: readon
     }
     usedIds.add(id);
     const meant = unwrapLeadCall(one);
-    if (!one.refusal && isLeadTool(meant.name)) return { ...meant, id };
+    if (!one.refusal && (isLeadTool(meant.name) || (crew && meant.name === "crew_chat"))) return { ...meant, id };
     const refusal = one.refusal ?? (one.name === LEAD_USE_TOOL.name
       ? "Nothing ran: `name` must be a tool's exact name." : "That tool isn't available. Use find_tools to check the name.");
     return { id, name: REFUSED_LEAD_TOOL, args: {}, refusal };
@@ -288,7 +291,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         }
       }
     }
-    if (call.name.startsWith("page_") && advertised.has(call.name)) {
+    if ((call.name.startsWith("page_") || call.name === "crew_chat") && advertised.has(call.name)) {
       const changed = await turn.recheck();
       if (changed !== null) return { ended: changed };
     }
@@ -308,6 +311,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
       ? { ok: false as const, message: turn.context.findTools !== undefined && loadLeadTool(turn.context.findTools.found, call.name)
           ? `${call.name} isn't available in this step, so nothing ran. It is loaded now: check its inputs and call it from your next step.`
           : `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
+      : call.name === "crew_chat" ? leadCrewCall(store, who, turn.thread, turnId, progressId, call.args, clock(), text => redactForLead(text, view), turn.asked)
       : run();
     if (held && REPLAYABLE.has(call.name)) {
       const retried = await retryRead(held.path, step, run);

@@ -11,14 +11,14 @@ import { sessionStandsIn } from "./install-mode.js";
 import { agentOnlyChange } from "./agent-change-check.js";
 import { passwordlessOn } from "./passwordless.js";
 import { routeChangeProblem } from "./route-change-check.js";
-import { issueImported } from "./task-source.js";
+import { issueImported, keepAgentWords } from "./task-source.js";
 import { currentPasswordSource, passwordGuardOf, provenPasswordAccount } from "./sign-in-guard.js";
 import { validateScopeText } from "./task-text.js";
 import { contractChangesOf } from "./contract-changes.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { currentLocalOwner, LOCAL_PASSWORD_ACTS, localModeOn, localOwnerInFlight, localOwnerRefusal, localOwnerStandsNow, type LocalOwnerAct, type LocalTransport } from "./local-owner.js";
 import { projectAuthority } from "./project-access.js";
-import { activeRemote } from "./remote-run.js";
+import { activeRemote, remoteWords } from "./remote-run.js";
 import { claimActor, currentActor } from "./actor.js";
 import { parseGrokToken, parseLeadToken } from "./api-tokens.js";
 import { isAcpProfile, isAcpProvider, type AcpProviderId } from "./acp-agents.js";
@@ -1015,6 +1015,7 @@ export function propose(store: Store, input: ScopeInput): Scope {
   return store.transact(() => {
     const previous = store.getScope(input.taskId);
     const saved = proposeLocked(store, input);
+    if (remoteWords()) keepAgentWords(store, input.taskId, input.now);
     // A rewritten goal, exclusions, touches or rubric on a task that is planning starts its planning again (v119), in
     // the same transaction: the next planner plans for the new terms, never from the old plan or its answers. An
     // identical refile changes nothing; the planner's own handoff writes its draft without coming through here.

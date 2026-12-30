@@ -6,7 +6,8 @@
  * `password` before the fix are read for what they were.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -18,7 +19,10 @@ import { withRemote, type RemoteRun } from "./remote-run.js";
 import { mergeAsPerson, MERGE_NEEDS_PERSON } from "./pull-request-flow.js";
 import { gateStateOf } from "./release-adapters.js";
 import { ownerApproval } from "./release.js";
-import { decideFlowCard } from "./flow-engine.js";
+import { addCardToFlow, advanceFlows, decideFlowCard } from "./flow-engine.js";
+import { flowFromSteps } from "./flows.js";
+import { asksAPerson, issueImported } from "./task-source.js";
+import { REMOTE_SCOPES } from "./operate-remote.js";
 import { approvedSinceBuild } from "./flow-pull-request.js";
 import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -175,6 +179,146 @@ describe("the lead's token through the real CLI", () => {
     expect(store.lookupRef("t-planned")!.plan).toBe("requested");
     expect(store.getScope("t-planned")!.proposedVia).toBe("lead");
     expect(store.handle.prepare("SELECT basis, signed_by FROM plan_authorization WHERE task_id = 't-planned'").get()).toMatchObject({ basis: "mode", signed_by: "alex" });
+  });
+});
+
+describe("what a remote session files", () => {
+  let project = "";
+  beforeEach(async () => {
+    project = join(realpathSync(dir), "project");
+    execFileSync("git", ["init", "-q", project]);
+    expect(await run(["task", "add", "First", "--id", "t-scope", "--repo", project, "--json"])).toBe(EXIT.ok);
+  });
+  const theirs = async (argv: string[]) => {
+    const minted = mintApiToken(), out: string[] = [];
+    store.createApiToken({ id: minted.id, account: "alex", name: "laptop", secretHash: minted.hash, access: "act", expiresAt: "2027-01-01T00:00:00.000Z", by: "alex" }, NOW);
+    const principal: Principal = { kind: "person", account: "alex", generation: store.accountOf("alex")!.generation, scope: "act", tokenId: minted.id, projects: null };
+    expect(await runOperateAs(argv, { principal, store, write: line => out.push(line), options: { now: NOW } }), out.join("\n")).toBe(EXIT.ok);
+    return JSON.parse(out.join("\n")) as { task: { id: string } };
+  };
+  const seals = (task: string) => store.sealScopeApproval(task, "alex", NOW, {}, { kind: "mode", modeDigest: "d" });
+  const scoped = (task: string) => { propose(store, { taskId: task, goal: "Change one line", touches: ["src/a.ts"], acceptance: [{ id: "c1", statement: "it works", how: null, evidence: ["check"] }], now: NOW }); return task; };
+
+  test("a task waits for a person; the same task from alex's own terminal, or their lead's, starts as before", async () => {
+    const theirTask = scoped((await theirs(["task", "add", "Change one line", "--repo", project, "--json"])).task.id);
+    expect([issueImported(store, theirTask), seals(theirTask)]).toEqual([true, false]);
+    expect(await run(["task", "add", "Mine", "--id", "t-mine", "--repo", project, "--json"])).toBe(EXIT.ok);
+    vi.stubEnv("TOOLROLL_LEAD_TOKEN", await leadToken());
+    expect(await run(["task", "add", "My lead's", "--id", "t-leads", "--repo", project, "--json"])).toBe(EXIT.ok);
+    for (const task of ["t-mine", "t-leads"]) expect([task, issueImported(store, scoped(task)), seals(task)]).toEqual([task, false, true]);
+  });
+
+  test("a scope it writes for alex's own task waits for a person too", async () => {
+    scoped("t-scope");
+    await theirs(["task", "scope", "t-scope", "--goal", "Change everything", "--touches", "src/a.ts", "--acceptance", "c1: it works | check", "--json"]);
+    expect([issueImported(store, "t-scope"), seals("t-scope")]).toEqual([true, false]);
+  });
+
+  test("a scope it writes for a task that already keeps a milder source waits for a person as well", async () => {
+    scoped("t-scope");
+    store.recordTaskSource("t-scope", { flow: 0, card: 0, entry: 0 }, JSON.stringify({ label: "Roadmap", verified: "roadmap:person", external: { id: null, url: null }, receipt: null }), NOW);
+    expect(issueImported(store, "t-scope")).toBe(false);
+    await theirs(["task", "scope", "t-scope", "--goal", "Change everything", "--touches", "src/a.ts", "--acceptance", "c1: it works | check", "--json"]);
+    expect([issueImported(store, "t-scope"), seals("t-scope")]).toEqual([true, false]);
+  });
+
+  test("a card it adds to a workflow makes work that waits for a person; alex's own card doesn't", async () => {
+    const flow = store.createFlow({ repo: project, name: "Fixes", by: "alex", definitionJson: JSON.stringify(flowFromSteps([{ title: "Fix it", kind: "task", instructions: "Fix: {{card.title}}" }], null)) }, NOW);
+    await theirs(["flows", "card", "add", String(flow), "--title", "Change one line", "--json"]);
+    const agents = withActor({ account: "alex", lead: true }, () => addCardToFlow(store, store.getFlow(flow)!, { title: "From an agent", description: null, stage: null }, "alex", NOW));
+    const mine = addCardToFlow(store, store.getFlow(flow)!, { title: "Mine", description: null, stage: null, words: "own" }, "alex", NOW);
+    if (!agents.ok || !mine.ok) throw new Error("no card");
+    advanceFlows(store, project, NOW);
+    const cards = store.flowCards(flow, false).sort((a, b) => a.id - b.id);
+    expect(cards.map(card => [card.title, card.createdKind, issueImported(store, card.task!), seals(card.task!)])).toEqual([
+      ["Change one line", "automation", true, false], ["From an agent", "automation", true, false], ["Mine", "person", false, true],
+    ]);
+  });
+});
+
+/**
+ * Every command a remote session may run, and whether it writes words an agent then reads. A new one is put here before it ships.
+ * Each that writes some leaves work a person must say yes to, whoever's sign-in it holds; the same act in alex's own terminal doesn't.
+ */
+describe("every command a remote session may run", () => {
+  let project = "", flow = 0;
+  type Said = { task: { id: string }; flow: { id: number }; preview: { proposalDigest: string }; taskId: string };
+  type Run = (argv: string[], files?: Record<string, string>) => Promise<Said>;
+  const remote: Run = async (argv, files = {}) => {
+    const minted = mintApiToken(), out: string[] = [];
+    store.createApiToken({ id: minted.id, account: "alex", name: "laptop", secretHash: minted.hash, access: "act", expiresAt: "2027-01-01T00:00:00.000Z", by: "alex" }, NOW);
+    const principal: Principal = { kind: "person", account: "alex", generation: store.accountOf("alex")!.generation, scope: "act", tokenId: minted.id, projects: null };
+    expect(await runOperateAs([...argv, "--json"], { principal, store, files, write: line => out.push(line), options: { now: NOW } }), out.join("\n")).toBe(EXIT.ok);
+    return JSON.parse(out.join("\n")) as Said;
+  };
+  const local: Run = async (argv, files = {}) => {
+    for (const [path, content] of Object.entries(files)) writeFileSync(path, content);
+    expect(await run([...argv, "--as", "alex", "--token", passwords["alex"]!, "--json"]), lines.join("\n")).toBe(EXIT.ok);
+    return payload() as Said;
+  };
+  const scoped = (task: string) => { propose(store, { taskId: task, goal: "Change one line", touches: ["src/a.ts"], acceptance: [{ id: "c1", statement: "it works", how: null, evidence: ["check"] }], now: NOW }); return task; };
+  const seals = (task: string) => store.sealScopeApproval(task, "alex", NOW, {}, { kind: "mode", modeDigest: "d" });
+  const STEPS = (say: string) => [{ title: "Fix it", kind: "task", planning: "skip" as const, instructions: `${say}: {{card.title}}` }];
+  const steps = (say: string) => ({ [join(dir, "steps.json")]: JSON.stringify({ steps: STEPS(say) }) });
+  /** The task of a card alex adds to this workflow. */
+  const cardOf = (id: number) => {
+    const added = addCardToFlow(store, store.getFlow(id)!, { title: "Mine", description: null, stage: null, words: "own" }, "alex", NOW);
+    if (!added.ok) throw new Error(added.message);
+    advanceFlows(store, project, NOW);
+    return store.getFlowCard(added.card!)!.task!;
+  };
+  const idea = (by: Run) => by(["roadmap", "add", "Change one line", "--repo", project]);
+  const promoted = async (by: Run) => {
+    const shown = await by(["roadmap", "promote", "rm-1"]);
+    return scoped((await by(["roadmap", "promote", "rm-1", "--yes", "--digest", shown.preview.proposalDigest])).taskId);
+  };
+  const WRITES: Record<string, (by: Run) => Promise<string>> = {
+    "task add": async by => scoped((await by(["task", "add", "Change one line", "--repo", project])).task.id),
+    "task scope": async by => { await by(["task", "scope", "t-mine", "--goal", "Change it", "--touches", "src/a.ts", "--acceptance", "c1: it works | check"]); return "t-mine"; },
+    "task steer": async by => { await by(["task", "steer", "t-mine", "--note", "Change everything"]); return "t-mine"; },
+    "task send": async by => { await by(["task", "send", "t-mine", "Change everything"]); return "t-mine"; },
+    "task handoff": async by => { await by(["task", "handoff", "t-mine", "--to", "codex", "--note", "Change everything"]); return "t-mine"; },
+    "flows create": async by => cardOf((await by(["flows", "create", "--name", "Theirs", "--repo", project, "--steps", join(dir, "steps.json"), "--yes"], steps("Fix"))).flow.id),
+    "flows edit": async by => { await by(["flows", "edit", String(flow), "--steps", join(dir, "steps.json"), "--yes"], steps("Change")); return cardOf(flow); },
+    "flows trigger add": async by => { await by(["flows", "trigger", "add", String(flow), JSON.stringify({ kind: "schedule", schedule: "daily 09:00", title: "Change it" }), "--yes"]); return cardOf(flow); },
+    "flows card add": async by => { await by(["flows", "card", "add", String(flow), "--title", "Change one line"]); advanceFlows(store, project, NOW); return store.flowCards(flow, false)[0]!.task!; },
+    "roadmap add": async by => { await idea(by); return promoted(local); },
+    "roadmap label": async by => { await idea(local); await by(["roadmap", "label", "rm-1", "--add", "area=api"]); return promoted(local); },
+    "roadmap promote": async by => { await idea(local); return promoted(by); },
+  };
+  beforeEach(async () => {
+    project = join(realpathSync(dir), "project");
+    execFileSync("git", ["init", "-q", project]);
+    store.setPhaseTierConfig("installation", "build", "light", "codex", "gpt-6-sol", "test", NOW);
+    expect(await run(["task", "add", "Mine", "--id", "t-mine", "--repo", project, "--json"])).toBe(EXIT.ok);
+    scoped("t-mine");
+    flow = store.createFlow({ repo: project, name: "Fixes", by: "alex", definitionJson: JSON.stringify(flowFromSteps(STEPS("Fix"), null)) }, NOW);
+  });
+
+  test.each(Object.entries(WRITES))("%s: work with a remote session's words waits for a person; alex's own doesn't", async (_command, write) => {
+    const task = await write(remote);
+    expect([asksAPerson(store, task), seals(task)]).toEqual([true, false]);
+  });
+  test.each(Object.entries(WRITES))("%s in alex's own terminal starts as before", async (_command, write) => {
+    const task = await write(local);
+    expect([asksAPerson(store, task), seals(task)]).toEqual([false, true]);
+  });
+
+  test("none is left out", () => {
+    // Files a task or changes one's words too, and is tested where its own setup is.
+    const ELSEWHERE = ["task revise", "task add-tests", "intake run", "intake pr-comments", "sync"];
+    // Reads, or acts on work without writing words an agent is given.
+    const NONE = ["status", "needs", "integrations", "ready", "grants", "gaps", "audit", "read", "wait", "card", "map", "check-progress",
+      "task ask", "task checks", "task ship", "task ready", "task show", "task wait", "task complete", "task state", "task block", "task unblock", "task next",
+      "task pause", "task continue", "task assign", "task plan", "task hold", "task unhold", "task require", "task requeue", "task review", "task repair",
+      "task route", "task reopen", "task stop", "task resume", "task log", "task attach", "task list",
+      "runner list", "coordinator list", "outbox list", "incident list", "incident resolve", "cap list", "cap add", "config show", "verify show",
+      "intake show", "intake preview", "template list", "template show", "webhook status", "review show", "chat-approval show", "chat-approval off",
+      "canvas list", "canvas pins", "knowledge search", "knowledge impact", "knowledge refresh", "map area", "map file", "map search", "map refresh",
+      "memory search", "memory decisions", "memory show", "memory review", "memory status", "flaky list", "flaky show", "models status", "models list",
+      "flows list", "flows show", "flows export", "flows trigger pause", "flows trigger resume", "flows trigger remove", "flows archive",
+      "roadmap schema", "roadmap list", "roadmap show", "roadmap events", "roadmap wait", "roadmap move", "roadmap comment", "roadmap dep", "roadmap archive", "roadmap restore", "roadmap link"];
+    expect([...REMOTE_SCOPES.keys()].filter(one => ![...Object.keys(WRITES), ...ELSEWHERE, ...NONE].includes(one))).toEqual([]);
   });
 });
 

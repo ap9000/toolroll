@@ -29,4 +29,9 @@ func homePlanReview() throws {
     #expect(review.card == nil)
     let duplicate = review.begin(ready, current: true, busy: false)
     #expect(duplicate != nil)
+    review.card = ApprovalCard(task: ready.task, digest: "weekly", nonce: "again",
+                               terms: [.init(label: "Goal", words: "Check the weekly balance.")])
+    #expect(review.replaced && review.changed == ["goal"])
+    #expect(review.begin(ready, current: true, busy: false) != nil)
+    #expect(review.card?.digest == "weekly")
 }

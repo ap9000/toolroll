@@ -23,7 +23,7 @@
 import { randomUUID } from "node:crypto";
 import { fence } from "./brief-fence.js";
 import type { LiveInput } from "./live-input.js";
-import { pulseSteerMailbox, STEER_HANDLED, steerNoteName, type SteerMailbox } from "./steer-mailbox.js";
+import { mailCrew, pulseSteerMailbox, STEER_HANDLED, steerNoteName, type SteerMailbox } from "./steer-mailbox.js";
 import type { SteerNote, Store } from "./store.js";
 
 /** How often the dispatcher looks: a note reaches a running Claude build within about this long. */
@@ -55,6 +55,12 @@ export function liveReminderText(box: SteerMailbox, number: number): string {
 export function tickLiveSteer(store: Store, steer: LiveSteer, now: Date, agentRunning: boolean): void {
   const { box, session } = steer;
   pulseSteerMailbox(store, box, now, agentRunning);
+  if (agentRunning && box.crewLane) {
+    try {
+      const text = mailCrew(store,box,now);
+      if (text && session?.acceptingContext) session.send(text,randomUUID());
+    } catch { /* Retry pending deliveries on the next tick. */ }
+  }
   if (session === null || !session.open || !agentRunning) return;
   for (const pause of store.unsentPauses(box.runId)) {
     const sent = session.interrupt(pause.requestId);
