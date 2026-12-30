@@ -4061,6 +4061,7 @@ final class CompanionAppState {
                 }
             }
             guard isCurrent(ticket, session) else { return false }
+            if response.action == "release-hold" { setNotice(.init(kind: .confirmed, text: "Hold released.", at: Date()), for: page, clearAfter: .seconds(8)) }
             await refreshAfterAction(page)
             return isCurrent(ticket, session)
         } catch {

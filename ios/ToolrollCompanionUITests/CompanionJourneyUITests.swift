@@ -551,7 +551,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let before = try XCTUnwrap(menu.value as? String)
         XCTAssertFalse(before.contains("Opus") && before.contains("High"))
         taps.tap(menu)
-        taps.tap(app.buttons["lead.pick.claude-subscription.opus.high"].firstMatch)
+        taps.tap(app.buttons["lead.pick.claude-subscription.claude-opus-5-6.high"].firstMatch)
         XCTAssertEqual(taps.count - start, 2)
         let cancel = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Cancel"]
         taps.tap(cancel)
@@ -563,8 +563,9 @@ final class CompanionJourneyUITests: JourneyCase {
     }
 
     func test11fLandCheckedOutResult() throws {
-        launch(["-approvals.unlockOnOpen.v1", "<false/>", "--screen", "task:receipt-tax"])
-        waitFor("Include tax on order receipts")
+        launchLocked()
+        app.tabBars.buttons["Threads"].tap()
+        openSettledThread("Include tax on order receipts")
         var taps = CountedTaps(app: app)
         taps.tap(app.buttons["Land it"].firstMatch)
         waitFor("checked out and clean")
