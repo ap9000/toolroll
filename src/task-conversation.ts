@@ -49,6 +49,7 @@ import { withoutKeys } from "./secret-shapes.js";
 import { agentSaidOf, type Run, type Store, type TaskFamily } from "./store.js";
 import { writtenBy } from "./task-source.js";
 import { cleanTerminalLine, terminalText } from "./terminal-text.js";
+import { readerOf, withWorkReads } from "./work-reads.js";
 
 /** What one page may hold, read of its files, and pass over, shown or not: many hidden rows in a row end it early, with a
  * cursor. */
@@ -93,6 +94,8 @@ export const CONVERSATION_SQL = {
 } as const;
 /** The tables whose last row is noted (Known.ids), in that order. */
 const TABLES = ["run", "task_steer", "agent_question", "plan_revision", "decision", "task_ref"] as const;
+// A single statement fixes all six cutoffs at the same instant, even if another connection writes.
+const LAST_IDS = `SELECT ${TABLES.map(table => `(SELECT MAX(id) FROM ${table}) AS ${table}`).join(", ")}`;
 /** A run has one open question at most. */
 const UNDECIDED = `SELECT decision.id FROM run INDEXED BY lead_status_task_run CROSS JOIN decision ON decision.run = run.id AND decision.state IN ('open','expired') WHERE run.task_ref = ? ORDER BY run.id DESC LIMIT ${OPEN_LOGS + WAITING}`;
 
@@ -244,7 +247,7 @@ function logSource(run: RunRow, from: LogLeft, read: (to: number) => Promise<Str
           ...(record.webSearch ? { webSearch: true as const } : {}), ...(record.why === undefined ? {} : { why: record.why }), endedAt: ending?.at ?? null, ok: ending?.ok ?? null,
           ...(ending === null && run.finishedAt === null ? { live: record.id } : {}) });
       }
-      default: return null;
+      case "open": case "start": case "progress": case "cut": return null;
     }
   }
 
@@ -340,14 +343,15 @@ async function pageOf(reader: ConversationReader, ask: ConversationAsk, size: ty
   // On the newest page all of this is read in one go. What is written from then on is newer than its end.
   const unfinished = from !== null ? [] : family.versions.flatMap(one => (db.prepare(`${RUN} WHERE task_ref = ? AND outcome IS NULL ORDER BY id DESC LIMIT ${OPEN_LOGS + WAITING}`).all(one.refId) as Row[]).map(runRow))
     .filter(run => run.finishedAt === null && allowed(run.id)).sort((a, b) => b.id - a.id);
+  const last = from === null ? db.prepare(LAST_IDS).get() : null;
   const known = from?.known ?? {
-    ids: TABLES.map(table => Number(db.prepare(`SELECT MAX(id) AS id FROM ${table}`).get()?.["id"] ?? 0)), working: unfinished.map(run => run.id),
+    ids: TABLES.map(table => Number(last?.[table] ?? 0)), working: unfinished.map(run => run.id),
     undecided: family.versions.flatMap(one => (db.prepare(UNDECIDED).all(one.refId) as Row[]).map(row => Number(row["id"]))),
   };
   const tables = rowSources(ask, rows, known, clean, allowed, here);
   let working: RunRow | null = null, waiting: { run: RunRow; at: LogLeft }[] = [];
   if (from === null) {
-    for (const table of tables) void table.load();
+    withWorkReads(() => { for (const table of tables) void table.load(); });
     rows = { ...rows, ts: tables.reduce((latest, { head }) => head !== null && head.position.ts > latest ? head.position.ts : latest, now) };
     working = unfinished.find(run => !reviewerOffline(store, run as Partial<Run>, ask.now)) ?? null;
     // All their ends are fixed now, the followed one's first. Those beyond the files read side by side wait.
@@ -484,12 +488,13 @@ function rowSources(ask: ConversationAsk, before: TimelinePosition, known: Known
     }
   };
   const table = (rank: number, name: string, sql: string, at: string, ref: number, make: (row: Row, key: string, at: string) => { run?: number | undefined; opens?: Candidate["opens"]; make: () => ConversationItem | null } | null) => {
-    const statement = db.prepare(sql);
+    // Starts and finishes each feed several ranks. Share only identical run windows, since the cursor can split a tie.
+    const runs = sql === CONVERSATION_SQL.started || sql === CONVERSATION_SQL.finished;
     // At the place's own instant, only what the order puts before it.
     let ts = before.ts, id = before.rank > rank ? Number.MAX_SAFE_INTEGER : before.rank === rank ? before.seq - 1 : 0, over = false;
     const source = listed([], before, () => {
       if (over) return null;
-      const rows = statement.all(ref, ts, id) as Row[];
+      const rows = (runs ? readerOf(store).handle : db).prepare(sql).all(ref, ts, id) as Row[];
       over = rows.length < ROWS;
       if (rows.length > 0) { ts = String(rows.at(-1)![at]); id = Number(rows.at(-1)!["id"]) - 1; source.bound = { ts, rank, seq: id, key: "\uffff" }; }
       // A row that shows nothing is passed like any other, so the page's own limit ends it and not the table's last row.
@@ -569,7 +574,7 @@ function rowSources(ask: ConversationAsk, before: TimelinePosition, known: Known
   // Lead all file one under the same sign-in. A planner writes its own goal over it, so then the title is what was asked.
   const root = family.root, filed = isoOf(root.createdAt) ?? root.createdAt;
   const beginnings: Candidate[] = [{ position: { ts: filed, rank: RANK.request, seq: root.refId, key: `q:${root.refId}` }, make: () => {
-    const filer = store.taskFiler(root.id), wrote = writtenBy(store, root.id);
+    const filer = store.taskFiler(root.id), wrote = withWorkReads(() => writtenBy(readerOf(store), root.id));
     const words = wrote === "external" ? "outside" as const : wrote !== "person" ? wrote : "sent" as const;
     const planned = db.prepare("SELECT 1 FROM run WHERE task_ref = ? AND outcome = 'built' AND role = 'planner' LIMIT 1").get(root.refId) !== undefined;
     const goal = (planned ? "" : store.getScope(root.id)?.goal.trim()) || root.title;
