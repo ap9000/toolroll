@@ -363,7 +363,7 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
       taskId: "a",
     });
     expect(store.listSteerNotes(store.refFor("built-in", "a").id)).toMatchObject([
-      { author: "alex", authorshipState: "verified", note: "Start with the mobile flow.", deliveredAt: null },
+      { author: "lead for alex, confirmed", authorshipState: "verified", note: "Start with the mobile flow.", deliveredAt: null },
     ]);
   });
 

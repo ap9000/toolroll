@@ -103,7 +103,7 @@ import { flowDefinitionForStore, flowDefinitionFromStore } from "./flows.js";
 import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
 import { cardOutputsForStore, cardOutputsFromStore, shownOutputs, withWhoseWords } from "./contracts/stage-output.js";
 import { chatControlHref, chatResultHref } from "./chat-controls.js";
-import { actorLabel, currentActor, type Actor } from "./actor.js";
+import { actorLabel, currentActor, noteAuthor, type Actor } from "./actor.js";
 import { scanForSecrets } from "./evidence.js";
 import { withoutKeys } from "./secret-shapes.js";
 import { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live.js";
@@ -11302,11 +11302,11 @@ export class Store {
     });
   }
 
-  /** One verified note, with the identity a running build's stdin copy is sent under: filing it is also what queues
+  /** One verified note, under the name of whoever's words it holds (actor.ts noteAuthor), with the identity a running build's stdin copy is sent under: filing it is also what queues
    * its live delivery, in the same transaction (the builder's dispatcher sends whatever is filed and unsent). */
   private insertSteerNote(taskRef: number, author: VerifiedAuthor, note: string, now: Date): number {
     if (noteFromOutside()) keepAgentWords(this, this.externalIdFor(taskRef)!, now);
-    return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, author as unknown as string, note, now.toISOString(), randomUUID());
+    return this.insertId("INSERT INTO task_steer (task_ref, author, note, created_at, authorship_state, live_uuid) VALUES (?, ?, ?, ?, 'verified', ?)", taskRef, noteAuthor(author as unknown as string, currentActor(), remoteWords()), note, now.toISOString(), randomUUID());
   }
 
   /** Every steering note of a task, filing order, delivery state included. */
@@ -11489,7 +11489,7 @@ export class Store {
    * pause is queued ahead of it, so the dispatcher writes the interrupt before the note. A repeated request id is the
    * same request; a run that no longer takes live input is stale. Pause never stops, holds or reclaims the attempt.
    */
-  requestPause(request: { taskId: string; runId: number; by: VerifiedAuthor; via: PauseVia; requestId: string; note?: string }, now: Date,): PauseRequestResult {
+  requestPause(request: { taskId: string; runId: number; by: VerifiedAuthor; via: PauseVia; requestId: string; note?: string; noteBy?: VerifiedAuthor }, now: Date,): PauseRequestResult {
     return this.transact((): PauseRequestResult => {
       const requestId = request.requestId.trim();
       if (!/^[A-Za-z0-9._:-]{8,100}$/.test(requestId)) return { ok: false, reason: "invalid-request", detail: "the request id is 8 to 100 letters, digits or . _ : -" };
@@ -11512,7 +11512,7 @@ export class Store {
       if (request.note !== undefined) {
         const valid = validateNote(request.note);
         if (!valid.ok) return { ok: false, reason: "invalid-note", detail: valid.problem };
-        noteId = this.insertSteerNote(taskRef, request.by, valid.note, now);
+        noteId = this.insertSteerNote(taskRef, request.noteBy ?? request.by, valid.note, now);
       }
       const inserted = this.runSql("INSERT INTO run_pause (run, task_ref, request_id, requested_by, requested_via, requested_at, note) VALUES (?, ?, ?, ?, ?, ?, ?)", request.runId, taskRef, requestId, request.by as unknown as string, request.via, now.toISOString(), noteId);
       this.bumpWake();

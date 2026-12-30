@@ -1,4 +1,5 @@
 import { matchesWorkflowTap } from "./workflow-tap.js";
+import { draftedFor } from "./actor.js";
 import { currentDirectCard, executeSharedAction, isChatAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
 import { TYPED_START_REFUSED, typedStartCard, typedStartOf } from "./typed-start.js";
 /**
@@ -119,6 +120,8 @@ export type DoorOptions = {
    * finding 1); `telegram` is the paired phone, never relabelled as the CLI. `phone` is the Toolroll iPhone app (a
    * paired device): never a person's session (no `person`, `typedStart` or `confirm`), and only phoneConfirmable cards. */
   via: "web" | "cli" | "telegram" | "slack" | "discord" | "teams" | "phone";
+  /** Applied at once from this computer: the person saw no card. */
+  instant?: boolean;
   /**
    * A composing caller already inside a transaction (the Telegram bridge
    * applies a tap in the update's own transaction) hands the door its
@@ -416,7 +419,7 @@ export function executeLocalInstantProposal(
       via: "web", person: true, authority: local.act === null ? "full" : "local-owner",
       ...(options.evidenceRoot === undefined ? {} : { root: options.evidenceRoot }),
     }, {
-      authority: options.authority, via: "web", person: true, allowMode: false, deferSignal: defer,
+      authority: options.authority, via: "web", person: true, instant: true, allowMode: false, deferSignal: defer,
       ...(options.evidenceRoot === undefined ? {} : { evidenceRoot: options.evidenceRoot }),
       ...(options.chatProvider === undefined ? {} : { chatProvider: options.chatProvider }),
     });
@@ -511,6 +514,8 @@ function placeUnchanged(store: Store, taskId: string, payload: Record<string, un
 function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, refuse }: TaskExec): DoorOutcome {
   const taskName = payloadString(payload, "taskTitle") ?? taskId;
   const mode = payload["mode"];
+  // The words are the draft's, so the note says so. The person's own name stays for what they typed.
+  const by = verifiedAuthor(draftedFor(actor.name, options.scopeAuthor === "coordinator" ? "program" : "lead", options.instant !== true));
   if (mode === "resume") {
     if (options.via === "phone") {
       const locked = options.phoneChange?.valid(now) ? null : phoneUnlockRefusal(store, kind, payload, actor, options.deviceId, ref.repo, now);
@@ -528,7 +533,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
   if (mode === "pause" || mode === "pause-and-steer") {
     const sawRun = payloadNumber(payload, "sawRun"), request = payloadString(payload, "request"), note = payloadString(payload, "note");
     if (sawRun === null || request === null || (mode === "pause-and-steer" && note === null)) return refuse("refused", "this proposal is missing what it saw");
-    const asked = store.requestPause({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request, ...(mode === "pause-and-steer" ? { note: note as string } : {}) }, now);
+    const asked = store.requestPause({ taskId, runId: sawRun, by: verifiedAuthor(actor.name), via: options.via === "phone" ? "phone" : "chat", requestId: request, ...(mode === "pause-and-steer" ? { note: note as string, noteBy: by } : {}) }, now);
     if (!asked.ok) return refuse(asked.reason === "stale" ? "stale" : "refused", asked.reason === "stale" ? "that build has stopped taking notes — look again" : asked.detail);
     return { ok: true, kind, said: mode === "pause" ? `Pausing ${taskName}. Its next note continues it.` : `Pausing ${taskName}, then sending your note.`, taskId };
   }
@@ -538,7 +543,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
   if (question !== null) {
     const asked = agentQuestion(store, question);
     if (asked === null || asked.taskRef !== ref.id) return refuse("stale", "that question is not on this task");
-    const answered = answerAgentQuestion(store, { question, answer: note, author: actor.name, at: now, file: (task, text) => store.fileSteerNote(task, verifiedAuthor(actor.name), text, now) });
+    const answered = answerAgentQuestion(store, { question, answer: note, author: actor.name, at: now, file: (task, text) => store.fileSteerNote(task, by, text, now) });
     if (!answered.ok) {
       return answered.reason === "invalid-answer" || answered.reason === "not-saved"
         ? refuse("refused", answered.problem ?? "that reply could not be saved")
@@ -546,7 +551,7 @@ function executeSteer({ store, actor, kind, payload, now, options, ref, taskId, 
     }
     return { ok: true, kind, said: `Reply sent to the agent working on ${taskName}.`, taskId };
   }
-  const filed = store.fileSteerNote(taskId, verifiedAuthor(actor.name), note, now);
+  const filed = store.fileSteerNote(taskId, by, note, now);
   if (!filed.ok) {
     const said = filed.reason === "task-finished" ? "this task is finished — guidance has no next attempt to reach" : filed.reason === "invalid-note" ? (filed.problem ?? "that guidance could not be saved") : "no such task";
     return refuse("refused", said);

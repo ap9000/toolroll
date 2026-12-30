@@ -24,7 +24,8 @@ import { randomUUID } from "node:crypto";
 import { fence } from "./brief-fence.js";
 import type { LiveInput } from "./live-input.js";
 import { mailCrew, pulseSteerMailbox, STEER_HANDLED, steerNoteName, type SteerMailbox } from "./steer-mailbox.js";
-import type { SteerNote, Store } from "./store.js";
+import { noteFrom, noteTitle, type SentNote } from "./steer-from.js";
+import type { Store } from "./store.js";
 
 /** How often the dispatcher looks: a note reaches a running Claude build within about this long. */
 export const LIVE_TICK_MS = 500;
@@ -36,10 +37,10 @@ const LIVE_RESENDS = 3;
 export type LiveSteer = { box: SteerMailbox; session: LiveInput | null };
 
 /** The stdin copy of a note: the same fenced text and key as its file, and what to do with the file. */
-export function liveNoteText(box: SteerMailbox, number: number, note: SteerNote): string {
+export function liveNoteText(box: SteerMailbox, number: number, note: SentNote): string {
   const name = steerNoteName(number);
   return [
-    `Operator steering note ${number}, key ${box.key}, also saved as ${box.folder}/${name}:`,
+    `${noteTitle(note.from ?? null, number)}, key ${box.key}, also saved as ${box.folder}/${name}:`,
     fence(note.note),
     `Act on it within the agreed scope, under the brief's rules for steering notes, then move ${box.folder}/${name} into ${box.folder}/${STEER_HANDLED}/ — moving the file is how the operator learns you read it.`,
   ].join("\n");
@@ -91,7 +92,7 @@ export function tickLiveSteer(store: Store, steer: LiveSteer, now: Date, agentRu
     }
     // The first send is the note itself, under its own identity; a re-send is a fresh frame (the harness may drop a
     // repeated uuid) that only names the file.
-    if (!session.send(first ? liveNoteText(box, number, note) : liveReminderText(box, number), first ? (note.liveUuid ?? randomUUID()) : randomUUID())) return;
+    if (!session.send(first ? liveNoteText(box, number, { ...note, from: noteFrom(store, note.author) }) : liveReminderText(box, number), first ? (note.liveUuid ?? randomUUID()) : randomUUID())) return;
     store.recordLiveSend(noteId, box.runId, now);
     if (first) store.markRunResumed(box.runId, now);
   }

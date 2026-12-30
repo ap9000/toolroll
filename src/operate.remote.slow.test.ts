@@ -208,9 +208,10 @@ describe("runOperateAs", () => {
     expect(await as(sam, ["task", "show", taskA, "--json"], { source: "mcp" })).toBe(0);
     expect(last()).toMatchObject({ ok: true, command: "task show" });
     expect(remoteLedger()[0]).toMatchObject({ actor: "sam", action: "remote command: task show", outcome: "done", source: "mcp", repo: A, taskId: taskA, detail: "token sam-laptop" });
-    // What the command itself records is the person's, not the owner's whose login sits beside the database.
+    // What the command itself records names the token's person, not the owner whose login sits beside the database.
+    // A note sent with a token is a program's for that person.
     expect(await as(sam, ["task", "steer", taskA, "--note", "prefer the smaller fix", "--json"])).toBe(0);
-    expect(store.actionLedger({ repos: null, limit: 5 }).find(one => one.action === "steering added")).toMatchObject({ actor: "sam", taskId: taskA, outcome: "verified" });
+    expect(store.actionLedger({ repos: null, limit: 5 }).find(one => one.action === "steering added")).toMatchObject({ actor: "program for sam", taskId: taskA, outcome: "verified" });
     // The server's store is the caller's: still open, and local commands carry on.
     expect(store.accountOf("sam")).not.toBeNull();
     expect(loginReads).toEqual([]);
