@@ -5,6 +5,7 @@
  * GitHub does not expose the separate eligible-for-runner time here. */
 import { appendFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { replay } from "./ci-shadow.mjs";
 import { resolve } from "node:path";
 
 const at = value => typeof value === "string" ? Date.parse(value) : NaN;
@@ -69,6 +70,11 @@ export function renderMetrics(m) {
   const v = n => n === null ? "n/a" : String(n);
   return [
     "## CI run measurement", "",
+    ...(m.shadow ? [m.shadow.mode === "subset"
+      ? "Shadow replay · Linux unit tests only. " + m.shadow.first.length + "/" + m.shadow.inventory +
+        " files first (" + m.shadow.candidates.length + " reachable), estimated " + m.shadow.estimatedWorkerWallSeconds + " s on three workers before setup. No checks changed. See ci-metrics.json."
+      : m.shadow.mode === "unavailable" ? "⚠ Shadow replay unavailable. Check the comparison API and graph inputs."
+      : "Shadow replay · full suite (" + m.shadow.reason + ").", ""] : []),
     "Commit: `" + safe(m.sha) + "`. Attempt " + m.attempt + ": " + safe(m.conclusion) + ".",
     "Elapsed from first creation: " + v(m.observedRunSeconds) + " s; current attempt execution: " + v(m.attemptExecutionSeconds) + " s.",
     "Both typechecks from run creation (first-pass green): " + v(m.typecheckSeconds) + " s.",
@@ -124,7 +130,8 @@ export async function measureAttempt({ repository, runId, attempt }, api) {
     if (seconds !== null) durations.push(seconds);
   }
   durations.sort((a, b) => a - b);
-  return { ...metrics, types: { count: durations.length, eligible: sample.length, p50: p(durations, 0.5), p95: p(durations, 0.95) } };
+  const shadow = await replay(run, process.env.GITHUB_SHA, api);
+  return { ...metrics, shadow, types: { count: durations.length, eligible: sample.length, p50: p(durations, 0.5), p95: p(durations, 0.95) } };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

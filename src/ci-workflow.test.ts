@@ -15,6 +15,7 @@ import { afterAll, describe, expect, test } from "vitest";
 import { parse } from "yaml";
 import { areaLanes, diffEntries, docsPath, parseNameStatus, releaseFilesOnly } from "../scripts/ci-scope.mjs";
 import { planWorkers } from "../scripts/ci-timings.mjs";
+import { predict, replay } from "../scripts/ci-shadow.mjs";
 import { measureAttempt, runMetrics, renderMetrics, typecheckSeconds } from "../scripts/ci-run-metrics.mjs";
 import { CI_REUSE_CHECKS } from "../scripts/ci-reuse.mjs";
 import { pullRequestPaths, swiftScope } from "../scripts/ci-swift-scope.mjs";
@@ -2625,6 +2626,33 @@ describe("completed CI measurements never judge a PR", () => {
   const iso = (seconds: number) => new Date(Date.UTC(2026, 11, 25) + seconds * 1000).toISOString();
   const run = { id: 7, run_attempt: 1, path: ".github/workflows/ci.yml", repository: { full_name: "a/b" }, head_sha: "a".repeat(40),
     event: "pull_request", status: "completed", conclusion: "success", created_at: iso(0), run_started_at: iso(3), updated_at: iso(70) };
+  test("shadow replay follows indirect imports and refuses incomplete evidence without changing a check", async () => {
+    const base = "b".repeat(40);
+    const event = { ...run, pull_requests: [{ base: { sha: base, ref: "main" }, head: { sha: run.head_sha, ref: "feature" } }] };
+    const modified = (filename: string) => ({ filename, status: "modified" });
+    const files = [modified("src/a.ts")];
+    const dir = mkdtempSync(join(tmpdir(), "shadow-"));
+    try {
+      mkdirSync(join(dir, "src"));
+      mkdirSync(join(dir, "test"));
+      writeFileSync(join(dir, "src/a.ts"), 'import "./b.js"');
+      writeFileSync(join(dir, "src/b.ts"), 'export * from "./a.js"');
+      writeFileSync(join(dir, "src/indirect.test.ts"), 'import("./b.js")');
+      writeFileSync(join(dir, "src/unrelated.test.ts"), "");
+      expect(predict(files, dir)).toMatchObject({ mode: "subset", inventory: 2, first: ["src/indirect.test.ts"],
+        candidates: [{ file: "src/indirect.test.ts", affectedBy: "src/a.ts", distance: 2 }] });
+      for (const diff of [[], Array(300).fill(files[0]), [{ ...files[0], status: "removed" }],
+        ...["package-lock.json", ".github/workflows/ci.yml", "src/store.ts", "src/unknown.ts"].map(path => [...files, modified(path)])]) {
+        expect(predict(diff, dir).mode).toBe("full");
+      }
+      writeFileSync(join(dir, "test/timings.json"), JSON.stringify({ linux: { "src/unrelated.test.ts": 25 } }));
+      expect(predict([...files, modified("src/unrelated.test.ts")], dir).mode).toBe("full");
+      expect((await replay(event, base, async () => { throw new Error("503"); })).mode).toBe("unavailable");
+      const drift = async () => ({ merge_base_commit: { sha: run.head_sha }, base_commit: { sha: base }, files });
+      expect((await replay(event, base, drift)).mode).toBe("full");
+      expect(await replay(event, run.head_sha, drift)).toMatchObject({ mode: "full", reason: expect.stringMatching(/stale/) });
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
   const jobs = [
     { run_id: 7, run_attempt: 1, name: "Mac shard", labels: ["macos-latest"], created_at: iso(10), started_at: iso(15), completed_at: iso(55), conclusion: "success",
       steps: [{ name: "Tests", started_at: iso(20), completed_at: iso(50), conclusion: "success" }] },
